@@ -529,14 +529,14 @@ It checks these things first, and writes nothing where one fails.
 
 Then it writes three things in this order.
 
-1. **The change record**, at `release/changes/<UTC time>.json`, which names both digests, who asked for the move, when and why. It is written before anything moves, so every move has one. A record whose move did not land stays, and the next record's `replaced` digest shows that the pin had not moved.
+1. **The change record**, at `release/changes/<UTC time>.json`, which names both digests, who asked for the move, when and why. It is written before anything moves, so every move has one. A record whose move did not land stays. The bucket keeps each version of the pin, which shows whether it did.
 2. **The block record** of the digest it replaces, at `release/blocked/<digest>.json`, so no deploy re-run or promotion puts that digest back. It blocks on a move forward too, so lift the block on a digest before moving the pin back to it. A block that stands already keeps its own words.
 3. **The pin.**
 
 Read its last line, which says what the pin names and what stands. Two endings ask for a step.
 
-1. **The pin still names a digest that is now blocked**, as after a write with no answer or a Ctrl-C, exit code 3. The next session refuses to start and pages. Run the same command again, which finishes the move. To give the move up instead, and only while the pin still names that digest, the owner lifts the block with [`ithildin pin unblock`](#ithildin-pin-unblock---environment-e---digest-d).
-2. **Another writer moved the pin first**, exit code 1. The pin stays where that writer put it, and the block on the replaced digest stays too, because that writer may rest on it.
+1. **The pin still names a digest that is now blocked**, as after a write with no answer or a Ctrl-C, exit code 3, or a pin the store refused this login, exit code 1. The next session refuses to start and pages. Run the same command again, which finishes the move. To give the move up instead, the owner lifts the block with [`ithildin pin unblock`](#ithildin-pin-unblock---environment-e---digest-d), only while the pin still names that digest, and then reads the pin again, because a write with no answer can land late. Never lift a block a person set by hand on a bad digest. Finish the move instead.
+2. **Another writer moved the pin first**, exit code 1. The pin stays where that writer put it, and the block on the replaced digest stays too, because that writer may rest on it. Read what the pin names now. Where that digest is good, stop. Run the command again only where it carries the fault too, because a rerun blocks it.
 
 A run that finds the pin on a blocked digest says so in its first line, before any check. Where the 09:00 start has already refused the pin, finishing the move starts nothing. Leave the session to the next weekday's start, or while a decision of the day is still ahead, start it with `sudo systemctl start ithildin-start.service` on the environment's VM.
 
@@ -2136,7 +2136,7 @@ On shadow, whose broker is simulated and has no key, sub-steps 1 and 2 do not ru
 1. **List every digest built in the window.** List shadow's deploy records with `aws s3api list-objects-v2 --bucket ithildin-runtime-shadow --prefix release/deploys/ --query "Contents[?LastModified>='<window start>'].[LastModified,Key]" --output text`, and paper's promotion records with the same command on `ithildin-runtime-paper` and `release/promotions/`, each in a tab holding that account's keys. Read each record listed with `aws s3 cp s3://<bucket>/<prefix><digest>.json -`. Every record whose `commit` is a merge of the window, from the first one that carries the compromise up to the revert, names a bad digest. The revert's own digest and every later one are clean.
 2. **Block each bad digest on each environment**, as [Block a digest by hand](#block-a-digest-by-hand) says, in `ithildin-runtime-shadow` and in `ithildin-runtime-paper`. A digest paper never took is still blocked there, so a later promotion cannot take it.
 3. **Check shadow's pin.** The revert's merge deploys its own digest to shadow, so `aws s3 cp s3://ithildin-runtime-shadow/release/pin.json -` names the revert's digest or a later one. Where it still names a bad digest, because the revert's deploy failed, fix that deploy first, as [When a deploy to shadow fails](#when-a-deploy-to-shadow-fails) says.
-4. **Move paper's pin**, by route 2 of [Roll paper back](#roll-paper-back), to a promoted digest built before the window. The promotion job refuses while paper's switch is pulled, under `paper-not-clear`, so the revert's digest never reaches paper while `compromised` stands. `ithildin pin set` refuses a digest that cannot read what paper holds, and refuses every digest where paper's journal has lost or changed an entry. The digest's commit must also contain the confinement floor, which [What no rollback may go past](#what-no-rollback-may-go-past) says how to check. Where no promoted digest qualifies, paper's VM stays at capacity 0 after step 4, step 8 skips paper, and the owner decides.
+4. **Move paper's pin**, by route 2 of [Roll paper back](#roll-paper-back), to a promoted digest built before the window. The promotion job refuses while paper's switch is pulled, under `paper-not-clear`, so the revert's digest never reaches paper while `compromised` stands. `ithildin pin set` refuses a digest that cannot read what paper holds, and [What no rollback may go past](#what-no-rollback-may-go-past) gives the checks it leaves to a person, the confinement floor and a journal that lost or changed an entry among them. Where no promoted digest qualifies, paper's VM stays at capacity 0 after step 4, step 8 skips paper, and the owner decides.
 
 ##### Stop every old VM
 
@@ -4864,7 +4864,7 @@ Rolling shadow back leaves paper's pin as it is, and the promotion job never mov
 
 An older release can halt on data a newer one wrote, or take so long to read it that the host's watchdog kills it. So each merge in the table below bars two things once its condition holds: a pin back to a digest from before it, and a revert of it by route 1. [Rule 6: a rollback is a pin to an earlier digest](architecture/07-deployment.md#rule-6-a-rollback-is-a-pin-to-an-earlier-digest) gives the reasons.
 
-`ithildin pin set` reads what the environment holds and refuses such a digest itself, in every row but the four that say it does not check them. Check those four by hand before a pin back. Nothing checks a revert, so check every row by hand before merging one.
+`ithildin pin set` reads what the environment holds and refuses such a digest itself, apart from what a row says it does not check. Check that by hand before a pin back. Nothing checks a revert, so check every row by hand before merging one.
 
 **Table:** The merges no rollback goes past, and when each one binds
 
@@ -4878,7 +4878,7 @@ An older release can halt on data a newer one wrote, or take so long to read it 
 | [PR #737](https://github.com/l3a0/ithildin-runtime/pull/737) | Always for a pin. For a revert, once the environment's switch for [option 2](architecture/07-deployment.md#which-environments-take-the-releases-layer-from-the-image) is on | It is option 2's first release, the first whose image carries the host's files, so with the switch on the pin step refuses an earlier image and no container starts |
 | [PR #754](https://github.com/l3a0/ithildin-runtime/pull/754) | A run that holds a format 2 start record is open. Never revert it at all | An earlier release cannot read the record. A fault in it is fixed forward, in a pull request that keeps format 2 readable |
 | [PR #845](https://github.com/l3a0/ithildin-runtime/pull/845) | A journal holds more than 2,000 entries | An earlier release reads the journal one entry at a time |
-| [PR #868](https://github.com/l3a0/ithildin-runtime/pull/868) | A journal holds more than 5,000 entries, or a page or a halt says it lost or changed an entry | An earlier release skips the journal's checkpoints |
+| [PR #868](https://github.com/l3a0/ithildin-runtime/pull/868) | A journal holds more than 5,000 entries, or a page or a halt says it lost or changed an entry | An earlier release skips the journal's checkpoints. `ithildin pin set` does not check for that page or halt |
 | [PR #876](https://github.com/l3a0/ithildin-runtime/pull/876) | A journal holds an `outside_fill`, which `ithildin fill confirm` writes | The first release that reads it |
 | [PR #881](https://github.com/l3a0/ithildin-runtime/pull/881) | A journal holds any `lost`, the record that the platform gave up on an order whose request got no answer | The first release that reads a `lost` of an order for the day, and the entry does not say which kind of order it names |
 | [PR #781](https://github.com/l3a0/ithildin-runtime/pull/781) | A component's restart switch reads `off` | An earlier release's execution ignores its switch, and so does every other component's unit where the environment's switch for [option 2](architecture/07-deployment.md#which-environments-take-the-releases-layer-from-the-image) is on. So the component a person is holding down restarts. `ithildin pin set` does not check it |
@@ -4930,7 +4930,7 @@ A journal grows by about 155 entries a session. So a release put back under eith
 
 ##### When a journal lost or changed an entry
 
-Once a page or a halt says so, go back to no release from before [PR #868](https://github.com/l3a0/ithildin-runtime/pull/868) at any count, and run no `ithildin` command on that account from a checkout of an older commit. The older code does not read the checkpoint that shows the loss. Where the newest entries are gone, it reads a book that may lack a fill or a halt, and may write its next entry at the lost number. Where an older entry is gone or fails a check, it halts. Fix forward. `ithildin pin set` refuses every digest on such a journal, since a lost entry could be of any kind.
+Once a page or a halt says so, go back to no release from before [PR #868](https://github.com/l3a0/ithildin-runtime/pull/868) at any count, and run no `ithildin` command on that account from a checkout of an older commit. The older code does not read the checkpoint that shows the loss. Where the newest entries are gone, it reads a book that may lack a fill or a halt, and may write its next entry at the lost number. Where an older entry is gone or fails a check, it halts. Fix forward. `ithildin pin set` refuses a journal with a gap, a broken link or its newest entries gone. It does not compare the entries with their checkpoints, so it misses an entry lost and then written again at the same number.
 
 ##### Going forward again past the release that first reads a day order's `lost`
 

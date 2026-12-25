@@ -34,10 +34,12 @@ commit through GitHub.
 
 A kind's row names the first release whose fold accepts every entry of the kind
 that may be stored. That is the release that first read the kind, unless a later
-one widened what the fold accepts, and then the row moves to that one. Two rows
-did. PR #366 let a `cancel` repeat a refused or lost one, and PR #881 widened the
-orders a `lost` may name, and in both the entry does not say which case it is. A
-kind whose fields change is a new kind with a row of its own.
+one widened what the fold accepts, and then the row moves to that one. Four
+rows did. PR #363 added `by` to `clear` and `stop_cleared` before any journal
+outside a test held either. PR #366 let a `cancel` repeat a refused or lost one,
+and PR #881 widened the orders a `lost` may name, and in both the entry does not
+say which case it is.
+From then on, a kind whose fields change is a new kind with a row of its own.
 
 The table does not cover an account's caps, whose fields an older release may
 halt on. The runbook's table of what no rollback may go past lists those.

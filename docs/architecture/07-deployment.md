@@ -386,7 +386,7 @@ flowchart TB
 
 Three choices decide what a failure leaves.
 
-1. **The record comes first**, as an order is journaled before it is sent. Written last, a crash after the pin would lose who moved it and why. The price is that a record can name a move that did not land. The next record's `replaced` digest shows it.
+1. **The record comes first**, as an order is journaled before it is sent. Written last, a crash after the pin would lose who moved it and why. The price is that a record can name a move that did not land. The bucket keeps each version of the pin, which shows whether it did.
 2. **The block comes before the pin**, because the other order fails the wrong way. A crash after a pin written first would leave the old digest free, and a re-run of its deploy would put it back with nothing to say so. The price is that a crash between the two stops the next session, which pages, until a person runs the command again.
 3. **The command never deletes a block.** Two people can answer one fault at once, and the second run rests on the block the first one wrote. A first run that lost the pin and then deleted its block would leave the bad digest free.
 

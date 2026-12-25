@@ -18,9 +18,9 @@ deploy nor the promotion job puts that digest back. docs/architecture/07-deploym
 3. **It writes in one order: the change record, the block, the pin.** The record says who asked for
    the move, when and why, and it is stored before anything moves, as an order is journaled before
    it is sent. So no move goes unrecorded, and nothing has to rebuild a record after a crash. The
-   price is that a record can name a move that did not land, which the next record's `replaced`
-   shows. The block comes before the pin, so no moment has the old digest both unpinned and free
-   to come back.
+   price is that a record can name a move that did not land, which the bucket's versions of the
+   pin show. The block comes before the pin, so the old digest is never unpinned before it is
+   blocked. It then reads the block again, since the owner can lift it meanwhile.
 4. **It writes the pin on the tag it was read with**, so a pin moved meanwhile is never overwritten.
    After a failed write it reads the pin again and says what it names.
 5. **It never deletes a block.** A second run that met the block may have moved the pin and rest on
@@ -90,7 +90,8 @@ def pin_set(
         say(f"nothing to do: the pin names {digest} already")
         return
     if _stands(tools, held):
-        say(f"a block stands on {held}, which the pin names. {_left(held)}")
+        block = _in_words(_read(tools, blocked_record_key(held)))
+        say(f"the pin names {held}, which is blocked, {block}. {_left(held)}")
     by = _caller(tools)
     _unblocked(tools, digest)
     commit = commit_of(tools.store, digest, digest)
@@ -119,12 +120,18 @@ def pin_set(
         _block(tools, block)
         _move(tools, held, digest, tag)
         now, _ = _pin(tools)
+        blocked = _stands(tools, held)
     except KeyboardInterrupt:
         raise Unreachable(f"it was stopped part way. {_left(held)}") from None
     if now != digest:
         raise Refused(
             f"the pin moved to {digest}, and another writer has since moved it to {now}. The block "
-            f"on {held} stands"
+            f"on {held} stands" + (f". {_left(held)}" if now == held else "")
+        )
+    if not blocked:
+        raise Refused(
+            f"the pin moved to {digest}, but the block on {held} was lifted meanwhile, so a deploy "
+            f"or a promotion can put {held} back"
         )
     say(
         f"{environment}'s pin names {digest}, and {held} is blocked on {environment}. The VM takes "
@@ -326,8 +333,8 @@ def _move(tools: Tools, held: str, digest: str, tag: str) -> None:
         return
     if now != held:
         raise Refused(
-            f"the pin did not move to {digest} ({failed}), because another writer moved it to "
-            f"{now}. The block on {held} stands, since that writer may rest on it. Where {held} is "
+            f"the pin names {now}, not {digest} ({failed}), because another writer moved it. The "
+            f"block on {held} stands, since that writer may rest on it. Where {held} is "
             "wanted again, the owner lifts it with `ithildin pin unblock`"
         )
     if failed.startswith("403"):
@@ -338,12 +345,11 @@ def _move(tools: Tools, held: str, digest: str, tag: str) -> None:
 
 
 def _left(held: str) -> str:
-    """What a block with no pin moved beside it does, and the two ways out."""
+    """What a block with no pin moved beside it does, and the way out."""
     return (
         f"While the pin names {held} and a block on it stands, the next session refuses to start "
-        "and pages. Running this command to its end finishes the move. Or, only while the pin "
-        f"still names {held}, the owner gives the move up by lifting the block with `ithildin pin "
-        "unblock`"
+        "and pages. Running this command to its end moves the pin. Its section of the runbook says "
+        "how to give the move up instead"
     )
 
 
@@ -353,8 +359,6 @@ def _read(tools: Tools, key: str) -> dict[str, object] | None:
         record = json.loads(tools.store.get(key))
         if all(isinstance(record[name], str) for name in ("at", "by", "why")):
             return record
-    except BlobMissing:
-        return None
     except StoreError as error:
         raise _said(error, f"the block at {key} could not be read") from None
     except (ValueError, KeyError, TypeError):

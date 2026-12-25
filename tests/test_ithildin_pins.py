@@ -148,6 +148,10 @@ def lift(store: Memory, digest: str = OLD, **how):
     return run(store, "unblock", "--environment", "shadow", "--digest", digest, **how)
 
 
+def never(_: str) -> str:
+    raise AssertionError("it asked before it had checked")
+
+
 def pinned(store: Memory) -> str:
     return json.loads(store.blobs[PIN])["digest"]
 
@@ -273,23 +277,26 @@ def test_a_digest_with_no_record_is_refused() -> None:
 def test_a_blocked_digest_is_refused() -> None:
     store = stocked()
     put(store, blocked_record_key(NEW), b"{}")
-    refused(store, "is blocked, by a record that cannot be read")
+    refused(store, "is blocked, by a record that cannot be read", typed=never)
 
 
+@pytest.mark.parametrize("read", ["head", "get"])
 @pytest.mark.parametrize("digest", [OLD, NEW])
-def test_a_block_that_cannot_be_read_is_never_no_block(digest: str) -> None:
+def test_a_block_that_cannot_be_read_is_never_no_block(digest: str, read: str) -> None:
     store = stocked()
+    put(store, blocked_record_key(digest), b"{}")
     before = dict(store.blobs)
-    heads = store.head
+    reads = getattr(store, read)
 
-    def head(key: str):
+    def fails(key: str):
         if key == blocked_record_key(digest):
             raise StoreUnavailable(key, "503 SlowDown")
-        return heads(key)
+        return reads(key)
 
-    store.head = head  # type: ignore[method-assign]
-    code, _, err = move(store)
-    assert code == ithildin.UNREACHABLE and "could not be read" in err and store.blobs == before
+    setattr(store, read, fails)
+    for code, _, err in (move(store), lift(store, digest)):
+        assert code == ithildin.UNREACHABLE and "could not be read" in err
+        assert store.blobs == before
 
 
 def test_a_block_set_while_the_person_types_is_refused() -> None:
@@ -376,6 +383,24 @@ def test_a_journal_that_does_not_read_clean_is_refused() -> None:
     del store.blobs[journal_entry_key("shadow1", 2)]
     store._keys = sorted(store.blobs)
     refused(store, "shadow1's journal does not read clean")
+
+
+def test_a_journal_the_store_cannot_give_whole_moves_nothing() -> None:
+    """Entry 2 asks for a reader NEW lacks, so a read cut short there must not pass."""
+    store = stocked()
+    entry(store, "outside_fill")
+    before = dict(store.blobs)
+    gets = store.get
+
+    def get(key: str) -> bytes:
+        if key == journal_entry_key("shadow1", 2):
+            raise StoreUnavailable(key, "503 SlowDown")
+        return gets(key)
+
+    store.get = get  # type: ignore[method-assign]
+    code, _, err = move(store)
+    assert code == ithildin.UNREACHABLE and "shadow1's journal could not be read" in err
+    assert store.blobs == before
 
 
 def test_a_journal_that_lost_its_newest_entry_is_refused(monkeypatch) -> None:
@@ -527,7 +552,7 @@ def test_a_pin_moved_after_it_was_read_is_never_overwritten() -> None:
 
     code, _, err = move(store, typed=typed)
     assert code == ithildin.REFUSED
-    assert f"another writer moved it to {OTHER}. The block on {OLD} stands" in err
+    assert f"the pin names {OTHER}, not {NEW} (" in err and f"The block on {OLD} stands" in err
     assert pinned(store) == OTHER and BLOCK in store.blobs
 
 
@@ -576,7 +601,7 @@ def test_two_moves_off_one_digest_leave_it_blocked_whichever_one_wins(error) -> 
 
     store = stocked(Raced())
     code, _, err = move(store)
-    assert code == ithildin.REFUSED and f"another writer moved it to {OTHER}" in err
+    assert code == ithildin.REFUSED and f"the pin names {OTHER}, not {NEW} (" in err
     assert pinned(store) == OTHER
     with pytest.raises(promotion.Refused):
         promotion.not_blocked(store, OLD, "a bucket")
@@ -624,7 +649,7 @@ def test_a_write_that_did_not_land_is_finished_by_a_rerun(
     assert (BLOCK in store.blobs) is (key == PIN or lands)
     code, out, _ = move(store, now=LATER)
     assert code == ithildin.DONE
-    assert (f"a block stands on {OLD}, which the pin names" in out) is (key == PIN or lands)
+    assert (f"the pin names {OLD}, which is blocked, set by {WHO}" in out) is (key == PIN or lands)
     assert pinned(store) == NEW and BLOCK in store.blobs and pin_change_key(LATER) in store.blobs
 
 
@@ -667,7 +692,7 @@ def test_a_record_that_is_not_confirmed_moves_nothing(answer: str, code: int) ->
 def test_ctrl_c_after_the_pin_moved_leaves_nothing_to_finish() -> None:
     store = faulty(PIN, KeyboardInterrupt(), lands=True)
     code, _, err = move(store)
-    assert code == ithildin.UNREACHABLE and f"only while the pin still names {OLD}" in err
+    assert code == ithildin.UNREACHABLE and f"While the pin names {OLD} and a block on it" in err
     assert {CHANGE, BLOCK} <= set(store.blobs) and pinned(store) == NEW
     before = dict(store.blobs)
     code, out, _ = move(store, typed="nothing is asked", now=LATER)
@@ -677,12 +702,26 @@ def test_ctrl_c_after_the_pin_moved_leaves_nothing_to_finish() -> None:
 
 def test_a_refused_rerun_says_first_that_the_pin_names_a_blocked_digest() -> None:
     store = stocked()
-    put(store, BLOCK, b"{}")
+    by_hand = {"at": AT, "by": "owner", "why": "compromised build", "replaced_by": "none"}
+    put(store, BLOCK, by_hand)
     before = dict(store.blobs)
     code, out, _ = move(store, typed="")
     assert code == ithildin.REFUSED and store.blobs == before
-    assert out.startswith(f"a block stands on {OLD}, which the pin names. While the pin names")
-    assert "ithildin pin unblock" in out.splitlines()[0]
+    first = out.splitlines()[0]
+    assert first.startswith(f"the pin names {OLD}, which is blocked, set by owner at {AT}, because")
+    assert "compromised build" in first and "unblock" not in first
+
+
+def test_a_block_lifted_while_the_pin_moves_is_said() -> None:
+    class Lifted(Memory):
+        def replace_if_match(self, key, data, sha256, etag):
+            self.delete_if_match(BLOCK, self.head(BLOCK).etag)
+            return super().replace_if_match(key, data, sha256, etag)
+
+    store = stocked(Lifted())
+    code, _, err = move(store)
+    assert code == ithildin.REFUSED and pinned(store) == NEW and BLOCK not in store.blobs
+    assert f"the pin moved to {NEW}, but the block on {OLD} was lifted meanwhile" in err
 
 
 @pytest.mark.parametrize("block", [b"{}", b"no json", {"replaced_by": "none", "why": "bad"}])
@@ -716,16 +755,18 @@ def test_a_pinned_digest_that_is_blocked_is_no_done_move() -> None:
     refused(store, "is blocked", digest=OLD)
 
 
-def test_a_pin_written_over_just_after_the_move_is_said() -> None:
+@pytest.mark.parametrize("other", [OTHER, OLD])
+def test_a_pin_written_over_just_after_the_move_is_said(other: str) -> None:
     class Overwritten(Memory):
         def replace_if_match(self, key, data, sha256, etag):
             tag = super().replace_if_match(key, data, sha256, etag)
-            put(self, PIN, {"digest": OTHER})
+            put(self, PIN, {"digest": other})
             return tag
 
     store = stocked(Overwritten())
     code, _, err = move(store)
-    assert code == ithildin.REFUSED and f"another writer has since moved it to {OTHER}" in err
+    assert code == ithildin.REFUSED and f"another writer has since moved it to {other}" in err
+    assert ("the next session refuses to start" in err) is (other == OLD)
     assert BLOCK in store.blobs
 
 
@@ -741,9 +782,10 @@ def test_an_unblock_lifts_the_block_and_says_who_set_it() -> None:
     assert pinned(store) == NEW and CHANGE in store.blobs
 
 
-def test_an_unblock_lifts_a_record_it_cannot_read() -> None:
+@pytest.mark.parametrize("record", [b"no json", b"[]", b"{}"])
+def test_an_unblock_lifts_a_record_it_cannot_read(record: bytes) -> None:
     store = stocked()
-    put(store, BLOCK, b"no json")
+    put(store, BLOCK, record)
     code, out, _ = lift(store)
     assert code == ithildin.DONE and "by a record that cannot be read" in out
     assert BLOCK not in store.blobs
@@ -777,7 +819,7 @@ def test_an_unblock_the_store_does_not_carry_out_says_what_stands(
 
     store.delete_if_match = failing  # type: ignore[method-assign]
     given, out, err = lift(store)
-    assert given == code and said in out + err
+    assert given == code and said in out + err and "lifted the block" not in out
 
 
 def test_an_unblock_deletes_only_the_block_it_read() -> None:
