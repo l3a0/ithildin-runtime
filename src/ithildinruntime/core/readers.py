@@ -33,12 +33,13 @@ commit. The table names the pull request, and the tool resolves its merge
 commit through GitHub.
 
 A kind's row names the first release whose fold accepts every entry of the kind
-that may be stored. That is the release that first read the kind, unless a later
-one widened what the fold accepts, and then the row moves to that one. Four
-rows did. PR #363 added `by` to `clear` and `stop_cleared` before any journal
-outside a test held either. PR #366 let a `cancel` repeat a refused or lost one,
-and PR #881 widened the orders a `lost` may name, and in both the entry does not
-say which case it is.
+that may be stored, and whose book counts what ends a halt the kind causes. That
+is the release that first read the kind, unless a later one widened either, and
+then the row moves to that one. Five rows did. PR #363 added `by` to `clear` and
+`stop_cleared` before any journal outside a test held either. PR #366 let a
+`cancel` repeat a refused or lost one, PR #881 widened the orders a `lost` may
+name, and PR #896 let a `clear` end a `disputed_fill`, and in all three the entry
+does not say which case it is.
 Otherwise a kind whose fields change is a new kind with a row of its own.
 
 The table does not cover an account's caps, whose fields an older release may
@@ -77,6 +78,8 @@ _OUTSIDE = 876
 # #881 reads a `lost` of an order for the day, and no field of the entry says which kind of order
 # it names, so any `lost` asks for it.
 _DAY_LOST = 881
+# #354's pull request lets a `clear` end a fill in dispute, on which an earlier book still halts.
+_ENDED_DISPUTE = 896
 
 READERS: Mapping[str, int] = MappingProxyType(
     {
@@ -100,7 +103,7 @@ READERS: Mapping[str, int] = MappingProxyType(
         "cancelled": _FIRST,
         "expired": _FIRST,
         "fill": _FIRST,
-        "disputed_fill": _FIRST,
+        "disputed_fill": _ENDED_DISPUTE,
         "unmatched_fill": _FIRST,
         "unmatched_order": _FIRST,
         "unmatched_record": _FIRST,

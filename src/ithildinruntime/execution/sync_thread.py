@@ -85,16 +85,16 @@ made in the pass, and one that does not land pages until its page is sent, as
 pass stopped at its own limit just before its writes or its pull names each
 pull it still owes. Any other halt has not finished. A fill in dispute is
 journaled as a `disputed_fill`, which halts every reader of the book until a
-person settles it. A broker or a store that did not answer leaves nothing
-stored or journaled past what the pass had written, and the next pass reads
-again. A lookup whose own stored answer halts it, as `sync.Answered` marks,
-ends the thread's writes until the next decision. Each later pass of that span
-halts on it and writes nothing, so the journal does not gain the same lookup
-each minute, and the next recover reads it. An answer that shows more shares
-filled than the journal holds, on the order's side and within its size, may
-only be ahead of the broker's fills, so the first such halt at a decision
-leaves the next pass free to read again, and a second ends the writes the same
-way. Any other ends them at once. The thread keeps this in memory, so an
+person's `clear` of its entry passes the release test. A broker or a store that
+did not answer leaves nothing stored or journaled past what the pass had
+written, and the next pass reads again. A lookup whose own stored answer halts
+it, as `sync.Answered` marks, ends the thread's writes until the next decision.
+Each later pass of that span halts on it and writes nothing, so the journal
+does not gain the same lookup each minute, and the next recover reads it. An
+answer that shows more shares filled than the journal holds, on the order's
+side and within its size, may only be ahead of the broker's fills, so the first
+such halt at a decision leaves the next pass free to read again, and a second
+ends the writes the same way. Any other ends them at once. The thread keeps this in memory, so an
 instance started again looks the order up once more before its writes stop, or
 twice more where the answer is ahead. `SyncWatch` pages once no pass has
 finished for `ALARM_AFTER` seconds, on the receive loop's ticker. The page
@@ -375,8 +375,9 @@ class SyncPass:
                     "journaled nothing it read"
                 )
             )
-        if view.disputes:
-            # A fill in dispute halts every reader of the book, and no pass finishes past it.
+        if view.standing_disputes:
+            # A fill in dispute halts every reader of the book, and no pass finishes past it
+            # until the release test releases it.
             try:
                 _ = view.book
             except Halt as halt:
@@ -443,12 +444,12 @@ def _doubtful(view: View) -> str | None:
 
 
 def _held_only(account: Account, halt: Halt) -> bool:
-    """Whether `halt` is the book's halt on a hold the journal holds, with no fill in dispute."""
+    """Whether `halt` is the book's halt on a hold the journal holds, with no dispute standing."""
     try:
         view = account.view(_quiet)
     except Halt:
         return False
-    if view.disputes:
+    if view.standing_disputes:
         return False
     try:
         _ = view.book

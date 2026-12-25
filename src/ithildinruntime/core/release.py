@@ -31,8 +31,8 @@ A firing's id takes one of three forms, which `is_firing` reads.
 2. A strategy halt's id is `<strategy>/<name>`, because one stop writes the same
    name in each strategy it holds, and a clear of one must not release another.
    `firing_of` reads either id from the blob's key.
-3. An entry the journal keeps as unmatched has no blob, and its id is its entry
-   number, written in decimal.
+3. An entry the journal keeps as unmatched or as a fill in dispute has no blob,
+   and its id is its entry number, written in decimal.
 
 The release blob's body is a JSON object holding at least `account` and
 `firing`, both strings. Its other members are the owner's and are not read.
@@ -59,14 +59,14 @@ from .storage import BlobMissing, code_of, sha256_of
 
 __all__ = ["Confirmation", "ReleaseTest", "find_in", "firing_of", "is_firing", "unconfirmed"]
 
-# An unmatched entry's number.
+# The number of an unmatched entry or of a fill in dispute.
 _ENTRY = re.compile(r"[1-9][0-9]*")
 # A release blob is written by hand, so one far past any a person would write is not read.
 _MAX_BYTES = 4_096
 
 
 def is_firing(value: object) -> bool:
-    """Whether `value` is a firing's id: a stored halt's, or an unmatched entry's number."""
+    """Whether `value` is a firing's id: a stored halt's, or an entry's number."""
     if not isinstance(value, str):
         return False
     return is_halt_firing(value) or _ENTRY.fullmatch(value) is not None

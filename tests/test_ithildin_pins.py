@@ -964,7 +964,8 @@ def test_the_readers_that_decide_a_pin_back_past_option_2_are_these() -> None:
     """Written out here, since every other test takes its number from the table it checks.
 
     A kind added after these is read first by a later release, so its row names that release's
-    pull request and never one of the earliest group, whose count is fixed.
+    pull request and never one of the earliest group. That group's count only falls, when a later
+    release widens what a kind may hold and its row moves.
     """
     assert EARLIEST == 737
     assert dict(START_READERS) == {2: 754}
@@ -972,7 +973,7 @@ def test_the_readers_that_decide_a_pin_back_past_option_2_are_these() -> None:
     rows: dict[int, set[str]] = {}
     for kind, reader in READERS.items():
         rows.setdefault(reader, set()).add(kind)
-    assert len(rows.pop(345)) == 26
+    assert len(rows.pop(345)) == 25
     assert rows == {
         336: {"row_cancel", "row_cancel_answer"},
         363: {
@@ -989,6 +990,7 @@ def test_the_readers_that_decide_a_pin_back_past_option_2_are_these() -> None:
         667: {"breaker_release"},
         876: {"outside_fill"},
         881: {"lost"},
+        896: {"disputed_fill"},
     }
 
 

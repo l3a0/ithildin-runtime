@@ -653,7 +653,7 @@ def test_4_it_ends_the_halt_of_each_entry_it_brings_in_and_of_no_other() -> None
         _ = view.book
     assert halted.value.reason.count("entry ") == 1
     assert f"entry {left} keeps an unmatched fill" in halted.value.reason
-    assert list(view.unmatched_clears) == [left]
+    assert list(view.entry_clears) == [left]
 
 
 @pytest.mark.parametrize("stored", [True, False])
@@ -666,7 +666,7 @@ def test_4_the_open_firings_list_the_entry_only_while_its_blob_is_not_read(store
         journal._store.blobs.get,  # type: ignore[attr-defined]
         ACCOUNT,
         view.clears,
-        view.unmatched_clears,
+        view.entry_clears,
         view.confirmations,
     )
     assert [(one.firing, one.key, one.confirms) for one in found] == (

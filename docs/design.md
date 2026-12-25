@@ -1213,8 +1213,9 @@ rerun from doubling anything. The first three follow, and the last two each have
 1. Execution journals each fill under the broker's own fill id. A repeat with
    the same broker's order, instrument, shares, price and time is skipped. One
    that differs in any of the five is journaled as a `disputed_fill` beside the
-   first, after which the book halts until a person ends the dispute, which
-   [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds. A fill that carries a correction identifier is refused
+   first, after which the book halts until a person ends the dispute with a
+   `clear` that names the entry's number, as [End a fill in dispute](what-a-person-runs.md#end-a-fill-in-dispute)
+   says. The book keeps the first content. A fill that carries a correction identifier is refused
    as a fill, and kept as an `unmatched_fill` that holds the account, until
    [#227](https://github.com/l3a0/ithildin-runtime/issues/227) writes the rule for one.
 2. At the start of its send stage, before it plans, execution syncs with the broker in six steps.
@@ -1253,8 +1254,9 @@ rerun from doubling anything. The first three follow, and the last two each have
    sync nor its own order loop wrote, lies past the entry its sync names.
    A person's override that lands after the sync halts the decision the
    same way before its next send, and applies from the next decision's
-   sync. An `outside_fill` that lands after the sync halts it before its
-   next send too.
+   sync. An `outside_fill` or a fill in dispute that lands after the sync
+   halts it before its next send too, even where a `clear` has since ended
+   the dispute.
 
 ### Rule 9, fourth item: what is checked right before a broker call
 
@@ -5283,6 +5285,10 @@ This section lists every decision made on the project, oldest first, one heading
 ### 2026-12-24
 
 1. The owner ruled that the platform may by itself give up an order for the day that is in doubt, the next morning, once the broker's whole order list omits it, answering "Yes, by itself". The metric was whether a request can still arrive hours later without showing in the broker's order list, its positions or its cash, and nothing has measured that. So one condition comes before the Live step: a measurement that the live broker's order list shows an order queued after the close. This replaces the wait for a contract test of the broker's. Turned down: a person confirming each one at the broker's site first, at the price of a new command and a new journal entry, resting on the same evidence, and leaving it, at the price that the first lost request stops paper until a release ships. The price is that where the broker hides an order it took, the account can hold its position cap plus that order, which is two shares of GLD for `drill_rest`. No loss stop reads that position, and the account stays stopped until a person settles it. [The ruling](https://github.com/l3a0/ithildin-runtime/issues/211#issuecomment-8036784185) Governs: [Rule 9: how a rerun never doubles anything](#rule-9-how-a-rerun-never-doubles-anything) and [How an order leaves `InDoubt`](architecture/06-runtime.md#how-an-order-leaves-indoubt) in architecture/06-runtime.md.
+
+### 2026-12-25
+
+1. Settled in the build of [#354](https://github.com/l3a0/ithildin-runtime/issues/354): a person ends a fill in dispute with a `clear` that names its entry's number, under the release test a stored halt and an unmatched entry already pass, and the book keeps the content first applied. The metric was whether ending a dispute needs a second test or an entry kind of its own, and it needs neither. Turned down: an entry kind of its own for the end of a dispute, which an older release could not read, and a `clear` that picks the second content, because a `clear` moves no book and a correction is an `override`'s, which [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds. The price is that where the broker follows the second content, a `clear` does not bring trading back. The next recover halts on the difference until that `override` exists, except where the two differ only in time or order, which its comparison of positions and cash does not see. An order planned before a dispute does not go after its `clear`, once the order path's last read of the journal before the submit shows the dispute, because no recover has compared the book with the broker since. Once an account's journal holds a dispute, no pin goes back past the release that brought this, because an earlier one halts on the dispute whatever `clear` followed. The price is that this bars going back over a dispute nobody has cleared too, because the entry does not say. Governs: [Rule 6: a rollback is a pin to an earlier digest](architecture/07-deployment.md#rule-6-a-rollback-is-a-pin-to-an-earlier-digest), [How a late fill is still fetched](architecture/05-building-blocks.md#how-a-late-fill-is-still-fetched) and [End a fill in dispute](what-a-person-runs.md#end-a-fill-in-dispute).
 
 ## Considered and rejected
 

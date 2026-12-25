@@ -25,8 +25,8 @@ incident, when the store itself may be failing. Five rules follow.
    fails there.
 4. **Each control is read the way execution reads it.** The kill switch goes
    through `core.read_kill_switch`, the loss stop through `journal.read_stop`,
-   the halts folders, unmatched entries and `outside_fill` entries through
-   `core.open_firings`, and a strategy's off switch with a `get`, as
+   the halts folders, unmatched entries, fills in dispute and `outside_fill`
+   entries through `core.open_firings`, and a strategy's off switch with a `get`, as
    `execution.controls` reads it.
 5. **Every line names its account where several may print.** `status`, and
    `halt explain` with no id, read every account the table names unless
@@ -111,6 +111,7 @@ from ithildinruntime.core import (
 from ithildinruntime.journal import (
     DOUBTFUL,
     ClearEntry,
+    Dispute,
     Journal,
     OutsideFill,
     StopClearedEntry,
@@ -123,7 +124,7 @@ from ithildinruntime.journal import (
 )
 from ithildinruntime.journal.stop import Latched
 
-from .clears import ORDER_DONE, _who, confirm_step, moves_none
+from .clears import FIRST_HOLDS, KEEPS_FIRST, ORDER_DONE, _who, confirm_step, moves_none
 from .release_check import Refused, is_run
 
 __all__ = ["halt_explain", "status"]
@@ -334,8 +335,8 @@ def halt_explain(
         raise Refused(
             f"{halt!r} is no halt's id: a decision's result key, such as "
             f"{account.deployment}/2026-12-01/20261201T194000Z/data, an account halt's name, "
-            "<strategy>/<name> for a strategy halt, or the number of an unmatched entry or an "
-            "outside_fill"
+            "<strategy>/<name> for a strategy halt, or the number of an unmatched entry, a fill in "
+            "dispute or an outside_fill"
         )
     elif halt.isdigit():
         _entry(read, account, view, int(halt), now)
@@ -580,7 +581,8 @@ def _firings(
     if view is None:
         read.say(
             "open halts: the journal could not be read, so no clear is counted and every halt "
-            "stored is listed as standing. Each unmatched entry and each outside_fill is unknown"
+            "stored is listed as standing. Each unmatched entry, fill in dispute and outside_fill "
+            "is unknown"
         )
     found, missed = _open_firings(read, account, view)
     if not found:
@@ -616,11 +618,11 @@ def _open_firings(
         return found
 
     clears = None if view is None else view.clears
-    unmatched = {} if view is None else view.unmatched_clears
+    entries = {} if view is None else view.entry_clears
     confirmations = {} if view is None else view.confirmations
     # `keys` says each folder it cannot list, and the release test words each read it cannot
     # make, so the list raises on neither.
-    found = open_firings(keys, read.find, account.name, clears, unmatched, confirmations)
+    found = open_firings(keys, read.find, account.name, clears, entries, confirmations)
     return found, missed
 
 
@@ -635,6 +637,10 @@ def _firing_facts(
         seq = int(str(firing.firing))
         if firing.confirms and view is not None:
             return _confirms(view.outside_fills[seq]), _entry_built(read, account, seq)
+        if (dispute := _disputed(view, firing)) is not None:
+            name = dispute.fill.fill_id
+            reason = f"the fill {name} in dispute, a repeat whose content differs from the first"
+            return reason, _entry_built(read, account, seq)
         held = next((u for u in (view.unmatched if view else ()) if u.seq == seq), None)
         reason = f"an unmatched {held.kind} {held.name}: {held.reason}" if held else "unmatched"
         return reason, _entry_built(read, account, seq)
@@ -642,6 +648,13 @@ def _firing_facts(
     reason = _reason(body) if isinstance(body, dict) else "unknown, since its blob was not read"
     blob = read.head(firing.key, f"halt {firing.key}")
     return reason, blob.stored_at if isinstance(blob, StoredBlob) else None
+
+
+def _disputed(view: View | None, firing: OpenFiring) -> Dispute | None:
+    """The fill in dispute an open firing names by its entry's number, or `None`."""
+    if view is None or firing.key is not None:
+        return None
+    return next((d for d in view.disputes if str(d.seq) == firing.firing), None)
 
 
 def _firing(
@@ -1379,6 +1392,8 @@ def _entry(read: _Reader, account: Account, view: View | None, seq: int, now: da
         held = unmatched.held
     else:
         read.say("a fill in dispute: a repeat of a fill whose content differs from the first")
+        read.say(f"both contents of the fill {dispute.fill.fill_id}: {view.contents(dispute)}")
+        read.say(KEEPS_FIRST)
         held = dispute.fill
     for name, value in json.loads(encode(held)).items():
         read.say(f"field {name}: {_plain(value)}")
@@ -1392,6 +1407,10 @@ def _entry(read: _Reader, account: Account, view: View | None, seq: int, now: da
             f"holds the account because {why}"
         )
         return
+    if unmatched is None:
+        when = FIRST_HOLDS
+    else:
+        when = ORDER_DONE if unmatched.kind == "order" else ""
     # A fill for zero shares moves no book, so a clear ends all it holds.
     _released(
         read,
@@ -1399,7 +1418,7 @@ def _entry(read: _Reader, account: Account, view: View | None, seq: int, now: da
         view,
         str(seq),
         fill=unmatched is not None and isinstance(held, Fill) and held.qty != 0,
-        when=ORDER_DONE if unmatched is not None and unmatched.kind == "order" else "",
+        when=when,
     )
 
 

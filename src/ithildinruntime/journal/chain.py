@@ -197,9 +197,9 @@ class Journal:
     def view(self, through: int | None = None) -> View:
         """One consistent reading of the journal, through its newest entry.
 
-        Each unmatched entry a `clear` names carries the release test's answer,
-        and each `outside_fill` whether the owner's blob confirms it, both read
-        afresh, which the view's `book` reads.
+        Each unmatched entry and each fill in dispute a `clear` names carries the
+        release test's answer, and each `outside_fill` whether the owner's blob
+        confirms it, both read afresh, which the view's `book` reads.
 
         It reads forward from what this `Journal` has folded, to the end,
         before it returns, so nothing is acted on ahead of a later entry's
@@ -227,15 +227,18 @@ class Journal:
         return self._released(found)
 
     def _released(self, view: View) -> View:
-        """`view` with the release test's answer for each unmatched entry a later `clear` names.
+        """`view` with the release test's answer for each entry of its own a later `clear` names.
 
-        It also carries, for each `outside_fill`, whether the owner's blob
-        confirms it, which the hard caps never relax. The store is read only
-        where such an entry stands, so a journal with none costs nothing more.
+        Those are the unmatched entries and the fills in dispute, as
+        `View.entry_clears` gives them. It also carries, for each `outside_fill`,
+        whether the owner's blob confirms it, which the hard caps never relax.
+        The store is read only where such an entry stands, so a journal with none
+        costs nothing more.
         Where one does, each view reads the caps once, each release blob a later
         clear names, once for each entry that names it, and each confirmation.
-        A released entry stays in `unmatched` and an `outside_fill` stays for
-        good, so that count grows with the entries ever released or confirmed.
+        A released entry stays in `unmatched` or `disputes` and an
+        `outside_fill` stays for good, so that count grows with the entries ever
+        released or confirmed.
         The answers are read afresh at each view, because the owner's caps and
         blobs can change with no entry. The view keeps the refusal of a read
         the store did not answer, so a caller can try again and count it.
@@ -244,7 +247,7 @@ class Journal:
         # a mistyped number, releases nothing. Each entry's number is its own firing, so one
         # test, and one read of the caps, serves every entry.
         named: dict[str, tuple[str | None, ...]] = {}
-        for seq, clears in view.unmatched_clears.items():
+        for seq, clears in view.entry_clears.items():
             later = clears.get(str(seq))
             if later is not None:
                 named[str(seq)] = later
