@@ -738,7 +738,7 @@ The bucket refuses to write over a key under `runs/`, and it keeps every version
    ```
 
 6. End the keys, as the section step 1 names says, and file an issue on what removed or altered the file, because no process of the platform does either.
-7. Read `ithildin status --account <a>` after the next session's start, which reads the file again. Clear each hold it lists with [`ithildin halt clear`](#ithildin-halt-clear---account-a-haltid---reason-why). Where its `orders in doubt:` line still names the order and no page names a file, the owner rules on the order. Execution says why in the VM's journal that day.
+7. Read `ithildin status --account <a>` after the next session's start, which reads the file again. Each halted run left a hold on each strategy, so clear those with [`ithildin halt clear`](#ithildin-halt-clear---account-a-haltid---reason-why). Where its `orders in doubt:` line still names the order and no page names a file, the owner rules on the order. Execution says why in the VM's journal that day.
 
    ```bash
    sudo journalctl -u 'ithildin-execution@*' --since "<YYYY-MM-DD>" --output short-iso | grep 'left it unsettled'
