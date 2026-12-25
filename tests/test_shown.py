@@ -213,6 +213,9 @@ def test_a_submits_answer_that_says_nothing_of_the_order_does_not_keep_it(
     says: Callable[[OrderIntent], Ack], monkeypatch
 ) -> None:
     world, name = answered(monkeypatch, says)
+    (entry,) = [e for e in Journal(world.store, ACCOUNT).read() if e.body["kind"] == "in_doubt"]
+    # The words themselves, since journals already hold them and every other reason keeps the order.
+    assert entry.body["reason"] == "the broker's answer is unknown"
     omitting(world)
     assert states(world, name) == [OrderState.LOST]
 
