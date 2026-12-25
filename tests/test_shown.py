@@ -75,10 +75,10 @@ SHOWN = (
 )
 UNJUDGED = (
     "could not be judged: {}. It may show the order, so the order stays in doubt and the account "
-    "stays halted until "
+    "stays halted "
 )
-PUT_BACK = "the file is put back"
-RULED = "the owner rules on it"
+PUT_BACK = "at least until the file is back. "
+UNTIL_RULED = "until the owner rules on it. "
 
 
 def omitting(world: RecoverWorld, found: FoundOrder = NOTHING):
@@ -615,7 +615,7 @@ def test_an_order_no_stored_read_shows_is_still_given_up() -> None:
         (
             lambda blobs, key: blobs.put(key, b"{}"),
             "its bytes are not the ones the journal names",
-            RULED,
+            UNTIL_RULED,
         ),
     ],
     ids=["missing", "altered"],
@@ -651,7 +651,7 @@ def test_a_stored_read_of_no_known_shape_gives_nothing_up() -> None:
     assert states(world, name) == [OrderState.IN_DOUBT]
     assert result.halt is not None
     said = UNJUDGED.format("it holds no read of the broker")
-    assert f"{said}{RULED}" in result.halt.reason
+    assert f"{said}{UNTIL_RULED}" in result.halt.reason
 
 
 def test_a_page_that_is_not_utf_8_is_not_judged() -> None:

@@ -1666,11 +1666,11 @@ class OrderPath:
                 f"{listed.key}, and the stored read {ref.key}"
             )
             tries = shared.patience.tries(self._report)
-            until = "the owner rules on it"
+            until = "until the owner rules on it"
             try:
                 data = tries(lambda key=ref.key: shared.store.get(key))
             except BlobMissing:
-                why, until = "the store holds nothing there", "the file is put back"
+                why, until = "the store holds nothing there", "at least until the file is back"
             except StoreError as error:
                 raise self._outage(
                     f"{what} could not be read back: {code_of(error)}. The order stays in doubt"
@@ -1692,7 +1692,7 @@ class OrderPath:
                         )
             raise Unjudged(
                 f"{what} could not be judged: {why}. It may show the order, so the order stays in "
-                f"doubt and the account stays halted until {until}"
+                f"doubt and the account stays halted {until}"
             )
 
     def _journaled(self, name: str, made: Callable[[View], Record | None]) -> OrderState:

@@ -701,7 +701,7 @@ Where the owner cannot judge the loss, or judges it may have been past the stop,
 
 #### Put a stored read of the broker back
 
-Before execution gives up an order in doubt, it reads back each stored read of the broker since the order was sent. A file that is missing may be the one that showed the order, so the order stays in doubt and the account stays halted at least until the file is back. The halt names the first such file by its key and says the store holds nothing there. These steps are for that halt alone. A halt that names any other fault of a file, such as altered bytes, lasts until the owner rules on the order. No clear ends the doubt, because the next lookup reads the file again.
+Before execution gives up an order in doubt, it reads back each stored read of the broker since the order was sent. A file that is missing may be the one that showed the order, so the order stays in doubt and the account stays halted at least until the file is back. The halt, or the page of execution's start, names the first such file by its key and says the store holds nothing there. These steps are for a missing file alone. Any other fault of a file, such as altered bytes, lasts until the owner rules on the order. No clear ends the doubt, because the next lookup reads the file again.
 
 The bucket refuses to write over a key under `runs/`, and it keeps every version. So the owner takes the version the journal names and creates the key again from it. No run of these steps is recorded yet.
 
@@ -737,13 +737,9 @@ The bucket refuses to write over a key under `runs/`, and it keeps every version
    ```
 
 5. End the keys, as the section step 1 names says, and file an issue on what removed the file, because no process of the platform does.
-6. After the next session's start, which reads the file again, read `ithildin status --account <a>`. Where its `orders in doubt:` line still names the order, look for the start's halt. One that names another missing file asks for these steps again. With no such halt, the owner rules on the order, and the VM's journal for that day says why it is still in doubt.
+6. After the next session's start, which reads the file again, run `ithildin status --account <a>`. Once its `orders in doubt:` line no longer names the order, clear the hold each halted run left on each strategy, with [`ithildin halt clear`](#ithildin-halt-clear---account-a-haltid---reason-why). A clear made before then is refused.
 
-   ```bash
-   sudo journalctl -u 'ithildin-execution@*' --since "<YYYY-MM-DD>" --output short-iso | grep 'left it unsettled'
-   ```
-
-7. Once the line no longer names the order, clear the hold each halted run left on each strategy, with [`ithildin halt clear`](#ithildin-halt-clear---account-a-haltid---reason-why). A clear made before then is refused.
+Where the line still names the order, `ithildin alarm explain` prints the reason of the start's page. One that names another missing file asks for these steps again. In any other case the order stays in doubt until a later start settles it or the owner rules on it.
 
 #### What to do away from a computer
 

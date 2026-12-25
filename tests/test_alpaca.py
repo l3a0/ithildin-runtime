@@ -547,9 +547,10 @@ def test_whatever_reading_a_submits_answer_raises_its_bytes_are_kept(status, mon
     [
         {"message": f"order {intent().client_order_id} already exists"},
         {"message": "duplicate", "code": intent().client_order_id},
-        {"message": "duplicate", "code": "client_order_id"},
+        {"message": "duplicate", "code": [{"id": intent().client_order_id}]},
+        {"message": "duplicate", "code": {"client_order_id": None}},
     ],
-    ids=["its value in the message", "its value beside it", "its field's name beside it"],
+    ids=["its value in the message", "its value beside it", "its value nested", "its field"],
 )
 def test_a_refusal_that_names_the_orders_id_anywhere_leaves_it_in_doubt(status, said) -> None:
     ack = told(Reply(status, body(said)), intent())
