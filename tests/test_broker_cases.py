@@ -1126,7 +1126,7 @@ def test_6_duplicate_is_refused_by_the_accounts_own_check_and_the_first_held() -
     made, states = sent(faults=Faults({ids()[0]: OrderFault.DUPLICATE}))
     assert states == [OrderState.IN_DOUBT]
     (entry,) = journaled(made, InDoubtEntry)
-    assert entry.reason == "the broker's answer says it may hold the order"
+    assert entry.reason == "the broker's answer does not rule out that it holds the order"
     assert "already holds an order" in json.loads(entry.raw)["reason"]
     holds(made, 1)
     settled(made)

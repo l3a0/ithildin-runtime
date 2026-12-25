@@ -701,12 +701,12 @@ Where the owner cannot judge the loss, or judges it may have been past the stop,
 
 #### Put a stored read of the broker back
 
-Before execution gives up an order in doubt, it reads back each stored read of the broker since the order was sent. A file that is missing or altered may be the one that showed the order, so the order stays in doubt and the account stays halted until the file is back. The page names the first such file by its key. No clear ends the doubt, because the next lookup reads the file again.
+Before execution gives up an order in doubt, it reads back each stored read of the broker since the order was sent. A file that is missing or altered may be the one that showed the order, so the order stays in doubt and the account stays halted at least until the file is back. The page names the first such file by its key. No clear ends the doubt, because the next lookup reads the file again.
 
 The bucket refuses to write over a key under `runs/`, and it keeps every version. So the owner takes the version the journal names and creates the key again from it. No run of these steps is recorded yet.
 
 1. Sign in with the owner's keys for the account's environment, as [Reach the shadow account](#reach-the-shadow-account) or [Reach the paper account](#reach-the-paper-account) says.
-2. Find the SHA-256 the journal names for the file. The first command copies the journal to a folder outside the repository, and the second prints the entry that holds the key, with the file's `sha256` beside it. A page names one file at a time and the next look comes a session later, so check each other file that a `read` or `takeover` entry names since the order was sent in the same way.
+2. Find the SHA-256 the journal names for the file. The first command copies the journal to a folder outside the repository, and the second prints the entry that holds the key, with the file's `sha256` beside it. A page names one file at a time, and the next look can be a session away, so check each other file that a `read` or `takeover` entry names since the order was sent in the same way.
 
    ```bash
    aws s3 sync s3://ithildin-runtime-<e>/journal/<a>/ <folder>/journal-<a>/ --exclude 'checkpoints/*'
@@ -743,7 +743,7 @@ The bucket refuses to write over a key under `runs/`, and it keeps every version
    ```
 
 6. End the keys, as the section step 1 names says, and file an issue on what removed or altered the file, because no process of the platform does either.
-7. Wait for the next session. Execution's start reads the file again, and its page names any file that is still wrong. Keep the folder until the `orders in doubt:` line of `ithildin status --account <a>` no longer names the order. The hold that the halted run left on each strategy still needs [`ithildin halt clear`](#ithildin-halt-clear---account-a-haltid---reason-why).
+7. Wait for the next session. Execution's start reads the file again, and its page names the first file that is still wrong. Keep the folder until the `orders in doubt:` line of `ithildin status --account <a>` no longer names the order. Where the line still names it and no page names a file, a stored read or the submit's answer may show that the broker had the order. The host's journal says which, and the owner rules on the order. The hold that the halted run left on each strategy still needs [`ithildin halt clear`](#ithildin-halt-clear---account-a-haltid---reason-why).
 
 #### What to do away from a computer
 
