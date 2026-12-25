@@ -706,8 +706,8 @@ class Suite:
                 )
             if disputed := [one.seq for one in view.disputes if one.seq > read]:
                 raise _Refused(
-                    f"entry {disputed[0]} says a fill is in dispute, after the decision's read of "
-                    f"the broker at entry {read}, so run it again in the next session"
+                    f"entry {disputed[0]} put a fill in dispute after the decision's read of the "
+                    f"broker at entry {read}, so run it again in the next session"
                 )
             return entry
 

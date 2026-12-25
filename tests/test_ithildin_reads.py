@@ -1259,12 +1259,12 @@ def test_halt_explain_of_a_disputed_fill_a_person_brought_in_names_the_entry_tha
     """The `outside_fill` moved the book and holds no content, so its number is no use here."""
     store, journal = base()
     add(journal, read())
-    first = fill("x::1", "x-1", 1)
-    outside = bring_in(journal, first, account=NAME)
-    (kept,) = journal.view().outside_fills[outside].entry.entries
-    seq = add(journal, disputed(dataclasses.replace(first, qty=Decimal(2))))
+    one, two = fill("x::1", "x-1", 1), fill("x::2", "x-2", 1)
+    outside = bring_in(journal, one, two, account=NAME)
+    _, kept = journal.view().outside_fills[outside].entry.entries
+    seq = add(journal, disputed(dataclasses.replace(two, qty=Decimal(2))))
     _, out, _ = run(store, "halt", "explain", "--account", NAME, str(seq))
-    assert out[2].startswith(f"both contents of the fill x::1: entry {kept} holds 1 of 'GLD' at ")
+    assert out[2].startswith(f"both contents of the fill x::2: entry {kept} holds 1 of 'GLD' at ")
     assert f", and entry {seq} holds 2 of 'GLD' at " in out[2]
 
 

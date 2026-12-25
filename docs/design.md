@@ -1254,8 +1254,9 @@ rerun from doubling anything. The first three follow, and the last two each have
    sync nor its own order loop wrote, lies past the entry its sync names.
    A person's override that lands after the sync halts the decision the
    same way before its next send, and applies from the next decision's
-   sync. An `outside_fill` that lands after the sync halts it before its
-   next send too.
+   sync. An `outside_fill` or a fill in dispute that lands after the sync
+   halts it before its next send too, even where a `clear` has since ended
+   the dispute.
 
 ### Rule 9, fourth item: what is checked right before a broker call
 
@@ -5287,7 +5288,7 @@ This section lists every decision made on the project, oldest first, one heading
 
 ### 2026-12-25
 
-1. Settled in the build of [#354](https://github.com/l3a0/ithildin-runtime/issues/354): a person ends a fill in dispute with a `clear` that names its entry's number, under the release test a stored halt and an unmatched entry already pass, and the book keeps the content first applied. The metric was whether ending a dispute needs a second test or an entry kind of its own, and it needs neither. Turned down: an entry kind of its own for the end of a dispute, which an older release could not read, and a `clear` that picks the second content, because a `clear` moves no book and a correction is an `override`'s, which [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds. The price is that where the broker follows the second content, a `clear` does not bring trading back. The next recover halts on the difference until that `override` exists, except where the two differ only in time or order, which nothing compares. An order planned before a dispute never goes after its `clear`, because no recover has compared the book with the broker since. Governs: [How a late fill is still fetched](architecture/05-building-blocks.md#how-a-late-fill-is-still-fetched) and [End a fill in dispute](what-a-person-runs.md#end-a-fill-in-dispute).
+1. Settled in the build of [#354](https://github.com/l3a0/ithildin-runtime/issues/354): a person ends a fill in dispute with a `clear` that names its entry's number, under the release test a stored halt and an unmatched entry already pass, and the book keeps the content first applied. The metric was whether ending a dispute needs a second test or an entry kind of its own, and it needs neither. Turned down: an entry kind of its own for the end of a dispute, which an older release could not read, and a `clear` that picks the second content, because a `clear` moves no book and a correction is an `override`'s, which [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds. The price is that where the broker follows the second content, a `clear` does not bring trading back. The next recover halts on the difference until that `override` exists, except where the two differ only in time or order, which its comparison of positions and cash does not see. An order planned before a dispute does not go after its `clear`, once the order path's last read of the journal before the submit shows the dispute, because no recover has compared the book with the broker since. Governs: [How a late fill is still fetched](architecture/05-building-blocks.md#how-a-late-fill-is-still-fetched) and [End a fill in dispute](what-a-person-runs.md#end-a-fill-in-dispute).
 
 ## Considered and rejected
 

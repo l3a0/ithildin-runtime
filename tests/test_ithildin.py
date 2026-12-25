@@ -928,8 +928,8 @@ def test_a_clear_ends_a_fill_in_dispute_and_says_the_book_keeps_the_first_conten
         # Written out, since a person acts on it.
         "a clear moves no book, which keeps the content first applied. Where the broker's position "
         "or cash follows the other content, the next recover still halts on the difference, until "
-        "`ithildin override`, which #11 builds, corrects the book. Nothing catches a clear made by "
-        "mistake where the two contents differ only in time or order",
+        "`ithildin override`, which #11 builds, corrects the book. A clear made by mistake may "
+        "not be caught where the two contents differ only in time or order",
     ]
     assert entries(store)[-1] == ClearEntry(str(seq), None, "looked at the statement", BY)
     _ = Journal(store, NAME).view().book

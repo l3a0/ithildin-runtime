@@ -3110,11 +3110,12 @@ class OrderPath:
                 f"{planned.decided_at.isoformat()} was planned on"
             )
         if disputed := [one for one in view.disputes if one.seq > planned.decision.read]:
+            _ = view.account_book  # A dispute no `clear` ended halts here, naming both contents.
             raise Halt(
-                f"the fill {disputed[0].fill.fill_id} is in dispute from entry {disputed[0].seq}, "
+                f"entry {disputed[0].seq} put the fill {disputed[0].fill.fill_id} in dispute "
                 f"after the broker's read at entry {planned.decision.read}, which the decision at "
-                f"{planned.decided_at.isoformat()} was planned on, so only the next decision's "
-                "recover can say whether the broker agrees with the book"
+                f"{planned.decided_at.isoformat()} was planned on, so no `clear` lets this "
+                "decision's orders go, and the next decision's recover compares the book again"
             )
 
     def _inputs(self, planned: _Planned, caps: HardCaps, caps_sha256: str) -> Inputs:

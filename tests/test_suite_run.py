@@ -23,6 +23,7 @@ from ithildinruntime.core import (
     CANCEL_LIMIT,
     SUITE,
     BeforeClose,
+    BlobRef,
     BrokerUnavailable,
     ClockRead,
     Halt,
@@ -58,6 +59,7 @@ from ithildinruntime.journal import (
     ClearEntry,
     DisputedFillEntry,
     Journal,
+    ReadEntry,
     SuiteEndEntry,
     SuiteEntry,
     VerdictEntry,
@@ -650,6 +652,9 @@ def test_a_fill_disputed_after_the_decisions_read_stops_the_runs_order(cleared: 
     journal = Journal(made.store, ACCOUNT, WRITER)
     view = journal.view()
     seq = _dispute(made, cleared)
+    # A read of the sync thread's compares nothing, so the decision's own still counts.
+    late = ReadEntry("execution/sync", made.clock.at, BlobRef("r", "a" * 64), made.clock.at)
+    journal.record(journal.view(), late, made.clock.at)
     before = len(made.submits())
     made.clock.at = close_of(day) - timedelta(minutes=20, seconds=4)
     said = io.StringIO()
@@ -658,8 +663,35 @@ def test_a_fill_disputed_after_the_decisions_read_stops_the_runs_order(cleared: 
     assert suite(made, out=said).order("sell") == 2
     assert (len(made.submits()), made.kinds()) == (before, kinds)
     assert "in dispute" in said.getvalue()
-    why = f"entry {seq} says a fill is in dispute, after the decision's read of the broker at entry"
-    assert (f"{why} {max(view.reads)}" in said.getvalue()) is cleared
+    why = f"entry {seq} put a fill in dispute after the decision's read of the broker at entry "
+    why += f"{max(view.reads)}, so run it again in the next session"
+    assert (why in said.getvalue()) is cleared
+
+
+def test_a_dispute_between_the_decisions_read_and_its_entry_refuses_the_run() -> None:
+    made = world(Faults(cancels={ID: CancelFault.REFUSE}))
+    made.caps_top = {"release_needs_blob": False}
+    assert bought(made) == 1
+    day = after(FULL)
+    made.ready(close_of(day) - timedelta(minutes=20))
+    seqs: list[int] = []
+
+    def before(number: int, op: str, key: str) -> None:
+        kinds = made.kinds()
+        if not seqs and key.startswith("journal/") and kinds[-1] == "read":
+            seqs.append(0)
+            seqs[0] = _dispute(made, cleared=True)
+
+    made.store.before = before
+    result = made.send_stage()
+    made.store.before = lambda number, op, key: None
+    assert result.halt is None and seqs[0] > 0
+    assert made.kinds()[-4:] == ["read", "disputed_fill", "clear", "decision"]
+    made.clock.at = close_of(day) - timedelta(minutes=20, seconds=4)
+    kinds, said = made.kinds(), io.StringIO()
+    assert suite(made, out=said).order("sell") == 2
+    assert made.kinds() == kinds
+    assert f"entry {seqs[0]} put a fill in dispute after the decision's read" in said.getvalue()
 
 
 def test_a_dispute_cleared_before_the_decisions_read_stops_no_order() -> None:

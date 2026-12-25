@@ -2060,7 +2060,31 @@ def test_7_a_dispute_cleared_since_the_decisions_read_stops_the_order(at: int) -
         world.store.before = before
     else:
         dispute()
-    halted(world, "is in dispute from entry")
+    halted(world, " in dispute after the broker's read at entry 2, .* so no `clear` lets this ")
+    assert world.submits == 0
+
+
+@pytest.mark.parametrize("later", [True, False], ids=["a later read", "before the decision entry"])
+def test_7_a_dispute_counts_from_the_read_the_decision_was_planned_on(later: bool) -> None:
+    """The sync thread journals reads with no recover, so a later read compares nothing."""
+    world = World(plan=False)
+    world.store.quiet = True
+    caps = caps_blob(world.caps, ACCOUNT, {"release_needs_blob": False})
+    world.store.put(caps_key(ACCOUNT), caps)
+    world.record(OpeningEntry(ACCOUNT, CASH))
+    read = ReadEntry("execution/send", AT, BlobRef("r", "a" * 64), AT)
+    world.record(read)
+    world.hold(Decimal(5))
+    bad = DisputedFillEntry(replace(fill("old-f1", "old-1", 5, 2, gates.GLD), at=AT), 2)
+    if later:
+        world.decide(world.orders)
+    world.record(ClearEntry(str(world.record(bad)), None, "looked at", BY))
+    if later:
+        world.record(replace(read, stage="execution/sync", ref=BlobRef("r2", "b" * 64)))
+    else:
+        world.decide(world.orders)
+    world.store.quiet = False
+    halted(world, " in dispute after the broker's read at entry 2, ")
     assert world.submits == 0
 
 
