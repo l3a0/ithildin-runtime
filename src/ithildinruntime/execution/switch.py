@@ -5,8 +5,8 @@ docs/architecture/06-runtime.md's `##### What is built of the pull` the steps
 built so far. The receive loop keeps one handler of each execution instance for
 this pass alone, runs it once at every start before the run's stop and on every
 event of the switch's key, and runs it again until it says the cancels are done, as
-`runtime/loop/receive.py` says. One pass goes in eight steps, of which the
-sixth ends the pass early.
+`runtime/loop/receive.py` says. One pass goes in nine steps, of which the
+sixth can end the pass early.
 
 1. **It reads the switch**, through `core.read_kill_switch`. An absent switch
    ends the pass done, with nothing journaled. Any other answer, a timeout
@@ -30,7 +30,8 @@ sixth ends the pass early.
    cancels, and one the broker took and then rejected with nothing filled is
    journaled rejected and needs no cancel, unless its list row shows a fill,
    or a state other than working, pending a cancel or rejected. A lookup that
-   leaves an order in doubt is named.
+   leaves an order in doubt is named, apart from one whose time in force ran
+   out and that the broker's whole list omits, which step 8 comes back to.
 4. **It cancels each order the journal holds acknowledged or partly filled**,
    whether or not the read lists it, through `OrderPath.cancel`, which journals
    the cancel before the broker's call. So a read that lists nothing, and one
@@ -87,7 +88,15 @@ sixth ends the pass early.
    cancel by client order id serves is named, so it alarms until its cancel
    settles, apart from one whose refused cancel the next pass sends again within
    the limit.
-8. **It journals `switch_done`** naming the pull and that read, only where the
+8. **It gives up each order step 3 left for here**, once nothing else is open:
+   the newest read came whole and listed no open order, no cancel is pending
+   and each order the journal holds live is one of these. `OrderPath.settle`
+   asks for the broker's list again and reads back every stored read of the
+   broker since the order's `sending` before it journals `lost` and pages. One
+   store read for each can take minutes on an order that spanned a day of these
+   passes, so it holds back no cancel. While anything else is open the pass is
+   not done, and a later one gives the order up.
+9. **It journals `switch_done`** naming the pull and that read, only where the
    read came whole and listed no open order, the journal holds no order that
    has not ended, and no cancel by the broker's id is pending. One
    already journaled for the pull is not written again.
@@ -176,7 +185,7 @@ from ithildinruntime.journal import ENDED, ReadEntry, RowCancel, SwitchDoneEntry
 from .account import Account, StageRecord, broker_at
 from .controls import Where
 from .lease import LeaseHeld
-from .order_path import OrderPath
+from .order_path import OrderPath, TimeRanOut
 from .patience import code_of
 from .sync import keep_at, recorded
 
@@ -345,7 +354,7 @@ class KillSwitch:
         # An order in doubt is looked up first, so one the broker holds is acknowledged and a
         # cancel by its client order id reaches it, and one it rejected leaves the book unless
         # the lookup leaves it in doubt.
-        view = self._doubts(path, view, keep, at, faults, report)
+        view, ran_out = self._doubts(path, view, keep, at, faults, report)
         try:
             cancelled = self._cancel(path, view, cause_of, keep, at, faults, _limit(part), report)
             if read is not None and seq is not None:
@@ -386,13 +395,13 @@ class KillSwitch:
             view = self._settle(path, view, read, keep, at, faults, report)
         if read is not None:
             self._unserved(view, read, seq, faults, part)
-        done = (
-            read is not None
-            and read.whole
-            and not read.orders
-            and not view.live
-            and not view.pending_rows
-        )
+        clear = read is not None and read.whole and not read.orders and not view.pending_rows
+        if clear and all(
+            one.state is OrderState.IN_DOUBT and name in ran_out for name, one in view.live.items()
+        ):
+            # Nothing is left that a cancel could reach, so what this takes holds none back.
+            view = self._give_up(path, view, ran_out, keep, at, faults, report)
+        done = clear and not view.live
         if done and seq is not None and pull not in view.switched:
             recorded(account, view, lambda v: _done(v, pull, seq), report)
         fault = f"the kill switch's cancels are not done: {'; '.join(faults)}" if faults else None
@@ -606,7 +615,7 @@ class KillSwitch:
         at: datetime,
         faults: list[str],
         report: Callable[[], None],
-    ) -> View:
+    ) -> tuple[View, list[str]]:
         """Look up each order the journal holds in doubt, through `OrderPath.settle`.
 
         One the broker holds is acknowledged, so the pass's cancel by client order
@@ -615,20 +624,50 @@ class KillSwitch:
         shows a fill, or a state other than working, pending a cancel or
         rejected. One the lookup
         leaves in doubt is named, and a row of it the read lists is cancelled by
-        the broker's id.
+        the broker's id. One whose time in force ran out and that the whole list
+        omits is no fault yet, and is returned for `_give_up`, since what comes
+        before giving an order up can take longer than a cancel may wait.
         """
-        looked = False
+        looked, ran_out = False, []
         for name, order in _live_in_order(view):
             if order.state is not OrderState.IN_DOUBT:
                 continue
             looked = True
+            try:
+                path.settle(name, keep, SWITCH_STAGE, at, give_up=False)
+            except TimeRanOut:
+                ran_out.append(name)
+            except Halt as halt:
+                faults.append(halt.reason)
+            except Exception as error:
+                faults.append(f"the lookup of {name} raised {error_name(error)}")
+        return self._account.view(report) if looked else view, ran_out
+
+    def _give_up(
+        self,
+        path: OrderPath,
+        view: View,
+        names: list[str],
+        keep,
+        at: datetime,
+        faults: list[str],
+        report: Callable[[], None],
+    ) -> View:
+        """Settle each order `_doubts` left, now that the pass has nothing left to cancel.
+
+        The order path pages each one it gives up. One it keeps in doubt, such as
+        one a stored read shows, is named.
+        """
+        for name in names:
+            if name not in view.live:
+                continue
             try:
                 path.settle(name, keep, SWITCH_STAGE, at)
             except Halt as halt:
                 faults.append(halt.reason)
             except Exception as error:
                 faults.append(f"the lookup of {name} raised {error_name(error)}")
-        return self._account.view(report) if looked else view
+        return self._account.view(report)
 
     def _cancel_rows(
         self,

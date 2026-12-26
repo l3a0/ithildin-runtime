@@ -41,10 +41,11 @@ One start runs in seven steps.
    goes out, no halt or hold is cleared, and an order not settled stays as its
    lookup left it, for the supervisor's page at its bound. The reason a lookup
    left it unsettled goes to standard error, which reaches the host's journal.
-   A closing-auction order that the broker's whole list omits once its time
-   in force has run out is given up as `Lost`, which settles it, so no
-   supervisor page names it. Giving one up pages under `NOT_SETTLED`, as
-   recover's lookup of a lost order does, and its reason goes to standard
+   An order that the broker's whole list omits once its time in force has run
+   out is given up as `Lost`, which settles it, so no supervisor page names
+   it. For an order for the day that is midnight in New York at the end of its
+   own session's day, which every session's start comes after. The order path
+   pages one it gives up under `GIVEN_UP`, and the reason goes to standard
    error too. One that the journal or a stored read shows the broker had is
    not given up, and stays unsettled like any other.
 5. **It returns each fault it met**, an `Outage`, a journal it cannot read, a
@@ -128,7 +129,6 @@ from ithildinruntime.core.budget import reserving
 from ithildinruntime.journal import NOT_SENT, RowCancel, View
 
 from .account import Account, broker_at
-from .alarms import NOT_SETTLED
 from .order_path import Unjudged, unhedged_legs
 from .runner import Runner, ended_vms, gone, read_claim
 from .send import WAITED_LONG, passed_step, take_over
@@ -296,11 +296,9 @@ class StartSettle:
 
                 def look(n: str = name) -> str | None:
                     settled = path.settle(n, keep, START_STAGE, at)
-                    if settled.state is not OrderState.LOST:
-                        return None
-                    # A lost order is settled, so the supervisor's page never names it.
-                    account.alarm(NOT_SETTLED(settled.said, scope=n), report)
-                    print(f"ithildin-execution: {settled.said}", file=sys.stderr)
+                    if settled.state is OrderState.LOST and settled.said:
+                        # The order path paged it. The supervisor's page never names a lost order.
+                        print(f"ithildin-execution: {settled.said}", file=sys.stderr)
                     return None
 
             _looked(look, f"the lookup of {name}", faults)

@@ -28,6 +28,7 @@ __all__ = [
     "CLAIM_TAKEN",
     "CLAIM_WAIT_LONG",
     "CLOSE_READ",
+    "GIVEN_UP",
     "HELD",
     "IN_DOUBT",
     "KEY_UNREADABLE",
@@ -225,6 +226,22 @@ NOT_SETTLED = Kind(
     "An order of a plan a send stage left unfinished that recover cannot settle",
     EXPLAIN,
     Clears.BY_MODE,
+)
+# Raised by the order path where its own `lost` entry landed, so whichever caller gives an order
+# up pages it once, and a caller that finds it given up pages nothing.
+GIVEN_UP = Kind(
+    "execution.given-up",
+    _ORDER,
+    "An order in doubt given up as `Lost`",
+    EXPLAIN,
+    Clears.BY_MODE,
+    step=(
+        "The platform gave up an order whose request got no answer and that the broker's order "
+        "list never showed, and it no longer counts that order. Look at the broker's own site "
+        "for an order or a fill the platform does not count. Where the site shows one, clear "
+        "nothing and tell the owner. Where it shows none, clear each hold that stands. "
+        f"{ON_SHADOW}"
+    ),
 )
 OPEN_PAST_CLOSE = Kind(
     "execution.open-past-close",

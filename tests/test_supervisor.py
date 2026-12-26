@@ -1324,6 +1324,17 @@ def test_an_order_an_earlier_session_left_halts_only_once_the_starts_bound_passe
     assert name in decode(halt, RunHalt).reason
 
 
+def test_a_day_order_the_start_gave_up_halts_no_run_past_the_starts_bound(world: World) -> None:
+    """#211: a request nobody answered costs the rest of its own session and no later one."""
+    _left(world, "Lost")
+    world.first_start(OPEN - START_SETTLE_LIMIT)
+    world.timer.at = OPEN + timedelta(minutes=1)
+    world.most_ticks = 1
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_ASKED, outcome.line
+    assert world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat())) is None
+
+
 @pytest.mark.parametrize("step", [0, 1])
 def test_a_cancel_by_the_brokers_id_an_earlier_session_left_waits_for_the_bound(
     world: World, step: int
@@ -2528,11 +2539,13 @@ def test_a_halted_runs_alarm_says_what_to_do_and_who_clears_it(world: World) -> 
     world.timer.at = _deadline(DECIDED[TODAY]) + timedelta(seconds=1)
     world.supervisor().run(TODAY)
     (alarm,) = world.alarms()
-    assert "Settle at the broker each order this names" in alarm
+    assert "Settle at the broker each order this names that its site shows" in alarm
+    assert "Where that settles it, `ithildin halt clear` resumes each strategy" in alarm
     assert "confirm the account's positions there" in alarm
     assert "Once the halt is stored, the next session's start holds every strategy" in alarm
-    # Execution's start in a later session looks each order up.
-    assert "execution's start in the next trading session looks each order up." in alarm
+    # Execution's start in a later session looks each order up, and may give it up.
+    said = "Execution's start in the next trading session looks each order up, and gives up one"
+    assert f"{said} the broker never showed." in alarm
     assert "The operator clears it" in alarm
     (raised,) = world.raised()
     assert (raised.cause, raised.clears) == (f"supervisor.run-halted:{DEPLOYMENT}", Clears.OPERATOR)

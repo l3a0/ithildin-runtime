@@ -1113,10 +1113,12 @@ class Supervisor:
             self._raise(
                 RUN_HALTED,
                 f"{self._deployment}: the supervisor halts {plan.run}, and the run ends with no "
-                f"stop: {'; '.join(doubts)}. Settle at the broker each order this names, and "
-                "confirm the account's positions there. Once the halt is stored, the next "
-                "session's start holds every strategy, and execution's start in the next trading "
-                f"session looks each order up. {who(self._mode)}",
+                f"stop: {'; '.join(doubts)}. Settle at the broker each order this names that its "
+                "site shows, and confirm the account's positions there. Once the halt is stored, "
+                "the next session's start holds every strategy. Execution's start in the next "
+                "trading session looks each order up, and gives up one the broker never showed. "
+                "Where that settles it, `ithildin halt clear` resumes each strategy with no step "
+                f"at the broker. {who(self._mode)}",
             )
         record = RunHalt(
             format=RUN_RECORD_FORMAT,

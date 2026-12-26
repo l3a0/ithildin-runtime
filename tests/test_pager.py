@@ -340,6 +340,7 @@ STEPPED = {
     "command.strategy-unloaded",
     "execution.claim-wait-long",
     "execution.close-read",
+    "execution.given-up",
     "execution.held",
     "execution.in-doubt",
     "execution.legs-stand",
@@ -371,6 +372,7 @@ STEPPED = {
 SITE_STEPPED = {
     "command.execution-halted",
     "execution.claim-wait-long",
+    "execution.given-up",
     "execution.in-doubt",
     "execution.legs-stand",
     "execution.nothing-sent",

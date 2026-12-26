@@ -58,7 +58,7 @@ from ithildinruntime.core import (
     to_utc,
     utc_time_part,
 )
-from ithildinruntime.execution.alarms import NOT_SETTLED, START_FAULT
+from ithildinruntime.execution.alarms import GIVEN_UP, START_FAULT
 from ithildinruntime.execution.order_path import OrderPath
 from ithildinruntime.journal import (
     Journal,
@@ -571,8 +571,7 @@ def test_a_lookup_that_fails_or_settles_nothing_journals_only_its_read_and_pages
 ) -> None:
     world.left()
     broker = world.broker
-    broker.fail = {"b-1", "b-3"}
-    broker.missing = {SENDING.client_order_id}
+    broker.fail = {"b-1", "b-2", "b-3"}
     # A cancel whose order the broker still shows working, and a row still working.
     broker.copies["b-5"] = copy(SUITE_ORDER, BrokerState.WORKING)
     broker.copies[ROW] = row_copy(BrokerState.WORKING)
@@ -597,7 +596,7 @@ def test_a_lookup_that_fails_or_settles_nothing_journals_only_its_read_and_pages
     # Each line carries the reason its lookup gave, in the order path's own words.
     reasons = {
         IN_DOUBT.client_order_id: "failed with TimeoutError, so it stays in doubt",
-        SENDING.client_order_id: "is in no row of the broker's whole order list",
+        SENDING.client_order_id: "failed with TimeoutError, so it stays in doubt",
         CANCELLED.client_order_id: "so its cancel stays unsettled and is not sent again",
         SUITE_ORDER.client_order_id: "found it working, so the cancel is pending",
         f"the broker's {ROW}": "found it working, so the cancel is pending",
@@ -607,6 +606,26 @@ def test_a_lookup_that_fails_or_settles_nothing_journals_only_its_read_and_pages
         (line,) = [t for t in told if t.startswith(opens)]
         assert reason in line.removeprefix(opens), line
     assert not any(LISTED.client_order_id in t for t in told)
+
+
+@pytest.mark.parametrize("state", ["Sending", "InDoubt"])
+def test_a_day_order_the_whole_list_omits_is_given_up_as_lost_before_any_decision(
+    world: World, state: str
+) -> None:
+    """The start's list is asked for past midnight in New York, so the supervisor has no order to
+    halt on 15 minutes later. A crash leaves one `Sending`, which the start first puts in doubt."""
+    add(world.journal, opening())
+    got = add(world.journal, read())
+    world.route(state, IN_DOUBT, add(world.journal, decision(IN_DOUBT, read=got)))
+    world.planted = world.journal.head().seq
+    name = IN_DOUBT.client_order_id
+    world.broker.missing = {name}
+    with world.serving(world.worker()):
+        assert wait_for(lambda: world.states()[name] == "Lost"), world.states()
+        assert wait_for(start_ended)
+    assert world.broker.sent() == [] and world.faults() == []
+    (page,) = world.alarms.alarms
+    assert page.cause.startswith(f"{GIVEN_UP.cause}:{name}")
 
 
 def test_a_closing_auction_order_the_whole_list_omits_is_given_up_as_lost_and_pages(
@@ -626,7 +645,8 @@ def test_a_closing_auction_order_the_whole_list_omits_is_given_up_as_lost_and_pa
         assert wait_for(start_ended)
     assert world.broker.sent() == []
     assert world.faults() == []
-    (page,) = [a for a in world.alarms.alarms if a.cause.startswith(NOT_SETTLED.cause)]
+    (page,) = world.alarms.alarms
+    assert page.cause.startswith(f"{GIVEN_UP.cause}:{name}")
     assert f"the order {name} is lost: " in page.reason
     assert page.reason.endswith("Whether it was sent is unproved")
     assert f"ithildin-execution: the order {name} is lost: " in capfd.readouterr().err
@@ -667,7 +687,8 @@ def test_a_contract_suite_order_the_whole_list_omits_is_given_up_as_lost_and_pag
         assert wait_for(lambda: world.states()[name] == "Lost"), world.states()
         assert wait_for(start_ended)
     assert world.broker.sent() == []
-    (page,) = [a for a in world.alarms.alarms if a.cause.startswith(NOT_SETTLED.cause)]
+    (page,) = world.alarms.alarms
+    assert page.cause.startswith(f"{GIVEN_UP.cause}:{name}")
     assert f"the order {name} is lost: " in page.reason
 
 

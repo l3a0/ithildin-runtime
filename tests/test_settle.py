@@ -19,6 +19,7 @@ from ithildinruntime.core import (
     FoundOrder,
     OrderLookup,
     OrderState,
+    OrderType,
     Outcome,
     TimeInForce,
     decode_output,
@@ -33,12 +34,26 @@ from tests.test_recover import DAYS, doctored, flat_prices
 
 _S = OrderState
 D1, D2, D3 = (close_of(DAYS[n]) for n in (1, 2, 3))
+EARLY = D1 - timedelta(minutes=20)
 
 
-def sent(faults: Faults, *legs: tuple[int, object], then=D2) -> tuple[RecoverWorld, list[str]]:
-    """A plan of `legs` sent at the close of day 1 under `faults`, and the decision `then` ready."""
-    world = RecoverWorld(flat_prices())
-    made = world.decide(D1, world.orders(D1, list(legs) or [(10, GLD)]))
+def sent(
+    faults: Faults, *legs: tuple[int, object], then=D2, day: bool = False, caller=None
+) -> tuple[RecoverWorld, list[str]]:
+    """A plan of `legs` sent at the close of day 1 under `faults`, and the decision `then` ready.
+
+    Each leg is a closing-auction order, or with `day` a market order for the day. The gate
+    judges a market order at a quote, which data reads only before the close, so with `day` the
+    decision is `EARLY`, and each fault keyed by an order of the close meets the same leg there.
+    """
+    world = RecoverWorld(flat_prices(), caller=caller)
+    at = EARLY if day else D1
+    orders = world.orders(at, list(legs) or [(10, GLD)])
+    if day:
+        orders = [replace(o, type=OrderType.MARKET, time_in_force=TimeInForce.DAY) for o in orders]
+        stamps = f"{D1:%H%M%S}", f"{EARLY:%H%M%S}"
+        faults = replace(faults, orders={k.replace(*stamps): v for k, v in faults.orders.items()})
+    made = world.decide(at, orders)
     world.faults = faults
     world.restart()
     for order in made:
@@ -93,8 +108,9 @@ def test_an_answer_lost_after_the_broker_took_the_order_is_found_and_acknowledge
     assert named == ["lookup-1.json", "lookup-2.json"]
 
 
-def test_a_request_that_never_arrived_is_lost_and_the_book_is_flat() -> None:
-    world, (name,) = sent(Faults(orders={_name(D1, 1): OrderFault.LOSE_REQUEST}))
+@pytest.mark.parametrize("day", [False, True], ids=["a closing order", "a day order"])
+def test_a_request_that_never_arrived_is_lost_and_the_book_is_flat(day: bool) -> None:
+    world, (name,) = sent(Faults(orders={_name(D1, 1): OrderFault.LOSE_REQUEST}), day=day)
     assert states(world, name) == [_S.IN_DOUBT]
     # The send alarmed once, when its answer was lost.
     sent_alarms = len(world.alarms.sent)
@@ -126,8 +142,9 @@ def test_a_late_order_that_arrived_in_its_session_is_found_and_one_that_missed_i
     assert states(world, first, second) == [_S.FILLED, _S.LOST]
 
 
-def test_a_list_that_fails_settles_nothing_and_stores_nothing() -> None:
-    world, (name,) = sent(Faults(orders={_name(D1, 1): OrderFault.LOSE_ANSWER}))
+@pytest.mark.parametrize("day", [False, True], ids=["a closing order", "a day order"])
+def test_a_list_that_fails_settles_nothing_and_stores_nothing(day: bool) -> None:
+    world, (name,) = sent(Faults(orders={_name(D1, 1): OrderFault.LOSE_ANSWER}), day=day)
     world.faults = Faults(reads={("orders", 1): ReadFault.FAILS})
     world.restart()
     result = world.attempt()
@@ -146,8 +163,9 @@ def test_a_list_that_fails_settles_nothing_and_stores_nothing() -> None:
     assert states(world, name) == [_S.FILLED]
 
 
-def test_a_list_that_does_not_come_whole_is_stored_and_settles_nothing() -> None:
-    world, (name,) = sent(Faults(orders={_name(D1, 1): OrderFault.LOSE_REQUEST}))
+@pytest.mark.parametrize("day", [False, True], ids=["a closing order", "a day order"])
+def test_a_list_that_does_not_come_whole_is_stored_and_settles_nothing(day: bool) -> None:
+    world, (name,) = sent(Faults(orders={_name(D1, 1): OrderFault.LOSE_REQUEST}), day=day)
     world.faults = Faults(reads={("orders", 1): ReadFault.SHORT})
     world.restart()
     result = world.attempt()
@@ -200,8 +218,9 @@ def test_a_row_that_differs_is_kept_as_unmatched_and_halts(change: dict, said: s
     assert again.halt is not None
 
 
-def test_two_rows_for_one_order_are_each_kept_as_unmatched_and_halt() -> None:
-    world, (name,) = sent(Faults(orders={_name(D1, 1): OrderFault.LOSE_ANSWER}))
+@pytest.mark.parametrize("day", [False, True], ids=["a closing order", "a day order"])
+def test_two_rows_for_one_order_are_each_kept_as_unmatched_and_halt(day: bool) -> None:
+    world, (name,) = sent(Faults(orders={_name(D1, 1): OrderFault.LOSE_ANSWER}), day=day)
     row = _row(world, name)
     other = replace(row, broker_order_id="sim-o-99")
     answer = FoundOrder(Outcome.ACCEPTED, (row, other), True, b"[]")
@@ -330,10 +349,11 @@ def test_the_list_gives_an_order_up_from_its_close_plus_twice_the_clock_bound(af
     assert states(world, name) == [state]
 
 
+@pytest.mark.parametrize("day", [False, True], ids=["a closing order", "a day order"])
 @pytest.mark.parametrize("when", ["before the list", "while the list is read"])
-def test_a_list_never_gives_up_an_order_a_row_cancel_names(when: str) -> None:
+def test_a_list_never_gives_up_an_order_a_row_cancel_names(when: str, day: bool) -> None:
     """The kill switch's pass cancelled a row of it, so a list showed that the broker had it."""
-    world, (name,) = sent(Faults(orders={_name(D1, 1): OrderFault.LOSE_REQUEST}))
+    world, (name,) = sent(Faults(orders={_name(D1, 1): OrderFault.LOSE_REQUEST}), day=day)
     row: list[int] = []
 
     def cancelled() -> None:
@@ -362,9 +382,10 @@ def test_a_list_never_gives_up_an_order_a_row_cancel_names(when: str) -> None:
         path.settle(name, lambda found: ref, "execution/recover", D2)
 
 
-def test_a_list_never_gives_up_an_order_whose_row_was_kept_as_unmatched() -> None:
+@pytest.mark.parametrize("day", [False, True], ids=["a closing order", "a day order"])
+def test_a_list_never_gives_up_an_order_whose_row_was_kept_as_unmatched(day: bool) -> None:
     """A row under the order's own id differs in shares, and the next whole list omits it."""
-    world, (name,) = sent(Faults(orders={_name(D1, 1): OrderFault.LOSE_ANSWER}))
+    world, (name,) = sent(Faults(orders={_name(D1, 1): OrderFault.LOSE_ANSWER}), day=day)
     row = replace(_row(world, name), qty=D("11"))
     assert row.client_order_id == name
     lists = [

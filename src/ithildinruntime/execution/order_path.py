@@ -76,14 +76,15 @@ that this process holds and the journal has not taken is stored first.
 3. An `InDoubt` order is found through `Broker.find_order`, read from its
    `sending` less `OVERLAP`, and that answer is stored and named by a `read`
    entry before it is judged. A list that failed or did not come whole settles
-   nothing. A whole list that omits a closing-auction order, asked for once its
-   session closed, journals it `lost`. One that omits an order of any other
-   kind, or an order the journal or any stored read of the broker since its
-   `sending` shows the broker had, keeps it in doubt. One row
-   that `copy_differs` finds no difference in is looked up by the broker's id,
-   and that answer is stored and named the same way. A match journals the
-   `ack`, unless a takeover named the order late under an older lease, whose
-   `ack` the fold refuses, so it halts. A match whose copy shows the order
+   nothing. A whole list that omits the order, asked for once its time in
+   force ran out by `journal.lost_from`, journals it `lost`, and the caller
+   whose entry landed pages `GIVEN_UP`. One asked for sooner, or that omits an
+   order the journal or any stored read of the broker since its `sending`
+   shows the broker had, keeps it in doubt. One row that `copy_differs`
+   finds no difference in is looked up by the broker's id, and that answer is
+   stored and named the same way. A match journals the `ack`, unless a takeover
+   named the order late under an older lease, whose `ack` the fold refuses, so
+   it halts. A match whose copy shows the order
    rejected with nothing filled journals the `ack` and then `rejected`, from
    the same answer's bytes and time, since the broker took the order and then
    rejected it. One that shows it rejected with a fill keeps it in doubt and
@@ -173,7 +174,6 @@ from ithildinruntime.core import (
     Storage,
     StoreError,
     StrategyConfig,
-    TimeInForce,
     Verdict,
     account_halt_key,
     broker_clock_fault,
@@ -239,6 +239,7 @@ from ithildinruntime.journal import (
 
 from .alarms import (
     ANSWER_REFUSED,
+    GIVEN_UP,
     IN_DOUBT,
     LEASE_ABSENT,
     LEASE_RELEASE,
@@ -1416,7 +1417,13 @@ class OrderPath:
         return stopping.reason
 
     def settle(
-        self, name: str, keep: Callable[[OrderLookup], BlobRef], stage: str, at: datetime
+        self,
+        name: str,
+        keep: Callable[[OrderLookup], BlobRef],
+        stage: str,
+        at: datetime,
+        *,
+        give_up: bool = True,
     ) -> Settled:
         """Settle one order of a plan, and never send it.
 
@@ -1427,7 +1434,10 @@ class OrderPath:
         `at` names before anything judges it. An order that already stands
         where only the broker moves it on is returned as it stands. Anything
         that leaves the order unsettled raises `Halt`, and `StillInDoubt` where
-        a later lookup may settle it.
+        a later lookup may settle it. Without `give_up` an order whose time ran
+        out and that the list omits raises `TimeRanOut` in place of being given
+        up, so the kill switch's pass sends its cancels before it reads back
+        what the broker showed.
 
         An entry about the order that this process holds and the journal has
         not taken is stored first, in the order kept, so no stand-in `in_doubt`
@@ -1455,11 +1465,16 @@ class OrderPath:
             )
         if state is not OrderState.IN_DOUBT:
             return Settled(state, said)
-        state, lost, copy = self._looked_up(name, keep, stage, at)
+        state, lost, copy = self._looked_up(name, keep, stage, at, give_up)
         return Settled(state, lost or said, copy)
 
     def _looked_up(
-        self, name: str, keep: Callable[[OrderLookup], BlobRef], stage: str, at: datetime
+        self,
+        name: str,
+        keep: Callable[[OrderLookup], BlobRef],
+        stage: str,
+        at: datetime,
+        give_up: bool,
     ) -> tuple[OrderState, str, BrokerState | None]:
         """Find an order in doubt in the broker's list, then look it up by the broker's id.
 
@@ -1502,23 +1517,30 @@ class OrderPath:
             )
         rows = tuple(found.rows)
         if found.answer is Outcome.NOT_FOUND and not rows:
-            if not may_be_lost(order.intent):
-                raise StillInDoubt(
-                    f"the order {name} is in no row of the broker's whole order list, as "
-                    f"{ref.key}, and only a closing-auction order is given up as lost"
-                )
             after = lost_from(order.intent)
             if asked < after:
                 raise StillInDoubt(
                     f"the order {name} is in no row of the broker's whole order list, as "
                     f"{ref.key}, and may still arrive until {after.isoformat()}"
                 )
+            if not give_up:
+                raise TimeRanOut(
+                    f"the order {name} is in no row of the broker's whole order list, as "
+                    f"{ref.key}, and its time in force ran out"
+                )
             reason = (
                 f"the broker's whole order list, asked for at {asked.isoformat()} once its time "
                 f"in force ran out, omits it, as {ref.key}"
             )
+            lost: LostEntry | None = None
 
-            def given_up(now: View) -> LostEntry:
+            def given_up(now: View) -> LostEntry | None:
+                nonlocal lost
+                lost = None
+                if now.orders[name].state is not OrderState.IN_DOUBT:
+                    # Another instance settled it while this one read, and paged where it gave
+                    # the order up.
+                    return None
                 # Read on each view the entry is built on, since another instance can journal
                 # what shows the broker had the order after this list was asked for.
                 if (listed := now.listed_by(name)) is not None:
@@ -1536,14 +1558,17 @@ class OrderPath:
                         "rules on it"
                     )
                 self._unshown(now, name, ref)
-                return LostEntry(name, seq, reason)
+                lost = LostEntry(name, seq, reason)
+                return lost
 
-            self._journaled(name, given_up)
-            return (
-                OrderState.LOST,
-                f"the order {name} is lost: {reason}. Whether it was sent is unproved",
-                None,
-            )
+            state = self._journaled(name, given_up)
+            if lost is None:
+                return state, "", None
+            said = f"the order {name} is lost: {reason}. Whether it was sent is unproved"
+            # Sent here and not by a caller, so no caller can drop it. Nothing halts on an order
+            # given up, so an alarm the channel refuses is tried again at each later settle.
+            self._shared.unstored.alarm(GIVEN_UP(said, scope=name), self._report)
+            return state, said, None
         if found.answer is not Outcome.ACCEPTED or len(rows) != 1:
             many = f"{len(rows)} rows" if rows else "no row"
             what = (
@@ -3702,16 +3727,6 @@ class OrderPath:
         return _fired(self._shared, reading, where, reason, self._report)
 
 
-def may_be_lost(intent: OrderIntent) -> bool:
-    """Whether settle gives up an order in doubt of this kind once a whole list omits it.
-
-    The journal's fold takes a `lost` of an order for the day too, and settle
-    writes none yet. An older release halts on one, so #211's second pull
-    request lifts this check once paper runs a release that reads it.
-    """
-    return intent.time_in_force is TimeInForce.CLS
-
-
 class StillInDoubt(Halt):
     """A lookup that leaves its order in doubt, which a later lookup may still settle.
 
@@ -3719,7 +3734,7 @@ class StillInDoubt(Halt):
 
     1. A list that failed or did not come whole.
     2. A whole list that holds no row of the order, while settle does not give
-       the order up: it is for the day, it may still arrive, or
+       the order up: it may still arrive, the caller asked for no giving up, or
        `View.listed_by`, `View.answered_by` or a stored read shows that the
        broker had it.
     3. A lookup by the broker's id that failed or answered without accepting the
@@ -3728,6 +3743,10 @@ class StillInDoubt(Halt):
 
     Every other halt of a lookup is a plain `Halt`.
     """
+
+
+class TimeRanOut(StillInDoubt):
+    """An order a whole list omits once its time ran out, for a caller that gives none up yet."""
 
 
 class Unjudged(Halt):

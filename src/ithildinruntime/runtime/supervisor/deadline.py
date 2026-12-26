@@ -118,14 +118,17 @@ __all__ = [
 # two broker calls, each ending within Alpaca's `CALL_DEADLINE` of 20 seconds, and six stored
 # writes, each given up within `runtime.entry.RETRY`'s 20 seconds, so 160 seconds. 15 minutes
 # covers five such orders, where one decision's pair and a contract-suite run's one order are three.
-# A closing-auction order about to be given up adds one read of the store for each stored read of
-# the broker since its `sending`, which the time left over covers while the store answers.
+# An order about to be given up adds one read of the store for each stored read of the broker since
+# its `sending`. An order for the day spans the rest of its session, and the busiest session shadow
+# or paper had recorded by 2026-12-26 held 57 such reads, which take seconds. A kill switch left
+# pulled beside an order in doubt adds reads at each pass, thousands in a session, which take
+# minutes. The time left over covers both while the store answers.
 # It sits below `HEARTBEAT_GRACE`, as every deadline inside a session does. A decision that runs
 # inside it halts before it sends on most of what is left unsettled. An order of a decision halts
 # recover's lookup, a contract-suite run's order in doubt halts the send stage's check of the
 # account's book while the gate refuses its instrument, and a cancel halts recover's comparison with
-# the broker or the send stage's check for a pending cancel. A closing-auction order given up as
-# lost pages and halts nothing, and neither does a cancel by the broker's id whose order the broker
+# the broker or the send stage's check for a pending cancel. An order given up as lost
+# pages and halts nothing, and neither does a cancel by the broker's id whose order the broker
 # no longer lists, as docs/architecture/06-runtime.md's `### A restart before the data is ready`
 # says.
 START_SETTLE_LIMIT = timedelta(minutes=15)

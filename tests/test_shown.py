@@ -38,6 +38,7 @@ from ithildinruntime.core import (
     sha256_of,
     takeover_key,
 )
+from ithildinruntime.execution.alarms import GIVEN_UP
 from ithildinruntime.execution.brokers.faults import Faults, OrderFault
 from ithildinruntime.execution.lease import Holder, TakeoverRead
 from ithildinruntime.execution.order_path import StillInDoubt, Unjudged
@@ -703,11 +704,14 @@ def test_a_store_that_misses_one_answer_is_asked_again_while_the_heartbeat_goes_
 
     world.store.before = before
     path = world.account.path(broker, lambda: reported.append(1), clocks=world.clocks)
-    world.alarms.sent.clear()
+    world.alarms.alarms.clear()
     keep = lambda found: _stored(world, f"runs/{DEPLOYMENT}/late.json", encode(found))  # noqa: E731
     settled = path.settle(name, keep, "execution/recover", world.at)
     assert settled.state is OrderState.LOST
-    assert len(asked) == 2 and asked[1] > asked[0] and world.alarms.sent == []
+    assert len(asked) == 2 and asked[1] > asked[0]
+    # The page of the order given up is the only one, so the miss paged nothing.
+    (page,) = world.alarms.alarms
+    assert page.cause.startswith(f"{GIVEN_UP.cause}:{name}")
 
 
 def test_a_file_that_does_not_show_the_order_is_read_back_once() -> None:
