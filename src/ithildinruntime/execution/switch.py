@@ -95,7 +95,7 @@ sixth can end the pass early.
    broker since the order's `sending` before it journals `lost` and pages. One
    store read for each can take minutes on an order that spanned a day of these
    passes, so it holds back no cancel. While anything else is open the pass
-   names the order and halts, and a later one gives it up.
+   names the order and halts, and a later one judges whether to give it up.
 9. **It journals `switch_done`** naming the pull and that read, only where the
    read came whole and listed no open order, the journal holds no order that
    has not ended, and no cancel by the broker's id is pending. One
