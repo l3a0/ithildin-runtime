@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
@@ -220,3 +221,27 @@ def test_a_resume_that_cannot_read_the_pause_never_says_none_stands(answer: str,
     done, out, err, _ = run(store, "resume")
     assert done == code and KEY in store.blobs
     assert "could not be read" in err and "no pause" not in out
+
+
+def _section(heading: str, end: str) -> str:
+    page = (Path(__file__).parents[1] / "docs" / "what-a-person-runs.md").read_text()
+    start = page.index(f"\n{heading}\n")
+    return page[start : page.index(end, start + len(heading) + 2)]
+
+
+@pytest.mark.parametrize(
+    ("heading", "end", "pin"),
+    [
+        ("###### Roll a release back during a session", "\n######", "`ithildin pin set "),
+        ("#### Roll paper back", "\n#### ", "Run `ithildin pin set "),
+        ("#### Recover from a compromised build", "\n### ", "**Move paper's pin**"),
+        ("#### The release's own digest", "\n##### ", "| aws s3 cp --profile ithildin-paper"),
+    ],
+)
+def test_each_procedure_that_moves_paper_s_pin_pauses_first_and_resumes_after(
+    heading: str, end: str, pin: str
+) -> None:
+    """Nothing that stops paper holds a release back, so the pause must stand before the pin."""
+    steps = _section(heading, end)
+    pause, moved = steps.index("ithildin promotion pause"), steps.index(pin)
+    assert pause < moved < steps.rindex("ithildin promotion resume")

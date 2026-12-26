@@ -2024,27 +2024,28 @@ PROMOTION_ROWS = [
     ("3", "s3:GetObject", obj(keys.drill_record_key("stored-halt", AT)), True),
     # Step 1, while no registered sample is open on paper: shadow's pin.
     ("1", "s3:GetObject", obj(keys.release_pin_key()), True),
-    # Steps 2, 4, 8 and 10: shadow's deploy records and block records.
+    # Steps 2, 4 and 8: shadow's deploy records and block records.
     ("2, 4", "s3:GetObject", obj(keys.deploy_record_key(DIGEST)), True),
-    ("8, 10", "s3:GetObject", obj(keys.blocked_record_key(DIGEST)), True),
-    # Steps 2, 8, 10 and 11: paper's pin, its promotion and block records.
+    ("8", "s3:GetObject", obj(keys.blocked_record_key(DIGEST)), True),
+    # Steps 2, 8 and 9: paper's pin, its promotion and block records.
     ("2", "s3:GetObject", paper(keys.release_pin_key()), True),
-    ("2, 11", "s3:GetObject", paper(keys.promotion_record_key(DIGEST)), True),
-    ("8, 10", "s3:GetObject", paper(keys.blocked_record_key(DIGEST)), True),
-    # Step 9: whether paper is clear. Its halts and overrides are listed, never read.
-    ("9", "s3:ListBucket", PAPER_BUCKET, True),
-    ("9", "s3:GetObject", paper(keys.journal_entry_key(PAPER_ACCOUNT, 1)), True),
-    ("9", "s3:GetObject", paper(keys.caps_key(PAPER_ACCOUNT)), True),
-    ("9", "s3:GetObject", paper(keys.release_key(PAPER_ACCOUNT, SHA)), True),
-    ("9", "s3:GetObject", paper(keys.loss_stop_key(PAPER_ACCOUNT)), True),
-    ("9", "s3:GetObject", paper(keys.kill_switch_key(PAPER_ACCOUNT)), True),
-    ("9", "s3:GetObject", paper(keys.account_lease_key(PAPER_ACCOUNT)), True),
-    # Steps 11 and 12: the promotion record, then the pin.
-    ("11", "s3:PutObject", paper(keys.promotion_record_key(DIGEST)), True),
-    ("12", "s3:PutObject", paper(keys.release_pin_key()), True),
-    # No step reads these, so none is granted.
+    ("2, 9", "s3:GetObject", paper(keys.promotion_record_key(DIGEST)), True),
+    ("8", "s3:GetObject", paper(keys.blocked_record_key(DIGEST)), True),
+    # Step 8: whether a pause on promotion stands, read by listing its one key.
+    ("8", "s3:ListBucket", PAPER_BUCKET, True),
+    # Steps 9 and 10: the promotion record, then the pin.
+    ("9", "s3:PutObject", paper(keys.promotion_record_key(DIGEST)), True),
+    ("10", "s3:PutObject", paper(keys.release_pin_key()), True),
+    # No step reads these, so none is granted. The first eight are what stops paper, which holds
+    # no release back.
     ("none", "s3:GetObject", paper(keys.account_halts_prefix(PAPER_ACCOUNT) + "x.json"), False),
     ("none", "s3:GetObject", paper(f"accounts/{PAPER_ACCOUNT}/overrides/{SHA}.json"), False),
+    ("none", "s3:GetObject", paper(keys.journal_entry_key(PAPER_ACCOUNT, 1)), False),
+    ("none", "s3:GetObject", paper(keys.caps_key(PAPER_ACCOUNT)), False),
+    ("none", "s3:GetObject", paper(keys.release_key(PAPER_ACCOUNT, SHA)), False),
+    ("none", "s3:GetObject", paper(keys.loss_stop_key(PAPER_ACCOUNT)), False),
+    ("none", "s3:GetObject", paper(keys.kill_switch_key(PAPER_ACCOUNT)), False),
+    ("none", "s3:GetObject", paper(keys.account_lease_key(PAPER_ACCOUNT)), False),
     ("none", "s3:GetObject", paper(f"runs/{PAPER.deployment.name}/{SHADOW_RUN}/plan.json"), False),
     ("none", "s3:GetObject", obj(f"heartbeats/{DEPLOYMENT}/x.json"), False),
     ("none", "s3:GetObject", obj(f"journal/{ACCOUNT}/1.json"), False),

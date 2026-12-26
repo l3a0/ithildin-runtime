@@ -2212,9 +2212,10 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         'cmp "$f" "$f.got" && echo "the blob step 2 checked"\n   ```\n\n   Where it prints',
         "During a session, take route 2, after [Roll a release back during a "
         "session](#roll-a-release-back-during-a-session)'s first step and its wait for "
-        "the cancel cutoff, and take that page's third step after it. A switch kept set"
-        " on paper holds back the promotion that route 1 relies on, so route 1 runs "
-        "only outside a session, with no switch pulled for it.",
+        "the cancel cutoff, and take that page's third and fifth steps after it. No "
+        "promotion writes paper's pin during a session, so route 1 runs only outside one, "
+        "and only while no pause on promotion stands. A set switch does not hold its "
+        "promotion back.",
         "first step before either, with its wait for the cancel cutoff before route 2's"
         " pin write or route 1's merge, and its third step after, because",
     ):
@@ -2476,11 +2477,6 @@ def test_every_kill_switch_pull_in_the_runbook_names_its_entry_and_clears_only_i
         "ends that entry alone, so a pull another cause made stays pulled. On paper, a rollback "
         "during a session is always a pin and never a revert, as [Roll paper back]"
         "(../what-a-person-runs.md#roll-paper-back) says." in deployment
-    )
-    promotes = page[page.index("| paper is clear |") :]
-    promotes = promotes[: promotes.index("\n")]
-    assert "A set kill switch clears only once its last entry is cleared, each by its own" in (
-        promotes
     )
     # Each guard step pulls under a name of its own.
     for name in (
