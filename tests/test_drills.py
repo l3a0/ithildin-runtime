@@ -1321,9 +1321,9 @@ def test_the_lost_order_drills_steps_name_what_the_code_reads_raises_and_writes(
     assert "Run this on day 1 only" in section
     assert "clear only where `ithildin status` says `orders in doubt: none`" in section
     assert "Do none of what they ask, because step 7 is where this drill clears" in section
-    assert "two pages decide, `execution.in-doubt` and `execution.given-up`" in section
-    assert "Where either came, something settled the order the same day" in section
-    assert "until step 7, and do it there, unless step 4 says the session is no drill" in section
+    assert "Where the line says `none`, no order is left" in section
+    assert "so the drill has failed. Record it that day, skip steps 5 to 8" in section
+    assert "until step 7, and do it there. Where step 4 finds no order in doubt" in section
     assert "says `not known`, clear nothing and read it again" in section
     assert "Where it lists the order, clear nothing." in section
     assert "clear each whose reason says a run ended uncleanly" in section
