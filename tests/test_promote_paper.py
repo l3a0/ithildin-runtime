@@ -641,7 +641,7 @@ def test_a_block_or_a_pause_that_lands_while_the_run_reads_refuses(
     assert f"step 8 of 10 refused, for {reason}" in capsys.readouterr().out
 
 
-def test_nothing_is_read_between_the_block_and_pause_reads_and_the_writes(world: World) -> None:
+def test_the_block_and_pause_reads_are_the_last_step_before_the_writes(world: World) -> None:
     job = world.job()
     assert [step for _, step in job.steps()][-3:] == [job.not_blocked, job.record, job.pin]
 

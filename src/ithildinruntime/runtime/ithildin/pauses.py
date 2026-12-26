@@ -9,8 +9,9 @@ repeat, so the record, not the pages, says whether a pause stands.
 `runtime.promotion.not_paused` reads it, at the promotion's step 8, its last read before
 it writes.
 
-The pause is the only thing that holds every release back. Nothing that stops paper itself does,
-such as an open halt or a set kill switch, because a stop stands whichever release runs.
+Of the stops a person can set, only the pause holds a release back. Nothing that stops paper
+itself does, such as an open halt or a set kill switch, because a stop stands whichever release
+runs.
 
 1. **One record, in paper's bucket.** `core.promotion_pause_key` names it, under `release/`
    but outside the bucket's create-only prefixes, so it can be lifted. The bucket's policy

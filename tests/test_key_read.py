@@ -2210,14 +2210,15 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "`PreconditionFailed` means the run holds a blob already, and a write that got "
         "no answer may have landed. So, only then, read the key.",
         'cmp "$f" "$f.got" && echo "the blob step 2 checked"\n   ```\n\n   Where it prints',
-        "During a session, take route 2, after [Roll a release back during a "
-        "session](#roll-a-release-back-during-a-session)'s first step and its wait for "
-        "the cancel cutoff, and take that page's third and fifth steps after it. No "
-        "promotion writes paper's pin during a session, so route 1 runs only outside one, "
-        "and only while no pause on promotion stands. A set switch does not hold its "
-        "promotion back.",
+        "During a session, take route 2 inside [Roll a release back during a "
+        "session](#roll-a-release-back-during-a-session): first that section's pull of the "
+        "kill switch and its wait for the cancel cutoff, then route 2, then its rule on when "
+        "the `rollback` entry is cleared. No promotion writes paper's pin during a session, so "
+        "route 1 runs only outside one, and only while no pause on promotion stands. A set "
+        "switch does not hold its promotion back.",
         "first step before either, with its wait for the cancel cutoff before route 2's"
-        " pin write or route 1's merge, and its third step after, because",
+        " pin write or route 1's merge, and its rule on when the `rollback` entry is "
+        "cleared after, because",
     ):
         assert said in page, said
     bound = (

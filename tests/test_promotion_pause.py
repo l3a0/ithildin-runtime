@@ -245,3 +245,22 @@ def test_each_procedure_that_moves_paper_s_pin_pauses_first_and_resumes_after(
     steps = _section(heading, end)
     pause, moved = steps.index("ithildin promotion pause"), steps.index(pin)
     assert pause < moved < steps.rindex("ithildin promotion resume")
+
+
+def test_a_fix_goes_forward_with_the_switch_pulled_and_the_pause_lifted_once_shadow_holds_it() -> (
+    None
+):
+    """The pause goes only after shadow holds the fix, and the stop only after a session ran it."""
+    steps = _section("#### Bring a fix to a stopped paper account", "\n#### ")
+    in_order = (
+        "--name fix-forward",
+        "takes the digest shadow's pin names",
+        "takes the digest of shadow's newest finished run",
+        "only once step 2's wait has ended",
+        "ithildin promotion resume",
+        "**Let the promotion run.**",
+        "**Wait for a session to run the fix.**",
+        "**Clear what stands**, only then",
+    )
+    places = [steps.index(said) for said in in_order]
+    assert places == sorted(places)

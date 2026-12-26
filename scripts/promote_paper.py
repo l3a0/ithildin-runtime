@@ -57,8 +57,9 @@ a bucket. It takes these in this order.
 
 No step reads whether paper is stopped. A halt, a hold, a set kill switch, a fired loss stop
 and a strategy's off switch each stand in the account's own records, which every release
-reads, so a release that arrives while one stands sends no order until a person clears it.
-tests/test_promote_while_stopped.py holds that.
+reads, so a release that arrives while one stands sends no order that stop held back until a
+person clears it. A strategy's halt or off switch holds back that strategy alone, and the
+others the account. tests/test_promote_while_stopped.py holds that.
 
 Runs take turns in promote.yml's `promote-paper` concurrency group, which cancels none
 halfway. Each run that reaches the steps reports to the promotion check: a 1 to `Ran`, and for

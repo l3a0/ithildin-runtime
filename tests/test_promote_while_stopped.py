@@ -6,6 +6,10 @@ tests hold that claim. Each stops an account that has traded, runs the real prom
 the account's own store, then starts the next session on the new release with the real recover
 and send stages, and expects no order where one goes out on the same day with no stop.
 
+Both releases here run this checkout's code under two names. So these tests show that a
+promotion ends no stop, and `tests/test_keys.py` and the codecs' tests hold that a later
+release reads what an earlier one wrote.
+
 Two things the promotion job once refused on are no stop, and they are here for that reason. A
 lease a lost VM left and an override nobody has applied hold no order back under any release,
 so a promotion changes nothing about either.
@@ -31,8 +35,10 @@ from ithildinruntime.core import (
     loss_stop_key,
     off_switch_key,
     override_key,
+    strategy_halt_key,
 )
 from ithildinruntime.execution.brokers.faults import EditCash, Faults
+from ithildinruntime.journal import Journal, StopFiredEntry, StopStoredEntry, stop_blob
 from tests.support.order_world import SHADOW_TOP
 from tests.support.send_world import CHAN, SendWorld
 from tests.support.sim_world import ACCOUNT, FULL, GLD, USO, after, close_of
@@ -57,13 +63,26 @@ def _switch(made: SendWorld) -> str:
 
 
 def _loss_stop(made: SendWorld) -> str:
-    made.store.put(loss_stop_key(ACCOUNT), b"{}")
+    # What execution writes when it fires: the journal's entry, the blob, then the entry that
+    # names the blob.
+    writer = Journal(made.store, ACCOUNT, "c" * 32)
+    entry = StopFiredEntry("e" * 32, None, None, None, None, "a loss past the cap")
+    _, view = writer.record(writer.view(), entry, made.clock.now())
+    fired = view.through.seq
+    made.store.put(loss_stop_key(ACCOUNT), encode(stop_blob(entry, ACCOUNT, fired)))
+    writer.record(view, StopStoredEntry(fired, "t"), made.clock.now())
     return loss_stop_key(ACCOUNT)
 
 
 def _strategy_off(made: SendWorld) -> str:
     made.store.put(off_switch_key(ACCOUNT, CHAN), b"{}")
     return off_switch_key(ACCOUNT, CHAN)
+
+
+def _strategy_halt(made: SendWorld) -> str:
+    key = strategy_halt_key(ACCOUNT, CHAN, "alpha", "stage", made.at, 1)
+    made.store.put(key, b"{}")
+    return key
 
 
 def _hold(made: SendWorld) -> str:
@@ -126,7 +145,7 @@ def _decide(tmp: Path, plant: Callable[[SendWorld], str] | None, promote: bool):
     return made, key, len(made.submits()) - sent, halts
 
 
-STOPS = [_halt, _hold, _switch, _loss_stop, _strategy_off]
+STOPS = [_halt, _hold, _switch, _loss_stop, _strategy_off, _strategy_halt]
 
 
 @pytest.mark.parametrize("plant", STOPS)
