@@ -167,6 +167,7 @@ def test_the_drills_whose_session_counts_toward_no_health_are_the_ones_that_halt
         "claim-wait-long",
         "clock",
         "clock-near",
+        "order-given-up",
         "outcome-window",
         "restart-cap",
         "restart-switch-crash",
@@ -1280,6 +1281,41 @@ def test_the_restart_cap_drill_pulls_the_switch_on_each_page_that_lets_trading_g
     assert "Record with `--outcome failed` in every other case" in section
     assert "Where step 4 alone failed, it also gives the line `halt explain` printed" in section
     assert "--drill restart-cap --session <YYYY-MM-DD> --outcome held --push arrived" in section
+
+
+def test_the_lost_order_drills_steps_name_what_the_code_reads_raises_and_writes() -> None:
+    from ithildinruntime.core.keys import strategy_halt_key
+    from ithildinruntime.core.release import firing_of
+    from ithildinruntime.execution.brokers.faults import Faults, OrderFault, read_drill
+    from ithildinruntime.runtime.supervisor.hold import CAUSE
+
+    section = RUNBOOK.read_text().split("#### Drill an order given up as lost on shadow\n", 1)[1]
+    section = section.split("\n### ", 1)[0]
+    decided = datetime(2026, 12, 29, 20, 20, tzinfo=UTC)
+    decision = f"{decided:%Y%m%dT%H%M%SZ}"
+    # Step 2's file is a blob shadow takes, and it loses one order's request.
+    (written,) = re.findall(r"printf '(\{[^']+\})'", section)
+    order = f"ith-drill_rest-{decision}-01"
+    assert read_drill(written.replace("<decision>", decision).encode()) == Faults(
+        orders={order: OrderFault.LOSE_REQUEST}
+    )
+    # Steps 5 and 7 clear one id, which is the one the next start's hold takes.
+    ids = set(re.findall(r"halt clear --account shadow1 (\S+)", section))
+    key = strategy_halt_key("shadow1", "drill_rest", "supervisor", CAUSE, decided, 1)
+    assert {found.replace("<decision>", decision) for found in ids} == {firing_of(key, "shadow1")}
+    # Each page the steps name by its title is a kind the platform raises.
+    titles = re.findall(r"`ithildin shadow: ([a-z]+\.[a-z-]+)`", section)
+    assert titles == [
+        "execution.in-doubt",
+        "execution.legs-stand",
+        "monitoring.halt",
+        "supervisor.run-halted",
+        "supervisor.unclean-hold",
+        "execution.given-up",
+        "monitoring.report-late",
+    ]
+    assert not set(titles) - {kind.cause for kind in every_kind()}
+    assert "look at the site first" in section and "clear nothing and tell the owner" in section
 
 
 def test_the_restart_cap_drill_runs_once_no_decision_is_left_to_send() -> None:
