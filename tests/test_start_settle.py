@@ -279,8 +279,10 @@ def settled_copies() -> dict[str, BrokerOrder]:
 class World:
     """A journal in memory that yesterday's session left unsettled, and a paper worker over it."""
 
-    # `serving` makes it, and sets it once the start's thread has begun and then ended.
+    # `serving` makes both. It sets the event once the start's thread has begun and then ended, and
+    # the list holds each error the start's thread or the loop's raised.
     start_ended: threading.Event
+    errors: list[BaseException]
 
     def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self.root = root
@@ -416,11 +418,11 @@ class World:
 
         The worker may make the start's thread only after this yields, so a case that needs the
         whole start done waits for `start_ended`. A check that no such thread is alive would also
-        pass before the thread has begun. An error the start's thread raises fails the case, as
-        one the loop's thread raises does.
+        pass before the thread has begun. An error either thread raises before this ends fails the
+        case, and a case that lets the start go on longer checks `errors` itself.
         """
         ended = self.start_ended = threading.Event()
-        errors: list[BaseException] = []
+        errors = self.errors = []
         body = worker._start
 
         def start(loop: ReceiveLoop, ending: threading.Event) -> None:
@@ -1070,6 +1072,7 @@ def test_a_loop_that_ends_while_a_lookup_waits_lets_no_further_lookup_start(
     asked = len(world.broker.calls)
     released.set()
     assert world.start_ended.wait(20)
+    assert world.errors == []
     # The one in doubt reads the list, then looks its id up, and nothing else is asked.
     assert world.broker.calls[asked:] in ([], [f"lookup {BROKER[IN_DOUBT.client_order_id]}"])
     assert world.states()[SENDING.client_order_id] == "Sending"
