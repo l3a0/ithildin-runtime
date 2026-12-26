@@ -23,6 +23,10 @@ INSTALLING = "Error while installing hashicorp/aws v6.73.0:"
 QUERY = f"{INSTALLING} could not query provider registry for registry.opentofu.org/hashicorp/aws:"
 SIGNATURE = f"{QUERY} failed to retrieve cryptographic signature for provider:"
 CHECKSUMS = f"{QUERY} failed to retrieve authentication checksums for provider:"
+SIGNED = (
+    f"{INSTALLING} the provider is not signed with a valid signing key; "
+    "please contact the provider author"
+)
 DISCOVERY = (
     "Could not resolve provider hashicorp/aws: could not connect to registry.opentofu.org: "
     "failed to request discovery document:"
@@ -45,7 +49,7 @@ ONE_ATTEMPT = {
     "discovery-429": f"{DISCOVERY} 429 Too Many Requests",
     "discovery-500": f"{DISCOVERY} 500 Internal Server Error",
     "discovery-503": f"{DISCOVERY} 503 Service Unavailable",
-    "discovery-520": f"{DISCOVERY} 520 Origin Error",
+    "discovery-520": f"{DISCOVERY} 520 ",
 }
 
 # Each is an error a second init would not mend, or one OpenTofu has already tried again.
@@ -55,8 +59,8 @@ LASTING = {
     "doesn't match any of the checksums previously recorded in the dependency lock file",
     "configuration": 'on main.tf line 3: Blocks of type "resorce" are not expected here.',
     "signature-404": f"{SIGNATURE} 404 Not Found returned from github.com",
-    "signature-cut-short": f"{INSTALLING} the provider is not signed with a valid signing key; "
-    "please contact the provider author (error checking signature: unexpected EOF)",
+    "signature-cut-short": f"{SIGNED} (error checking signature: unexpected EOF)",
+    "signing-key-cut-short": f"{SIGNED} (error decoding signing key: unexpected EOF)",
     "discovery-403": f"{DISCOVERY} 403 Forbidden",
     "discovery-404": 'The host "registry.opentofu.org" given in provider source address '
     '"registry.opentofu.org/hashicorp/aws" does not offer a OpenTofu provider registry.',
@@ -198,4 +202,5 @@ def test_only_the_job_with_no_credential_runs_a_tofu_command_again() -> None:
             assert not re.search(r"\b(for|while|until)\b", script), where
     assert not {"permissions", "environment", "env"} & set(WORKFLOW["jobs"]["validate"])
     assert set(_step()["env"]) == {"CONFIG"}
+    assert "secrets." not in yaml.dump([WORKFLOW["env"], WORKFLOW["jobs"]["validate"]])
     assert WORKFLOW["permissions"] == {"contents": "read"}
