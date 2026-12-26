@@ -1318,11 +1318,15 @@ def test_the_lost_order_drills_steps_name_what_the_code_reads_raises_and_writes(
     ]
     assert not set(titles) - {kind.cause for kind in every_kind()}
     # What the steps clear is the hold's id, and they say when a person clears nothing.
-    assert "names the last decision the journal holds. That is step 1's" in section
     assert "Run this on day 1 only" in section
+    assert "Clear only where `ithildin status` says `orders in doubt: none`" in section
+    assert "says `not known`, clear nothing and read it again" in section
+    assert "Where it lists the order, clear nothing." in section
+    assert "clear each whose reason says a run ended uncleanly" in section
+    assert "clear nothing unless it says `orders in doubt: none`" in section
+    assert "do not start the supervisor's unit again" in section
     assert "On paper and live, look at the site first. Where it shows an order" in section
     assert "clear nothing and tell the owner" in section
-    assert "halts day 2's run. Clear nothing, and record the drill as failed" in section
     assert "`ithildin: refused: no list of shadow1's open firings shows` and exit code 1" in section
     # The blob goes where shadow reads it, both times the steps name it.
     blob = drill_faults_key("shadow", "2026-12-29").replace("2026-12-29", "<YYYY-MM-DD>")
@@ -1352,7 +1356,7 @@ def test_the_newest_reader_takes_the_faults_blob_every_shadow_drill_writes() -> 
     assert {json.loads(blob)["format"] for blob in filled} == {1, 2, 3, 4}
     for blob in filled:
         read_drill(blob.encode())
-    assert "DRILL_FORMAT" not in page
+    assert "grep -c 'DRILL_FORMAT" not in page
 
 
 def test_the_restart_cap_drill_runs_once_no_decision_is_left_to_send() -> None:

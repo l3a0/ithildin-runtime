@@ -26,11 +26,13 @@ from ithildinruntime.core import (
     SEND_STAGE,
     SWITCH_STAGE,
     TARGET_OUTPUT,
+    Ack,
     BlobRef,
     BrokerUnavailable,
     Halt,
     MatchRecord,
     Mode,
+    OrderIntent,
     OrdersRead,
     OrderState,
     OrderType,
@@ -58,6 +60,7 @@ from ithildinruntime.execution.brokers.faults import (
     OrderFault,
     read_drill,
 )
+from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.switch import KillSwitch
 from ithildinruntime.execution.sync_thread import (
     ALARM_AFTER,
@@ -980,12 +983,23 @@ def test_the_window_drills_rested_order_halts_the_next_send_only_where_its_targe
     assert f"{CHAN} has an open order in {GLD} and needs {needs} more" in halt.reason
 
 
-def test_the_lost_order_drill_ends_the_next_morning_and_the_next_decision_sends() -> None:
+def test_the_lost_order_drill_ends_the_next_morning_and_the_next_decision_sends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The runbook's steps: one lost request stays in doubt overnight, and nothing sends it again.
 
     `tests/test_start_settle.py` runs the start's own lookup over a day order, and
     `tests/test_supervisor.py` the hold, so here recover gives the order up.
     """
+    # Every send asked for, refused ones included, which the broker's book of accepted orders lacks.
+    asked: list[str] = []
+    submit = SimulatedBroker.submit
+
+    def counted(broker: SimulatedBroker, intent: OrderIntent) -> Ack:
+        asked.append(intent.client_order_id)
+        return submit(broker, intent)
+
+    monkeypatch.setattr(SimulatedBroker, "submit", counted)
     made = SendWorld(CLOSES, strategies=(strategy(execution=DRILL_EXECUTION),))
     made.ready(WINDOW_DECIDED, {CHAN: {GLD: 1, USO: 0}})
     drilled(made, loses({NEXT: "lose_request"}))
@@ -1022,7 +1036,8 @@ def test_the_lost_order_drill_ends_the_next_morning_and_the_next_decision_sends(
     assert result.halt is None, result.halt
     order_now = made.view().orders[order_id(CHAN, second, 1)]
     assert order_now.intent.qty == 1 and order_now.state is OrderState.ACKNOWLEDGED
-    # The broker took that order alone, so nothing sent the lost one again.
+    # Each order was sent once, so nothing sent the lost one again.
+    assert asked == [NEXT, order_id(CHAN, second, 1)]
     assert made.submits() == [order_id(CHAN, second, 1)]
 
 
