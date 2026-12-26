@@ -1,8 +1,8 @@
 """The `infra` check tries a refused or dropped provider download again, and nothing else.
 
 Each test runs the script of infra.yml's `Initialise without a backend` step itself, with a
-stand-in for `tofu` that prints what OpenTofu 1.13.1 prints, and one for `sleep` that writes
-down the wait.
+stand-in for `tofu` that prints the errors OpenTofu 1.13.1 prints with `-no-color`, and one for
+`sleep` that writes down the wait.
 """
 
 from __future__ import annotations
@@ -24,9 +24,10 @@ QUERY = f"{INSTALLING} could not query provider registry for registry.opentofu.o
 SIGNATURE = f"{QUERY} failed to retrieve cryptographic signature for provider:"
 CHECKSUMS = f"{QUERY} failed to retrieve authentication checksums for provider:"
 DISCOVERY = (
-    f"{INSTALLING} could not connect to registry.opentofu.org: "
+    "Could not resolve provider hashicorp/aws: could not connect to registry.opentofu.org: "
     "failed to request discovery document:"
 )
+WELL_KNOWN = 'Get "https://registry.opentofu.org/.well-known/terraform.json":'
 RESET = "read tcp 10.1.0.145:60298->185.199.108.133:443: read: connection reset by peer"
 
 # Each is a download OpenTofu makes one attempt at, whatever its settings say.
@@ -39,10 +40,10 @@ ONE_ATTEMPT = {
     "signature-reset": f"{SIGNATURE} {RESET}",
     "checksums-stall": f"{CHECKSUMS} context deadline exceeded "
     "(Client.Timeout or context cancellation while reading body)",
-    "discovery-refused": f"{DISCOVERY} Get "
-    '"https://registry.opentofu.org/.well-known/terraform.json": '
-    "dial tcp 104.18.12.7:443: connect: connection refused",
+    "discovery-refused": f"{DISCOVERY} {WELL_KNOWN} dial tcp 104.18.12.7:443: connect: "
+    "connection refused",
     "discovery-429": f"{DISCOVERY} 429 Too Many Requests",
+    "discovery-500": f"{DISCOVERY} 500 Internal Server Error",
     "discovery-503": f"{DISCOVERY} 503 Service Unavailable",
 }
 
@@ -52,8 +53,10 @@ LASTING = {
     "lock-file": f"{INSTALLING} the current package for registry.opentofu.org/hashicorp/aws 6.73.0 "
     "doesn't match any of the checksums previously recorded in the dependency lock file",
     "configuration": 'on main.tf line 3: Blocks of type "resorce" are not expected here.',
-    "registry-404": f"{QUERY} 404 Not Found",
+    "signature-404": f"{SIGNATURE} 404 Not Found returned from github.com",
     "discovery-404": f"{DISCOVERY} 404 Not Found",
+    "certificate": f"{DISCOVERY} {WELL_KNOWN} tls: failed to verify certificate: x509: "
+    "certificate signed by unknown authority",
     # Runs 46745143770 and 51419153831, with the count the settings give.
     "tried-500": f"{SIGNATURE} request failed after 6 attempts: 500 Internal Server Error returned "
     "from https://github.com/x_SHA256SUMS.sig",
@@ -65,38 +68,44 @@ LASTING = {
 
 TOFU = """#!/bin/bash
 echo "$*" >> "$STAND_IN/calls"
-n=$(wc -l < "$STAND_IN/calls")
+n=$(($(wc -l < "$STAND_IN/calls")))
 echo "Initializing provider plugins..."
-if [ "$n" -le "$FAILURES" ]; then cat "$STAND_IN/error" >&2; exit 1; fi
+if [ -f "$STAND_IN/error-$n" ]; then cat "$STAND_IN/error-$n" >&2; exit 1; fi
 echo "OpenTofu has been successfully initialized!"
 """
+WARNING = "::warning::A provider download failed, so init runs again in {} seconds."
 
 
-def _bordered(error: str, width: int = 76) -> str:
-    """The error as OpenTofu prints it, wrapped inside the border it draws."""
+def _step() -> dict:
+    (step,) = [s for s in WORKFLOW["jobs"]["validate"]["steps"] if s.get("name") == STEP]
+    return step
+
+
+def _printed(error: str, width: int = 78) -> str:
+    """The error as OpenTofu prints it, wrapped to a width and with no colour or border."""
     wrapped = textwrap.wrap(error, width, break_long_words=False, break_on_hyphens=False)
-    lines = "".join(f"│ {line}\n" for line in ["Error: Failed to install provider", "", *wrapped])
-    return f"╷\n{lines}╵\n"
+    return "\n".join(["", "Error: Failed to install provider", "", *wrapped, ""])
 
 
 class Ran:
-    def __init__(self, folder: Path, error: str, failures: int, width: int = 76) -> None:
-        (folder / "error").write_text(_bordered(error, width))
+    """The step's script, run where each error fails one init and the init after them passes."""
+
+    def __init__(self, folder: Path, *errors: str, width: int = 78) -> None:
+        for number, error in enumerate(errors, start=1):
+            (folder / f"error-{number}").write_text(_printed(error, width))
         for name, text in {
             "tofu": TOFU,
             "sleep": '#!/bin/bash\necho "$1" >> "$STAND_IN/waits"\n',
         }.items():
             (folder / name).write_text(text)
             (folder / name).chmod(0o755)
-        (step,) = [s for s in WORKFLOW["jobs"]["validate"]["steps"] if s.get("name") == STEP]
-        (folder / "step.sh").write_text(step["run"])
-        # The flags GitHub gives a step whose shell is `bash`.
+        (folder / "step.sh").write_text(_step()["run"])
+        # The flags GitHub gives a step whose shell is `bash`, which a test below holds.
         done = subprocess.run(
             ["bash", "--noprofile", "--norc", "-eo", "pipefail", str(folder / "step.sh")],
             env={
                 "PATH": f"{folder}:/usr/bin:/bin",
                 "STAND_IN": str(folder),
-                "FAILURES": str(failures),
                 "RUNNER_TEMP": str(folder),
                 "CONFIG": "paper/vm",
             },
@@ -108,10 +117,20 @@ class Ran:
         self.calls = (folder / "calls").read_text().splitlines()
         waits = folder / "waits"
         self.waits = waits.read_text().split() if waits.exists() else []
+        # Each repeat leaves one warning on the run, so a mended failure still shows.
+        warnings = [line for line in self.out.splitlines() if "::warning::" in line]
+        assert warnings == [WARNING.format(wait) for wait in self.waits]
+
+
+def test_a_failed_init_fails_the_step() -> None:
+    # The step pipes init into tee, so only pipefail, which GitHub adds for `bash`, fails it.
+    assert WORKFLOW["defaults"]["run"]["shell"] == "bash"
+    assert "defaults" not in WORKFLOW["jobs"]["validate"]
+    assert set(_step()) == {"name", "run", "env"}
 
 
 def test_a_good_download_runs_init_once(tmp_path) -> None:
-    ran = Ran(tmp_path, "", failures=0)
+    ran = Ran(tmp_path)
     assert (ran.code, ran.waits) == (0, [])
     assert ran.calls == [
         "-chdir=infra/paper/vm init -input=false -backend=false -lockfile=readonly -no-color"
@@ -120,28 +139,34 @@ def test_a_good_download_runs_init_once(tmp_path) -> None:
 
 # A width of 1 puts each word on a line of its own, so a line break inside any phrase the step
 # looks for is covered wherever OpenTofu wraps it.
-@pytest.mark.parametrize("width", [76, 1])
+@pytest.mark.parametrize("width", [78, 1])
 @pytest.mark.parametrize("error", ONE_ATTEMPT.values(), ids=ONE_ATTEMPT)
 def test_a_download_dropped_once_is_tried_again(tmp_path, error, width) -> None:
-    ran = Ran(tmp_path, error, failures=1, width=width)
+    ran = Ran(tmp_path, error, width=width)
     assert (ran.code, len(ran.calls), ran.waits) == (0, 2, ["2"])
     assert ran.calls[0] == ran.calls[1]
     # The first error stays in the log beside the run that passed.
-    assert _bordered(error, width) in ran.out
+    assert _printed(error, width) in ran.out
 
 
 def test_a_download_that_keeps_dropping_fails_with_opentofus_error(tmp_path) -> None:
-    ran = Ran(tmp_path, ONE_ATTEMPT["file-reset"], failures=99)
+    ran = Ran(tmp_path, *[ONE_ATTEMPT["file-reset"]] * 9)
     assert (ran.code, len(ran.calls), ran.waits) == (1, 5, ["2", "4", "8", "16"])
-    assert ran.out.endswith(_bordered(ONE_ATTEMPT["file-reset"]))
+    assert ran.out.endswith(_printed(ONE_ATTEMPT["file-reset"]))
 
 
-@pytest.mark.parametrize("width", [76, 1])
+@pytest.mark.parametrize("width", [78, 1])
 @pytest.mark.parametrize("error", LASTING.values(), ids=LASTING)
 def test_an_error_another_try_cannot_mend_fails_at_once(tmp_path, error, width) -> None:
-    ran = Ran(tmp_path, error, failures=1, width=width)
+    ran = Ran(tmp_path, error, width=width)
     assert (ran.code, len(ran.calls), ran.waits) == (1, 1, [])
-    assert ran.out.endswith(_bordered(error, width))
+    assert ran.out.endswith(_printed(error, width))
+
+
+def test_a_lasting_error_after_a_dropped_download_fails_at_once(tmp_path) -> None:
+    ran = Ran(tmp_path, ONE_ATTEMPT["file-reset"], LASTING["checksum"])
+    assert (ran.code, len(ran.calls), ran.waits) == (1, 2, ["2"])
+    assert ran.out.endswith(_printed(LASTING["checksum"]))
 
 
 def test_every_init_has_opentofu_ask_again_for_a_refused_download() -> None:
@@ -153,13 +178,14 @@ def test_every_init_has_opentofu_ask_again_for_a_refused_download() -> None:
 
 
 def test_only_the_job_with_no_credential_runs_a_tofu_command_again() -> None:
-    again = {
-        (name, step.get("name"))
-        for name, job in WORKFLOW["jobs"].items()
-        for step in job["steps"]
-        if "tofu " in step.get("run", "")
-        and re.search(r"^\s*(for|while|until)\s", step["run"], re.MULTILINE)
-    }
-    assert again == {("validate", STEP)}
+    for name, job in WORKFLOW["jobs"].items():
+        for step in job["steps"]:
+            script = re.sub(r"^\s*#.*$", "", step.get("run", ""), flags=re.MULTILINE)
+            commands = re.findall(r"\btofu\s[^|;&]*?\b(init|plan|apply)\b", script)
+            if not commands or (name, step.get("name")) == ("validate", STEP):
+                continue
+            where = f"{name}: {step['name']}"
+            assert len(commands) == 1, where
+            assert not re.search(r"\b(for|while|until)\b", script), where
     assert "permissions" not in WORKFLOW["jobs"]["validate"]
     assert WORKFLOW["permissions"] == {"contents": "read"}

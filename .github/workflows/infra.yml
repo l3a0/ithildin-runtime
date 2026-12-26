@@ -64,9 +64,10 @@ env:
   TOFU_VERSION: "1.13.1"
   AWS_REGION: us-east-1
   # How many more times one `tofu init` asks for a refused provider download, after waits of
-  # 1, 2, 4, 8 and 16 seconds. The first counts requests to the registry and for a
-  # provider's checksums and signature, and the second counts requests for its file.
-  # OpenTofu's own counts are 1 and 2. A 404 or a checksum that differs still fails at once.
+  # 1, 2, 4, 8 and 16 seconds unless the server names its own wait. The first counts requests
+  # to the registry and for a provider's checksums and signature, and the second counts
+  # requests for its file. OpenTofu's own counts are 1 and 2. A 404 or a checksum that
+  # differs still fails at once.
   TF_REGISTRY_DISCOVERY_RETRY: "5"
   TF_PROVIDER_DOWNLOAD_RETRY: "5"
 
@@ -107,22 +108,22 @@ jobs:
           tofu_version: ${{ env.TOFU_VERSION }}
           tofu_wrapper: false
 
-      # OpenTofu never repeats two requests itself, whatever the settings above say: a
-      # download that stops partway, and the first one, which asks the registry's host
-      # where its services are. So those errors alone run init again, up to four times. An
-      # error that says OpenTofu already made several attempts is not one of them, so the
-      # two counts never multiply. This init reads no state and holds no credential, so
+      # OpenTofu makes one attempt, whatever the settings above say, at reading a download
+      # whose connection drops partway and at the first request, which asks the registry's
+      # host where its services are. So those errors alone run init again, up to four times.
+      # An error that says OpenTofu gave up after several attempts, or names a bad
+      # certificate, fails at once. This init reads no state and holds no credential, so
       # running it again changes nothing. No job that reaches AWS repeats a step this way.
       - name: Initialise without a backend
         run: |
           once=': (read tcp |unexpected EOF|stream error: |http2: )|while reading body|discovery document: (Get |429 |5[0-9][0-9] )'
-          several='after [0-9]+ attempt'
+          final='after [0-9]+ attempt|x509: '
           for wait in 2 4 8 16 none; do
             tofu -chdir="infra/$CONFIG" init -input=false -backend=false -lockfile=readonly \
               -no-color 2>&1 | tee "$RUNNER_TEMP/init.txt" && exit 0
-            # OpenTofu wraps its errors inside a drawn border, so this puts each on one line.
-            said="$(tr -s '│[:space:]' ' ' < "$RUNNER_TEMP/init.txt")"
-            if [ "$wait" = none ] || [[ $said =~ $several ]] || ! [[ $said =~ $once ]]; then
+            # OpenTofu wraps its errors, so this puts each on one line.
+            said="$(tr -s '[:space:]' ' ' < "$RUNNER_TEMP/init.txt")"
+            if [ "$wait" = none ] || [[ $said =~ $final ]] || ! [[ $said =~ $once ]]; then
               exit 1
             fi
             echo "::warning::A provider download failed, so init runs again in $wait seconds."
