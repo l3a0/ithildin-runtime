@@ -78,7 +78,7 @@ that this process holds and the journal has not taken is stored first.
    entry before it is judged. A list that failed or did not come whole settles
    nothing. A whole list that omits the order, asked for once its time in
    force ran out by `journal.lost_from`, journals it `lost`, and the caller
-   whose entry landed pages `GIVEN_UP`. One asked for sooner, or that omits an
+   whose entry landed, or may have, pages `GIVEN_UP`. One asked for sooner, or that omits an
    order the journal or any stored read of the broker since its `sending`
    shows the broker had, keeps it in doubt. One row that `copy_differs`
    finds no difference in is looked up by the broker's id, and that answer is
@@ -1534,8 +1534,7 @@ class OrderPath:
             if not give_up:
                 raise TimeRanOut(
                     f"the order {name} is in no row of the broker's whole order list, as "
-                    f"{ref.key}, and its time in force ran out. It is given up once nothing else "
-                    "is open"
+                    f"{ref.key}, and its time in force ran out. A later pass gives it up"
                 )
             reason = (
                 f"the broker's whole order list, asked for at {asked.isoformat()} once its time "

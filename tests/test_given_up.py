@@ -47,6 +47,7 @@ from ithildinruntime.execution.brokers.faults import (
     OrderFault,
 )
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
+from ithildinruntime.execution.lease import Holder
 from ithildinruntime.execution.order_path import OrderPath, StillInDoubt, TimeRanOut
 from ithildinruntime.execution.outside import fill_entry, order_entry
 from ithildinruntime.execution.switch import KillSwitch
@@ -147,13 +148,16 @@ def test_the_page_says_what_to_look_for_and_names_no_order() -> None:
     assert states(world, name) == [OrderState.LOST]
     (page,) = pages(world, name)
     assert page.startswith("paper execution: An order in doubt given up as `Lost`")
-    assert "Look at the broker's own site for an order or a fill the platform does not count" in (
-        page
+    assert (
+        "Then look at the broker's own site for an order or a fill the platform does not count"
+        in (page)
     )
     assert "Where the site shows one, clear nothing and tell the owner" in page
     assert "Where it shows none, clear each hold whose reason says a run ended uncleanly" in page
     assert "Any other halt has a page of its own" in page
-    assert "Read its reason now" in page and "Run first: ithildin halt explain" in page
+    # The reason names the order and its time, so it comes before the look at the site.
+    assert page.index("Read its reason now") < page.index("look at the broker's own site")
+    assert "Run first: ithildin halt explain" in page
     assert name not in page and "GLD" not in page
     # The alarm's reason, in execution's journal, is what names the order.
     (alarm,) = [a for a in world.alarms.alarms if a.cause.startswith(GIVEN_UP.cause)]
@@ -178,14 +182,18 @@ def test_a_store_that_stops_answering_at_the_lost_entry_still_pages_the_order(la
         return real(key, data, sha256)
 
     world.store.create = create
+    # A channel that refuses the page as well hides neither the outage nor the order.
+    world.alarms.error = OSError("the channel refused it")
     with pytest.raises(Outage, match=f"the lost of {name} was not stored in the journal"):
         world.path().settle(name, kept(world), RECOVER_STAGE, world.at)
     world.store.before = lambda n, op, key: None
     assert states(world, name) == [OrderState.LOST if landed else OrderState.IN_DOUBT]
     (alarm,) = [a for a in world.alarms.alarms if a.cause.startswith(GIVEN_UP.cause)]
+    assert len(pages(world, name)) == 1
     assert f"the lost of {name} was not stored in the journal, so the order may be lost" in (
         alarm.reason
     )
+    assert world.view().orders[name].sent_at.isoformat() in alarm.reason
 
 
 def test_a_second_caller_pages_nothing() -> None:
@@ -401,7 +409,7 @@ def test_the_pass_reads_nothing_back_while_a_cancel_is_unsettled(monkeypatch) ->
     assert RESTING in halted.value.reason
     # The order in doubt is named too, so holding it back is never silent.
     assert f"the order {LOST} is in no row of the broker's whole order list" in halted.value.reason
-    assert "It is given up once nothing else is open" in halted.value.reason
+    assert "A later pass gives it up" in halted.value.reason
     assert read_back == [] and made.states()[LOST] == "InDoubt"
     assert pages(made, LOST) == []
 
@@ -449,7 +457,7 @@ def test_the_pass_names_an_order_it_cannot_give_up(raises: bool, monkeypatch) ->
     assert made.states()[LOST] == "InDoubt" and "switch_done" not in made.kinds()
 
 
-def test_a_pass_with_no_order_in_doubt_asks_for_no_list(monkeypatch) -> None:
+def test_a_pass_with_no_order_in_doubt_starts_no_giving_up(monkeypatch) -> None:
     """A done pass reads the journal no more than it did before an order could be given up."""
     made = overnight()
     stage = switch(made)
@@ -490,6 +498,58 @@ def test_an_order_another_instance_finds_meanwhile_is_cancelled_before_a_read_ba
     assert f"the order {LOST} is in no row" in f"{late.value.fault}"
     assert read_back == []
     assert made.states() == {LOST: "InDoubt", BESIDE: "CancelSent"}
+
+
+def test_the_pass_is_done_where_another_instance_gives_the_order_up_meanwhile(monkeypatch) -> None:
+    made = overnight()
+    real = OrderPath.settle
+
+    def settle(self, name, *asked, **how):
+        try:
+            return real(self, name, *asked, **how)
+        finally:
+            if how.get("give_up") is False:
+                real(made.path(), name, kept(made), RECOVER_STAGE, NEXT)
+
+    monkeypatch.setattr(OrderPath, "settle", settle)
+    assert switch(made)(lambda: None) is True
+    assert made.states()[LOST] == "Lost" and len(pages(made, LOST)) == 1
+
+
+def test_a_pass_is_not_done_where_a_cancel_went_pending_while_it_gave_an_order_up(
+    monkeypatch,
+) -> None:
+    """A second instance's pass finds a row meanwhile, and its cancel gets no answer."""
+    made = overnight()
+    real = KillSwitch._give_up
+
+    def meanwhile(self, *args):
+        monkeypatch.setattr(KillSwitch, "_give_up", real)
+        made.faults = replace(
+            made.faults,
+            events={made.log.calls + 1: ForeignOrder(USO, D(3))},
+            cancels={"": CancelFault.LOSE_REQUEST},
+        )
+        with pytest.raises(Halt):
+            switch(made)(lambda: None)
+        return real(self, *args)
+
+    monkeypatch.setattr(KillSwitch, "_give_up", meanwhile)
+    done = switch(made)(lambda: None)
+    view = made.view()
+    assert view.orders[LOST].state is OrderState.LOST and len(view.pending_rows) == 1
+    assert not done and not view.switched
+
+
+def test_a_pass_that_waits_on_a_held_lease_names_the_order_it_holds_back() -> None:
+    made = overnight(resting=True)
+    shared = made.account._held()
+    other = Holder("f" * 32 + "-other")
+    shared.lease.take(other, shared.patience.tries(lambda: None), True, lambda: Halt("x"))
+    with pytest.raises(Overdue) as waits:
+        switch(made)(lambda: None)
+    assert waits.value.waiting is not None and waits.value.late == ()
+    assert f"the order {LOST} is in no row" in f"{waits.value.fault}"
 
 
 @pytest.mark.parametrize("read", ["fails", "comes short"])

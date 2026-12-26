@@ -366,6 +366,7 @@ class KillSwitch:
                     or cancelled
                 )
         except Waiting as waiting:
+            faults += ran_out.values()
             # A lease another holder keeps renewing would hold a late cancel's page back, and a
             # fault the pass met before the take, for as long as it is held. So each pages now,
             # and the loop wakes the pass as it wakes a wait.
@@ -402,7 +403,8 @@ class KillSwitch:
             view = self._give_up(path, left, keep, at, faults, report)
         else:
             faults += [ran_out[name] for name in left]
-        done = clear and not view.live
+        # The giving up takes a newer view, where another instance's cancel may be pending.
+        done = clear and not view.live and not view.pending_rows
         if done and seq is not None and pull not in view.switched:
             recorded(account, view, lambda v: _done(v, pull, seq), report)
         fault = f"the kill switch's cancels are not done: {'; '.join(faults)}" if faults else None

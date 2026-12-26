@@ -228,8 +228,8 @@ NOT_SETTLED = Kind(
     EXPLAIN,
     Clears.BY_MODE,
 )
-# Raised by the order path where its own `lost` entry landed, so whichever caller gives an order
-# up pages it once, and a caller that finds it given up pages nothing.
+# Raised by the order path where its own `lost` entry landed, or may have where the store stopped
+# answering, so no caller can drop it, and one that finds the order given up pages nothing.
 GIVEN_UP = Kind(
     "execution.given-up",
     _ORDER,
@@ -237,12 +237,11 @@ GIVEN_UP = Kind(
     EXPLAIN,
     Clears.BY_MODE,
     step=(
-        "The platform gave up an order whose request got no answer and that the broker's order "
-        "list never showed, and it no longer counts that order. Look at the broker's own site "
-        "for an order or a fill the platform does not count. Where the site shows one, clear "
+        "The platform gave up, or may have given up, an order whose request got no answer and "
+        f"that the broker's order list never showed. {READ_REASON}. Then look at the broker's own "
+        "site for an order or a fill the platform does not count. Where the site shows one, clear "
         "nothing and tell the owner. Where it shows none, clear each hold whose reason says a run "
-        "ended uncleanly. Any other halt has a page of its own. "
-        f"{READ_REASON}. {ON_SHADOW}"
+        f"ended uncleanly. Any other halt has a page of its own. {ON_SHADOW}"
     ),
 )
 OPEN_PAST_CLOSE = Kind(
