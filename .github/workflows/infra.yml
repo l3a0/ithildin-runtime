@@ -112,12 +112,13 @@ jobs:
       # whose connection drops partway and at the first request, which asks the registry's
       # host where its services are. So those errors alone run init again, up to four times.
       # An error that says OpenTofu gave up after several attempts, or names a bad
-      # certificate, fails at once. This init reads no state and holds no credential, so
-      # running it again changes nothing. No job that reaches AWS repeats a step this way.
+      # certificate or signature, fails at once. This init reads no state and holds no
+      # credential, so running it again changes nothing. No job that reaches AWS repeats a
+      # step this way.
       - name: Initialise without a backend
         run: |
           once=': (read tcp |unexpected EOF|stream error: |http2: )|while reading body|discovery document: (Get |429 |5[0-9][0-9] )'
-          final='after [0-9]+ attempt|x509: '
+          final='after [0-9]+ attempt|x509: |error checking signature'
           for wait in 2 4 8 16 none; do
             tofu -chdir="infra/$CONFIG" init -input=false -backend=false -lockfile=readonly \
               -no-color 2>&1 | tee "$RUNNER_TEMP/init.txt" && exit 0

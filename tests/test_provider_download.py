@@ -45,6 +45,7 @@ ONE_ATTEMPT = {
     "discovery-429": f"{DISCOVERY} 429 Too Many Requests",
     "discovery-500": f"{DISCOVERY} 500 Internal Server Error",
     "discovery-503": f"{DISCOVERY} 503 Service Unavailable",
+    "discovery-520": f"{DISCOVERY} 520 Origin Error",
 }
 
 # Each is an error a second init would not mend, or one OpenTofu has already tried again.
@@ -54,9 +55,15 @@ LASTING = {
     "doesn't match any of the checksums previously recorded in the dependency lock file",
     "configuration": 'on main.tf line 3: Blocks of type "resorce" are not expected here.',
     "signature-404": f"{SIGNATURE} 404 Not Found returned from github.com",
-    "discovery-404": f"{DISCOVERY} 404 Not Found",
+    "signature-cut-short": f"{INSTALLING} the provider is not signed with a valid signing key; "
+    "please contact the provider author (error checking signature: unexpected EOF)",
+    "discovery-403": f"{DISCOVERY} 403 Forbidden",
+    "discovery-404": 'The host "registry.opentofu.org" given in provider source address '
+    '"registry.opentofu.org/hashicorp/aws" does not offer a OpenTofu provider registry.',
     "certificate": f"{DISCOVERY} {WELL_KNOWN} tls: failed to verify certificate: x509: "
     "certificate signed by unknown authority",
+    "certificate-expired": f"{DISCOVERY} {WELL_KNOWN} tls: failed to verify certificate: x509: "
+    "certificate has expired or is not yet valid",
     # Runs 46745143770 and 51419153831, with the count the settings give.
     "tried-500": f"{SIGNATURE} request failed after 6 attempts: 500 Internal Server Error returned "
     "from https://github.com/x_SHA256SUMS.sig",
@@ -179,13 +186,16 @@ def test_every_init_has_opentofu_ask_again_for_a_refused_download() -> None:
 
 def test_only_the_job_with_no_credential_runs_a_tofu_command_again() -> None:
     for name, job in WORKFLOW["jobs"].items():
+        ran = []
         for step in job["steps"]:
             script = re.sub(r"^\s*#.*$", "", step.get("run", ""), flags=re.MULTILINE)
             commands = re.findall(r"\btofu\s[^|;&]*?\b(init|plan|apply)\b", script)
             if not commands or (name, step.get("name")) == ("validate", STEP):
                 continue
             where = f"{name}: {step['name']}"
-            assert len(commands) == 1, where
+            ran += commands
+            assert len(ran) == len(set(ran)), where
             assert not re.search(r"\b(for|while|until)\b", script), where
-    assert "permissions" not in WORKFLOW["jobs"]["validate"]
+    assert not {"permissions", "environment", "env"} & set(WORKFLOW["jobs"]["validate"])
+    assert set(_step()["env"]) == {"CONFIG"}
     assert WORKFLOW["permissions"] == {"contents": "read"}
