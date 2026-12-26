@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -16,6 +17,7 @@ import pytest
 
 from ithildinruntime.core import StoreError, promotion_pause_key
 from ithildinruntime.runtime import ithildin, promotion
+from ithildinruntime.runtime.ithildin import pauses
 from ithildinruntime.runtime.ithildin.clears import Tools
 from ithildinruntime.runtime.ithildin.pauses import paper_account
 from ithildinruntime.runtime.promotion import Reason, Refused
@@ -253,14 +255,39 @@ def test_a_fix_goes_forward_with_the_switch_pulled_and_the_pause_lifted_once_sha
     """The pause goes only after shadow holds the fix, and the stop only after a session ran it."""
     steps = _section("#### Bring a fix to a stopped paper account", "\n#### ")
     in_order = (
-        "--name fix-forward",
-        "takes the digest shadow's pin names",
-        "takes the digest of shadow's newest finished run",
+        "**Keep paper stopped.** Pull paper's switch with `ithildin switch pull "
+        "--account paper1 --name fix-forward",
+        "Pull it whatever else stands",
+        "Read shadow's pin with",
+        "While paper has a registered sample open",
+        "takes the digest of shadow's newest finished run and not the pin's",
         "only once step 2's wait has ended",
         "ithildin promotion resume",
         "**Let the promotion run.**",
         "**Wait for a session to run the fix.**",
-        "**Clear what stands**, only then",
+        "**Clear the pull**, only then",
     )
     places = [steps.index(said) for said in in_order]
     assert places == sorted(places)
+
+
+def test_the_pause_a_person_writes_by_hand_is_the_one_the_job_reads() -> None:
+    """A checkout with no pause command writes the record by hand, under the key the job lists."""
+    steps = _section("#### Recover from a compromised build", "\n#### ")
+    key, bucket = (
+        re.search(rf"put-object [^\n]*--{flag} (\S+)", steps)[1] for flag in ("key", "bucket")
+    )
+    assert (key, bucket) == (promotion_pause_key(), "ithildin-runtime-paper")
+    record = json.loads(re.search(r"printf '%s\\n' '(\{.*\})' > ", steps)[1])
+    assert set(record) == {"format", "by", "at", "why"}
+    assert record["format"] == pauses.PAUSE_FORMAT
+
+
+def test_the_halts_page_says_a_pulled_switch_holds_no_release_back() -> None:
+    page = (Path(__file__).parents[1] / "docs" / "halts-and-drills.md").read_text()
+    row = next(
+        line
+        for line in page.splitlines()
+        if line.startswith("| A strategy file that does not load |")
+    )
+    assert "The pulled entry holds no release back" in row

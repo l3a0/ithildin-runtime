@@ -646,6 +646,14 @@ def test_the_block_and_pause_reads_are_the_last_step_before_the_writes(world: Wo
     assert [step for _, step in job.steps()][-3:] == [job.not_blocked, job.record, job.pin]
 
 
+def test_a_block_is_the_reason_given_where_a_pause_stands_too(world: World) -> None:
+    # The drill of a blocked release reads its page while the rollback's pause still stands.
+    _block_paper(world)
+    _pause(world)
+    assert world.promote() == 1
+    assert world.reports == [Reason.BLOCKED] and _pin(world) is None
+
+
 def test_a_pause_refuses_every_digest_until_it_is_lifted(world: World, capsys) -> None:
     """Unlike a block, a pause names no digest, so a new merge's digest is refused too."""
     _pause(world)

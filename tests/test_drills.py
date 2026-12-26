@@ -962,6 +962,10 @@ def test_the_startup_drill_checks_what_could_leave_paper_down_before_it_writes_t
     assert "**No pull named `startup-check` stands on paper.**" in first
     # A resume lifts whatever pause stands, so one a rollback left is read first.
     assert "6. **No pause on promotion stands.**" in first
+    # One set since then stops the drill between the pause and the pull.
+    paused = section.index("ithildin promotion pause --reason")
+    stops = section.index("so stop there, pull nothing, and tell the owner")
+    assert paused < stops < section.index("ithildin switch pull --account paper1")
     switched = re.findall(r"^ +uv run .* ithildin switch \w+ --account paper1 (.*)$", section, re.M)
     assert switched and all(rest.startswith("--name startup-check ") for rest in switched)
     # The runs that could move the pin or replace the VM are read before the pin is written.
