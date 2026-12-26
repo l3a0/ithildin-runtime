@@ -416,12 +416,9 @@ def test_the_pass_gives_nothing_up_while_a_cancel_by_the_brokers_id_is_pending(
         events={made.log.calls + 1: ForeignOrder(USO, D(3))},
         cancels={"": CancelFault.LOSE_REQUEST},
     )
-    (foreign,) = [row.broker_order_id for row in made.broker().open_orders().orders]
-    stage = switch(made)
     with pytest.raises(Halt):
-        stage(lambda: None)
-    made.faults = replace(made.faults, cancels={})
-    made.broker().cancel(foreign)
+        switch(made)(lambda: None)
+    assert len(made.view().pending_rows) == 1
     read_back: list[object] = []
     monkeypatch.setattr(OrderPath, "_unshown", lambda self, *asked: read_back.append(asked))
 
@@ -429,8 +426,9 @@ def test_the_pass_gives_nothing_up_while_a_cancel_by_the_brokers_id_is_pending(
         raise BrokerUnavailable("lookup", TimeoutError)
 
     monkeypatch.setattr(SimulatedBroker, "lookup", lookup)
+    nothing = OrdersRead((), (ReceivedPage(b"[]", made.clock.now()),), True)
     with pytest.raises(Halt) as halted:
-        stage(lambda: None)
+        switch(made, doctored(made, open_orders=lambda: nothing))(lambda: None)
     assert "is unsettled though the broker no longer lists it" in halted.value.reason
     assert f"the order {LOST} is in no row" in halted.value.reason
     assert read_back == [] and made.states()[LOST] == "InDoubt"
