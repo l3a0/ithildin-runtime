@@ -611,7 +611,6 @@ def test_no_mode_but_shadow_reads_the_drill_key(monkeypatch, mode: Mode) -> None
 
     monkeypatch.setattr(execution_worker, "_drilled", read)
     made = SendWorld(CLOSES)
-    made.store.put(drill_faults_key(DEPLOYMENT, "2026-11-03"), loses({NEXT: "lose_request"}))
     from ithildinruntime.adapters import FolderStore
 
     store = FolderStore.__new__(FolderStore) if mode is Mode.BACKTEST else made.store
@@ -625,8 +624,11 @@ def test_no_mode_but_shadow_reads_the_drill_key(monkeypatch, mode: Mode) -> None
         DEPLOYMENT,
         "2026-11-03",
         Faults(),
+        key=lambda: pytest.fail("the key was read"),
     )
-    if mode is Mode.BACKTEST:
+    if mode is Mode.PAPER:
+        assert isinstance(built, execution_worker._Paper)
+    elif mode is Mode.BACKTEST:
         assert not isinstance(built, Halt | execution_worker._Shadow)
         made.at, made.run = DECIDED, "2026-11-03"
         broker_at(built, DECIDED, lambda ref: pytest.fail(f"named {ref}"))
@@ -1001,6 +1003,10 @@ def test_the_lost_order_drill_ends_the_next_morning_and_the_next_decision_sends(
     assert f"No lookup settled it by {ended}" in result.halt.reason
     # A halted send stage writes no outcome file, so step 4 reads the order from `status`.
     assert not [key for key in made.store.blobs if key.endswith("/execution/send/outcome.json")]
+    # A lookup that evening cannot rule the order out, since its day has not ended.
+    made.prepare(close_of(DAYS[1]) + timedelta(hours=1))
+    made.recover()
+    assert made.view().orders[NEXT].state is OrderState.IN_DOUBT
     # The next session's run reads a blob of its own, which is absent, so no fault acts.
     second = close_of(DAYS[2]) - timedelta(hours=6)
     made.prepare(second)
@@ -1016,6 +1022,8 @@ def test_the_lost_order_drill_ends_the_next_morning_and_the_next_decision_sends(
     assert result.halt is None, result.halt
     order_now = made.view().orders[order_id(CHAN, second, 1)]
     assert order_now.intent.qty == 1 and order_now.state is OrderState.ACKNOWLEDGED
+    # The broker took that order alone, so nothing sent the lost one again.
+    assert made.submits() == [order_id(CHAN, second, 1)]
 
 
 def test_the_drill_strategys_execution_is_the_one_these_tests_send_with() -> None:

@@ -2953,7 +2953,7 @@ Run them in this order, apart from drill 16, which runs before a session's first
 17. [Drill the kill switch on shadow](#drill-the-kill-switch-on-shadow), in a session where no other drill acts on the decision at close−20, since it cancels that decision's order.
 18. [Drill a stale supervisor heartbeat on shadow](#drill-a-stale-supervisor-heartbeat-on-shadow), after the session's last decision has sent, in a session with no pull or clear of the kill switch, whose run holds no halt, since monitoring judges no heartbeat after one. It may share the session of drill 19 where it runs first.
 19. [Drill a restart cap on shadow](#drill-a-restart-cap-on-shadow), after the session's last decision, in a session where no other drill acts on that decision or after it but drill 18, which runs before it, since it halts the run and holds every strategy at the next session's start until `ithildin halt clear` runs.
-20. [Drill an order given up as lost on shadow](#drill-an-order-given-up-as-lost-on-shadow), over two sessions that no other drill shares, since it writes the first run's faults blob, halts that run and holds every strategy at the next session's start until step 7 clears the hold.
+20. [Drill an order given up as lost on shadow](#drill-an-order-given-up-as-lost-on-shadow), over two sessions that no other drill shares, apart from the dead-man check's on the first morning, since it writes the first run's faults blob, halts that run and holds every strategy at the next session's start until step 7 clears the hold.
 
 The records of drills 7, 8, 9 and 10 also carry the push of every row that runs in test alone and whose page takes the same path, so those rows need no shadow drill of their own, as [Which shadow record carries each page's path](halts-and-drills.md#which-shadow-record-carries-each-pages-path) says. A record carries them only while shadow's VM in service is the one the drill ran on, because part of each path ships with the host's files, which reach a VM only at its first boot. Before counting such a record, check that each condition below holds. Where one does not, the drill runs again, in a session that condition 3 passes. A refresh or a replacement under way is the one exception, and condition 2 says to wait for it to end and read again.
 
@@ -3299,7 +3299,7 @@ Slice 1 runs one supervisor, so while the host restarts it nothing watches the r
 
 6. **Expect the run to go on.** After the next decision, `uv run --locked --extra ithildin ithildin status --account shadow1` shows its stages' results, and after the close, the run's stop.
 
-The row's third expectation, that a deadline which lapsed while the supervisor was down halts the run once it is back, needs an order left in doubt, which shadow's simulated broker does not leave. `tests/test_supervisor.py`'s `test_a_deadline_that_lapses_while_the_supervisor_is_down_halts_the_run_once_it_is_back` holds it. Say so in the note, and record with `--drill supervisor-restarted --push arrived` where steps 3 to 6 held.
+The row's third expectation, that a deadline which lapsed while the supervisor was down halts the run once it is back, needs an order left in doubt. Shadow's simulated broker leaves one only where a drill's faults blob loses its request, and this drill writes no blob. `tests/test_supervisor.py`'s `test_a_deadline_that_lapses_while_the_supervisor_is_down_halts_the_run_once_it_is_back` holds it. Say so in the note, and record with `--drill supervisor-restarted --push arrived` where steps 3 to 6 held.
 
 #### Drill the late cancel under a pulled switch
 
@@ -3404,7 +3404,7 @@ Steps 1 to 4 run from the laptop, and step 5 runs in a session on shadow's VM, o
 | close−4 | 20:56 UTC | 17:56 UTC | The last pass that may start, and step 5's count of alarm lines ends |
 | close+30 | 21:30 UTC | 18:30 UTC | The earliest the run's stop comes, which ends step 5's time |
 
-Before close−20, make a worktree of the commit shadow's release was built from, as that drill's opening steps say, and run step 2's check from it, so the check reads the blob as shadow will. Run the drill only where that commit's `read_drill` takes format 3, which `grep -c 'DRILL_FORMAT = 3' ../shadow-release-<commit>/src/ithildinruntime/execution/brokers/faults.py` shows by printing 1. However the drill ends, remove the worktree from the `main` checkout once it is over.
+Before close−20, make a worktree of the commit shadow's release was built from, as that drill's opening steps say, and run step 2's check from it, so the check reads the blob as shadow will. Run the drill only where that commit's `read_drill` takes format 3, which step 2's check shows by printing the fault. A refusal that lists the formats it reads without 3 means the release predates this drill, so stop. However the drill ends, remove the worktree from the `main` checkout once it is over.
 
 1. **Wait for the send result.** After the decision at close−20, with the session's New York date and the decision's UTC time as `YYYYMMDDTHHMMSSZ`, expect this to print the result's key. Where it prints nothing by close−17, the session is no drill, and nothing is recorded.
 
@@ -4115,7 +4115,13 @@ An order whose request never reached the broker stays in doubt until the next tr
 
 ##### When to run the lost order's drill
 
-The drill spans two sessions. It loses the order of the decision at close−40, the session's last market order for the day, so the halt that follows costs one decision, close−20's. The price is the rest of that session.
+The drill spans two sessions. It loses the order of the decision at close−40, the session's last order that is good for the whole day, because the decision at close−20 sends its order to the closing auction.
+
+The price comes in three parts.
+
+1. The halt that follows costs one decision, close−20's.
+2. The dead-man check stays down until day 2's 10:00 ping, and until then a VM that dies sends no new page of it.
+3. Shadow's journal then holds a `lost`, so shadow can no longer be pinned back past the release of [PR #881](https://github.com/l3a0/ithildin-runtime/pull/881), the first that reads a `lost` of an order for the day. [What no rollback may go past](#what-no-rollback-may-go-past) says why.
 
 **Table:** The lost order's drill, in New York time
 
@@ -4131,8 +4137,8 @@ The drill spans two sessions. It loses the order of the decision at close−40, 
 
 Run it where all four conditions hold.
 
-1. **Day 1 is a full session and the next weekday is a session too.** On a half day the decision at close−40 sells, so the next session's first decision has nothing to send. The decisions after a half day's close only ping, and they would page for a late report and a late outcome match. The start on a weekday market holiday gives the order up, and then no decision follows it.
-2. **No other drill runs in either session.** The run's faults blob is written once, and the halt stops everything after it.
+1. **Day 1 is a full session and the next weekday is a session too.** On a half day the decision at close−40 sells, so the next session's first decision has nothing to send. The decisions after a half day's close only ping, and they would page for a late report and a late outcome match. A weekday market holiday's start looks nothing up, so the order stays in doubt, the supervisor halts that day's run too, and the start of the next trading session gives the order up.
+2. **No other drill runs in either session, apart from the dead-man check's on the morning of day 1.** The run's faults blob is written once, and the halt stops everything after it.
 3. **`ithildin status --account shadow1` shows the kill switch not pulled, no halt of `drill_rest`, no halt of the run and no order in doubt.**
 4. **The dead-man check may go down.** Monitoring's ping at close−20 never comes, because the run is halted, so healthchecks.io takes the check down after its grace of 16 minutes. While a registered sample is open on paper, or is due to open within 14 days, that change holds the digest from paper where an earlier session ran on it too. So then the drill runs only on a digest's first session, which step 1 of [Drill the dead-man check on shadow](#drill-the-dead-man-check-on-shadow) checks. That drill needs the same first session's morning, and it ends before this one starts.
 
@@ -4153,11 +4159,17 @@ Before step 2, make a worktree at the commit shadow's release was built from, wi
    uv run --locked python -c 'import sys; from ithildinruntime.execution.brokers.faults import read_drill; print(read_drill(open(sys.argv[1], "rb").read()))' "$f"
    ```
 
-3. **Write the blob at least 10 minutes before the decision.** The write is create-only, so `PreconditionFailed` means the run holds a faults blob already, the drill stops there, and nothing is recorded.
+3. **Write the blob at least 10 minutes before the decision.** The write is create-only. Where it fails for any reason, `PreconditionFailed` included, read the key with the second command, because a write whose answer was lost may have landed.
 
    ```bash
    aws s3api put-object --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --key runs/shadow/<YYYY-MM-DD>/drills/faults.json --body "$f" --if-none-match '*'
    ```
+
+   ```bash
+   aws s3api get-object --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --key runs/shadow/<YYYY-MM-DD>/drills/faults.json "$f.got" >/dev/null && cmp "$f" "$f.got" && echo "the blob step 2 checked"
+   ```
+
+   Where the read prints `the blob step 2 checked`, go on. Where `cmp` says the files differ, the run holds another blob, so the drill stops there and nothing is recorded. Where the read says `NoSuchKey`, no blob landed, so write again while 10 minutes are left. Where it gives any other error, read again. Where it still fails, tell the owner that the blob may have landed, and expect step 4's pages.
 
 4. **Expect five pages after the decision.** Do none of what they ask, because step 7 is where this drill clears, and shadow's simulated broker has no site to cancel at.
    1. About 2 minutes after the send, once the send stage's lookups end, come three pages in no set order. The first is the order's own, titled `ithildin shadow: execution.in-doubt`. The second is titled `ithildin shadow: execution.legs-stand`, because the send ended in anything but an acknowledgement. The third is titled `ithildin shadow: monitoring.halt`, for the halt the send stage stored.
@@ -4165,11 +4177,13 @@ Before step 2, make a worktree at the commit shadow's release was built from, wi
 
    Then run `uv run --locked --extra ithildin ithildin status --account shadow1`, and expect its line `orders in doubt:` to list the order alone. Where the line says `none` and no page came, the decision sent no order or the fault did not act, so the session is no drill and nothing is recorded.
 
-5. **Expect a clear to be refused that afternoon.** The hold that stops the strategy is written only at the next session's start, under an id that names the run's last decision, so its id is known now. Expect a line that starts `refused: no list of shadow1's open firings shows` and exit code 1. Nothing is written. Where the clear is taken, the drill has failed.
+5. **Expect a clear to be refused that afternoon.** The hold that stops the strategy is written only at the next session's start, under an id that names the last decision the journal holds. That is step 1's, because the run halts before close−20 sends anything, so the id is known now. Run this on day 1 only, since after the next start the hold stands and the same command could clear it before step 7's look. Expect a line that starts `ithildin: refused: no list of shadow1's open firings shows` and exit code 1. Nothing is written. This shows only that a halt not yet written cannot be cleared early. Tests hold the other refusal, of a clear before the outcome match has judged past the hold.
 
    ```bash
    uv run --locked --extra ithildin ithildin halt clear --account shadow1 drill_rest/supervisor-unclean_stop-<decision>-1 --reason "drill of an order given up, step 5; expected to be refused"
    ```
+
+   Where the clear is taken instead, the drill has failed, so tell the owner. The next morning's hold still stands, under an id that ends in `-2`, because the supervisor passes over an id a clear already names. Step 7 then clears that id.
 
    About 15:56 the dead-man check goes down, and healthchecks.io pushes to shadow's topic. That push is expected and is not the page this drill records. No comparison with the replay runs for the session, because the run's halt stands as the result of every later stage, so a page of a comparison is not the drill's.
 6. **Expect two pages at the next session's start, between 09:00 and 09:20.**
@@ -4180,7 +4194,11 @@ Before step 2, make a worktree at the commit shadow's release was built from, wi
    uv run --locked --extra ithildin ithildin alarm explain --account shadow1 --since "<YYYY-MM-DD of day 2> 13:00"
    ```
 
-   Where no such page has come by 09:20, read `ithildin status --account shadow1`. An order still in doubt then halts day 2's run. Clear nothing, tell the owner, and record the drill as failed.
+   Where this drill's page, the second, has not come by 09:20, the drill has failed. Tell the owner, and read the `orders in doubt:` line of `ithildin status --account shadow1`.
+
+   - Where it lists the order, the start has not given the order up, and the supervisor halts day 2's run. Clear nothing, and record the drill as failed.
+   - Where it says `none`, the order was given up and its page was lost. Take step 7 to clear the hold, and record the drill as failed.
+   - Where it says `not known`, the journal could not be read. Clear nothing, and read it again.
 7. **Follow the page, then clear the hold by 09:55.** The page asks for a look at the broker's own site before any clear. Shadow's simulated broker has no site, so on shadow read `ithildin status` in its place, and expect `orders in doubt: none`. On paper and live, look at the site first. Where it shows an order or a fill the platform does not count, clear nothing and tell the owner.
 
    List the halts, and clear the one whose reason says day 1's run ended uncleanly. It has the id step 5 tried. A clear refused because the outcome match has not judged past the hold is right too, so run it again a minute later.
@@ -4190,7 +4208,7 @@ Before step 2, make a worktree at the commit shadow's release was built from, wi
    uv run --locked --extra ithildin ithildin halt clear --account shadow1 drill_rest/supervisor-unclean_stop-<decision>-1 --reason "drill of an order given up"
    ```
 
-   A clear at or after 10:00 comes too late for step 8, because the held strategy sends nothing at that decision. Clear it all the same, and use the first later decision that buys, 40 minutes after 10:00.
+   A clear at or after 10:00 comes too late for step 8, because the held strategy sends nothing at that decision. Clear it all the same, and use the first decision after the clear that buys. Those are 10:40, 11:20 and every 40 minutes after.
 8. **Expect the next decision to send.** The lost order was a buy that never happened, so the book is flat and the decision at 10:00 buys. Read the send stage's outcome, with day 2's date and that decision's UTC time, and expect one order, `Acknowledged`.
 
    ```bash
@@ -4203,7 +4221,12 @@ Record with `--drill order-given-up --session <day 1> --outcome held --push arri
 
 ##### Where a merge replaces the VM during the lost order's drill
 
-Go on with the next step. The faults blob, the journal and the run's halt sit in the bucket and name no VM, so the new VM reads all three. It pages that the machine changed, which is no part of the drill. A VM replaced while the order was being sent leaves the lookups to the new one, so step 4's first pages can come later. Day 2's session starts on whichever VM is in service.
+Go on with the next step. The faults blob, the journal and the run's halt sit in the bucket and name no VM, so the new VM reads all three. Day 2's session starts on whichever VM is in service. The new VM pages that the machine changed, which is no part of the drill, and it changes which of step 4's pages come. Each case below still counts as step 4 holding.
+
+1. **The VM was replaced before the send stage's lookups ended.** The old VM usually finishes them as it shuts down, and step 4's pages come as written. Where it ends first, the new VM takes the stage over and sends a page titled `ithildin shadow: execution.taken-over`, and either of step 4's first two may not come. Where that takes longer than 5 minutes after the send, `monitoring.halt` does not come either, because the supervisor's halt stands as monitoring's result.
+2. **The VM was replaced after the lookups ended.** `execution.taken-over` can come as well as step 4's pages. `supervisor.run-halted` and the host's page of the supervisor's unit can come twice, once from each VM.
+
+Do none of what these pages ask either, and do not start the unit again.
 
 ### Turn shadow's evening step off and on
 
