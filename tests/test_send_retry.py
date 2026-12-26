@@ -833,33 +833,28 @@ def _accepted(changes: dict, broker: str = "b-1"):
 
 NO_ROW = FoundOrder(Outcome.NOT_FOUND, (), True, b"[]")
 
-# The seven outcomes a later lookup may settle, each by its words in the reason.
+# The outcomes a later lookup may settle, each by its words in the reason.
 STILL = {
-    "the list fails": (None, lambda w: _fails("orders"), None, "could not be read"),
+    "the list fails": (lambda w: _fails("orders"), None, "could not be read"),
     "the list is not whole": (
-        None,
         lambda w: lambda: FoundOrder(Outcome.ACCEPTED, (copy(w.orders[0]),), False, b"[]"),
         None,
         "did not come whole",
     ),
-    "a day order is in no row": ("day", lambda w: lambda: NO_ROW, None, "only a closing"),
-    "a closing order is in no row yet": (None, lambda w: lambda: NO_ROW, None, "may still arrive"),
-    "the lookup fails": (None, None, lambda w: _fails("lookup"), "failed"),
+    "the order is in no row yet": (lambda w: lambda: NO_ROW, None, "may still arrive"),
+    "the lookup fails": (None, lambda w: _fails("lookup"), "failed"),
     "the lookup finds nothing": (
-        None,
         None,
         lambda w: lambda: Ack(Outcome.NOT_FOUND, None, None, b"", CAME),
         "stays in doubt",
     ),
-    "the lookup has no copy": (None, None, lambda w: _accepted(None)(w), "no copy"),
+    "the lookup has no copy": (None, lambda w: _accepted(None)(w), "no copy"),
     "the lookup names another id": (
-        None,
         None,
         lambda w: _accepted({}, "b-2")(w),
         "answers accepted, as",
     ),
     "a rejected copy shows a fill": (
-        None,
         None,
         lambda w: _accepted({"state": BrokerState.REJECTED, "filled": Decimal(1)})(w),
         "rejected with 1 filled",
@@ -868,13 +863,9 @@ STILL = {
 
 
 @pytest.mark.parametrize("case", sorted(STILL))
-def test_each_outcome_a_later_lookup_may_settle_is_still_in_doubt(monkeypatch, case: str) -> None:
-    kind, find, look, words = STILL[case]
+def test_each_outcome_a_later_lookup_may_settle_is_still_in_doubt(case: str) -> None:
+    find, look, words = STILL[case]
     world, name = doubted_at_path()
-    if kind == "day":
-        # The path reads an order it may not give up as lost as a day order, which a broker may
-        # hold for the next open.
-        monkeypatch.setattr(order_path, "may_be_lost", lambda intent: False)
     halt = settle_at_path(world, name, find and find(world), look and look(world))
     assert isinstance(halt, StillInDoubt), halt
     assert words in halt.reason

@@ -44,6 +44,7 @@ from ithildinruntime.core import (
 from ithildinruntime.core.storage import StoreUnavailable
 from ithildinruntime.execution import suite as runs
 from ithildinruntime.execution import switch
+from ithildinruntime.execution.alarms import GIVEN_UP
 from ithildinruntime.execution.brokers.alpaca import ORDER_PAGE, RECORD_PAGE, RateLimited
 from ithildinruntime.execution.brokers.faults import (
     CancelFault,
@@ -313,6 +314,17 @@ def test_4_a_second_run_refuses_until_the_first_is_released_and_a_release_journa
     assert view.orders[ID].state is OrderState.ACKNOWLEDGED
     ends = [r for r in entries(made) if isinstance(r, SuiteEndEntry)]
     assert ends == [SuiteEndEntry(run, True, "the run's order was looked up and is working")]
+
+
+def test_4_a_release_gives_up_an_order_the_broker_never_took_and_alarms_once() -> None:
+    made = world(Faults(orders={ID: OrderFault.LOSE_REQUEST}))
+    assert bought(made) == 1
+    (run,) = made.view().suites
+    made.clock.at = close_of(FULL) + timedelta(minutes=10)
+    assert suite(made).release(run, "Alpaca never received the order") == 0
+    assert made.view().orders[ID].state is OrderState.LOST
+    (alarm,) = [a for a in made.alarms.alarms if a.cause.startswith(GIVEN_UP.cause)]
+    assert f"the order {ID} is lost: " in alarm.reason
 
 
 def test_4_a_release_of_a_run_whose_order_stays_unsettled_journals_nothing() -> None:

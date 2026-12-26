@@ -275,6 +275,7 @@ HALTS = [
     "execution.nothing-sent",
     "execution.legs-stand",
     "execution.unsettled",
+    "execution.given-up",
     "execution.close-read",
     "execution.process-ending",
     "execution.process-ends",

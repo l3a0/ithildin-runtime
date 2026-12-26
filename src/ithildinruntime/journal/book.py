@@ -1508,10 +1508,8 @@ def _ack(step: Step, record: AckEntry) -> None:
 def _lost(step: Step, record: LostEntry) -> None:
     """An order in doubt that a whole list omitted, asked for once the order could not arrive.
 
-    `lost_from` says when that is for each kind of order. The order path writes
-    one for a closing-auction order alone until #211's second pull request, so
-    every release a rollback may pick reads the wider entry before one is
-    written.
+    `lost_from` says when that is for each kind of order, and the order path
+    reads the same function before it writes one.
     """
     order, state = _next(step, record.client_order_id, Move.LOST)
     _require_read(step, record.read)

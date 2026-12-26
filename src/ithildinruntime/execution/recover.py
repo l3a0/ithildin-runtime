@@ -92,6 +92,7 @@ from ithildinruntime.core import (
     Halt,
     HardCaps,
     OrderRecord,
+    OrderState,
     Progress,
     Snapshot,
     StageDecision,
@@ -348,9 +349,9 @@ class RecoverStage:
 
         The receive loop runs recover only once the last decision's send stage
         has a result, so each such plan's stage has ended. Each order of it is
-        settled by `OrderPath.settle`, which sends nothing. An order in doubt or
-        lost alarms, since a crash writes no entry and this can be the first a
-        person hears of it.
+        settled by `OrderPath.settle`, which sends nothing. An order in doubt
+        alarms, since a crash writes no entry and this can be the first a person
+        hears of it. One given up as lost alarms from the order path.
         """
         plans = [entry for entry in view.decisions.values() if not _settled_plan(entry, view)]
         if not plans:
@@ -381,7 +382,7 @@ class RecoverStage:
                 failed.append(halt.reason)
                 added = self._alarm(NOT_SETTLED(halt.reason, scope=name), report) or added
                 continue
-            if settled.said:
+            if settled.said and settled.state is not OrderState.LOST:
                 added = self._alarm(NOT_SETTLED(settled.said, scope=name), report) or added
         view = self._account.view(report)
         said: list[str] = []

@@ -1094,8 +1094,8 @@ def test_2_a_cause_that_stands_pages_once_in_a_process_whatever_file_each_decisi
     assert len(whole) == 1
 
 
-def test_2_an_order_of_the_day_a_list_omits_is_never_given_up_as_lost() -> None:
-    """A broker may hold a day order that arrives after its close for the next session's open."""
+def test_2_an_order_of_the_day_a_list_omits_is_given_up_as_lost_the_next_session() -> None:
+    """The list is asked for past midnight in New York, when a broker lists what it queued."""
     world = RecoverWorld(flat_prices())
     at = close_of(DAYS[1])
     (made,) = world.orders(at, [(10, GLD)])
@@ -1104,9 +1104,8 @@ def test_2_an_order_of_the_day_a_list_omits_is_never_given_up_as_lost() -> None:
     journaled(world, *SENT, ("in_doubt", 1))
     world.prepare(close_of(DAYS[2]))
     result = world.attempt()
-    assert result.halt is not None
-    assert "only a closing-auction order is given up as lost" in result.halt.reason
-    assert world.view().orders[ONE].state is _S.IN_DOUBT
+    assert result.halt is None, result.halt.reason
+    assert world.view().orders[ONE].state is _S.LOST
 
 
 def test_2_an_answer_this_process_owes_is_settled_before_the_view() -> None:
