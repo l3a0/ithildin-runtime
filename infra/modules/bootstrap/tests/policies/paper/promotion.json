@@ -70,21 +70,6 @@
     },
     {
       "Action": [
-        "s3:GetObject"
-      ],
-      "Effect": "Allow",
-      "Resource": [
-        "arn:aws:s3:::ithildin-runtime-paper/journal/paper1/*",
-        "arn:aws:s3:::ithildin-runtime-paper/accounts/paper1/caps.json",
-        "arn:aws:s3:::ithildin-runtime-paper/accounts/paper1/releases/*",
-        "arn:aws:s3:::ithildin-runtime-paper/accounts/paper1/stop.json",
-        "arn:aws:s3:::ithildin-runtime-paper/accounts/paper1/switch.json",
-        "arn:aws:s3:::ithildin-runtime-paper/leases/accounts/paper1.json"
-      ],
-      "Sid": "ReadWhetherTheAccountIsClear"
-    },
-    {
-      "Action": [
         "s3:PutObject"
       ],
       "Effect": "Allow",

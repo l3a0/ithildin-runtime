@@ -54,12 +54,9 @@ each step that reads or writes a bucket, so the tests drive them over a folder s
    promotion stands** in paper's. A block covers one digest, while a pause refuses every
    digest until a person resumes promotion, so a rollback's fault that the next merge carries
    again is not promoted. `not_paused` lists the pause's one key, because the promotion role
-   already lists the bucket, and refuses with `Reason.PAUSED`, apart from `NOT_CLEAR`, so the
-   page says a pause stands rather than that paper is not clear. A block or pause read that
-   fails refuses, rather than reading as neither.
-5. **Whether paper is clear**, which `runtime.ithildin.clearance.hold` reads, because it reads
-   paper's journal, which the import rule keeps out of this package.
-6. **The promotion record**, created only where none exists, saying whether the run waited
+   already lists the bucket, and refuses with `Reason.PAUSED`, so the page says a person's
+   pause stands. A block or pause read that fails refuses, rather than reading as neither.
+5. **The promotion record**, created only where none exists, saying whether the run waited
    for shadow's health and which sessions a drill halted. A re-run finds its own, reads it
    back, and goes on where it names the same digest.
 
@@ -152,10 +149,8 @@ _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 class Reason(StrEnum):
     """Why a promotion was refused, which the job reports as its metric's dimension."""
 
-    NOT_CLEAR = "paper-not-clear"
     BLOCKED = "blocked"
-    # A person paused promotion, after a rollback, until they resume it. Apart from NOT_CLEAR,
-    # which `runtime.ithildin.clearance.Hold` gives, so the page names the pause.
+    # A person paused promotion, such as before a rollback, until they resume it.
     PAUSED = "promotion-paused"
     READ_FAILED = "read-failed"
     # An attestation refused, a deploy record missing, naming another digest, or naming no

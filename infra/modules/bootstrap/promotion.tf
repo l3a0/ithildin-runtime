@@ -1,6 +1,6 @@
 # The promotion job's role and the promotion check, where promote_from is set, as on paper.
 # docs/architecture/07-deployment.md's environment rules 1, 2, 5 and 6 say what the job does,
-# and scripts/promote_paper.py's docstring lists its twelve steps, which the comments below
+# and scripts/promote_paper.py's docstring lists its ten steps, which the comments below
 # name. The owner applies this with the rest of the environment's bootstrap, so the role and
 # the check exist before the merge that turns the job's schedule on.
 #
@@ -8,7 +8,7 @@
 #    the GitHub environment <environment>-promotion alone. It reads the source environment's
 #    records and its own environment's, and writes only this environment's pin and promotion
 #    records.
-# 2. The check is six CloudWatch alarms on the namespace the job reports to: one that fires
+# 2. The check is five CloudWatch alarms on the namespace the job reports to: one that fires
 #    once no report lands for 38 hours, and one for each reason a refusal names. Each emails through
 #    the account's alarm topic and pushes through the API destination the owner creates, by
 #    one EventBridge rule each, as infra/modules/session_ready does.
@@ -40,7 +40,6 @@ locals {
   # No angle brackets, which the route's template would read as placeholders.
   promotion_first = "Run first: gh run list --workflow ${coalesce(var.promotion_workflow, "none")} --limit 5, then read the newest failed run's log, whose error line names the step that refused and why"
   promotion_reasons = {
-    "paper-not-clear"  = "${local.environment} holds an open halt, a set kill switch, a fired loss stop, a pending override or a lease held by a lost VM"
     "blocked"          = "a rollback blocked the release in one of the two buckets"
     "promotion-paused" = "a person paused promotion to ${local.environment}, and the pause stands until ithildin promotion resume lifts it"
     "read-failed"      = "a read of a bucket, GitHub or healthchecks.io failed"
@@ -152,7 +151,7 @@ resource "aws_iam_role_policy" "promotion" {
       },
       {
         # Step 1: the source's pin, which names the digest the job judges while no registered
-        # sample is open. Steps 2, 4, 8 and 10: the source's deploy record, which names the
+        # sample is open. Steps 2, 4 and 8: the source's deploy record, which names the
         # commit the attestation is checked against, and its block records.
         Sid    = "ReadTheSourcesPinAndDeployAndBlockRecords"
         Effect = "Allow"
@@ -173,7 +172,7 @@ resource "aws_iam_role_policy" "promotion" {
         Resource = ["${local.source_bucket}/drills/*"]
       },
       {
-        # Steps 2, 8, 10 and 11: whether the release was promoted already, its block
+        # Steps 2, 8 and 9: whether the release was promoted already, its block
         # records, and the promotion record a re-run reads back.
         Sid    = "ReadThePinAndThePromotionAndBlockRecords"
         Effect = "Allow"
@@ -185,24 +184,7 @@ resource "aws_iam_role_policy" "promotion" {
         ]
       },
       {
-        # Step 9: whether the environment is clear. The journal's clears, the caps and the
-        # release blobs the release test reads where a clear names a halt, the loss stop,
-        # the kill switch and the account's lease. The halts and the overrides are only
-        # listed, so no read of either is granted.
-        Sid    = "ReadWhetherTheAccountIsClear"
-        Effect = "Allow"
-        Action = ["s3:GetObject"]
-        Resource = [
-          "${local.bucket}/journal/${local.account}/*",
-          "${local.bucket}/accounts/${local.account}/caps.json",
-          "${local.bucket}/accounts/${local.account}/releases/*",
-          "${local.bucket}/accounts/${local.account}/stop.json",
-          "${local.bucket}/accounts/${local.account}/switch.json",
-          "${local.bucket}/leases/accounts/${local.account}.json",
-        ]
-      },
-      {
-        # Steps 11 and 12: create the promotion record, then write the pin.
+        # Steps 9 and 10: create the promotion record, then write the pin.
         Sid    = "CreateAPromotionRecordAndPutThePin"
         Effect = "Allow"
         Action = ["s3:PutObject"]

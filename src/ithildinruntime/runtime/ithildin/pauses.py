@@ -6,10 +6,12 @@ that. While it stands, every run of the promotion job that reaches the pause che
 reason `promotion-paused`, which pages. A run that ends earlier, because paper already holds
 shadow's digest or the digest waits, reports no refusal, and the alarm stays set while refusals
 repeat, so the record, not the pages, says whether a pause stands.
-`runtime.promotion.not_paused` reads it, at the promotion's step 8 and again at step 10.
+`runtime.promotion.not_paused` reads it, at the promotion's step 8, its last read before
+it writes.
 
-The pause is named apart from `clearance.Hold`, which is what stops paper itself, such as an
-open halt or a set kill switch, so a page tells a pause a person set from a fault.
+Of the stops a person can set, only the pause holds a release back. Nothing that stops paper
+itself does, such as an open halt or a set kill switch, because a stop stands whichever release
+runs.
 
 1. **One record, in paper's bucket.** `core.promotion_pause_key` names it, under `release/`
    but outside the bucket's create-only prefixes, so it can be lifted. The bucket's policy
@@ -98,8 +100,8 @@ def promotion_resume(tools: Tools, say: Say) -> None:
         return
     except StaleTag:
         raise Refused(
-            f"a pause was set again at {key} after this read, so it still stands. Run "
-            "`ithildin promotion resume` again, which says who set it and lifts the one it reads"
+            f"a pause was set again at {key} after this read, so it still stands. Read "
+            "why it was set, and run `ithildin promotion resume` again only once that has ended"
         ) from None
     except StoreError as error:
         raise _said(error, f"the pause at {key} may not have been lifted", "lifted") from None

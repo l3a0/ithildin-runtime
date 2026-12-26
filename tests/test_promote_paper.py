@@ -27,6 +27,7 @@ import yaml
 
 from ithildinruntime.adapters import FolderStore
 from ithildinruntime.core import (
+    BOOK_DIFFERS,
     DRILL_RECORD_FORMAT,
     DRILLS,
     REPLAY_OUTPUT,
@@ -48,6 +49,7 @@ from ithildinruntime.core import (
     RunHalt,
     RunStop,
     StoreUnavailable,
+    account_halt_key,
     account_lease_key,
     blocked_record_key,
     build_plan,
@@ -58,9 +60,9 @@ from ithildinruntime.core import (
     encode_output,
     kill_switch_key,
     loss_stop_key,
+    off_switch_key,
     output_key,
     override_key,
-    overrides_prefix,
     plan_key,
     promotion_pause_key,
     promotion_record_key,
@@ -400,7 +402,7 @@ def test_a_healthy_digest_is_promoted_once(world: World, capsys) -> None:
     assert record["waited_for_shadow"] is True and record["drilled"] == {}
     assert _pin(world) == DIGEST and world.reports == [None]
     out = capsys.readouterr().out
-    assert "12 of 12 steps passed" in out and "leave out" not in out
+    assert "10 of 10 steps passed" in out and "leave out" not in out
     # A second run changes nothing.
     assert world.promote() == 0
     assert world.pins == [DIGEST] and world.reports == [None, None]
@@ -560,32 +562,11 @@ def _fill_in_dispute(world: World) -> None:
         add(journal, made)
 
 
-def _cleared_dispute(world: World) -> None:
-    # A person ended the dispute, so the release test releases it and the promotion goes on.
-    from ithildinruntime.journal import ClearEntry, Journal
-    from tests.support.journals import BY, add
-
-    _fill_in_dispute(world)
-    _put(world.paper, "accounts/paper1/caps.json", b"{}")
-    journal = Journal(world.paper, "paper1", "f" * 32)
-    (dispute,) = journal.view().disputes
-    blob = json.dumps({"account": "paper1", "firing": str(dispute.seq)}).encode()
-    _put(world.paper, f"accounts/paper1/releases/{sha256_of(blob)}.json", blob)
-    add(journal, ClearEntry(str(dispute.seq), sha256_of(blob), "looked at the statement", BY))
-
-
 def _checks_fail(world: World) -> None:
     world.checks.fails = True
 
 
 REFUSALS = [
-    (_set_switch, Reason.NOT_CLEAR, "paper's kill switch is set"),
-    (_override, Reason.NOT_CLEAR, "an override not yet applied"),
-    (_lost_lease, Reason.NOT_CLEAR, "held past its expiry"),
-    (_halt, Reason.NOT_CLEAR, "open halts"),
-    (_outside_fill, Reason.NOT_CLEAR, "paper holds 1 open halts"),
-    (_fill_in_dispute, Reason.NOT_CLEAR, "paper holds 1 open halts"),
-    (_loss_stop, Reason.NOT_CLEAR, "paper's loss stop has fired"),
     (_block_shadow, Reason.BLOCKED, "ithildin-runtime-shadow's bucket"),
     (_block_paper, Reason.BLOCKED, "ithildin-runtime-paper's bucket"),
     (_pause, Reason.PAUSED, "a person paused promotion to paper"),
@@ -629,11 +610,6 @@ def test_each_refusal_with_no_sample_open_writes_nothing_and_reports_its_reason(
     _refuses(world, capsys, breaks, reason, said)
 
 
-def test_a_dispute_a_person_ended_lets_the_promotion_through(world: World) -> None:
-    _cleared_dispute(world)
-    assert world.promote() == 0 and _pin(world) == DIGEST
-
-
 def _refuses(world: World, capsys, breaks, reason: Reason, said: str) -> None:
     breaks(world)
     assert world.promote() == 1
@@ -645,34 +621,37 @@ def _refuses(world: World, capsys, breaks, reason: Reason, said: str) -> None:
         world.paper.get(promotion_record_key(DIGEST))
 
 
-def test_a_block_that_lands_between_the_two_reads_refuses(world: World, monkeypatch) -> None:
-    job = world.job()
-    clear = job.clear
-
-    def clear_then_block() -> None:
-        clear()
-        _block_paper(world)
-
-    monkeypatch.setattr(job, "clear", clear_then_block)
-    assert job() == 1
-    assert world.reports == [Reason.BLOCKED] and _pin(world) is None
-
-
-def test_a_pause_that_lands_between_the_two_reads_refuses(
-    world: World, monkeypatch, capsys
+@pytest.mark.parametrize(
+    ("lands", "reason"), [(_block_paper, Reason.BLOCKED), (_pause, Reason.PAUSED)]
+)
+def test_a_block_or_a_pause_that_lands_while_the_run_reads_refuses(
+    world: World, monkeypatch, capsys, lands, reason: Reason
 ) -> None:
-    # A pause set while the run reads, after step 8 and before step 10, refuses at step 10.
+    # Step 8 is the job's last read, so one that lands during the reads before it is seen.
     job = world.job()
-    clear = job.clear
+    host_files = job.host_files
 
-    def clear_then_pause() -> None:
-        clear()
-        _pause(world)
+    def read_then_land() -> None:
+        host_files()
+        lands(world)
 
-    monkeypatch.setattr(job, "clear", clear_then_pause)
+    monkeypatch.setattr(job, "host_files", read_then_land)
     assert job() == 1
-    assert world.reports == [Reason.PAUSED] and _pin(world) is None
-    assert "step 10 of 12 refused, for promotion-paused" in capsys.readouterr().out
+    assert world.reports == [reason] and _pin(world) is None
+    assert f"step 8 of 10 refused, for {reason}" in capsys.readouterr().out
+
+
+def test_the_block_and_pause_reads_are_the_last_step_before_the_writes(world: World) -> None:
+    job = world.job()
+    assert [step for _, step in job.steps()][-3:] == [job.not_blocked, job.record, job.pin]
+
+
+def test_a_block_is_the_reason_given_where_a_pause_stands_too(world: World) -> None:
+    # The drill of a blocked release reads its page while the rollback's pause still stands.
+    _block_paper(world)
+    _pause(world)
+    assert world.promote() == 1
+    assert world.reports == [Reason.BLOCKED] and _pin(world) is None
 
 
 def test_a_pause_refuses_every_digest_until_it_is_lifted(world: World, capsys) -> None:
@@ -680,7 +659,7 @@ def test_a_pause_refuses_every_digest_until_it_is_lifted(world: World, capsys) -
     _pause(world)
     assert world.promote() == 1
     out = capsys.readouterr().out
-    assert "step 8 of 12 refused, for promotion-paused" in out
+    assert "step 8 of 10 refused, for promotion-paused" in out
     assert "neither shadow's bucket nor paper's blocks the digest, and no pause" in out
     world.paper.delete_if_match(promotion_pause_key(), world.paper.head(promotion_pause_key()).etag)
     assert world.promote() == 0
@@ -1621,7 +1600,6 @@ def test_a_down_at_the_session_s_first_expected_time_counts() -> None:
 def test_the_job_names_the_role_s_keys() -> None:
     # The bootstrap's policy grants these, and infra/modules/bootstrap's tests pin it.
     assert promotion_record_key(DIGEST) == f"release/promotions/{DIGEST}.json"
-    assert overrides_prefix("paper1") == "accounts/paper1/overrides/"
     assert promotion.check_name("shadow", "shadow") == CHECK
     assert SCRIPT.SHADOW.bucket == "ithildin-runtime-shadow"
     assert SCRIPT.PAPER.bucket == "ithildin-runtime-paper"
@@ -1683,33 +1661,28 @@ class Recording:
         raise AssertionError(f"a promotion calls the store's {name}, which no test grants")
 
 
+def _account_hold(world: World) -> None:
+    key = account_halt_key("paper1", "execution", BOOK_DIFFERS, AT, 1)
+    _put(world.paper, key, b"{}")
+
+
+def _strategy_off(world: World) -> None:
+    _put(world.paper, off_switch_key("paper1", "chan_bollinger"), b"{}")
+
+
+def _unreadable_lease(world: World) -> None:
+    _put(world.paper, account_lease_key("paper1"), b"not a lease")
+
+
 def _strategy_halt(world: World) -> None:
     key = "accounts/paper1/strategies/chan_bollinger/halts/alpha-20261203T204000Z-01.json"
     _put(world.paper, key, b"{}")
 
 
-def _cleared_halt(world: World) -> None:
-    # A person cleared the halt, naming a release blob, so the release test reads the caps,
-    # then the blob, and the journal's entries.
-    from ithildinruntime.core.keys import account_halt_key, halt_firing_of
-    from ithildinruntime.journal import ClearEntry, Journal
-    from tests.support.journals import BY, opening
-
-    key = account_halt_key("paper1", "execution", "recover", AT, 1)
-    halt = halt_firing_of(key, "paper1")
-    _put(world.paper, key, b"{}")
-    _put(world.paper, "accounts/paper1/caps.json", b"{}")
-    blob = b'{"account": "paper1"}'
-    _put(world.paper, f"accounts/paper1/releases/{sha256_of(blob)}.json", blob)
-    journal = Journal(world.paper, "paper1", "f" * 32)
-    _, view = journal.record(journal.view(), opening(account="paper1"), AT)
-    journal.record(view, ClearEntry(halt, sha256_of(blob), "the drill is done", BY), AT)
-
-
 @pytest.mark.parametrize("sample", [True, False], ids=["sample-open", "no-sample"])
 @pytest.mark.parametrize(
     "setup",
-    [None, _strategy_halt, _halt, _cleared_halt, _outside_fill, _block_paper, _drilled_before],
+    [None, _halt, _pause, _block_paper, _drilled_before],
 )
 def test_every_call_a_promotion_makes_is_one_the_role_and_shadows_bucket_grant(
     world: World, setup, sample: bool
@@ -1727,11 +1700,6 @@ def test_every_call_a_promotion_makes_is_one_the_role_and_shadows_bucket_grant(
     if setup is None:
         assert ("s3:PutObject", promotion_record_key(DIGEST)) in calls["paper"]
     assert (("s3:GetObject", release_pin_key()) in calls["shadow"]) is not sample
-    if setup is _cleared_halt:
-        read = [key for action, key in calls["paper"] if action == "s3:GetObject"]
-        assert "accounts/paper1/caps.json" in read
-        assert any(k.startswith("accounts/paper1/releases/") for k in read)
-        assert any(k.startswith("journal/paper1/") for k in read)
     if setup is _drilled_before:
         assert (("s3:GetObject", DRILLED_KEY) in calls["shadow"]) is sample
     shadow_reads = _list(ROOT / "infra" / "shadow" / "bucket" / "main.tf", "promotion_reads")
@@ -1743,6 +1711,34 @@ def test_every_call_a_promotion_makes_is_one_the_role_and_shadows_bucket_grant(
             if where == "shadow" and action == "s3:GetObject":
                 patterns = [f"{bucket}/{k}" for k in shadow_reads]
                 assert _matches(patterns, resource), key
+
+
+# What stops paper or once held a release back from it, and what a stop's record can hold.
+STANDING = [
+    _halt, _strategy_halt, _account_hold, _outside_fill, _fill_in_dispute, _set_switch,
+    _loss_stop, _strategy_off, _override, _lost_lease, _unreadable_lease,
+]  # fmt: skip
+# Where paper's halts, switches, stops, overrides, journal and lease sit.
+STOPS_AT = ("accounts/", "journal/", "leases/")
+
+
+@pytest.mark.parametrize("sample", [True, False], ids=["sample-open", "no-sample"])
+@pytest.mark.parametrize("plant", STANDING)
+def test_paper_takes_a_release_whatever_stops_it_and_the_stop_stands(
+    world: World, plant, sample: bool
+) -> None:
+    world.sample = sample
+    plant(world)
+    before = {key: world.paper.get(key) for key in world.paper.list("", None)}
+    assert any(key.startswith(STOPS_AT) for key in before)
+    calls: list[tuple[str, str]] = []
+    store, world.paper = world.paper, Recording(world.paper, calls)
+    assert world.promote() == 0
+    assert world.reports == [None] and _pin(world) == DIGEST
+    assert [c for c in calls if c[1].startswith(STOPS_AT)] == []
+    after = {key: store.get(key) for key in store.list("", None)}
+    wrote = {key for key, data in after.items() if before.get(key) != data}
+    assert wrote == {promotion_record_key(DIGEST), release_pin_key()} and set(before) <= set(after)
 
 
 def _matches(patterns: list[str], value: str) -> bool:
@@ -1788,37 +1784,13 @@ class Failing(FolderStore):
         return super().list(prefix, after)
 
 
-@pytest.mark.parametrize(
-    ("bucket", "gets", "lists", "said"),
-    [
-        ("paper", ("accounts/paper1/stop.json",), (), "paper's loss stop could not be read"),
-        ("paper", ("accounts/paper1/switch.json",), (), "paper's kill switch could not be read"),
-        ("paper", (), ("journal/paper1/",), "paper's journal could not be read"),
-        ("paper", (), ("accounts/paper1/halts/",), "paper's halts could not be listed"),
-        ("paper", (), ("accounts/paper1/overrides/",), "paper's overrides could not be listed"),
-        ("paper", ("leases/accounts/paper1.json",), (), "paper's lease could not be read"),
-        ("shadow", (f"runs/shadow/{RUN}/halt.json",), (), "run halt could not be read"),
-    ],
-    ids=["loss-stop", "kill-switch", "journal", "halts", "overrides", "lease", "run-halt"],
-)
-def test_a_read_that_fails_refuses_rather_than_reading_as_nothing_stored(
-    world: World, capsys, bucket: str, gets: tuple[str, ...], lists: tuple[str, ...], said: str
+def test_a_run_halt_that_cannot_be_read_refuses_rather_than_reading_as_none(
+    world: World, capsys
 ) -> None:
-    failing = Failing(world.tmp / bucket, gets, lists)
-    if bucket == "paper":
-        world.paper = failing
-    else:
-        world.shadow = failing
+    world.shadow = Failing(world.tmp / "shadow", (f"runs/shadow/{RUN}/halt.json",))
     assert world.promote() == 1
     out = capsys.readouterr().out
-    assert said in out and f"refused, for {Reason.READ_FAILED}" in out
-    assert world.reports == [Reason.READ_FAILED] and _pin(world) is None
-
-
-def test_a_lease_this_checkout_cannot_read_refuses(world: World, capsys) -> None:
-    _put(world.paper, account_lease_key("paper1"), b"not a lease")
-    assert world.promote() == 1
-    assert "paper's lease is not one this checkout reads" in capsys.readouterr().out
+    assert "run halt could not be read" in out and f"refused, for {Reason.READ_FAILED}" in out
     assert world.reports == [Reason.READ_FAILED] and _pin(world) is None
 
 
@@ -1843,20 +1815,6 @@ def test_a_decision_with_no_result_of_its_own_counts_toward_none(world: World) -
     assert world.promote() == 0
     record = json.loads(world.paper.get(promotion_record_key(DIGEST)))
     assert record["decisions"] == {"shadow": 1}
-
-
-@pytest.mark.parametrize(("expires", "refused"), [(NOW, True), (NOW + timedelta(seconds=1), False)])
-def test_a_lease_is_lost_once_its_expiry_has_come(
-    world: World, expires: datetime, refused: bool
-) -> None:
-    lease = Lease(
-        format=1, vm="vm", boot="boot", container="c", restart_count=0, handler="h",
-        release=OLDER, run="2026-12-03", taken=AT, expires=expires,
-        status=None, count=1, owed=False, owed_from=None, owed_expired=None,
-    )  # fmt: skip
-    _put(world.paper, account_lease_key("paper1"), encode(lease))
-    assert world.promote() == (1 if refused else 0)
-    assert (_pin(world) is None) is refused
 
 
 def test_a_fault_of_the_job_s_own_writes_nothing_after_it(world: World, monkeypatch) -> None:
@@ -1986,7 +1944,7 @@ def test_a_deploy_record_the_rule_cannot_read_refuses(
     assert world.promote() == 1
     assert world.reports == [Reason.CHECK_FAILED] and _pin(world) == OLDER
     out = capsys.readouterr().out
-    assert f"deploy record of {which} {names}" in out and "step 2 of 12" in out
+    assert f"deploy record of {which} {names}" in out and "step 2 of 10" in out
 
 
 @pytest.mark.parametrize(
@@ -2003,7 +1961,7 @@ def test_a_deploy_record_step_4_cannot_read_refuses(world: World, capsys, deploy
     assert world.promote() == 1
     assert world.reports == [Reason.CHECK_FAILED] and _pin(world) is None
     out = capsys.readouterr().out
-    assert "names another digest or no commit" in out and "step 4 of 12" in out
+    assert "names another digest or no commit" in out and "step 4 of 10" in out
 
 
 class _Unanswering(FolderStore):
@@ -2041,7 +1999,7 @@ def test_a_kept_promotion_record_that_cannot_be_read_back_refuses(tmp_path: Path
 
 @pytest.mark.parametrize("kept", [{"digest": OLDER}, None], ids=["another-digest", "not-json"])
 def test_a_kept_promotion_record_naming_another_or_no_digest_refuses(tmp_path: Path, kept) -> None:
-    # A record written between step 2 and step 11, which only a hand write can be.
+    # A record written between step 2 and step 9, which only a hand write can be.
     paper = FolderStore(tmp_path)
     data = b"not json" if kept is None else json.dumps(kept).encode()
     _put(paper, promotion_record_key(DIGEST), data)
@@ -2060,7 +2018,7 @@ def test_a_judged_digest_with_no_deploy_record_refuses_at_step_2(world: World, c
     assert world.promote() == 1
     assert world.reports == [Reason.CHECK_FAILED] and _pin(world) == OLDER
     out = capsys.readouterr().out
-    assert "shadow holds no deploy record of the digest" in out and "step 2 of 12" in out
+    assert "shadow holds no deploy record of the digest" in out and "step 2 of 10" in out
 
 
 def test_a_pin_on_the_digest_with_no_record_still_writes_the_record(world: World) -> None:
@@ -2100,7 +2058,7 @@ def test_a_kept_record_naming_another_digest_refuses(world: World, capsys) -> No
     assert world.promote() == 1
     assert world.reports == [Reason.CHECK_FAILED] and _pin(world) is None
     # Step 2 refuses it, before the job judges shadow or reads anything else.
-    assert "step 2 of 12 refused" in capsys.readouterr().out
+    assert "step 2 of 10 refused" in capsys.readouterr().out
 
 
 def test_what_a_run_reports_is_what_the_check_s_alarms_read() -> None:
@@ -2313,7 +2271,7 @@ def test_a_run_that_reaches_its_writes_inside_session_hours_waits(world: World, 
     job.now = lambda: monday_nine
     assert job() == 0
     out = capsys.readouterr().out
-    assert "step 11 of 12 waits" in out and "session hours began while the run read" in out
+    assert "step 9 of 10 waits" in out and "session hours began while the run read" in out
     with pytest.raises(BlobMissing):
         world.paper.get(promotion_record_key(DIGEST))
     assert _pin(world) is None and world.pins == [] and world.reports == [None]
@@ -2326,7 +2284,7 @@ def test_a_run_whose_pin_write_falls_inside_session_hours_waits(world: World, ca
     job = world.job()
     job.now = lambda: next(clock, datetime(2026, 12, 7, 14, 0, tzinfo=UTC))
     assert job() == 0
-    assert "step 12 of 12 waits" in capsys.readouterr().out
+    assert "step 10 of 10 waits" in capsys.readouterr().out
     assert json.loads(world.paper.get(promotion_record_key(DIGEST)))["digest"] == DIGEST
     assert _pin(world) is None and world.reports == [None]
     assert world.promote() == 0
@@ -2460,7 +2418,7 @@ def _built(world: World, *runs: tuple[dict, list[dict]]) -> None:
 def _refused(world: World, capsys, *said: str) -> str:
     assert world.promote() == 1
     out = capsys.readouterr().out
-    assert "step 7 of 12 refused, for check-failed" in out, out
+    assert "step 7 of 10 refused, for check-failed" in out, out
     assert all(s in out for s in said), out
     assert world.reports == [Reason.CHECK_FAILED] and _pin(world) is None
     return out
@@ -2469,7 +2427,7 @@ def _refused(world: World, capsys, *said: str) -> str:
 def _waits(world: World, capsys, *said: str) -> None:
     assert world.promote() == 0
     out = capsys.readouterr().out
-    assert "step 7 of 12 waits" in out, out
+    assert "step 7 of 10 waits" in out, out
     assert all(s in out for s in said), out
     assert world.reports == [None] and _pin(world) is None
 
@@ -2477,7 +2435,7 @@ def _waits(world: World, capsys, *said: str) -> None:
 def _passes(world: World, capsys) -> None:
     assert world.promote() == 0
     out = capsys.readouterr().out
-    assert "12 of 12 steps passed" in out, out
+    assert "10 of 10 steps passed" in out, out
     assert _pin(world) == DIGEST
 
 
@@ -2660,7 +2618,7 @@ def test_a_git_failure_refuses_as_a_read(world: World, repo: Repo, capsys) -> No
     world.vm_runs = [_infra_run(1, repo.first)]
     assert world.promote() == 1
     out = capsys.readouterr().out
-    assert "step 7 of 12 refused, for read-failed" in out and "git could not compare" in out
+    assert "step 7 of 10 refused, for read-failed" in out and "git could not compare" in out
     assert world.reports == [Reason.READ_FAILED] and _pin(world) is None
     # git's own words, which name the checkout, never reach the log.
     assert "fatal" not in out and str(repo.path) not in out
@@ -2712,7 +2670,7 @@ def test_a_read_of_github_that_fails_refuses(world: World, capsys, answer, said:
     world.run = answered
     assert world.promote() == 1
     out = capsys.readouterr().out
-    assert "step 7 of 12 refused, for read-failed" in out and said in out
+    assert "step 7 of 10 refused, for read-failed" in out and said in out
     # gh's own words never reach the log.
     assert "MARKER" not in out
 
@@ -2759,7 +2717,7 @@ def test_an_attempt_with_its_apply_step_not_started_is_passed_over(
 def _read_failed(world: World, capsys, said: str) -> None:
     assert world.promote() == 1
     out = capsys.readouterr().out
-    assert "step 7 of 12 refused, for read-failed" in out and said in out, out
+    assert "step 7 of 10 refused, for read-failed" in out and said in out, out
     assert world.reports == [Reason.READ_FAILED] and _pin(world) is None
 
 
@@ -3213,7 +3171,7 @@ def test_with_no_sample_open_shadow_s_pin_promotes_with_no_session_on_it(
     assert _pin(world) == DIGEST and world.reports == [None] and world.samples_asked == 1
     out = capsys.readouterr().out
     assert "no registered sample is open on paper, so the run takes shadow's pin" in out
-    assert "waits for no shadow session" in out and "12 of 12 steps passed" in out
+    assert "waits for no shadow session" in out and "10 of 10 steps passed" in out
     assert world.checks.since == []
 
 
@@ -3273,7 +3231,7 @@ def test_with_no_sample_open_a_comparison_that_does_not_match_holds_the_digest(
     with pytest.raises(BlobMissing):
         world.paper.get(promotion_record_key(DIGEST))
     out = capsys.readouterr().out
-    assert "step 3 of 12 waits" in out and "nothing pages" in out
+    assert "step 3 of 10 waits" in out and "nothing pages" in out
 
 
 def test_with_no_sample_open_a_decision_the_comparison_leaves_out_holds_the_digest(
@@ -3579,7 +3537,7 @@ def test_with_no_sample_open_a_shadow_pin_that_names_no_digest_refuses(
         _put(world.shadow, release_pin_key(), pin)
     assert world.promote() == 1
     out = capsys.readouterr().out
-    assert said in out and f"step 1 of 12 refused, for {reason}" in out
+    assert said in out and f"step 1 of 10 refused, for {reason}" in out
     assert world.reports == [reason] and _pin(world) is None
 
 

@@ -956,10 +956,19 @@ def test_the_startup_drill_checks_what_could_leave_paper_down_before_it_writes_t
     section = _startup_drill()
     first = section.split("#### The release's own digest\n", 1)[0]
     listed = re.findall(r"^(\d)\. \*\*", first, re.M)
-    assert "Before the drill, check five things." in first and listed == list("12345")
+    assert "Before the drill, check six things." in first and listed == list("123456")
     assert "aws login --profile ithildin-owner" in first
     # A clear by name ends every pull under it, so one left by an earlier run is read first.
     assert "**No pull named `startup-check` stands on paper.**" in first
+    # A resume lifts whatever pause stands, so one a rollback left is read first.
+    assert "6. **No pause on promotion stands.**" in first
+    # One set since then stops the drill between the pause and the pull.
+    paused = section.index("ithildin promotion pause --reason")
+    stops = section.index(
+        "gives another reason than this drill's, somebody set one since check 6, so stop there, "
+        "pull nothing, and tell the owner"
+    )
+    assert paused < stops < section.index("ithildin switch pull --account paper1")
     switched = re.findall(r"^ +uv run .* ithildin switch \w+ --account paper1 (.*)$", section, re.M)
     assert switched and all(rest.startswith("--name startup-check ") for rest in switched)
     # The runs that could move the pin or replace the VM are read before the pin is written.

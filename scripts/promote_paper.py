@@ -4,8 +4,7 @@ promote.yml's `promote` job runs this on a schedule, or when the owner dispatche
 input, in the `paper-promotion` GitHub environment, with the promotion role in paper's account,
 which reads shadow's records across accounts. docs/architecture/07-deployment.md's environment
 rule 1 lists the steps, and `ithildinruntime.runtime.promotion` holds each that reads or writes
-a bucket, except step 9's read of paper's controls, which `runtime.ithildin.clearance.hold`
-makes, and step 7's reads of GitHub and `git`. It takes these in this order.
+a bucket. It takes these in this order.
 
 1. **Shadow names a digest.** While a registered sample is open on paper, which
    `runtime.sample.sample_open` says, the digest of shadow's newest finished run. While
@@ -49,14 +48,18 @@ makes, and step 7's reads of GitHub and `git`. It takes these in this order.
 8. **Neither shadow's bucket nor paper's blocks the digest, and no pause on promotion stands
    in paper's**, and a block or pause read that fails refuses. A pause refuses every digest,
    for the reason `promotion-paused`, until a person resumes promotion.
-9. **Paper is clear**: no open halt, loss stop, kill switch, override or lease held by a
-   lost VM.
-10. **Neither bucket blocks it still, and no pause stands still**, because a block or a
-    pause can land while the run reads. One that lands after this step does not stop the run.
-11. **The promotion record exists**, created only where none exists, holding the counts,
-    whether step 3 waited for them and the drilled sessions they leave out. A re-run finds
-    its own and goes on where it names the same digest.
-12. **Paper's pin names the digest.**
+   This is the last read before the writes, because a block or a pause can land while the run
+   reads. One that lands after this step does not stop the run.
+9. **The promotion record exists**, created only where none exists, holding the counts,
+   whether step 3 waited for them and the drilled sessions they leave out. A re-run finds
+   its own and goes on where it names the same digest.
+10. **Paper's pin names the digest.**
+
+No step reads whether paper is stopped. A halt, a hold, a set kill switch, a fired loss stop
+and a strategy's off switch each stand in the account's own records, which every release
+reads, so a release that arrives while a stop stands sends none of the orders that stop holds
+back, until a person clears it. tests/test_promote_while_stopped.py holds that. A strategy's
+halt or off switch holds back that strategy alone, as tests/test_order_inputs.py holds.
 
 Runs take turns in promote.yml's `promote-paper` concurrency group, which cancels none
 halfway. Each run that reaches the steps reports to the promotion check: a 1 to `Ran`, and for
@@ -75,7 +78,7 @@ Before the first step, two checks end a run that promotes nothing and reports no
 2. A run whose own commit is not `main`'s head refuses, so a re-run of an older night's run
    never judges with older code.
 
-Steps 11 and 12 read the clock again just before they write, and a run that reaches either
+Steps 9 and 10 read the clock again just before they write, and a run that reaches either
 inside session hours waits, writes nothing more, and pages nothing. So no promotion starts a
 write of paper's record or pin inside session hours, however long its reads took.
 
@@ -102,10 +105,9 @@ from zoneinfo import ZoneInfo
 import wait_for_checks
 from deploy_shadow import APPLY_WORKFLOW, SIGNER, starts_the_apply
 
-from ithildinruntime.core import ACCOUNTS, BlobStore, release_pin_key
+from ithildinruntime.core import BlobStore, release_pin_key
 from ithildinruntime.runtime import promotion, sample
 from ithildinruntime.runtime.deployment import ENVIRONMENTS, SESSION_STOP, SESSION_TIMER
-from ithildinruntime.runtime.ithildin import clearance
 from ithildinruntime.runtime.promotion import Check, NotYet, Reason, Refused
 
 # The jobs of the push's apply run that must pass before paper takes its digest, each by its name.
@@ -613,11 +615,6 @@ class Promote:
         promotion.not_blocked(self.paper, self.digest, PAPER.bucket)
         promotion.not_paused(self.paper)
 
-    def clear(self) -> None:
-        hold = clearance.hold(self.paper, ACCOUNTS[PAPER.deployment.account], self.at, "paper")
-        if hold is not None:
-            raise Refused(Reason.READ_FAILED if hold.unread else Reason.NOT_CLEAR, hold.why)
-
     def outside_session(self) -> None:
         """Wait, writing nothing, where paper's session hours began while the run read."""
         if in_session_hours(self.now()):
@@ -662,8 +659,6 @@ class Promote:
                 "promotion stands",
                 self.not_blocked,
             ),
-            ("paper is clear", self.clear),
-            ("neither bucket blocks the digest still, and no pause stands still", self.not_blocked),
             ("the promotion record exists", self.record),
             ("paper's pin names the digest", self.pin),
         ]
@@ -740,7 +735,7 @@ def in_session_hours(now: datetime) -> bool:
     The host's session timer starts paper's run at `SESSION_TIMER` on every weekday, a market
     holiday included, and its stop timer stops it at `SESSION_STOP`, both in New York time, as
     runtime.deployment's `timer_calendar` and `stop_calendar` say. The schedule's slots all fall
-    outside that span. A run that starts inside it promotes nothing, and steps 11 and 12 ask
+    outside that span. A run that starts inside it promotes nothing, and steps 9 and 10 ask
     again before they write, so neither the owner's dispatch nor a slot GitHub delays writes
     paper's record or pin while a session runs.
     """
