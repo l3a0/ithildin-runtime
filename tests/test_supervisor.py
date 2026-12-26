@@ -141,11 +141,15 @@ from tests.support.journals import (
     CHAN,
     GLD,
     OTHER,
+    USO,
     WRITER,
     add,
+    bring_in,
     cancel,
     cancel_refused,
+    close,
     decision,
+    fill,
     opening,
     placed,
     planned,
@@ -4156,6 +4160,29 @@ def test_an_unsettled_cancel_names_each_other_leg_of_its_pair(world: World) -> N
     assert "Where the site shows any leg of the pair fully filled, leave the rest" in alarm
     assert "the pair is whole" not in alarm
     assert other.client_order_id not in alarm.split("The platform's cancel cutoff")[0]
+
+
+def test_an_unsettled_cancel_of_a_closes_order_asks_for_no_cancel_of_another(world: World) -> None:
+    """Each leg of a close stands alone, so the page looks the one order up and names no pair."""
+    at = DECIDED[TODAY]
+    legs = planned(1, -5, at=at), planned(2, 3, USO, at=at)
+    world.opened()
+    world.ran()
+    started_by = bring_in(world.journal, fill("x::1", "x-1", 5))
+    seq = add(world.journal, close(*legs, fill=started_by, at=at))
+    sent_at = CLOSE - timedelta(minutes=40)
+    for one, broker in zip(legs, ("b1", "b2"), strict=True):
+        for record in route("Acknowledged", one, decided=seq, broker=broker, closing=True):
+            world.journal.record(world.journal.view(), placed(world.journal, record), sent_at)
+    asked = cancel(legs[0].client_order_id, "b1", 1, seq)
+    world.journal.record(world.journal.view(), asked, CLOSE - timedelta(minutes=20))
+    world.timer.at = CLOSE - timedelta(minutes=17)
+    world.most_ticks = 1
+    world.supervisor().run(TODAY)
+    (alarm,) = [one for one in world.alarms() if "the cancel of" in one]
+    assert "On the broker's site, look up b1 to sell 5 GLD, which closes what" in alarm
+    assert "leave it to fill, since only a pulled kill switch cancels an order of a close" in alarm
+    assert "b2" not in alarm and "of the pair" not in alarm and "cancel each one" not in alarm
 
 
 # The ping-only plan, #259

@@ -118,6 +118,7 @@ from ithildinruntime.core import (
 from ithildinruntime.core.stages import Own
 from ithildinruntime.journal import (
     OPEN,
+    CloseEntry,
     DecisionEntry,
     View,
     earlier_in_session,
@@ -347,13 +348,15 @@ class RecoverStage:
     ) -> View:
         """Settle each plan a send stage left unfinished, and halt on any order it cannot.
 
+        A plan is a decision's or one `close` of it, in the journal's order.
         The receive loop runs recover only once the last decision's send stage
         has a result, so each such plan's stage has ended. Each order of it is
         settled by `OrderPath.settle`, which sends nothing. An order in doubt
         alarms, since a crash writes no entry and this can be the first a person
         hears of it. One given up as lost alarms from the order path.
         """
-        plans = [entry for entry in view.decisions.values() if not _settled_plan(entry, view)]
+        held = sorted([*view.decisions.items(), *view.closes.items()], key=lambda one: one[0])
+        plans = [entry for _, entry in held if not _settled_plan(entry, view)]
         if not plans:
             return view
         stage = self._run.stage
@@ -369,7 +372,7 @@ class RecoverStage:
                 # Every later order would meet the same outage, so nothing more is tried. Its
                 # own alarm went, and this one names each order, which nothing else does.
                 names = ", ".join(o.client_order_id for e in plans for o in e.orders)
-                when = ", ".join(e.decision_at.isoformat() for e in plans)
+                when = ", ".join(dict.fromkeys(e.decision_at.isoformat() for e in plans))
                 left = (
                     f"nothing more is settled of the decisions at {when}, whose orders are {names}"
                 )
@@ -392,8 +395,9 @@ class RecoverStage:
             stands = [
                 _stands(o.client_order_id, view.orders.get(o.client_order_id)) for o in entry.orders
             ]
+            what = f"close of {entry.strategy} at the " if isinstance(entry, CloseEntry) else ""
             when = entry.decision_at.isoformat()
-            said.append(f"the decision at {when} is not settled: {'; '.join(stands)}")
+            said.append(f"the {what}decision at {when} is not settled: {'; '.join(stands)}")
         if said:
             raise Halt(f"account {self._account.alias}: {'. '.join([*failed, *said])}{added}")
         return view
@@ -592,7 +596,7 @@ def fills_since(view: View) -> datetime:
     return max(opened, min(times) - _LATE) if times else opened
 
 
-def _settled_plan(entry: DecisionEntry, view: View) -> bool:
+def _settled_plan(entry: DecisionEntry | CloseEntry, view: View) -> bool:
     """Whether each order of a plan stands where a lookup or a fill alone moves it on."""
     return _finished(view.orders.get(o.client_order_id) for o in entry.orders)
 

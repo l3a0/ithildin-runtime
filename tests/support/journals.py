@@ -47,6 +47,7 @@ from ithildinruntime.journal import (
     CancelEntry,
     CancelledEntry,
     CancelRefusedEntry,
+    CloseEntry,
     DecisionEntry,
     DisputedFillEntry,
     ExpiredEntry,
@@ -200,6 +201,31 @@ def decision(
         orders=orders,
         off=off,
         inputs={"snapshot": REF, f"forecast/{CHAN}": REF},
+        read=read,
+        synced=read if synced is None else synced,
+    )
+
+
+def close(
+    *orders: OrderIntent,
+    fill: int,
+    at: datetime = AT,
+    strategy: str = CHAN,
+    read: int = 2,
+    synced: int | None = None,
+    deployment: str = "paper",
+    run: str | None = None,
+    refs: Mapping[str, BlobRef] | None = None,
+) -> CloseEntry:
+    """What the decision at `at` closes of `strategy` for the `outside_fill` at entry `fill`."""
+    return CloseEntry(
+        deployment=deployment,
+        run=run or at.date().isoformat(),
+        decision_at=at,
+        strategy=strategy,
+        fill=fill,
+        orders=orders,
+        inputs=refs or dict.fromkeys(("snapshot", "constraints", "valuation"), REF),
         read=read,
         synced=read if synced is None else synced,
     )
@@ -419,10 +445,13 @@ def started(*orders: OrderIntent, cash: object = 100_000, writer: str | None = W
     return journal
 
 
-def route(state: str, order: OrderIntent, decided: int = 3, broker: str = "b1") -> list[Record]:
+def route(
+    state: str, order: OrderIntent, decided: int = 3, broker: str = "b1", closing: bool = False
+) -> list[Record]:
     """The entries, after its decision, that bring one order to a state.
 
     Two states have two routes. A late one passed through a broker's answer.
+    With `closing` the entry `decided` is a `close`, which each verdict then names.
     """
     name, half = order.client_order_id, order.qty / 2
     intent: list[Record] = [IntentEntry(decided, order)]
@@ -432,7 +461,7 @@ def route(state: str, order: OrderIntent, decided: int = 3, broker: str = "b1") 
     first, rest = (
         filled(fill(f"{broker}-f{n}", broker, half, instrument=order.instrument)) for n in (1, 2)
     )
-    return {
+    records = {
         "none": [],
         "Intended": intent,
         "Refused": [*intent, verdict(name, approved=False)],
@@ -459,6 +488,10 @@ def route(state: str, order: OrderIntent, decided: int = 3, broker: str = "b1") 
             cancelled(name, decided + 5),
         ],
     }[state]
+    return [
+        replace(one, close_entry=decided) if closing and isinstance(one, VerdictEntry) else one
+        for one in records
+    ]
 
 
 def shown(view: View) -> dict[str, object]:

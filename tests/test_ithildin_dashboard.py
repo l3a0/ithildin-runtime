@@ -84,6 +84,7 @@ from tests.support.journals import (
     Memory,
     add,
     bring_in,
+    close,
     confirm,
     decision,
     disputed,
@@ -365,6 +366,24 @@ def test_the_orders_are_the_newest_runs_from_the_journal() -> None:
     assert [(o["client_order_id"], o["state"], o["qty"]) for o in got["items"]] == [
         (one.client_order_id, "Acknowledged", "4")
     ]
+
+
+def test_a_closes_orders_are_among_the_newest_runs() -> None:
+    store, journal = base()
+    a_run(store)
+    add(journal, read())
+    started_by = bring_in(journal, fill("x::1", "x-1", 4), account=NAME)
+    leg = planned(1, -4, at=DECISION)
+    ours = close(leg, fill=started_by, at=DECISION, deployment="shadow", run=RUN)
+    seq = add(journal, ours)
+    for made in route("Acknowledged", leg, decided=seq, closing=True):
+        add(journal, made)
+    (got,) = shown(store)["orders"]["items"]
+    assert (got["client_order_id"], got["state"], got["qty"]) == (
+        leg.client_order_id,
+        "Acknowledged",
+        "-4",
+    )
 
 
 def test_each_drill_shows_its_newest_record_of_this_deployment() -> None:

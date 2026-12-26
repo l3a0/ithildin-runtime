@@ -116,7 +116,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Protocol
@@ -155,6 +155,7 @@ from ithildinruntime.core import (
 from ithildinruntime.journal import (
     AbandonedEntry,
     ClearEntry,
+    CloseEntry,
     DecisionEntry,
     GateAnswer,
     HoldEntry,
@@ -244,7 +245,7 @@ class _Difference:
 
     `stage` names a halt's stage, and is `None` for a difference in the orders
     or the verdicts. `unjudged` marks a verdict one side never gave. `orders` and
-    `strategies` name the orders it touches.
+    `strategies` name the orders it touches, and `close` marks those of a `close`.
     """
 
     said: str
@@ -253,6 +254,7 @@ class _Difference:
     unjudged: bool = False
     orders: frozenset[str] = frozenset()
     strategies: frozenset[str] = frozenset()
+    close: bool = False
 
 
 @dataclass(frozen=True)
@@ -698,7 +700,10 @@ class _Comparing:
                     settings = next((ref for ref in found.outputs if ref.key == key), None)
                 if name == stage.send:
                     clocks = _clocks(found, records, at)
-        planned = _decided(records, at)
+        planned, closes = _decided(records, at), _closes(records, at)
+        # A fired stop or a halt can end the stage after a close and before the decision's own
+        # plan, and then the close alone names the snapshot and a strategy that was off.
+        named = planned if planned is not None else next(iter(closes.values()), None)
         verdicts = _verdicts(records, at)
         before = records[: len(prefix)]
         # The owner's blobs: a clear's release, and the confirmation an `outside_fill` counts by.
@@ -712,8 +717,8 @@ class _Comparing:
             clocks=clocks,
             caps_sha256=frozenset(v.caps_sha256 for v in verdicts),
             releases=tuple(dict.fromkeys(sha for sha in owners if sha is not None)),
-            off=planned.off if planned is not None else (),
-            snapshot=planned.inputs.get("snapshot") if planned is not None else None,
+            off=tuple(dict.fromkeys((*(planned.off if planned is not None else ()), *closes))),
+            snapshot=named.inputs.get("snapshot") if named is not None else None,
             earlier=earlier_in_session(before, RECOVER_STAGE, at),
             settings=settings,
             predates=predates,
@@ -764,11 +769,10 @@ class _Comparing:
         except Halt as halt:
             why = f"the replay's journal could not be read: {halt.reason}"
             raise ReplayUnreadable(why) from None
-        ours, theirs = _decided(records, at), _decided(replayed, at)
-        mine = ours.orders if ours is not None else ()
-        other = theirs.orders if theirs is not None else ()
-        differences += _plan_differs(mine, other, _verdicts(records, at), _verdicts(replayed, at))
+        plans = _plans(records, replayed, at)
+        differences += _plan_differs(plans, _verdicts(records, at), _verdicts(replayed, at))
         if not differences:
+            mine = [order for ours, _ in plans for order in ours]
             count = f"{len(mine)} order{'' if len(mine) == 1 else 's'}" if mine else "no orders"
             why = f"the replay planned the same {count}, with the same verdicts and halts"
             return DecisionCompared(at, Compared.MATCHED, why)
@@ -929,6 +933,27 @@ def _decided(records: Sequence[Record], at: datetime) -> DecisionEntry | None:
     return found[-1] if found else None
 
 
+def _closes(records: Sequence[Record], at: datetime) -> dict[str, CloseEntry]:
+    """Each `close` entry of the decision at `at`, by the strategy it closes, in order."""
+    return {r.strategy: r for r in records if isinstance(r, CloseEntry) and r.decision_at == at}
+
+
+def _plans(
+    ours: Sequence[Record], theirs: Sequence[Record], at: datetime
+) -> list[tuple[tuple[OrderIntent, ...], tuple[OrderIntent, ...]]]:
+    """The orders each side planned at `at`, in pairs: each strategy's close, the decision's last.
+
+    Orders are compared by their place in one plan, so each plan is a pair of
+    its own, and a close one side alone planned moves no other plan's places.
+    """
+    closed, other = _closes(ours, at), _closes(theirs, at)
+    plans = [(closed.get(name), other.get(name)) for name in dict.fromkeys([*closed, *other])]
+    return [
+        (mine.orders if mine is not None else (), found.orders if found is not None else ())
+        for mine, found in [*plans, (_decided(ours, at), _decided(theirs, at))]
+    ]
+
+
 def _verdicts(records: Sequence[Record], at: datetime) -> list[GateAnswer]:
     """The gate's answer on each order of the decision at `at`, in the journal's order."""
     answers = (gate_answer(r) for r in records)
@@ -1068,10 +1093,17 @@ def _not_replay(journal: frozenset[str]) -> Callable[[_Difference], bool]:
 
 
 def _of_strategy(strategy: str) -> Callable[[_Difference], bool]:
+    """A difference in the orders a decision plans for `strategy`, where shadow stopped.
+
+    A close is planned only while its strategy is off, so being off explains
+    none of what differs in one.
+    """
+
     def explains(difference: _Difference) -> bool:
         return (
             difference.side is _Side.SHADOW
             and difference.stage is None
+            and not difference.close
             and difference.strategies == {strategy}
         )
 
@@ -1090,14 +1122,21 @@ def _touches(client_order_id: str) -> Callable[[_Difference], bool]:
 
 
 def _plan_differs(
-    mine: Sequence[OrderIntent],
-    other: Sequence[OrderIntent],
+    plans: Sequence[tuple[Sequence[OrderIntent], Sequence[OrderIntent]]],
     ours: Sequence[GateAnswer],
     theirs: Sequence[GateAnswer],
 ) -> list[_Difference]:
-    """Each difference in the two sides' orders, then each in the gate's verdicts on them."""
-    strategies = {o.client_order_id: o.strategy for o in (*mine, *other)}
-    return [*_orders_differ(mine, other), *_verdicts_differ(ours, theirs, strategies)]
+    """Each difference in the two sides' orders, plan by plan, then each in the gate's verdicts.
+
+    `plans` is what `_plans` gives, so every pair but the last is a close.
+    """
+    strategies = {o.client_order_id: o.strategy for both in plans for side in both for o in side}
+    closing = {o.client_order_id for both in plans[:-1] for side in both for o in side}
+    found = [one for mine, other in plans for one in _orders_differ(mine, other)]
+    return [
+        replace(one, close=one.orders <= closing)
+        for one in (*found, *_verdicts_differ(ours, theirs, strategies))
+    ]
 
 
 def _orders_differ(ours: Sequence[OrderIntent], theirs: Sequence[OrderIntent]) -> list[_Difference]:

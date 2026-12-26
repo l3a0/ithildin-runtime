@@ -73,7 +73,7 @@ builds fires only once a deadline has had its chance.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -177,6 +177,7 @@ def past_deadline(
     partners: Mapping[str, list[str]],
     switched: Callable[[], str | None] = lambda: None,
     site: Callable[[str], str] = lambda step: step,
+    closing: Collection[str] = (),
 ) -> list[str]:
     """Each order in doubt or unsettled cancel whose deadline `now` is past, as its halt says.
 
@@ -191,6 +192,10 @@ def past_deadline(
     unsettled cancel's step is to cancel every order still open, since the
     switch cancels legs of a whole pair on purpose. A switch that could not be
     read reads as pulled, and the reason says it could not be read.
+
+    `closing` holds each client order id a `close` plans. Such an order has no
+    partner, and an accepted one is meant to work until it fills, so with no
+    switch pulled its step is a look, and never a cancel.
     """
     read: list[str | None] = []
 
@@ -225,6 +230,14 @@ def past_deadline(
                 )
                 every = site(pulled_step(shown))
                 state = switch()
+                whose = f". Every order of the pair has a client order id starting {pair}"
+                if name in closing:
+                    whose = ""
+                    pair_rule = site(
+                        f"On the broker's site, look up {shown}, which closes what the broker's "
+                        "own trade left. Where it still works, leave it to fill, since only a "
+                        "pulled kill switch cancels an order of a close"
+                    )
                 if state is None:
                     rule = pair_rule
                 elif state == "pulled":
@@ -237,8 +250,7 @@ def past_deadline(
                         f"pulled, so {every}"
                     )
                 step = (
-                    f"{rule}. Every order of the pair has a "
-                    f"client order id starting {pair}. The platform's cancel cutoff is "
+                    f"{rule}{whose}. The platform's cancel cutoff is "
                     f"{cutoff:%Y-%m-%d %H:%M} UTC, and clearing the hold alone does not end this "
                     "halt while the cancel stays unsettled"
                 )

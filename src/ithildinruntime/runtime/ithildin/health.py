@@ -465,7 +465,7 @@ def _orders(view: View | None, account: Account, run: Json | None) -> Json:
         return {"known": True, "items": []}
     items = []
     for record in view.orders.values():
-        decided = view.decisions.get(record.decision)
+        decided = view.decisions.get(record.decision) or view.closes.get(record.decision)
         if decided is None or decided.run != run["name"]:
             continue
         if decided.deployment != account.deployment:

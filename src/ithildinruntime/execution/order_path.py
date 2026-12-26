@@ -153,6 +153,7 @@ from ithildinruntime.core import (
     HardCaps,
     InstrumentId,
     JournalAck,
+    JournalEntry,
     KeyExists,
     Limit,
     LossReading,
@@ -212,6 +213,7 @@ from ithildinruntime.journal import (
     CancelEntry,
     CancelledEntry,
     CancelRefusedEntry,
+    CloseEntry,
     DecisionEntry,
     ExpiredEntry,
     InDoubtEntry,
@@ -991,16 +993,19 @@ class _Cleared(NamedTuple):
 
 
 class _Planned(NamedTuple):
-    """An order as its plan entry, number `seq`, plans it: a `decision`, or a suite run's `suite`.
+    """An order as its plan entry, number `seq`, plans it: a `decision`, a `close` or a `suite`.
 
-    `decision` is the `decision` entry whose files the gate reads: the plan
-    entry itself, or the one a suite run names.
+    `decision` is the entry that names the files the gate reads and the read
+    the plan was made on: the plan entry itself, or the `decision` a suite run
+    names. `close` is the `close` entry as the journal stores it, which the
+    gate is handed, or `None` for an order of any other entry.
     """
 
     seq: int
-    entry: DecisionEntry | SuiteEntry
+    entry: DecisionEntry | CloseEntry | SuiteEntry
     order: OrderIntent
-    decision: DecisionEntry
+    decision: DecisionEntry | CloseEntry
+    close: JournalEntry | None
 
     @property
     def where(self) -> Where:
@@ -1113,11 +1118,14 @@ class TakenOver(NamedTuple):
     - `view` is the journal read after the last step, or `None` where it could not be read.
     - `tried` names each lone leg whose cancel may have reached the broker with no answer this
       takeover holds.
-    - `plan` is each order planned at the decision, as the journal held it before the lease was
-      taken, so a takeover whose last read failed still names every leg it took over.
+    - `plan` is each order planned at the decision, those of its closes among them, as the
+      journal held it before the lease was taken, so a takeover whose last read failed still
+      names every leg it took over.
     - `cancelled` names each lone leg whose cancel the takeover set out to send, whatever came of
       it. A page reads it only where the journal was read after the last step, since a takeover
       that could not read it names every leg anyway.
+    - `closing` names each order of `plan` that a `close` of the decision plans, none of which
+      is another's partner.
     """
 
     said: tuple[str, ...]
@@ -1125,6 +1133,7 @@ class TakenOver(NamedTuple):
     tried: tuple[str, ...]
     plan: tuple[OrderIntent, ...]
     cancelled: tuple[str, ...] = ()
+    closing: tuple[OrderIntent, ...] = ()
 
 
 class RowOutcome(NamedTuple):
@@ -1375,7 +1384,7 @@ class OrderPath:
                     caps=caps,
                     valuation=inputs.valuation,
                     stop=state,
-                    close_entry=None,
+                    close_entry=planned.close,
                     stress_of=planned.stress_of,
                     loss_book=view.book,
                 )
@@ -2492,7 +2501,9 @@ class OrderPath:
         stage: str,
         end: Callable[[TakenOver], R],
     ) -> R:
-        """Settle the plan of the decision at `at` whose runner is gone, sending no order.
+        """Settle what the decision at `at` planned, whose runner is gone, sending no order.
+
+        That is each `close` of the decision and its own plan, where the journal holds either.
 
         It does four things a cancel does, under one hold of the account's lease.
 
@@ -2508,7 +2519,8 @@ class OrderPath:
         `Abandoned`, then settles each order in doubt by lookup with `settle`,
         then each order left `CancelSent` with `cancel_lookup`, and then cancels
         each accepted leg whose partner was not accepted, as `unhedged_legs` reads
-        them, whatever the kill switch reads. It cancels nothing once the send of a
+        them, whatever the kill switch reads. An accepted leg of a close is left
+        working, since each of its legs stands alone. It cancels nothing once the send of a
         decision later than `at` has journaled its read of the account, since that
         plan may count on the leg, and it sends no cancel of an order that has had
         `core.KILL_SWITCH_CANCELS` of them. Both are asked of the view that numbers
@@ -2537,9 +2549,10 @@ class OrderPath:
             said.append(halt.reason)
         # A journal that cannot be read raises, so nothing is taken over and nothing is stored.
         view = self._view()
-        plan = _plan(view, at)
+        plan = view.orders_at(at)
         if not plan:
             return end(TakenOver(tuple(said), view, (), ()))
+        closing = view.closed_at(at)
         try:
             said += self._take(plan[0].client_order_id, cancel=True)
         except LeaseHeld:
@@ -2552,7 +2565,7 @@ class OrderPath:
             self._let_go()
             raise Halt(". ".join([halt.reason, *said])) from None
         try:
-            took = self._took_over(at, plan, keep, stage, said)
+            took = self._took_over(at, plan, closing, keep, stage, said)
             return end(took)
         finally:
             self._let_go()
@@ -2561,6 +2574,7 @@ class OrderPath:
         self,
         at: datetime,
         plan: tuple[OrderIntent, ...],
+        closing: tuple[OrderIntent, ...],
         keep: Callable[[OrderLookup], BlobRef],
         stage: str,
         said: list[str],
@@ -2574,7 +2588,7 @@ class OrderPath:
 
         def down(reason: str, tried: tuple[str, ...] = ()) -> TakenOver:
             said.append(reason)
-            return TakenOver(tuple(said), None, tried, plan, tuple(chosen))
+            return TakenOver(tuple(said), None, tried, plan, tuple(chosen), closing)
 
         try:
             view = self._view()
@@ -2638,7 +2652,8 @@ class OrderPath:
         except Halt as halt:
             return down(halt.reason)
         tried: list[str] = []
-        for name, cause in unhedged_legs(view, plan):
+        # A close's legs are no pair, so one left alone is no reason to cancel it.
+        for name, cause in unhedged_legs(view, view.decided_at(at)):
             chosen.append(name)
             try:
                 outcome = self._cancel(
@@ -2662,7 +2677,7 @@ class OrderPath:
             view = self._view()
         except Halt as halt:
             return down(halt.reason, tuple(tried))
-        return TakenOver(tuple(said), view, tuple(tried), plan, tuple(chosen))
+        return TakenOver(tuple(said), view, tuple(tried), plan, tuple(chosen), closing)
 
     # The account's lease
 
@@ -3039,7 +3054,7 @@ class OrderPath:
                 caps=caps,
                 valuation=inputs.valuation,
                 stop=state,
-                close_entry=None,
+                close_entry=planned.close,
                 stress_of=planned.stress_of,
                 loss_book=view.book,
             )
@@ -3071,7 +3086,7 @@ class OrderPath:
             verdict=verdict,
             now=now,
             stop=state,
-            close_entry=None,
+            close_entry=None if planned.close is None else planned.seq,
             book=view.through.seq,
             caps=encode(caps),
             caps_sha256=caps_sha256,
@@ -3097,13 +3112,18 @@ class OrderPath:
         """The order as the journal's plan entry holds it, which halts on one in no plan.
 
         A contract-suite order's id names its run's start where a decision's
-        time goes, so its plan is the `suite` entry of that start.
+        time goes, so its plan is the `suite` entry of that start. Any other
+        order's is the `close` of its strategy at the decision its id names,
+        or that decision's own entry where there is none, since the fold lets
+        only one of the two plan a strategy's orders.
         """
         strategy, at, place = read_order_id(name)
+        key = (at, strategy)
         if strategy == SUITE:
             seq = next((n for n, e in view.suites.items() if e.started_at == at), None)
         else:
-            seq = view.decided.get(at)
+            closes = (n for n, e in view.closes.items() if (e.decision_at, e.strategy) == key)
+            seq = next(closes, view.decided.get(at))
         if seq is not None:
             found = self._plan_of(view, seq, place)
             if found is not None and found.order.client_order_id == name:
@@ -3112,16 +3132,19 @@ class OrderPath:
         raise Halt(f"the order {name} is in no {what} the journal holds")
 
     def _plan_of(self, view: View, seq: int, place: int) -> _Planned | None:
-        """Order `place` of the plan entry `seq`, a decision or a suite run, or `None`."""
-        entry: DecisionEntry | SuiteEntry | None = view.decisions.get(seq) or view.suites.get(seq)
+        """Order `place` of the plan entry `seq`, a decision, a close or a suite run, or `None`."""
+        entry: DecisionEntry | CloseEntry | SuiteEntry | None = (
+            view.decisions.get(seq) or view.closes.get(seq) or view.suites.get(seq)
+        )
         if entry is None or not 1 <= place <= len(entry.orders):
             return None
         decision = view.decisions[entry.decision] if isinstance(entry, SuiteEntry) else entry
-        return _Planned(seq, entry, entry.orders[place - 1], decision)
+        return _Planned(seq, entry, entry.orders[place - 1], decision, view.close_entry(seq))
 
     def _newest(self, view: View, planned: _Planned) -> None:
         """Halt on an order of any decision but the newest, since decisions send in order.
 
+        A `close` counts as its decision here, which can have no `decision` entry of its own.
         A suite run's order is of the decision whose files it reads, so a later
         decision leaves its quote and V another decision's.
 
@@ -3136,7 +3159,8 @@ class OrderPath:
         decision's recover makes that comparison.
         """
         at = planned.decided_at
-        if later := [other for other in view.decided if other > at]:
+        closed = [one.decision_at for one in view.closes.values()]
+        if later := [other for other in (*view.decided, *closed) if other > at]:
             raise Halt(
                 f"the order {planned.order.client_order_id} is of the decision at "
                 f"{at.isoformat()}, and the journal holds a later one at {max(later).isoformat()}"
@@ -3990,12 +4014,6 @@ def _because(read: str, after: str | None) -> str:
     return read if after is None else f"{read}, read after {after}"
 
 
-def _plan(view: View, at: datetime) -> tuple[OrderIntent, ...]:
-    """The orders of the decision `at`'s plan as the journal holds it, or none where none."""
-    seq = view.decided.get(at)
-    return () if seq is None else view.decisions[seq].orders
-
-
 def unhedged_legs(
     view: View, legs: tuple[OrderIntent, ...] | list[OrderIntent]
 ) -> list[tuple[str, int]]:
@@ -4007,7 +4025,8 @@ def unhedged_legs(
     with a cancel unanswered reads as not accepted. The cause is the newest
     entry of a partner that was not accepted, or the journal's last where none
     has one. The send stage keeps a pair whole by it, and so does a takeover of
-    a dead runner's stage.
+    a dead runner's stage. It is asked of a decision's own orders alone, because
+    each order of a close goes out and ends on its own.
     """
     by: dict[str, list[str]] = {}
     for leg in legs:

@@ -1068,6 +1068,17 @@ classDiagram
         +int read
         +int synced
     }
+    class CloseEntry {
+        +str deployment
+        +str run
+        +datetime decision_at
+        +str strategy
+        +int fill
+        +list orders
+        +dict inputs
+        +int read
+        +int synced
+    }
     class IntentEntry {
         +int decision
         +OrderIntent order
@@ -1135,7 +1146,10 @@ classDiagram
     }
 
     DecisionEntry ..> ReadEntry : read names its number
+    CloseEntry ..> ReadEntry : read names its number
     IntentEntry ..> DecisionEntry : decision names its number
+    IntentEntry ..> CloseEntry : decision names its number
+    VerdictEntry ..> CloseEntry : close_entry names its number
     FillEntry ..> ReadEntry : read names its number
     DisputedFillEntry ..> ReadEntry : read names its number
     LostEntry ..> ReadEntry : read names its number
@@ -1314,6 +1328,7 @@ classDiagram
         +dict live
         +dict decisions
         +dict decided
+        +dict closes
         +dict reads
         +dict fills
         +list disputes
@@ -1535,7 +1550,7 @@ Nothing else in the package is given a broker, and only the execution worker's e
 
 The worker builds one `Account` for each broker account and keeps it across decisions. It holds the journal, the gate, the controls and each answer the journal has not taken yet. `Account.path` gives the `OrderPath` for one decision's broker.
 
-`send` takes a client order id and nothing else. The order, the deployment, the run, the decision time and the inputs all come from the `decision` entry the journal holds, or for a contract-suite run's order its `suite` entry and the decision that entry names, so no caller can hand it an order that was not planned, or a looser limit. It answers the state the journal then shows the order in. A send that journals the order `Abandoned` and answers it says the order's strategy is off. An order the gate refused, the broker rejected or that is in doubt is an answer too, and [#146](https://github.com/l3a0/ithildin-runtime/issues/146)'s stage ends its plan on each. Anything else that stops an order halts the decision.
+`send` takes a client order id and nothing else. The order, the deployment, the run, the decision time and the inputs all come from the `decision` or `close` entry that plans it, or for a contract-suite run's order its `suite` entry and the decision that entry names, so no caller can hand it an order that was not planned, or a looser limit. It answers the state the journal then shows the order in. A send that journals the order `Abandoned` and answers it says the order's strategy is off. An order the gate refused, the broker rejected or that is in doubt is an answer too, and [#146](https://github.com/l3a0/ithildin-runtime/issues/146)'s stage ends its plan on each. Anything else that stops an order halts the decision.
 
 Five rules hold whatever a step does.
 
@@ -1898,7 +1913,7 @@ flowchart LR
 5. The book, which the journal's replay gives. It names each instrument with an order in doubt, and each entry that corrected it. The order path hands the whole account's book, a contract-suite run's orders included, so every cap counts them.
 6. A `GateInputs`, which holds the hard caps, the session's `Valuation`, the loss stop's state and, for a close, its close entry. It also names the strategy whose stress record holds the caps for a contract-suite run's order, and the strategies' book alone, on which the day's loss is measured, because V values that book alone. The gate halts where that book was read through another journal entry than the book it checks, or holds an instrument the checked book's marks leave out.
 
-`OrderPath` reads the loss stop's state and hands it to the gate, as [What happens when the stop fires](06-runtime.md#what-happens-when-the-stop-fires) says. For a close it reads the entry from the journal, and any confirmation from the owner's record, never from the order or a caller, under the rule that a broker's own trade closes the whole position ([A fill is measured from the decision](../design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control)). The gate refuses every order handed a close entry until [#117](https://github.com/l3a0/ithildin-runtime/issues/117) reads one, and that issue places the owner's confirmation, which no field holds yet.
+`OrderPath` reads the loss stop's state and hands it to the gate, as [What happens when the stop fires](06-runtime.md#what-happens-when-the-stop-fires) says. For a close it reads the entry from the journal, never from the order or a caller, under the rule that a broker's own trade closes the whole position ([A fill is measured from the decision](../design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control)). The gate refuses every order handed a close entry until [#117](https://github.com/l3a0/ithildin-runtime/issues/117) reads one. It needs no field for the owner's confirmation, because the book already halts on an `outside_fill` the owner's record does not confirm.
 
 Every argument of `check` is journaled with its verdict, by value, by hash, or for the book, the order and a close entry by an earlier entry, so that the verdict can be computed again. The stress records are no argument and no entry holds them, so the verdict carries `stress_move`, the one the check used. The `verdict` entry and [the view through the entry before it](#a-view-is-one-reading-of-the-journal) are that form, and `OrderPath` journals it. `rebuilt` in `tests/support/order_world.py` works a sent order's answer out again from its `verdict` entry alone, with the second implementation in `tests/support/gate_oracle.py`.
 

@@ -1554,11 +1554,9 @@ def test_a_passed_stage_has_a_person_look_up_a_lone_order_in_doubt(tmp_path: Pat
     made, _, later = _a_later_decision(tmp_path)
     first, _ = legs(made)
     view = made.account.view(lambda: None)
-    seq = view.decided[made.at]
-    entry = view.decisions[seq]
     alone = SimpleNamespace(
-        decided=view.decided,
-        decisions={seq: SimpleNamespace(orders=entry.orders[:1])},
+        orders_at=lambda at: view.orders_at(at)[:1],
+        closed_at=view.closed_at,
         orders=view.orders,
     )
     said = passed_step(made.account, alone, made.at, lambda: None)

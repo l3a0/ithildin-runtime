@@ -18,7 +18,7 @@ One start runs in seven steps.
 2. **It finds what an earlier session left.** That is each order the journal
    holds `Sending`, `InDoubt` or `CancelSent`, and each cancel by the broker's id
    still pending, planned before `core.day_start` of the run's day. An order's
-   time is `View.planned_at`, a decision's or a contract-suite run's start, and
+   time is `View.planned_at`, a decision's, a close's or a contract-suite run's start, and
    a cancel by the broker's id takes the decision its read was made for. An
    order of the run's own day is the send stage's or its suite run's.
 3. **It builds its broker as the kill switch's pass does**, for the newest
@@ -59,7 +59,8 @@ One start runs in seven steps.
    time whose send result is already stored, whose claim names a runner
    `execution.runner.gone` reads as gone, and whose plan still holds an order
    that is not sent or not settled, or an accepted leg whose partner was not
-   accepted. A send result stored first, such as the supervisor's halt once
+   accepted. An order of a close stands alone, so an accepted one leaves nothing
+   to do. A send result stored first, such as the supervisor's halt once
    an order in doubt passed its deadline, is never handed out again, so no
    handler would reach that plan. `execution.send.take_over` settles it,
    sending no new order, as the send handler's takeover does, and stores its
@@ -529,7 +530,8 @@ class StartSettle:
             found = view.orders.get(order.client_order_id)
             if found is None or found.state in (*NOT_SENT, *_LOOKED_UP):
                 return True
-        return bool(unhedged_legs(view, plan))
+        # A close's legs are no pair, so one that works alone is nothing left to take over.
+        return bool(unhedged_legs(view, view.decided_at(at)))
 
     def _plan_left(
         self, at: datetime, runner: Runner
@@ -543,9 +545,7 @@ class StartSettle:
         if data is None or not gone(read_claim(data), runner, self._stops, self._ended_file):
             return None
         view = self._account.view(_quiet)
-        seq = view.decided.get(at)
-        plan = () if seq is None else view.decisions[seq].orders
-        return view, plan
+        return view, view.orders_at(at)
 
     def _take(
         self,

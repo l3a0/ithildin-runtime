@@ -51,6 +51,7 @@ from ithildinruntime.journal import (
     CancelledEntry,
     CancelRefusedEntry,
     ClearEntry,
+    CloseEntry,
     DecisionEntry,
     DisputedFillEntry,
     ExpiredEntry,
@@ -154,6 +155,17 @@ SAMPLES: tuple[Record, ...] = (
     route("Intended", ONE)[0],
     verdict(NAME, book=3),
     dataclasses.replace(verdict(NAME, approved=False, book=4), close_entry=2, caps=b"\xff\x00"),
+    CloseEntry(
+        "paper",
+        "2026-10-01",
+        AT,
+        CHAN,
+        9,
+        (planned(1, -4), planned(2, 3, USO)),
+        {"snapshot": REF, "constraints": REF, "valuation": REF},
+        2,
+        9,
+    ),
     abandoned(NAME),
     SendingEntry(NAME),
     ack(NAME, "a:1_-Z", b"\xff", cut=True),
@@ -227,7 +239,7 @@ OUTSIDE_FILL = next(record for record in SAMPLES if isinstance(record, OutsideFi
 
 def test_every_kind_has_a_sample() -> None:
     assert {kind_of(record) for record in SAMPLES} == set(KINDS)
-    assert len(KINDS) == 42
+    assert len(KINDS) == 43
 
 
 # Acceptance 1: each kind there and back.
@@ -323,8 +335,9 @@ def test_1_each_kind_goes_in_through_record_and_comes_back() -> None:
         ack_, view = journal.record(view, record, AT)
         assert (ack_.seq, ack_.entry_hash) == (view.through.seq, view.through.entry_hash)
     assert [record_of(entry) for entry in Journal(journal._store, ACCOUNT).read()] == kept
-    # The other end state, `abandoned`, is the one kind not yet here.
-    assert {kind_of(record) for record in kept} == set(KINDS) - {"abandoned"}
+    # The other end state, `abandoned`, and a `close`, which needs a trade of the broker's own,
+    # are the two kinds not yet here. tests/test_close_entry.py records a close.
+    assert {kind_of(record) for record in kept} == set(KINDS) - {"abandoned", "close"}
 
 
 def _strip(hint: Any) -> Any:
@@ -407,7 +420,7 @@ FAULTS = dict(_faults())
 def test_1_the_faults_reach_every_field() -> None:
     assert len(FAULTS) > 400
     for needed in (
-        "fill-13 fill.price 'NaN'",
+        "fill-14 fill.price 'NaN'",
         "verdict-5 verdict.loss.loss null",
         "read-1 at null",
     ):
@@ -888,6 +901,12 @@ def _committed() -> list[tuple[Record, datetime]]:
     day_after = at + timedelta(days=2)
     suite_at = next_day + timedelta(minutes=4)
     late = dataclasses.replace(planned(1, 2, GLD, at=next_day), **on_close)
+    close_at = at + timedelta(days=4)
+    closing = (
+        planned(1, -10, GLD, at=close_at),
+        planned(2, "-6.5", USO, at=close_at),
+        planned(3, -3, spy, at=close_at),
+    )
     sending_ended = "its send stage ended with no answer journaled"
 
     def blob(name: str) -> BlobRef:
@@ -942,6 +961,10 @@ def _committed() -> list[tuple[Record, datetime]]:
     )
     no_position = dataclasses.replace(
         approved, approved=False, limit=Limit.POSITION, missing_term="position", worst_loss=None
+    )
+
+    in_close = dataclasses.replace(
+        approved, approved=False, limit=Limit.CLOSE_ENTRY, adding=False, worst_loss=None
     )
 
     def says(n: int, place: int, verdict: Verdict = approved, **changes: object) -> VerdictEntry:
@@ -1027,7 +1050,7 @@ def _committed() -> list[tuple[Record, datetime]]:
         IntentEntry(3, orders[11]),
         says(45, 12, stopped, stop=StopState.FIRED),
         IntentEntry(3, orders[12]),
-        says(47, 13, no_position, stop=StopState.UNREADABLE, close_entry=1),
+        says(47, 13, no_position, stop=StopState.UNREADABLE),
         ReadEntry("execution/send", at, blob("broker-read-2"), t(47)),
         DisputedFillEntry(again, 48),
         OutsideRecordEntry(
@@ -1230,6 +1253,27 @@ def _committed() -> list[tuple[Record, datetime]]:
             "read at the broker as its own trade",
             BY,
         ),
+        # What a later decision closes of the strategy that entry brings the fill into, one
+        # order for each leg it holds, and the first of them, which the gate refuses until #117.
+        # Appended after entry 87 so no earlier entry is written again. #152's second pull
+        # request writes the kind, and this release reads it first. None moves the book.
+        CloseEntry(
+            deployment="fixture",
+            run="2026-10-05",
+            decision_at=close_at,
+            strategy=CHAN,
+            fill=87,
+            orders=closing,
+            inputs={
+                name: blob(f"close-{name}") for name in ("snapshot", "constraints", "valuation")
+            },
+            read=62,
+            synced=87,
+        ),
+        IntentEntry(88, closing[0]),
+        dataclasses.replace(
+            says(90, 1, in_close, close_entry=88), client_order_id=closing[0].client_order_id
+        ),
     ]
     return [(record, t(n)) for n, record in enumerate(records, start=1)]
 
@@ -1321,8 +1365,10 @@ def test_2_the_committed_journal_replays_to_what_was_written_out_by_hand(tmp_pat
     # a person's pull and clear of the switch by name, a suite run that sends nothing and its
     # end, and the store's breaker's first release of the session come next, and leave no pull
     # standing and move nothing. A second switch-off and a person's confirmation of the unmatched
-    # fill at entry 52 come last, which moves the cash and one position. The fixture holds no
-    # blob of the owner's, so the book halts on that entry in place of entry 52.
+    # fill at entry 52 come next, which moves the cash and one position. The fixture holds no
+    # blob of the owner's, so the book halts on that entry in place of entry 52. The close of
+    # what that strategy still holds comes last, with its first order, which the gate refuses,
+    # and moves nothing.
     # The clear of the unmatched record at entry 51 releases nothing, because the fixture holds
     # no hard caps, so the book still halts on it and says why.
     late, stood = afterwards["lost"]["order"], afterwards["cancelled"]["order"]
@@ -1342,6 +1388,10 @@ def test_2_the_committed_journal_replays_to_what_was_written_out_by_hand(tmp_pat
         "outside_fills": [
             [seq, one.entry.strategy, [fill.fill_id for fill in one.fills]]
             for seq, one in whole.outside_fills.items()
+        ],
+        "closes": [
+            [seq, one.strategy, one.fill, whole.orders[one.orders[0].client_order_id].state.value]
+            for seq, one in whole.closes.items()
         ],
         "positions": {
             strategy: {i: format(qty, "f") for i, qty in sorted(held.items())}
@@ -1404,8 +1454,10 @@ def test_2_the_committed_journal_replays_to_what_was_written_out_by_hand(tmp_pat
 # the folder again refuses to move an entry the ref holds, and this pins them in CI as well,
 # so a copy by hand that rewrites an old entry fails here. #351 moved it once, when
 # `stop_cleared` at entry 56 gained `reason` and `by`, which the rules on kinds allowed
-# because no journal outside a test held a `stop_cleared`.
-FIRST_65 = "11dbd352c10899485ece73c09c660f45c2a90b82c31ffe1712e1ef331991f688"
+# because no journal outside a test held a `stop_cleared`. #152 moved it once more, when the
+# verdict at entry 47 stopped naming entry 1 as the close that planned its order. A verdict now
+# names a `close` or none, and no writer had ever named one.
+FIRST_65 = "b694dd89a39a02447e0d734026f9ec954c056079a698f2429a67b24ed8ffddce"
 
 
 def test_2_the_first_65_committed_entries_never_change() -> None:
@@ -1450,7 +1502,7 @@ def test_2_a_reading_taken_before_a_release_holds_no_release(tmp_path: Path) -> 
     """
     shutil.copytree(ORDERS / "journal", tmp_path / "journal")
     folder = tmp_path / "journal" / FIXED
-    for later in (86, 87):
+    for later in range(86, 91):
         (folder / f"{later:012d}.json").unlink()
     last = folder / "000000000085.json"
     body = last.read_bytes()

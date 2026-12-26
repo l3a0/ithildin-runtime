@@ -365,7 +365,7 @@ time is the scarce resource, so work reaches the owner already reviewed.
   cutoff where that comes first, halts new orders and pages the owner, and a
   lookup finding the order cancelled, filled or expired settles it.
   Gives every call on the order path its timeout and each of its two
-  dependencies, the broker and the store, its breaker, and puts the decision's id, an override entry's, a contract-suite run's or a close entry's, inside
+  dependencies, the broker and the store, its breaker, and puts the decision's id, an override entry's or a contract-suite run's, inside
   each client order id, under the design doc's faults and monitoring rules (BM L4252,
   BM L3354).
   Writes each order's recorded outcome, the match of requests to outcomes and

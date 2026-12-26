@@ -56,6 +56,7 @@ from ithildinruntime.core import (
 
 from .entries import (
     PERSON_KINDS,
+    SOURCE_BROKER,
     UNKNOWN_ANSWER,
     AbandonedEntry,
     AckEntry,
@@ -65,6 +66,7 @@ from .entries import (
     CancelledEntry,
     CancelRefusedEntry,
     ClearEntry,
+    CloseEntry,
     DecisionEntry,
     DisputedFillEntry,
     ExpiredEntry,
@@ -265,6 +267,11 @@ class _Shared:
         self.ended: _Kept[str, OrderRecord] = _Kept()
         self.decisions: _Kept[int, DecisionEntry] = _Kept()
         self.decided: _Kept[datetime, int] = _Kept()
+        # Each `close` entry by its number, that number by its decision's time and the strategy it
+        # closes, and the entry as it is stored, which the gate is handed whole.
+        self.closes: _Kept[int, CloseEntry] = _Kept()
+        self.closed: _Kept[tuple[datetime, str], int] = _Kept()
+        self.close_entries: _Kept[int, JournalEntry] = _Kept()
         self.reads: _Kept[int, ReadEntry] = _Kept()
         self.fills: _Kept[str, Fill] = _Kept()
         # Each `outside_fill` entry, by its number. Its fills are in `fills` too, so one id can
@@ -323,6 +330,8 @@ class View:
       have not ended, in the order their intents were journaled.
     - `decisions` holds each `decision` entry by its number, and `decided` the
       number by the decision time. `reads` holds each `read` entry by its number.
+    - `closes` holds each `close` entry by its number. One decision time can
+      have a close for each of several strategies, and a decision or none.
     - `fills` holds each fill as first applied, by its id, and `disputes` each
       repeat whose content differs. `records` holds each broker's record that
       moved the cash, by its id. `outside_fills` holds each `outside_fill`
@@ -396,6 +405,37 @@ class View:
         return _Upto(self._shared.decided, self.through.seq)
 
     @property
+    def closes(self) -> Mapping[int, CloseEntry]:
+        """Each `close` entry, by its number."""
+        return _Upto(self._shared.closes, self.through.seq)
+
+    def close_entry(self, seq: int) -> JournalEntry | None:
+        """The `close` entry numbered `seq` as the journal stores it, or `None` for any other.
+
+        The gate is handed it with each order it plans.
+        """
+        return _Upto(self._shared.close_entries, self.through.seq).get(seq)
+
+    def closing(self, strategy: str) -> int | None:
+        """The `outside_fill` whose close of `strategy` nothing in the journal has ended, or `None`.
+
+        That is the strategy's newest `outside_fill`, where a person confirmed
+        it as the broker's own trade and no `strategy_on` came after it. The
+        journal cannot show whether the `off.json` it names still stands, or
+        whether the owner's blob confirms it, so a reader about to act on the
+        answer checks both.
+        """
+        mine = [one for one in self.outside_fills.values() if one.entry.strategy == strategy]
+        if not mine or mine[-1].entry.source != SOURCE_BROKER:
+            return None
+        newest = mine[-1].seq
+        ended = any(
+            seq > newest and isinstance(entry, StrategyOnEntry) and entry.strategy == strategy
+            for seq, entry in self.persons.items()
+        )
+        return None if ended else newest
+
+    @property
     def reads(self) -> Mapping[int, ReadEntry]:
         return _Upto(self._shared.reads, self.through.seq)
 
@@ -426,26 +466,39 @@ class View:
         return _Upto(self._shared.breaker_writers, self.through.seq)
 
     def planned_at(self, seq: int) -> datetime:
-        """The time of the plan entry `seq` is: a decision's time, or a suite run's start.
+        """The time of the plan entry `seq` is: a decision's, a close's or a suite run's start.
 
-        An order's `decision` names one of the two, and its session's cancel
+        An order's `decision` names one of the three, and its session's cancel
         cutoff and the deadlines of an order in doubt count from this time. It
-        raises `KeyError` where entry `seq` is neither.
+        raises `KeyError` where entry `seq` is none of them.
         """
-        decision = self.decisions.get(seq)
-        if decision is not None:
-            return decision.decision_at
-        return self.suites[seq].started_at
+        found = self.decisions.get(seq) or self.closes.get(seq)
+        return self.suites[seq].started_at if found is None else found.decision_at
 
     def planned(self, seq: int) -> tuple[OrderIntent, ...]:
-        """The orders the plan entry `seq` plans, a decision's or a suite run's, in order.
+        """The orders the plan entry `seq` plans, a decision's, a close's or a suite run's.
 
-        It raises `KeyError` where entry `seq` is neither.
+        It raises `KeyError` where entry `seq` is none of them.
         """
-        decision = self.decisions.get(seq)
-        if decision is not None:
-            return decision.orders
-        return self.suites[seq].orders
+        found = self.decisions.get(seq) or self.closes.get(seq) or self.suites[seq]
+        return found.orders
+
+    def closed_at(self, at: datetime) -> tuple[OrderIntent, ...]:
+        """Each order a `close` of the decision at `at` plans, in the journal's order.
+
+        Each goes out and ends on its own, so a reader that pairs a decision's
+        orders keeps these apart from them.
+        """
+        return tuple(o for one in self.closes.values() if one.decision_at == at for o in one.orders)
+
+    def decided_at(self, at: datetime) -> tuple[OrderIntent, ...]:
+        """Each order the `decision` entry at `at` plans, or none where there is no such entry."""
+        seq = self.decided.get(at)
+        return () if seq is None else self.decisions[seq].orders
+
+    def orders_at(self, at: datetime) -> tuple[OrderIntent, ...]:
+        """Every order planned at the decision `at`: each of its closes', then its own."""
+        return (*self.closed_at(at), *self.decided_at(at))
 
     @property
     def causes(self) -> Mapping[int, int]:
@@ -1003,6 +1056,8 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             step.add(view._shared.reads, seq, record)
         case DecisionEntry():
             _decision(step, record)
+        case CloseEntry():
+            _close(step, record, entry)
         case SuiteEntry():
             _suite(step, record)
         case SuiteEndEntry():
@@ -1020,8 +1075,12 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
                     f"entry {seq} is a verdict on the book through entry {record.book}, not "
                     "through the entry before it"
                 )
-            if record.close_entry is not None and not 1 <= record.close_entry < seq:
-                raise Halt(f"entry {seq} names entry {record.close_entry}, no entry before it")
+            planned = order.decision if order.decision in view.closes else None
+            if record.close_entry != planned:
+                raise Halt(
+                    f"entry {seq} is a verdict on {record.client_order_id} that names "
+                    f"{_close_said(record.close_entry)}, and {_close_said(planned)} plans it"
+                )
             step.order(kind, order, state)
             if is_latch_entry(record):
                 step.add(view._shared.stops, seq, record)
@@ -1210,17 +1269,77 @@ def _decision(step: Step, record: DecisionEntry) -> None:
                 f"entry {seq} plans {order.client_order_id}, an order of {order.strategy!r}, "
                 "which was off"
             )
-        try:
-            said = read_order_id(order.client_order_id)
-        except Halt as halt:
-            raise Halt(f"entry {seq} plans an order whose id is no stamp: {halt.reason}") from None
-        if said != (order.strategy, at, place):
+        if (other := _closed(step.view, at, order.strategy)) is not None:
             raise Halt(
-                f"entry {seq} plans {order.client_order_id} as order {place} of "
-                f"{order.strategy!r} at {at.isoformat()}, which is not what the id says"
+                f"entry {seq} plans {order.client_order_id}, an order of {order.strategy!r}, "
+                f"which entry {other} closes at the same decision"
             )
+        _stamped_as(seq, order, order.strategy, at, place)
     step.add(step.view._shared.decisions, seq, record)
     step.add(step.view._shared.decided, at, seq)
+
+
+def _stamped_as(seq: int, order: OrderIntent, strategy: str, at: datetime, place: int) -> None:
+    """Halt unless an order's id says it is order `place` of `strategy` at `at`."""
+    try:
+        said = read_order_id(order.client_order_id)
+    except Halt as halt:
+        raise Halt(f"entry {seq} plans an order whose id is no stamp: {halt.reason}") from None
+    if said != (strategy, at, place):
+        raise Halt(
+            f"entry {seq} plans {order.client_order_id} as order {place} of "
+            f"{strategy!r} at {at.isoformat()}, which is not what the id says"
+        )
+
+
+def _closed(view: View, at: datetime, strategy: str) -> int | None:
+    """The number of the `close` of `strategy` at the decision of `at`, or `None`."""
+    return _Upto(view._shared.closed, view.through.seq).get((at, strategy))
+
+
+def _close_said(seq: int | None) -> str:
+    return "no close" if seq is None else f"the close at entry {seq}"
+
+
+def _close(step: Step, record: CloseEntry, entry: JournalEntry) -> None:
+    """What one decision closes of one strategy after the broker's own trade.
+
+    Each check is here from the first release that reads a close, because one
+    added later could refuse an entry already stored. What the journal cannot
+    show, such as the version `off.json` is, stays with the send.
+    """
+    seq, view, at, strategy = step.seq, step.view, record.decision_at, record.strategy
+    when = at.isoformat()
+    if (other := _closed(view, at, strategy)) is not None:
+        raise Halt(f"entry {seq} is a second close of {strategy!r} at {when}, after entry {other}")
+    if (started := view.closing(strategy)) != record.fill:
+        stands = "none does" if started is None else f"entry {started} does"
+        raise Halt(
+            f"entry {seq} closes {strategy!r} for entry {record.fill}, which is not the fill that "
+            f"starts its close, and {stands}"
+        )
+    _require_read(step, record.read)
+    if not 1 <= record.synced < seq:
+        raise Halt(f"entry {seq} was synced through entry {record.synced}, no entry before it")
+    legs: set[InstrumentId] = set()
+    for place, order in enumerate(record.orders, start=1):
+        _stamped_as(seq, order, strategy, at, place)
+        if order.strategy != strategy:
+            raise Halt(
+                f"entry {seq} closes {strategy!r} and plans {order.client_order_id}, an order of "
+                f"{order.strategy!r}"
+            )
+        if order.instrument in legs:
+            raise Halt(f"entry {seq} plans two orders of {named(order.instrument)}")
+        legs.add(order.instrument)
+    if any(order.strategy == strategy for order in view.decided_at(at)):
+        raise Halt(
+            f"entry {seq} closes {strategy!r} at {when}, and entry {view.decided[at]} plans "
+            "orders of it at the same decision"
+        )
+    step.add(view._shared.closes, seq, record)
+    step.add(view._shared.closed, (at, strategy), seq)
+    step.add(view._shared.close_entries, seq, entry)
 
 
 def _suite(step: Step, record: SuiteEntry) -> None:
@@ -1269,13 +1388,14 @@ def _intent(step: Step, record: IntentEntry) -> None:
     name = order.client_order_id
     known = step.view.orders.get(name)
     state = moved(seq, name, Move.INTENT, None if known is None else known.state)
-    planned = step.view.decisions.get(record.decision) or step.view.suites.get(record.decision)
-    if planned is None:
+    try:
+        planned = step.view.planned(record.decision)
+    except KeyError:
         raise Halt(
-            f"entry {seq} names entry {record.decision}, which is no decision or suite run "
-            "before it"
-        )
-    if order not in planned.orders:
+            f"entry {seq} names entry {record.decision}, which is no decision, close or suite "
+            "run before it"
+        ) from None
+    if order not in planned:
         raise Halt(f"entry {seq}'s order {name} is not one entry {record.decision} plans")
     step.order(
         "intent",

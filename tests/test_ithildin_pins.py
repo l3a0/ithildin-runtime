@@ -991,6 +991,7 @@ def test_the_readers_that_decide_a_pin_back_past_option_2_are_these() -> None:
         876: {"outside_fill"},
         881: {"lost"},
         896: {"disputed_fill"},
+        921: {"close"},
     }
 
 
