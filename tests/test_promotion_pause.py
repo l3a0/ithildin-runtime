@@ -134,7 +134,7 @@ def test_a_resume_lifts_only_the_pause_it_read(at: str) -> None:
     store.at = at
     code, _, err, _ = run(store, "resume")
     assert code == ithildin.REFUSED and KEY in store.blobs
-    assert "was set again" in err
+    assert "was set again" in err and "again only once that has ended" in err
 
 
 class Unreadable(Memory):
@@ -252,12 +252,18 @@ def test_each_procedure_that_moves_paper_s_pin_pauses_first_and_resumes_after(
 def test_a_fix_goes_forward_with_the_switch_pulled_and_the_pause_lifted_once_shadow_holds_it() -> (
     None
 ):
-    """The pause goes only after shadow holds the fix, and the stop only after a session ran it."""
+    """The pause goes only after shadow holds the fix, and the stop only after a session ran it.
+
+    Neither ends another fault's: the pause waits for each, and the pull has a name of its own.
+    """
     steps = _section("#### Bring a fix to a stopped paper account", "\n#### ")
     in_order = (
         "**Keep paper stopped.** Pull paper's switch with `ithildin switch pull "
-        "--account paper1 --name fix-forward",
+        "--account paper1 --name fix-<issue> ",
+        "so each fault has an entry of its own and a clear for one leaves the others",
         "Pull it whatever else stands",
+        "take no later step here, and tell the owner at once. The owner ends paper's broker key",
+        "then cancels every resting order at Alpaca's own console",
         "Read shadow's pin with",
         "Read both again until that commit is the fix's merge or a later one.",
         "While paper has a registered sample open",
@@ -301,6 +307,42 @@ def test_the_halts_page_says_a_pulled_switch_holds_no_release_back() -> None:
 def test_the_recovery_starts_papers_vm_only_on_the_pin_step_3_left() -> None:
     """A copied session could write the pin until the revoke, so any change stops the merge."""
     steps = _section("##### Start the new VMs", "\n##### ")
+    in_order = (
+        "Read paper's pin just before paper's merge",
+        "Where it names another digest than step 3 left there, do not merge",
+        "Where step 3 found no digest to pick, paper's merge waits",
+    )
+    places = [steps.index(said) for said in in_order]
+    assert places == sorted(places)
+
+
+def test_a_pause_is_lifted_only_once_every_cause_it_stands_for_has_ended() -> None:
+    """One record stands for several causes, and names the first. So the issues hold the rest."""
+    pause = _section("###### `ithildin promotion pause --reason <why>`", "\n###### ")
+    resume = _section("###### `ithildin promotion resume`", "\n##### ")
     assert (
-        "Where it names another digest than step 3 left there, do not merge, and take step 3 again."
-    ) in steps
+        "\n1. Lift a pause only once every cause it stands for has ended. "
+        "A fault has ended once its fix is on the digest the next promotion takes, and a "
+        "compromised build once its recovery's own steps lift the pause. "
+    ) in resume
+    # The words each line holds are the words the search looks for.
+    words = re.search(r"--search '\"([^\"]+)\"'", resume)[1]
+    assert f"`{words}`" in pause
+    for heading, end in (
+        ("###### Roll a release back during a session", "\n######"),
+        ("#### Roll paper back", "\n#### "),
+        ("#### Bring a fix to a stopped paper account", "\n#### "),
+        ("##### Stop the broker and every account", "\n##### "),
+    ):
+        assert f"`{words}`" in _section(heading, end), heading
+    for heading, end in (
+        ("#### Roll back a bad apply on paper", "\n#### "),
+        ("###### Roll a release back during a session", "\n######"),
+        ("#### Roll paper back", "\n#### "),
+        ("#### Roll shadow back", "\n#### "),
+        ("#### When the promotion job refuses or waits", "\n#### "),
+        ("##### Stop the broker and every account", "\n##### "),
+        ("##### Check the accounts, show the alarms work, and clear", "\n### "),
+        ("### Drill a release that fails a Startup check on paper", "\n#### "),
+    ):
+        assert "first rule" in _section(heading, end), heading

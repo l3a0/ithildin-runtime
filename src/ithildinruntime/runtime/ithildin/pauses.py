@@ -100,8 +100,8 @@ def promotion_resume(tools: Tools, say: Say) -> None:
         return
     except StaleTag:
         raise Refused(
-            f"a pause was set again at {key} after this read, so it still stands. Run "
-            "`ithildin promotion resume` again, which says who set it and lifts the one it reads"
+            f"a pause was set again at {key} after this read, so it still stands. Read "
+            "why it was set, and run `ithildin promotion resume` again only once that has ended"
         ) from None
     except StoreError as error:
         raise _said(error, f"the pause at {key} may not have been lifted", "lifted") from None
