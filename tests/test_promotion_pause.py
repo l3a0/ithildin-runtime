@@ -270,6 +270,7 @@ def test_a_fix_goes_forward_with_the_switch_pulled_and_the_pause_lifted_once_sha
         "**Let the promotion run.**",
         "**Wait for a session to run the fix.**",
         "**Clear the pull**, only then",
+        "once a session has run a fix for every rollback its reasons name",
     )
     places = [steps.index(said) for said in in_order]
     assert places == sorted(places)
@@ -312,6 +313,12 @@ def test_the_recovery_starts_papers_vm_only_on_the_pin_step_3_left() -> None:
     assert places == sorted(places)
 
 
+def test_the_recovery_with_no_digest_to_pick_says_which_step_lifts_its_pause() -> None:
+    """Paper's part of the last steps waits for the pin, which waits for the lift."""
+    steps = _section("##### Block every bad digest and move the pins", "\n##### ")
+    assert "step 3 there lifts this recovery's pause. Paper's part of steps 8 and 9 waits" in steps
+
+
 def test_a_pause_is_lifted_only_once_every_cause_it_stands_for_has_ended() -> None:
     """One record stands for several causes, and names the first. So the issues hold the rest."""
     pause = _section("###### `ithildin promotion pause --reason <why>`", "\n###### ")
@@ -323,7 +330,8 @@ def test_a_pause_is_lifted_only_once_every_cause_it_stands_for_has_ended() -> No
         "registered sample open, and a compromised build once its recovery's own steps say to "
         "lift the pause. "
     ) in resume
-    # The words each line holds are the words the search looks for.
+    # The words each line holds are the words the search looks for, in a closed issue too.
+    assert "gh issue list --repo l3a0/ithildin-runtime --state all " in resume
     words = re.search(r"--search '\"([^\"]+)\"'", resume)[1]
     assert f"`{words}`" in pause
     for heading, end in (
