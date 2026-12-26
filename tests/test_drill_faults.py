@@ -26,13 +26,11 @@ from ithildinruntime.core import (
     SEND_STAGE,
     SWITCH_STAGE,
     TARGET_OUTPUT,
-    Ack,
     BlobRef,
     BrokerUnavailable,
     Halt,
     MatchRecord,
     Mode,
-    OrderIntent,
     OrdersRead,
     OrderState,
     OrderType,
@@ -991,15 +989,15 @@ def test_the_lost_order_drill_ends_the_next_morning_and_the_next_decision_sends(
     `tests/test_start_settle.py` runs the start's own lookup over a day order, and
     `tests/test_supervisor.py` the hold, so here recover gives the order up.
     """
-    # Every send asked for, refused ones included, which the broker's book of accepted orders lacks.
-    asked: list[str] = []
-    submit = SimulatedBroker.submit
+    # Each call's one token, which a send takes before the broker can refuse or lose it.
+    taken: list[str] = []
+    spent = SimulatedBroker._spent
 
-    def counted(broker: SimulatedBroker, intent: OrderIntent) -> Ack:
-        asked.append(intent.client_order_id)
-        return submit(broker, intent)
+    def counted(broker: SimulatedBroker, name: str, *, moves: bool = False) -> bool:
+        taken.append(name)
+        return spent(broker, name, moves=moves)
 
-    monkeypatch.setattr(SimulatedBroker, "submit", counted)
+    monkeypatch.setattr(SimulatedBroker, "_spent", counted)
     made = SendWorld(CLOSES, strategies=(strategy(execution=DRILL_EXECUTION),))
     made.ready(WINDOW_DECIDED, {CHAN: {GLD: 1, USO: 0}})
     drilled(made, loses({NEXT: "lose_request"}))
@@ -1036,8 +1034,8 @@ def test_the_lost_order_drill_ends_the_next_morning_and_the_next_decision_sends(
     assert result.halt is None, result.halt
     order_now = made.view().orders[order_id(CHAN, second, 1)]
     assert order_now.intent.qty == 1 and order_now.state is OrderState.ACKNOWLEDGED
-    # Each order was sent once, so nothing sent the lost one again.
-    assert asked == [NEXT, order_id(CHAN, second, 1)]
+    # Two sends in all, the lost one and this one, so nothing sent the lost one again.
+    assert taken.count("send_order") == 2
     assert made.submits() == [order_id(CHAN, second, 1)]
 
 

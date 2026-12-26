@@ -4148,7 +4148,11 @@ Before step 2, make a worktree at the commit shadow's release was built from, wi
 
 ##### The steps of the lost order's drill
 
-One rule covers a step that does not go as written once step 3's blob has landed. Tell the owner, and go on to the next step, because the next morning's hold stands until step 7 clears it. Clear only where `ithildin status` says `orders in doubt: none`. Where it says `not known`, clear nothing and read it again. Where it lists the order, clear nothing. The start of each later trading session looks the order up again, so read the line after the next one. Record the drill as failed, unless step 4 says the session is no drill.
+One rule covers a step that does not go as written once step 3's blob has landed. Tell the owner, go on to the next step, and record the drill as failed at the end. Going on matters, because the next session's start holds the strategy, which then sends nothing until step 7 clears that hold.
+
+Apart from step 5's command, clear only where `ithildin status` says `orders in doubt: none`. Where it says `not known`, clear nothing and read it again. Where it lists the order, clear nothing. The start of each later trading session looks the order up again, so read the line after each start, and take step 7 once it says `none`.
+
+Two cases are no failure. Step 4 says when the session is no drill at all. After a merge replaced the VM, step 4's pages can differ, as [Where a merge replaces the VM during the lost order's drill](#where-a-merge-replaces-the-vm-during-the-lost-orders-drill) says.
 
 1. **Take the decision at close−40.** Print the plan's decision times and take the one before the last, which is 20:20 UTC while standard time runs and 19:20 UTC while daylight time runs. The order the drill loses is that decision's only one, `ith-drill_rest-<decision>-01`, with the decision's UTC time as `YYYYMMDDTHHMMSSZ`.
 
@@ -4179,7 +4183,10 @@ One rule covers a step that does not go as written once step 3's blob has landed
    1. About 2 minutes after the send, once the send stage's lookups end, come three pages in no set order. The first is the order's own, titled `ithildin shadow: execution.in-doubt`. The second is titled `ithildin shadow: execution.legs-stand`, because the send ended in anything but an acknowledgement. The third is titled `ithildin shadow: monitoring.halt`, for the halt the send stage stored.
    2. About 5 minutes after the send come two more. One is titled `ithildin shadow: supervisor.run-halted`, because an order in doubt past 5 minutes halts the run. The other is the host's, titled `ithildin shadow: ithildin-supervisor.service failed and stays down`, because the supervisor then ends with status 3. Do not start the unit again.
 
-   Then run `uv run --locked --extra ithildin ithildin status --account shadow1`, and expect its line `orders in doubt:` to list the order alone. Where the line says `none`, the decision sent no order or the fault did not act, so the session is no drill and nothing is recorded, whatever pages came. Then clear each halt `ithildin status` lists, as its page says.
+   Then run `uv run --locked --extra ithildin ithildin status --account shadow1`, and expect its line `orders in doubt:` to list the order alone. Where the line says `none`, two pages decide, `execution.in-doubt` and `execution.given-up`.
+
+   - Where neither came, the decision sent no order or the fault did not act, so the session is no drill. Record nothing and skip steps 5 to 8. Follow the page of each halt `ithildin status` lists, today and after the next session's start.
+   - Where either came, something settled the order the same day, so this step has failed.
 
 5. **Expect a clear to be refused that afternoon.** The hold that stops the strategy is written only at the next session's start, under an id that names the last decision the journal holds. That is step 1's, because the run halts before close−20 sends anything, so the id is known now. Run this on day 1 only, since after the next start the hold stands and the same command could clear it before step 7's look. Expect a line that starts `ithildin: refused: no list of shadow1's open firings shows` and exit code 1. Nothing is written.
 
@@ -4221,7 +4228,7 @@ Record with `--drill order-given-up --session <day 1> --outcome held --push arri
 
 ##### Where a merge replaces the VM during the lost order's drill
 
-Go on with the next step. The faults blob, the journal and the run's halt sit in the bucket and name no VM, so the new VM reads all three. Day 2's session starts on whichever VM is in service. Leave every clear that [When a merge replaces the VM during a drill](#when-a-merge-replaces-the-vm-during-a-drill) asks for until step 7, unless step 4 says the session is no drill.
+Go on with the next step. The faults blob, the journal and the run's halt sit in the bucket and name no VM, so the new VM reads all three. Day 2's session starts on whichever VM is in service. Leave every clear that [When a merge replaces the VM during a drill](#when-a-merge-replaces-the-vm-during-a-drill) asks for until step 7, and do it there, unless step 4 says the session is no drill.
 
 Some of step 4's pages may then not come, or may come twice, and one titled `ithildin shadow: execution.taken-over` can come too. Step 4 still holds where `ithildin status` lists the order in doubt. Do nothing the takeover's page asks, because shadow's simulated broker has no site, and do not start the supervisor's unit again.
 
