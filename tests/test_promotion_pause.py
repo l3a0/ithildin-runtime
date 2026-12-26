@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
 from ithildinruntime.core import StoreError, promotion_pause_key
 from ithildinruntime.runtime import ithildin, promotion
+from ithildinruntime.runtime.ithildin import pauses
 from ithildinruntime.runtime.ithildin.clears import Tools
 from ithildinruntime.runtime.ithildin.pauses import paper_account
 from ithildinruntime.runtime.promotion import Reason, Refused
@@ -131,7 +134,7 @@ def test_a_resume_lifts_only_the_pause_it_read(at: str) -> None:
     store.at = at
     code, _, err, _ = run(store, "resume")
     assert code == ithildin.REFUSED and KEY in store.blobs
-    assert "was set again" in err
+    assert "was set again" in err and "again only once that has ended" in err
 
 
 class Unreadable(Memory):
@@ -220,3 +223,131 @@ def test_a_resume_that_cannot_read_the_pause_never_says_none_stands(answer: str,
     done, out, err, _ = run(store, "resume")
     assert done == code and KEY in store.blobs
     assert "could not be read" in err and "no pause" not in out
+
+
+def _section(heading: str, end: str) -> str:
+    page = (Path(__file__).parents[1] / "docs" / "what-a-person-runs.md").read_text()
+    start = page.index(f"\n{heading}\n")
+    return page[start : page.index(end, start + len(heading) + 2)]
+
+
+@pytest.mark.parametrize(
+    ("heading", "end", "pin"),
+    [
+        ("###### Roll a release back during a session", "\n######", "`ithildin pin set "),
+        ("#### Roll paper back", "\n#### ", "Run `ithildin pin set "),
+        ("#### Recover from a compromised build", "\n### ", "**Move paper's pin**"),
+        ("#### The release's own digest", "\n##### ", "| aws s3 cp --profile ithildin-paper"),
+    ],
+)
+def test_each_procedure_that_moves_paper_s_pin_pauses_first_and_resumes_after(
+    heading: str, end: str, pin: str
+) -> None:
+    """Nothing that stops paper holds a release back, so the pause must stand before the pin."""
+    steps = _section(heading, end)
+    pause, moved = steps.index("ithildin promotion pause"), steps.index(pin)
+    assert pause < moved < steps.rindex("ithildin promotion resume")
+
+
+def test_a_fix_goes_forward_with_the_switch_pulled_and_the_pause_lifted_once_shadow_holds_it() -> (
+    None
+):
+    """The pause goes only after shadow holds the fix, and the stop only after a session ran it.
+
+    Neither ends another fault's: the pause waits for each, and the pull has a name of its own.
+    """
+    steps = _section("#### Bring a fix to a stopped paper account", "\n#### ")
+    in_order = (
+        "**Keep paper stopped.** Pull paper's switch with `ithildin switch pull "
+        "--account paper1 --name fix-<issue> ",
+        "so each fault has an entry of its own and a clear for one leaves the others",
+        "Pull it whatever else stands",
+        "take no later step here, and tell the owner at once",
+        "Read shadow's pin with",
+        "Read both again until that commit is the fix's merge or a later one.",
+        "ithildin promotion resume",
+        "only once every cause it stands for has ended",
+        "**Let the promotion run.**",
+        "**Wait for a session to run the fix.**",
+        "**Clear the pull**, only then",
+        "once a session has run a fix for every rollback its reasons name",
+    )
+    places = [steps.index(said) for said in in_order]
+    assert places == sorted(places)
+
+
+def test_the_pause_a_person_writes_by_hand_is_the_one_the_job_reads() -> None:
+    """A checkout with no pause command writes the record by hand, under the key the job lists."""
+    steps = _section("#### Recover from a compromised build", "\n#### ")
+    # The write leaves a pause that stands already alone, and sends the file it just wrote.
+    body = re.search(r"put-object [^\n]*--body (\S+) --if-none-match '\*'\n", steps)[1]
+    assert f"' > {body}\n" in steps
+    key, bucket = (
+        re.search(rf"put-object [^\n]*--{flag} (\S+)", steps)[1] for flag in ("key", "bucket")
+    )
+    assert (key, bucket) == (promotion_pause_key(), "ithildin-runtime-paper")
+    record = json.loads(re.search(r"printf '%s\\n' '(\{.*\})' > ", steps)[1])
+    assert set(record) == {"format", "by", "at", "why"}
+    assert record["format"] == pauses.PAUSE_FORMAT
+
+
+def test_the_halts_page_says_a_pulled_switch_holds_no_release_back() -> None:
+    page = (Path(__file__).parents[1] / "docs" / "halts-and-drills.md").read_text()
+    row = next(
+        line
+        for line in page.splitlines()
+        if line.startswith("| A strategy file that does not load |")
+    )
+    assert "The pulled entry holds no release back" in row
+
+
+def test_the_recovery_starts_papers_vm_only_on_the_pin_step_3_left() -> None:
+    """A copied session could write the pin until the revoke, so any change stops the merge."""
+    steps = _section("##### Start the new VMs", "\n##### ")
+    in_order = (
+        "Read paper's pin just before paper's merge",
+        "Where it names another digest than step 3 left there, do not merge",
+        "Where step 3 found no digest to pick, paper's merge waits",
+    )
+    places = [steps.index(said) for said in in_order]
+    assert places == sorted(places)
+
+
+def test_the_recovery_with_no_digest_to_pick_says_which_step_lifts_its_pause() -> None:
+    """Paper's part of the last steps waits for the pin, which waits for the lift."""
+    steps = _section("##### Block every bad digest and move the pins", "\n##### ")
+    assert "step 3 there lifts this recovery's pause. Paper's part of steps 8 and 9 waits" in steps
+
+
+def test_a_pause_is_lifted_only_once_every_cause_it_stands_for_has_ended() -> None:
+    """One record stands for several causes, and names the first. So the issues hold the rest."""
+    pause = _section("###### `ithildin promotion pause --reason <why>`", "\n###### ")
+    resume = _section("###### `ithildin promotion resume`", "\n##### ")
+    assert (
+        "\n1. Lift a pause only once every cause it stands for has ended. "
+        "A fault has ended once its fix is on the digest the next promotion takes, which is the "
+        "one shadow's pin names, or that of shadow's newest finished run while paper has a "
+        "registered sample open, and a compromised build once its recovery's own steps say to "
+        "lift the pause. "
+    ) in resume
+    # The words each line holds are the words the search looks for, in a closed issue too.
+    assert "gh issue list --repo l3a0/ithildin-runtime --state all " in resume
+    words = re.search(r"--search '\"([^\"]+)\"'", resume)[1]
+    assert f"`{words}`" in pause
+    for heading, end in (
+        ("###### Roll a release back during a session", "\n######"),
+        ("#### Roll paper back", "\n#### "),
+        ("##### Stop the broker and every account", "\n##### "),
+    ):
+        assert f"`{words}`" in _section(heading, end), heading
+    for heading, end in (
+        ("#### Roll back a bad apply on paper", "\n#### "),
+        ("###### Roll a release back during a session", "\n######"),
+        ("#### Roll paper back", "\n#### "),
+        ("#### Roll shadow back", "\n#### "),
+        ("#### When the promotion job refuses or waits", "\n#### "),
+        ("##### Stop the broker and every account", "\n##### "),
+        ("##### Check the accounts, show the alarms work, and clear", "\n### "),
+        ("### Drill a release that fails a Startup check on paper", "\n#### "),
+    ):
+        assert "first rule" in _section(heading, end), heading
