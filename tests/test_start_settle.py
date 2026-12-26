@@ -279,6 +279,9 @@ def settled_copies() -> dict[str, BrokerOrder]:
 class World:
     """A journal in memory that yesterday's session left unsettled, and a paper worker over it."""
 
+    # `serving` makes it, and sets it once the start's thread has begun and then ended.
+    start_ended: threading.Event
+
     def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self.root = root
         self.store = Wired()
@@ -288,8 +291,6 @@ class World:
         self._monkeypatch = monkeypatch
         # The last entry a case planted, after which each entry is the code's own.
         self.planted = 0
-        # Set once the start's thread of the worker `serving` runs has begun and then ended.
-        self.start_ended = threading.Event()
         monkeypatch.setattr(execution_worker, "AlpacaBroker", lambda *a, **k: self.broker)
 
     def left(self, *, today: bool = False, older: bool = False) -> None:
@@ -413,16 +414,20 @@ class World:
     ) -> Iterator[ReceiveLoop]:
         """Run `worker` through its loop on a thread of its own, and stop it on leaving.
 
-        The worker makes the start's thread a moment after this yields, so a case that reads what
-        the start left waits for `start_ended`. A check that no such thread is alive would also
-        pass before the thread has begun.
+        The worker may make the start's thread only after this yields, so a case that needs the
+        whole start done waits for `start_ended`. A check that no such thread is alive would also
+        pass before the thread has begun. An error the start's thread raises fails the case, as
+        one the loop's thread raises does.
         """
         ended = self.start_ended = threading.Event()
+        errors: list[BaseException] = []
         body = worker._start
 
         def start(loop: ReceiveLoop, ending: threading.Event) -> None:
             try:
                 body(loop, ending)
+            except BaseException as error:
+                errors.append(error)
             finally:
                 ended.set()
 
@@ -448,7 +453,6 @@ class World:
             stop_timeout=5.0,
             kept=worker.kept,
         )
-        errors: list[BaseException] = []
 
         def run() -> None:
             try:
@@ -509,6 +513,7 @@ def test_the_start_settles_each_kind_an_earlier_session_left_and_sends_nothing(
     world.broker.copies["b-4"] = copy(LISTED, BrokerState.CANCELLED)
     with world.serving(world.worker()):
         assert wait_for(lambda: settled(world)), world.states()
+        assert world.start_ended.wait(20)
     assert world.broker.sent() == []
     assert world.faults() == []
     # An order left `Sending` is journaled in doubt before its lookup.
@@ -544,6 +549,7 @@ def test_the_start_leaves_todays_orders_alone(world: World) -> None:
     world.left(today=True)
     with world.serving(world.worker()):
         assert wait_for(lambda: settled(world)), world.states()
+        assert world.start_ended.wait(20)
     states = world.states()
     assert states[TODAYS.client_order_id] == "Sending"
     assert states[TODAYS_SUITE.client_order_id] == "CancelSent"
@@ -569,6 +575,7 @@ def test_an_earlier_sessions_order_a_lookup_finds_rejected_is_journaled_rejected
 
     with world.serving(world.worker()):
         assert wait_for(ended), world.states()
+        assert world.start_ended.wait(20)
     # The `ack` and the `rejected` come from the one lookup, after its `read`.
     assert world.kinds(name)[-3:] == ["in_doubt", "ack", "rejected"]
     assert world.broker.sent() == []
@@ -793,6 +800,7 @@ def test_a_start_that_raises_pages_once_and_the_loop_serves_a_pulled_switch(
     beats: list[float] = []
     with world.serving(worker, beat=lambda: beats.append(time.monotonic())):
         assert wait_for(lambda: bool(world.faults()))
+        assert world.start_ended.wait(20)
         world.pull()
         assert wait_for(lambda: _done(world)), world.states()
         mark = time.monotonic()
@@ -821,6 +829,7 @@ def test_a_stalled_lookup_holds_back_no_beat_or_cancel(
     beats: list[float] = []
     with world.serving(world.worker(), beat=lambda: beats.append(time.monotonic())) as loop:
         assert stalled.wait(20)
+        assert not world.start_ended.is_set()
         # The loop's heartbeat limit is 30 seconds, and a stalled lookup is no handler of it.
         mark = time.monotonic()
         assert wait_for(lambda: beats[-1] > mark + 0.3)
@@ -1079,6 +1088,7 @@ def test_a_journal_that_cannot_be_read_pages_once_with_its_cause(
     monkeypatch.setattr(worker.account, "view", unreadable)
     with world.serving(worker):
         assert wait_for(lambda: bool(world.faults()))
+        assert world.start_ended.wait(20)
     (fault,) = world.faults()
     assert fault == f"{PAGE_OPENS}journal paper1 could not be read: StoreUnavailable. {PAGE_ENDS}"
     assert world.broker.calls == []
@@ -1202,6 +1212,7 @@ def test_a_stage_decision_that_cannot_be_read_pages_once_with_its_cause(
     monkeypatch.setattr(StageRun, "decision", unreadable)
     with world.serving(world.worker()):
         assert wait_for(lambda: bool(world.faults()))
+        assert world.start_ended.wait(20)
     (fault,) = world.faults()
     assert fault == f"{PAGE_OPENS}the start's stage cannot be read. {PAGE_ENDS}"
     assert world.broker.calls == [] and ends(world) == []

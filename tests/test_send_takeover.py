@@ -1924,7 +1924,16 @@ def test_execution_looks_again_for_an_ended_vms_stage_until_the_process_ends(
     made.store.put(made.result_key(SEND_STAGE), encode(_halted(made, "a halt")))
     ended = ended_list(tmp_path)
     settle = start(made, NEW_VM, ended)
-    ending = threading.Event()
+    ending, looked = threading.Event(), threading.Event()
+    look = settle.ended
+
+    def once(*given) -> tuple[str, ...]:
+        try:
+            return look(*given)
+        finally:
+            looked.set()
+
+    monkeypatch.setattr(settle, "ended", once)
 
     class Loop:
         def wait_started(self, timeout: float | None = None) -> bool:
@@ -1936,7 +1945,8 @@ def test_execution_looks_again_for_an_ended_vms_stage_until_the_process_ends(
     )
     thread.start()
     try:
-        time.sleep(0.1)
+        # The start and one later look have both left a live VM's stage alone.
+        assert looked.wait(20)
         assert made.states() == {first: "Sending"} and thread.is_alive()
         ended_list(tmp_path, ONE.vm)
         for _ in range(500):
