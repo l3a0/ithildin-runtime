@@ -1117,8 +1117,9 @@ class Supervisor:
                 "site shows, and confirm the account's positions there. Once the halt is stored, "
                 "the next session's start holds every strategy. Execution's start in the next "
                 "trading session looks each order up, and gives up one the broker never showed. "
-                "Where that settles it, `ithildin halt clear` resumes each strategy with no step "
-                f"at the broker. {who(self._mode)}",
+                "Where that settles it, `ithildin halt clear` resumes each strategy, for an order "
+                "given up only after the step the page of an order given up as lost names. "
+                f"{who(self._mode)}",
             )
         record = RunHalt(
             format=RUN_RECORD_FORMAT,

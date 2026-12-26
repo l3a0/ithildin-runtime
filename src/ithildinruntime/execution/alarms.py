@@ -16,6 +16,7 @@ from ithildinruntime.core.broker_step import (
     ON_SHADOW,
     PULL_ASKED,
     PULL_OWED,
+    READ_REASON,
     pull_named,
 )
 
@@ -239,8 +240,9 @@ GIVEN_UP = Kind(
         "The platform gave up an order whose request got no answer and that the broker's order "
         "list never showed, and it no longer counts that order. Look at the broker's own site "
         "for an order or a fill the platform does not count. Where the site shows one, clear "
-        "nothing and tell the owner. Where it shows none, clear each hold that stands. "
-        f"{ON_SHADOW}"
+        "nothing and tell the owner. Where it shows none, clear each hold whose reason says a run "
+        "ended uncleanly. Any other halt has a page of its own. "
+        f"{READ_REASON}. {ON_SHADOW}"
     ),
 )
 OPEN_PAST_CLOSE = Kind(

@@ -760,7 +760,7 @@ The bucket refuses to write over a key under `runs/`, and it keeps every version
    ```
 
 5. End the keys, as the section step 1 names says, and file an issue on what removed the file, because no process of the platform does.
-6. After the next session's start, which reads the file again, run `ithildin status --account <a>`. Once its `orders in doubt:` line no longer names the order, clear the hold each halted run left on each strategy, with [`ithildin halt clear`](#ithildin-halt-clear---account-a-haltid---reason-why). A clear made before then is refused.
+6. After the next session's start, which reads the file again, run `ithildin status --account <a>`. Once its `orders in doubt:` line no longer names the order, look for the page of an order given up as `Lost`, and follow its step at the broker's site first where it came. Then clear the hold each halted run left on each strategy, with [`ithildin halt clear`](#ithildin-halt-clear---account-a-haltid---reason-why). A clear made before then is refused.
 
 Where the line still names the order, `ithildin alarm explain` prints the reason of the start's page. One that names another missing file asks for these steps again. In any other case the order stays in doubt until a later start settles it or the owner rules on it.
 
@@ -4847,7 +4847,7 @@ A run that died, that raised, or that ended with an order unsettled leaves no re
 sudo docker exec ithildin-execution-1 python -m ithildinruntime.runtime.suite release <run> "<what the journal showed>"
 ```
 
-Release looks each order still unsettled up at Alpaca first, sends nothing, and journals what it finds. Where one stays unsettled, it journals no end and ends with 1. An order Alpaca never received is given up only after the close, so run `release` again then.
+Release looks each order still unsettled up at Alpaca first, sends nothing, and journals what it finds. Where one stays unsettled, it journals no end and ends with 1. An order Alpaca never received is given up only after the close, so run `release` again then. A line that says an order `is Lost` means the platform gave it up, and no page follows. Look at Alpaca's site for an order or a fill the platform does not count, and where it shows one, tell the owner.
 
 #### Rolling paper back after a run
 

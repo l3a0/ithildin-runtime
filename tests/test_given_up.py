@@ -29,7 +29,9 @@ from ithildinruntime.core import (
     OrdersRead,
     OrderState,
     OrderType,
+    Outage,
     Outcome,
+    Overdue,
     ReceivedPage,
     TimeInForce,
     Valuation,
@@ -38,7 +40,13 @@ from ithildinruntime.core import (
     sha256_of,
 )
 from ithildinruntime.execution.alarms import GIVEN_UP
-from ithildinruntime.execution.brokers.faults import CancelFault, Faults, OrderFault
+from ithildinruntime.execution.brokers.faults import (
+    CancelFault,
+    Faults,
+    ForeignOrder,
+    OrderFault,
+)
+from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.order_path import OrderPath, StillInDoubt, TimeRanOut
 from ithildinruntime.execution.outside import fill_entry, order_entry
 from ithildinruntime.execution.switch import KillSwitch
@@ -55,6 +63,7 @@ from tests.test_order_lease import _row as lease_row
 from tests.test_recover import DAYS, doctored
 from tests.test_settle import EARLY, _name, sent, states
 from tests.test_settle import _row as broker_row
+from tests.test_shown import _takeover
 
 D2 = close_of(DAYS[2])
 ARN = "arn:aws:sts::000000000000:assumed-role/made-up/i-1"
@@ -115,6 +124,20 @@ def test_a_day_order_is_given_up_from_midnight_in_new_york(asked, state) -> None
         assert pages(world, name) == []
 
 
+def test_the_bound_is_judged_at_the_time_the_list_was_asked_for() -> None:
+    """A list asked for before midnight says nothing of an order that landed at midnight."""
+    world, name = lost_request(then=BOUND - timedelta(seconds=1))
+
+    def find_order(*asked: object) -> FoundOrder:
+        world.clock.at = BOUND + timedelta(seconds=1)
+        return NOTHING
+
+    broker = doctored(world, find_order=find_order)(world.at)
+    with pytest.raises(StillInDoubt, match="may still arrive until 2026-11-04T05:00:00"):
+        world.path(broker).settle(name, kept(world), RECOVER_STAGE, world.at)
+    assert states(world, name) == [OrderState.IN_DOUBT]
+
+
 # What the owner is told, by whichever caller gave the order up
 
 
@@ -128,12 +151,41 @@ def test_the_page_says_what_to_look_for_and_names_no_order() -> None:
         page
     )
     assert "Where the site shows one, clear nothing and tell the owner" in page
-    assert "Where it shows none, clear each hold that stands" in page
+    assert "Where it shows none, clear each hold whose reason says a run ended uncleanly" in page
+    assert "Any other halt has a page of its own" in page
+    assert "Read its reason now" in page and "Run first: ithildin halt explain" in page
     assert name not in page and "GLD" not in page
     # The alarm's reason, in execution's journal, is what names the order.
     (alarm,) = [a for a in world.alarms.alarms if a.cause.startswith(GIVEN_UP.cause)]
     assert f"the order {name} is lost: " in alarm.reason
-    assert alarm.reason.endswith("Whether it was sent is unproved")
+    assert alarm.reason.endswith(
+        f"Its `sending` was stored at {world.view().orders[name].sent_at.isoformat()}. "
+        "Whether it was sent is unproved"
+    )
+
+
+@pytest.mark.parametrize("landed", [True, False], ids=["landed", "did not land"])
+def test_a_store_that_stops_answering_at_the_lost_entry_still_pages_the_order(landed) -> None:
+    """The entry may stand, and then no later settle gives the order up again."""
+    world, name = lost_request()
+    real = world.store.create
+
+    def create(key: str, data: bytes, sha256: str) -> str:
+        if key.startswith("journal/") and b'"lost"' in data:
+            if landed:
+                real(key, data, sha256)
+            world.store.refuse(("*", "journal/"))
+        return real(key, data, sha256)
+
+    world.store.create = create
+    with pytest.raises(Outage, match=f"the lost of {name} was not stored in the journal"):
+        world.path().settle(name, kept(world), RECOVER_STAGE, world.at)
+    world.store.before = lambda n, op, key: None
+    assert states(world, name) == [OrderState.LOST if landed else OrderState.IN_DOUBT]
+    (alarm,) = [a for a in world.alarms.alarms if a.cause.startswith(GIVEN_UP.cause)]
+    assert f"the lost of {name} was not stored in the journal, so the order may be lost" in (
+        alarm.reason
+    )
 
 
 def test_a_second_caller_pages_nothing() -> None:
@@ -207,8 +259,15 @@ def test_a_fill_that_turns_up_after_a_day_order_is_given_up_halts_and_pulls_the_
     assert submits == []
 
 
-def test_an_order_that_turns_up_open_after_it_was_given_up_halts_and_pulls_the_switch() -> None:
+@pytest.mark.parametrize("late_order", [False, True], ids=["", "a takeover named it late"])
+def test_an_order_that_turns_up_open_after_it_was_given_up_halts_and_pulls_the_switch(
+    late_order: bool, monkeypatch
+) -> None:
     world, name = lost_request(caller=lambda: ARN)
+    if late_order:
+        _takeover(world, name, OrdersRead((), (ReceivedPage(b"[]", EARLY),), True), (name,))
+    submits: list[object] = []
+    watch_submits(monkeypatch, after=submits.append)
     late = foreign("b-late", 1, instrument=GLD, client_order_id=name, submitted_at=EARLY)
     listed = world.broker().open_orders()
     brokers = doctored(world, open_orders=lambda: replace(listed, orders=(late,)))
@@ -219,6 +278,7 @@ def test_an_order_that_turns_up_open_after_it_was_given_up_halts_and_pulls_the_s
     )
     assert "unmatched_order" in world.kinds(world.before)
     assert kill_switch_key(ACCOUNT) in world.store.blobs
+    assert submits == []
 
 
 def test_a_day_order_a_takeover_named_late_is_given_up_and_never_sent_again() -> None:
@@ -247,23 +307,31 @@ SESSIONS = [FULL, after(FULL), after(FULL, 2)]
 CLOSES = {GLD: {day: 100 + n for n, day in enumerate(SESSIONS)}, USO: {day: 20 for day in SESSIONS}}
 SENT_AT = close_of(SESSIONS[1]) - timedelta(minutes=20)
 NEXT = close_of(SESSIONS[2]) - timedelta(minutes=20)
-LOST, RESTING = _name(SENT_AT, 1), _name(NEXT, 1)
+LOST, BESIDE, RESTING = _name(SENT_AT, 1), _name(SENT_AT, 2), _name(NEXT, 1)
 
 
-def overnight(resting: bool = False, cancels: CancelFault | None = None) -> SendWorld:
+def overnight(
+    resting: bool = False, cancels: CancelFault | None = None, beside: OrderFault | None = None
+) -> SendWorld:
     """A day order whose request was lost yesterday, with the switch pulled today.
 
     With `resting`, an order of today's decision rests at the broker, whose cancel meets
-    `cancels`.
+    `cancels`. With `beside`, a second order of yesterday's decision met that fault.
     """
     faults = Faults(orders={LOST: OrderFault.LOSE_REQUEST})
+    if beside is not None:
+        faults = Faults(orders={LOST: OrderFault.LOSE_REQUEST, BESIDE: beside})
     if cancels is not None:
         faults = replace(faults, cancels={RESTING: cancels})
     made = SendWorld(CLOSES, faults=faults)
-    (order,) = made.orders(SENT_AT, [(3, GLD)])
-    day = replace(order, type=OrderType.MARKET, time_in_force=TimeInForce.DAY)
-    made.decide(SENT_AT, [day])
-    made.send(day)
+    planned = [(3, GLD)] if beside is None else [(3, GLD), (2, USO)]
+    days = [
+        replace(order, type=OrderType.MARKET, time_in_force=TimeInForce.DAY)
+        for order in made.orders(SENT_AT, planned)
+    ]
+    made.decide(SENT_AT, days)
+    for day in days:
+        made.send(day)
     made.prepare(NEXT)
     # Recover's valuation by hand, since recover itself would give the order up.
     held = gates.valuation(CASH, session=SESSIONS[1], replayed_through=1)
@@ -331,8 +399,99 @@ def test_the_pass_reads_nothing_back_while_a_cancel_is_unsettled(monkeypatch) ->
     with pytest.raises(Halt) as halted:
         switch(made)(lambda: None)
     assert RESTING in halted.value.reason
+    # The order in doubt is named too, so holding it back is never silent.
+    assert f"the order {LOST} is in no row of the broker's whole order list" in halted.value.reason
+    assert "It is given up once nothing else is open" in halted.value.reason
     assert read_back == [] and made.states()[LOST] == "InDoubt"
     assert pages(made, LOST) == []
+
+
+def test_the_pass_gives_nothing_up_while_a_cancel_by_the_brokers_id_is_pending(
+    monkeypatch,
+) -> None:
+    """The broker lists nothing any more, and nothing yet says the cancel settled."""
+    made = overnight()
+    made.faults = replace(
+        made.faults,
+        events={made.log.calls + 1: ForeignOrder(USO, D(3))},
+        cancels={"": CancelFault.LOSE_REQUEST},
+    )
+    (foreign,) = [row.broker_order_id for row in made.broker().open_orders().orders]
+    stage = switch(made)
+    with pytest.raises(Halt):
+        stage(lambda: None)
+    made.faults = replace(made.faults, cancels={})
+    made.broker().cancel(foreign)
+    read_back: list[object] = []
+    monkeypatch.setattr(OrderPath, "_unshown", lambda self, *asked: read_back.append(asked))
+
+    def lookup(self, broker_order_id):
+        raise BrokerUnavailable("lookup", TimeoutError)
+
+    monkeypatch.setattr(SimulatedBroker, "lookup", lookup)
+    with pytest.raises(Halt) as halted:
+        stage(lambda: None)
+    assert "is unsettled though the broker no longer lists it" in halted.value.reason
+    assert f"the order {LOST} is in no row" in halted.value.reason
+    assert read_back == [] and made.states()[LOST] == "InDoubt"
+    assert "switch_done" not in made.kinds()
+
+
+@pytest.mark.parametrize("raises", [False, True], ids=["a stored read shows it", "it raises"])
+def test_the_pass_names_an_order_it_cannot_give_up(raises: bool, monkeypatch) -> None:
+    made = overnight()
+
+    def unshown(self, *asked) -> None:
+        raise ValueError if raises else StillInDoubt("the stored read runs/shown.json shows it")
+
+    monkeypatch.setattr(OrderPath, "_unshown", unshown)
+    said = f"the lookup of {LOST} raised ValueError" if raises else "runs/shown.json shows it"
+    with pytest.raises(Halt, match=said):
+        switch(made)(lambda: None)
+    assert made.states()[LOST] == "InDoubt" and "switch_done" not in made.kinds()
+
+
+def test_a_pass_with_no_order_in_doubt_asks_for_no_list(monkeypatch) -> None:
+    """A done pass reads the journal no more than it did before an order could be given up."""
+    made = overnight()
+    stage = switch(made)
+    assert stage(lambda: None) is True
+    given: list[object] = []
+    monkeypatch.setattr(KillSwitch, "_give_up", lambda self, *asked: given.append(asked))
+    assert stage(lambda: None) is True
+    assert given == []
+
+
+def test_one_pass_gives_up_every_order_that_ran_out() -> None:
+    made = overnight(beside=OrderFault.LOSE_REQUEST)
+    assert switch(made)(lambda: None) is True
+    assert made.states() == {LOST: "Lost", BESIDE: "Lost"}
+    assert len(pages(made, LOST)) == len(pages(made, BESIDE)) == 1
+
+
+def test_an_order_another_instance_finds_meanwhile_is_cancelled_before_a_read_back(
+    monkeypatch,
+) -> None:
+    """Two orders ran out, and another instance's list shows one once this pass's omitted it."""
+    made = overnight(beside=OrderFault.LOSE_ANSWER)
+    real = OrderPath.settle
+
+    def settle(self, name, *asked, **how):
+        try:
+            return real(self, name, *asked, **how)
+        finally:
+            if name == BESIDE and made.states()[BESIDE] == "InDoubt":
+                real(made.path(), BESIDE, kept(made), RECOVER_STAGE, NEXT)
+
+    read_back: list[object] = []
+    monkeypatch.setattr(OrderPath, "_unshown", lambda self, *asked: read_back.append(asked))
+    monkeypatch.setattr(OrderPath, "settle", settle)
+    # The order it finds is sent its cancel, which the broker leaves pending.
+    with pytest.raises(Overdue) as late:
+        switch(made, doctored(made, find_order=lambda *asked: NOTHING))(lambda: None)
+    assert f"the order {LOST} is in no row" in f"{late.value.fault}"
+    assert read_back == []
+    assert made.states() == {LOST: "InDoubt", BESIDE: "CancelSent"}
 
 
 @pytest.mark.parametrize("read", ["fails", "comes short"])

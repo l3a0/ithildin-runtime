@@ -2540,7 +2540,9 @@ def test_a_halted_runs_alarm_says_what_to_do_and_who_clears_it(world: World) -> 
     world.supervisor().run(TODAY)
     (alarm,) = world.alarms()
     assert "Settle at the broker each order this names that its site shows" in alarm
-    assert "Where that settles it, `ithildin halt clear` resumes each strategy" in alarm
+    assert "Where that settles it, `ithildin halt clear` resumes each strategy, for an" in alarm
+    assert "order given up only after the step the page of an order given up as lost names" in alarm
+    assert "no step at the broker" not in alarm
     assert "confirm the account's positions there" in alarm
     assert "Once the halt is stored, the next session's start holds every strategy" in alarm
     # Execution's start in a later session looks each order up, and may give it up.

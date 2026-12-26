@@ -410,6 +410,14 @@ def _said(error: BaseException) -> str:
     return _reason(error) if isinstance(error, Halt) else code_of(error)
 
 
+def _unproved(lost: LostEntry, sent: datetime) -> str:
+    """Why an order is given up and when its `sending` was stored, for a look at the broker."""
+    return (
+        f"{lost.reason}. Its `sending` was stored at {sent.isoformat()}. Whether it was sent is "
+        "unproved"
+    )
+
+
 class Named:
     """`Alerts` whose every alarm names the account first, by its alias, and is scoped to it."""
 
@@ -1526,7 +1534,8 @@ class OrderPath:
             if not give_up:
                 raise TimeRanOut(
                     f"the order {name} is in no row of the broker's whole order list, as "
-                    f"{ref.key}, and its time in force ran out"
+                    f"{ref.key}, and its time in force ran out. It is given up once nothing else "
+                    "is open"
                 )
             reason = (
                 f"the broker's whole order list, asked for at {asked.isoformat()} once its time "
@@ -1564,7 +1573,7 @@ class OrderPath:
             state = self._journaled(name, given_up)
             if lost is None:
                 return state, "", None
-            said = f"the order {name} is lost: {reason}. Whether it was sent is unproved"
+            said = f"the order {name} is lost: {_unproved(lost, sent)}"
             # Sent here and not by a caller, so no caller can drop it. Nothing halts on an order
             # given up, so an alarm the channel refuses is tried again at each later settle.
             self._shared.unstored.alarm(GIVEN_UP(said, scope=name), self._report)
@@ -1741,6 +1750,10 @@ class OrderPath:
             except StoreError as error:
                 what = f"the {kind_of(record)} of {name} was not stored in the journal"
                 step = self._shared.lost_entry(record, view)
+                if isinstance(record, LostEntry) and (sent := view.orders[name].sent_at):
+                    # The entry may have landed all the same, and then no later settle pages it.
+                    may = f"{what}, so the order may be lost: {_unproved(record, sent)}"
+                    self._shared.unstored.alarm(GIVEN_UP(may, scope=name), self._report)
                 raise self._outage(f"{what}: {code_of(error)}{step}") from None
             return view
         raise Halt(f"other writers took {_NUMBERS} numbers in a row")

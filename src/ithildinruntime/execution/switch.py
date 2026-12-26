@@ -94,8 +94,8 @@ sixth can end the pass early.
    asks for the broker's list again and reads back every stored read of the
    broker since the order's `sending` before it journals `lost` and pages. One
    store read for each can take minutes on an order that spanned a day of these
-   passes, so it holds back no cancel. While anything else is open the pass is
-   not done, and a later one gives the order up.
+   passes, so it holds back no cancel. While anything else is open the pass
+   names the order and halts, and a later one gives it up.
 9. **It journals `switch_done`** naming the pull and that read, only where the
    read came whole and listed no open order, the journal holds no order that
    has not ended, and no cancel by the broker's id is pending. One
@@ -396,11 +396,12 @@ class KillSwitch:
         if read is not None:
             self._unserved(view, read, seq, faults, part)
         clear = read is not None and read.whole and not read.orders and not view.pending_rows
-        if clear and all(
-            one.state is OrderState.IN_DOUBT and name in ran_out for name, one in view.live.items()
-        ):
+        left = [n for n in ran_out if n in view.live and view.live[n].state is OrderState.IN_DOUBT]
+        if left and clear and len(left) == len(view.live):
             # Nothing is left that a cancel could reach, so what this takes holds none back.
-            view = self._give_up(path, view, ran_out, keep, at, faults, report)
+            view = self._give_up(path, left, keep, at, faults, report)
+        else:
+            faults += [ran_out[name] for name in left]
         done = clear and not view.live
         if done and seq is not None and pull not in view.switched:
             recorded(account, view, lambda v: _done(v, pull, seq), report)
@@ -615,7 +616,7 @@ class KillSwitch:
         at: datetime,
         faults: list[str],
         report: Callable[[], None],
-    ) -> tuple[View, list[str]]:
+    ) -> tuple[View, dict[str, str]]:
         """Look up each order the journal holds in doubt, through `OrderPath.settle`.
 
         One the broker holds is acknowledged, so the pass's cancel by client order
@@ -625,18 +626,19 @@ class KillSwitch:
         rejected. One the lookup
         leaves in doubt is named, and a row of it the read lists is cancelled by
         the broker's id. One whose time in force ran out and that the whole list
-        omits is no fault yet, and is returned for `_give_up`, since what comes
-        before giving an order up can take longer than a cancel may wait.
+        omits is no fault yet, and is returned with what to say of it, since what
+        comes before giving an order up can take longer than a cancel may wait.
         """
-        looked, ran_out = False, []
+        looked = False
+        ran_out: dict[str, str] = {}
         for name, order in _live_in_order(view):
             if order.state is not OrderState.IN_DOUBT:
                 continue
             looked = True
             try:
                 path.settle(name, keep, SWITCH_STAGE, at, give_up=False)
-            except TimeRanOut:
-                ran_out.append(name)
+            except TimeRanOut as halt:
+                ran_out[name] = halt.reason
             except Halt as halt:
                 faults.append(halt.reason)
             except Exception as error:
@@ -646,7 +648,6 @@ class KillSwitch:
     def _give_up(
         self,
         path: OrderPath,
-        view: View,
         names: list[str],
         keep,
         at: datetime,
@@ -659,8 +660,6 @@ class KillSwitch:
         one a stored read shows, is named.
         """
         for name in names:
-            if name not in view.live:
-                continue
             try:
                 path.settle(name, keep, SWITCH_STAGE, at)
             except Halt as halt:
