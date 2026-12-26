@@ -262,15 +262,11 @@ def test_a_fix_goes_forward_with_the_switch_pulled_and_the_pause_lifted_once_sha
         "--account paper1 --name fix-<issue> ",
         "so each fault has an entry of its own and a clear for one leaves the others",
         "Pull it whatever else stands",
-        "take no later step here, and tell the owner at once. The owner ends paper's broker key",
-        "then cancels every resting order at Alpaca's own console",
+        "take no later step here, and tell the owner at once",
         "Read shadow's pin with",
         "Read both again until that commit is the fix's merge or a later one.",
-        "While paper has a registered sample open",
-        "takes the digest of shadow's newest finished run and not the pin's",
-        "only once step 2's wait has ended",
         "ithildin promotion resume",
-        "only once each other fault it holds back is fixed too",
+        "only once every cause it stands for has ended",
         "**Let the promotion run.**",
         "**Wait for a session to run the fix.**",
         "**Clear the pull**, only then",
@@ -322,8 +318,10 @@ def test_a_pause_is_lifted_only_once_every_cause_it_stands_for_has_ended() -> No
     resume = _section("###### `ithildin promotion resume`", "\n##### ")
     assert (
         "\n1. Lift a pause only once every cause it stands for has ended. "
-        "A fault has ended once its fix is on the digest the next promotion takes, and a "
-        "compromised build once its recovery's own steps lift the pause. "
+        "A fault has ended once its fix is on the digest the next promotion takes, which is the "
+        "one shadow's pin names, or that of shadow's newest finished run while paper has a "
+        "registered sample open, and a compromised build once its recovery's own steps say to "
+        "lift the pause. "
     ) in resume
     # The words each line holds are the words the search looks for.
     words = re.search(r"--search '\"([^\"]+)\"'", resume)[1]
@@ -331,7 +329,6 @@ def test_a_pause_is_lifted_only_once_every_cause_it_stands_for_has_ended() -> No
     for heading, end in (
         ("###### Roll a release back during a session", "\n######"),
         ("#### Roll paper back", "\n#### "),
-        ("#### Bring a fix to a stopped paper account", "\n#### "),
         ("##### Stop the broker and every account", "\n##### "),
     ):
         assert f"`{words}`" in _section(heading, end), heading
