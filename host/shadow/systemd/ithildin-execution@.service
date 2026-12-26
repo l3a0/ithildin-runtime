@@ -13,6 +13,7 @@ Restart=always
 RestartSec=5s
 RestartSteps=6
 RestartMaxDelaySec=30s
+SuccessExitStatus=143
 TimeoutStopSec=600s
 ExecStartPre=-/usr/bin/docker rm --force ithildin-execution-%i
 ExecStartPre=/usr/bin/install -o 60107 -g 60107 -m 0600 /dev/null /run/ithildin/beat/ithildin-execution@%i/heartbeat

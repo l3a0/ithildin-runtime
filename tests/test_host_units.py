@@ -258,10 +258,16 @@ def test_systemd_kills_and_restarts_a_watchdog_that_froze() -> None:
     assert STALE_AFTER == 30
 
 
-def test_the_forwarder_ends_cleanly_at_a_stop_and_no_other_unit_takes_a_signal_as_success() -> None:
-    """The forwarder takes no SIGTERM of its own, so `--init` reports a stop's signal as 143."""
+def test_only_the_forwarder_and_execution_take_a_stops_signal_as_a_clean_end() -> None:
+    """`--init` reports SIGTERM as 143 where the process has set no handler for it.
+
+    The forwarder never sets one. Execution does, but its unit restarts it from the run's
+    stop to the stop timer's, so that stop can land before a start has set it (#756).
+    The forwarder's stop in `scripts/units_check.py` shows systemd take a 143 so listed as
+    a success.
+    """
     for component in CONTAINERS:
-        wanted = ["143"] if component == "forwarder" else []
+        wanted = ["143"] if component in ("forwarder", "execution") else []
         assert ("Restart=always" in unit_file(component)) is (
             component in ("forwarder", "execution")
         ), component
