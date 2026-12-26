@@ -259,10 +259,12 @@ def test_a_fix_goes_forward_with_the_switch_pulled_and_the_pause_lifted_once_sha
         "--account paper1 --name fix-forward",
         "Pull it whatever else stands",
         "Read shadow's pin with",
+        "Read both again until that commit is the fix's merge or a later one.",
         "While paper has a registered sample open",
         "takes the digest of shadow's newest finished run and not the pin's",
         "only once step 2's wait has ended",
         "ithildin promotion resume",
+        "only once each other fault it holds back is fixed too",
         "**Let the promotion run.**",
         "**Wait for a session to run the fix.**",
         "**Clear the pull**, only then",
@@ -274,6 +276,9 @@ def test_a_fix_goes_forward_with_the_switch_pulled_and_the_pause_lifted_once_sha
 def test_the_pause_a_person_writes_by_hand_is_the_one_the_job_reads() -> None:
     """A checkout with no pause command writes the record by hand, under the key the job lists."""
     steps = _section("#### Recover from a compromised build", "\n#### ")
+    # The write leaves a pause that stands already alone, and sends the file it just wrote.
+    body = re.search(r"put-object [^\n]*--body (\S+) --if-none-match '\*'\n", steps)[1]
+    assert f"' > {body}\n" in steps
     key, bucket = (
         re.search(rf"put-object [^\n]*--{flag} (\S+)", steps)[1] for flag in ("key", "bucket")
     )
@@ -291,3 +296,11 @@ def test_the_halts_page_says_a_pulled_switch_holds_no_release_back() -> None:
         if line.startswith("| A strategy file that does not load |")
     )
     assert "The pulled entry holds no release back" in row
+
+
+def test_the_recovery_starts_papers_vm_only_on_the_pin_step_3_left() -> None:
+    """A copied session could write the pin until the revoke, so any change stops the merge."""
+    steps = _section("##### Start the new VMs", "\n##### ")
+    assert (
+        "Where it names another digest than step 3 left there, do not merge, and take step 3 again."
+    ) in steps
