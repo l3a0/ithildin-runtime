@@ -409,7 +409,7 @@ def test_the_pass_reads_nothing_back_while_a_cancel_is_unsettled(monkeypatch) ->
     assert RESTING in halted.value.reason
     # The order in doubt is named too, so holding it back is never silent.
     assert f"the order {LOST} is in no row of the broker's whole order list" in halted.value.reason
-    assert "A later pass gives it up" in halted.value.reason
+    assert "A later pass judges whether to give it up" in halted.value.reason
     assert read_back == [] and made.states()[LOST] == "InDoubt"
     assert pages(made, LOST) == []
 

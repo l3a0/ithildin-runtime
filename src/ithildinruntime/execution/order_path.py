@@ -1534,7 +1534,8 @@ class OrderPath:
             if not give_up:
                 raise TimeRanOut(
                     f"the order {name} is in no row of the broker's whole order list, as "
-                    f"{ref.key}, and its time in force ran out. A later pass gives it up"
+                    f"{ref.key}, and its time in force ran out. A later pass judges whether "
+                    "to give it up"
                 )
             reason = (
                 f"the broker's whole order list, asked for at {asked.isoformat()} once its time "
