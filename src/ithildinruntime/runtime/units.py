@@ -872,6 +872,12 @@ def _container_unit(place: Environment | None, box: _Container) -> str:
             "Restart=always" if line == "Restart=on-failure" else line for line in service_lines
         ]
         service_lines.append("SuccessExitStatus=143")
+    if box.component == "execution":
+        # Execution takes SIGTERM and ends with 0, but only once its process has set its
+        # handler. After the run's stop its unit restarts it about every 36 seconds, so the
+        # evening's stop can land in a start's first seconds, and `--init` then reports 143. A
+        # SIGTERM systemd did not send still restarts it, as any other exit does.
+        service_lines.append("SuccessExitStatus=143")
     timeout = STOP_TIMEOUTS[_kind(box.component)]
     pre = [f"ExecStartPre=-{_DOCKER} rm --force {box.container}"]
     if box.beats:

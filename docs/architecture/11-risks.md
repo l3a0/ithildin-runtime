@@ -74,6 +74,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [The price of four environments](07-deployment.md#the-price-of-four-environments)
 - [What the session-ready check catches](07-deployment.md#what-the-session-ready-check-catches)
 - [What reaching a component's restart cap does](07-deployment.md#what-reaching-a-components-restart-cap-does)
+- [What stops the units after the run's end](07-deployment.md#what-stops-the-units-after-the-runs-end)
 
 ## Prices in Crosscutting concepts
 
