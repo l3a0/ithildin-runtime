@@ -13,7 +13,8 @@ The section holds one list of terms per instrument. A term looks like this.
 `kind` is `charge`, for a commission or a fee the broker books, or `gap`, for
 the gap from the quote's midpoint. `side` is `both` or `sell`. `fixed` is
 charged per trade, `per_share` per share and `per_dollar` per dollar traded.
-`source` is a dated published text, or `placeholder:` and a reason.
+`source` is a dated published text, `Assumed` and how the figure was worked
+out, or `placeholder:` and a reason.
 
 Every figure is written, a zero included, so a cost nobody wrote never reads
 as free (hard limit 3). The model halts, naming the strategy and the
@@ -75,6 +76,10 @@ class LinearCostModel:
 
     def schedule(self, snapshot: Snapshot) -> CostSchedule:
         """The strategy's terms. It reads no price: `estimate` takes the caller's."""
+        return self.stated()
+
+    def stated(self) -> CostSchedule:
+        """The terms the strategy's file states, for a caller that holds no snapshot."""
         strategy = self._strategy
         try:
             section = strategy.section(SECTION)
@@ -126,8 +131,8 @@ def _term(entry: object, refuse: Callable[[str], Halt]) -> CostTerm:
     source = entry["source"]
     if not isinstance(source, str) or not _named(source.strip()):
         raise refuse(
-            f"has the source {source!r}. Write a dated published text, or "
-            f"`{_PLACEHOLDER}` in lower case and a reason"
+            f"has the source {source!r}. Write a dated published text, `Assumed` and how "
+            f"the figure was worked out, or `{_PLACEHOLDER}` in lower case and a reason"
         )
     return CostTerm(
         kind=_choice(CostKind, "kind", entry, refuse),
@@ -140,7 +145,7 @@ def _term(entry: object, refuse: Callable[[str], Halt]) -> CostTerm:
 
 
 def _named(source: str) -> bool:
-    """Whether a source names a published text, or is `placeholder:` and a reason."""
+    """Whether a source names a text or an assumption, or is `placeholder:` and a reason."""
     if not source.casefold().startswith("placeholder"):
         return bool(source)
     return source.startswith(_PLACEHOLDER) and bool(source.removeprefix(_PLACEHOLDER).strip())

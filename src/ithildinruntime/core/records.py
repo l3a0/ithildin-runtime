@@ -1532,8 +1532,9 @@ class CostTerm(_Record):
     """One figure of an instrument's cost, and where it came from.
 
     `fixed` is charged once per trade, `per_share` on each share, and
-    `per_dollar` on each dollar traded. `source` is a dated published text, or
-    `placeholder:` and the reason no such text was read.
+    `per_dollar` on each dollar traded. `source` is a dated published text,
+    `Assumed` and how the figure was worked out, or `placeholder:` and the reason
+    there is neither.
     """
 
     kind: CostKind
