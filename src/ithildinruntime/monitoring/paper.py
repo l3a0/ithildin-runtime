@@ -167,17 +167,14 @@ class _PaperComparing(_Comparing):
         if isinstance(stored, DecisionCompared):
             return stored
         records = [record for _, record in shadow.entries]
-        aside = self._unanswered(at, stored, records, made)
+        # A call with no stored answer ends the comparison here, unless it is the replay's send
+        # stage asking what paper's halted send never did, whose halts then pair up below.
+        self._unanswered(at, stored, records, made)
         ended, through = self._ended(at), _through(shadow, at)
         replayed = self._replayed(made, through)
         send = self._stage.send
         ours = {name: found.halt.reason for name, found in stored.items() if found.halt}
-        # The replay's send halt on a call paper's never made is set aside, as on shadow.
-        theirs = {
-            name: halt
-            for name, halt in made.halts
-            if halt is not None and not (aside and name == send)
-        }
+        theirs = {name: halt for name, halt in made.halts if halt is not None}
         passed = {v.client_order_id for v in _verdicts(replayed, at) if v.approved}
         emitted = {name: one for name, one in _orders(replayed, at).items() if name in passed}
         planned, sent = _orders(records, at), _sent(shadow.entries, at, ended)

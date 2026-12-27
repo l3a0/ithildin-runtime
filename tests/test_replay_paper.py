@@ -403,6 +403,16 @@ def test_3_a_clear_before_the_end_ends_a_record_and_a_later_one_erases_none(
     assert other.compare().end is Compared.EXPLAINED
 
 
+def test_3_a_pull_that_may_have_ended_explains_nothing(paper: Paper) -> None:
+    # Two pulls and a clear share one stored second, so the store cannot say whether the second
+    # pull still stood. Read as standing, it would explain every order until a later clear.
+    missing(paper, paper.order(1))
+    for tag in ('"p"', '"q"'):
+        paper.journals(SwitchPullEntry(tag, paper.before, "a drill", BY))
+    paper.journals(SwitchClearEntry('"p"', paper.before, "done", BY))
+    assert paper.compare().end is Compared.DIFFERS
+
+
 def off_entry(paper: Paper, strategy: str = CHAN) -> StrategyOffEntry:
     return StrategyOffEntry(strategy, '"off-1"', paper.before, "a drill", BY)
 
@@ -730,6 +740,18 @@ def test_a_halt_on_the_replay_alone_is_a_found_error_that_names_every_strategy(
     assert found.why.startswith(f"no order differs, and {RISK_STAGE} stored a halt on the replay")
     assert pages(paper) == [PAPER_DIFFERS.row]
     assert f"in {CHAN}, {OTHER}." in paper.alarms[0].reason
+
+
+def test_an_order_id_in_a_halt_beside_a_found_error_names_no_strategy(paper: Paper) -> None:
+    one = paper.order(1)
+    paper.plans(one)
+    paper.sends(one)
+    paper.emits()
+    named = paper.order(2, strategy=OTHER).client_order_id
+    paper.replay_halts = {RISK_STAGE: f"x; order {named} is wrong"}
+    assert paper.compare().end is Compared.DIFFERS
+    assert pages(paper) == [PAPER_DIFFERS.row]
+    assert f"in {CHAN}." in paper.alarms[0].reason and OTHER not in paper.alarms[0].reason
 
 
 def test_a_halt_both_sides_stored_in_the_same_words_matches(paper: Paper) -> None:

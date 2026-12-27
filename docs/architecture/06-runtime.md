@@ -1096,7 +1096,7 @@ Paper's comparison, in `monitoring/paper.py`, asks one question of each decision
 | Both hold an order, and its instrument, quantity, type or time in force differs | `differs`, whatever record stands |
 | The replay emitted an order paper did not send, and a record explains it | `explained` |
 | The replay emitted an order paper did not send, and no record explains it | `differs` |
-| A stage halted on the replay alone, other than its send stage on a broker call paper's never made | `differs` |
+| A stage halted on the replay alone | `differs` |
 | A stage halted on paper, and no order differs | `explained`, with the halt named. A broker's fault can halt a send, and the halt pages by itself |
 | An input, the journal or the time of the send stage's result cannot be read | `not compared` |
 

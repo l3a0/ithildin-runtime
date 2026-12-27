@@ -7,6 +7,7 @@ runs the check as a later session's monitoring does, through `JobAges`.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -336,3 +337,22 @@ def test_8_the_worker_asks_on_shadow_and_paper_alone(world: World, mode: Mode, a
     if made.watch is not None:
         made.watch._ping_only.take(world.timer.now())  # noqa: SLF001
     assert late(world) == (["2026-11-25"] if asks else [])
+
+
+def test_8_a_holidays_run_with_no_decision_owes_nothing(world: World) -> None:
+    Session(world, WEDNESDAY).monitored().compared()
+    holiday = Session(world, THURSDAY).monitored()
+    assert not holiday.plan.decisions
+    check(world, FRIDAY)
+    assert world.channel.alarms == []
+
+
+def test_8_the_result_is_read_at_the_sessions_last_decision(world: World) -> None:
+    session = Session(world, TUESDAY, plan=False)
+    (last,) = session.plan.decisions
+    first = replace(last, at=last.at - timedelta(minutes=30))
+    session.plan = replace(session.plan, decisions=(first, last))
+    put(world, plan_key(DEPLOYMENT, session.run), encode(session.plan))
+    session.monitored().compared()
+    check(world, WEDNESDAY)
+    assert world.channel.alarms == []
