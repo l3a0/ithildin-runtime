@@ -19,8 +19,10 @@ The version is one SHA-256 over five parts.
 4. **What a cost comes to**: the classes `_COSTED` names in `core/records.py`, whose
    `CostSchedule.estimate` does the arithmetic. No order depends on it, so a replay of a
    sample's orders would never show a change, though the sample's measures rest on it.
-5. **How a daily result is worked out**: `core/results.py`, and `core/exact.py`, whose
-   arithmetic it uses. A replay compares orders alone, so it can miss a change to either.
+5. **How a daily result is worked out**: `core/results.py`, `core/exact.py`, whose
+   arithmetic it uses, and the methods `_PLACED` names in `core/sessions.py`, which say
+   which session a fill counts in. A replay compares orders alone, so it can miss a change
+   to any of them.
 
 Code is compared as Python parses it, with comments, docstrings and layout left out, so
 nobody closes a sample by editing a comment. The rest of the platform is outside the path:
@@ -28,9 +30,12 @@ the rest of `core`, the stage that runs the model, and the function in `alpha/mo
 builds it. design.md keeps a sample open through such a change once a replay of its sessions
 shows the strategy's orders unchanged, which #918 builds. A data file a model opens, a module
 it loads by a name worked out as it runs, and the versions of Python and of each library are
-outside too, and no model opens or loads one today. So is the calendar in `core/sessions.py`,
-which says which session a fill belongs to. Every decision reads the same calendar, and its
-file is extended for each new year, which should close no sample.
+outside too, and no model opens or loads one today.
+
+Three things `core/results.py` reads are outside as well. The calendar's own file is extended
+for each new year, which should close no sample. The shapes of a fill and of a broker's
+record in `core/records.py` do no arithmetic, and a renamed field or a new kind of fill needs
+an edit to `core/results.py`. `core/halt.py` holds only the error a missing input raises.
 
 Two things follow from reading every setting. A smaller size or limit written in the
 strategy's own file closes the sample, where one written in the owner's caps does not, so
@@ -67,6 +72,9 @@ _COST = "cost/model.py"
 _RECORDS = "core/records.py"
 # How a sample's daily result is worked out, and the module whose arithmetic it uses.
 _RESULTS = ("core/exact.py", "core/results.py")
+_SESSIONS = "core/sessions.py"
+_TABLE = "SessionTable"
+_PLACED = ("between", "opened_by", "session")
 _COSTED = ("CostKind", "CostSide", "CostTerm", "CostSchedule")
 # What this module writes before the parts, so a later form never gives an earlier version.
 _FORM = "decision path 1"
@@ -84,6 +92,7 @@ def decision_path_version(strategy: StrategyConfig, package: Path = _PACKAGE) ->
         "model": model,
         "code": {name: _node(_parsed(package, name)) for name in files},
         "costed": _classes(package, _RECORDS, _COSTED),
+        "placed": _methods(package, _SESSIONS, _TABLE, _PLACED),
     }
     text = json.dumps(parts, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
     return hashlib.sha256(text.encode("ascii")).hexdigest()
@@ -147,6 +156,20 @@ def _classes(package: Path, name: str, wanted: tuple[str, ...]) -> object:
     held = {n.name: _node(n) for n in _parsed(package, name).body if isinstance(n, ast.ClassDef)}
     if lost := sorted(set(wanted) - set(held)):
         raise Halt(f"the decision path's {name} holds no class {lost[0]}")
+    return {one: held[one] for one in wanted}
+
+
+def _methods(package: Path, name: str, of: str, wanted: tuple[str, ...]) -> object:
+    """The code of these methods of the class `of` in the file `name`, by method."""
+    held = {
+        method.name: _node(method)
+        for one in _parsed(package, name).body
+        if isinstance(one, ast.ClassDef) and one.name == of
+        for method in one.body
+        if isinstance(method, ast.FunctionDef)
+    }
+    if lost := sorted(set(wanted) - set(held)):
+        raise Halt(f"the decision path's {name} holds no {of}.{lost[0]}")
     return {one: held[one] for one in wanted}
 
 

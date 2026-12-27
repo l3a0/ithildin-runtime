@@ -24,6 +24,7 @@ from ithildinruntime.core import (
     REGISTRATIONS,
     STRATEGIES,
     Halt,
+    SessionTable,
     decision_path,
     decision_path_files,
     decision_path_version,
@@ -591,6 +592,38 @@ def test_the_parts_of_core_a_daily_result_is_worked_out_from() -> None:
     tree = ast.parse((PACKAGE / "core" / "results.py").read_text())
     read = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.level}
     assert read == {"exact", "halt", "records", "sessions"}
+    # And each method of the calendar's table it calls is one the version covers.
+    used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    called = {name for name in vars(SessionTable) if not name.startswith("_")} & used
+    assert called == {"between", "opened_by"}
+    assert called < set(decision_path._PLACED)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("found.open <= at", "found.close <= at"),
+        ("if first <= d <= last)", "if first <= d < last)"),
+        ("if not self.first <= day <= self.last:", "if not self.first < day <= self.last:"),
+    ],
+)
+def test_2_which_session_a_fill_counts_in_is_in_the_version(
+    package: Path, old: str, new: str
+) -> None:
+    before = version(package)
+    _edit(package / "core" / "sessions.py", old, new)
+    assert version(package) != before
+
+
+def test_2_the_rest_of_the_calendar_is_outside_the_version(package: Path) -> None:
+    sessions = package / "core" / "sessions.py"
+    before = version(package)
+    _edit(sessions, "earlier = [d for d in self.sessions if d < day]", "earlier = []")
+    _edit(sessions, 'TABLE_SHA256 = "', 'TABLE_SHA256 = "0')
+    assert version(package) == before
+    _edit(sessions, "def opened_by(", "def opened_at(")
+    with pytest.raises(Halt, match="core/sessions.py holds no SessionTable.opened_by"):
+        version(package)
 
 
 def test_2_a_file_a_tracked_model_imports_changes_its_version(package: Path) -> None:
