@@ -1577,10 +1577,10 @@ A covered order goes past those two checks and no other. Every limit still refus
 
 ##### Which firings still hold a close
 
-A firing whose entry and blob are both stored never stops a covered order. Landing late, it can take the journal number the order's `verdict` or `sending` was to have, as any entry can, and the close then waits for the next decision. Three things do stop a covered order.
+A firing that is wholly stored never stops a covered order. That means its `stop_fired` entry, its blob and the `stop_stored` entry that follows them. One that lands late can take the journal number the order's `verdict` or `sending` was to have, as any entry can, and the close then waits for the next decision. Three things do stop a covered order.
 
 1. This process holds a firing the journal has not taken.
-2. The store would not take a firing's entry or blob when the account last settled, or when the order's own check fired the stop.
+2. The store would not take one of a firing's three writes when the account last settled, or when the order's own check fired the stop.
 3. The blob, `stop.json`, cannot be read, or its bytes hold no firing of this account.
 
 A blob that does read never stops a covered order, even one that a person's clear left behind. It still stops every other order. The price is that a close waits while the store refuses a firing's writes.
