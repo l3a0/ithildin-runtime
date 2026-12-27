@@ -2275,6 +2275,100 @@ A cost nobody wrote never reads as free. The cost stage halts, naming the strate
 
 The price is that each strategy states the broker's fees in its own file, so a changed fee is an edit to every strategy's file and nothing alerts when a published fee lapses. A term also carries one figure for every date, so a backtest over dates with another fee charges today's.
 
+##### A strategy's daily result comes from one function
+
+Three readers need the same number, what a strategy made each session after costs. The check that retires a strategy is to read it each day, the research behind a registered sample on past data, and the sample's verdict at the end. Three separate calculations could judge a sample by a figure its limits were never set on. So `core/results.py` holds the one calculation. None of the three readers is built yet, so nothing calls it today. Its `strategy_result` takes five inputs.
+
+1. The strategy's own fills.
+2. A price, called a mark, for each instrument held after each session's fills.
+3. The strategy's cost schedule. The supervisor, monitoring and a backtest may not import the cost model, so a caller in `runtime` reads the schedule and hands it in.
+4. The shares the strategy's book holds after the last fill, which show a fill left out.
+5. The broker's own records over the same span.
+
+It gives one result for each session, one for each position, and what the broker booked by itself, for each kind of record. The figure below is a C4 code diagram of what it gives.
+
+```mermaid
+classDiagram
+    direction LR
+
+    class StrategyResult {
+        +tuple~DayResult~ days
+        +tuple~PositionResult~ positions
+        +Mapping~RecordKind, Decimal~ booked
+    }
+    class DayResult {
+        +date session
+        +Decimal before_cost
+        +Decimal net
+        +Decimal total
+        +Decimal fall
+    }
+    class PositionResult {
+        +date opened
+        +date or None closed
+        +Decimal before_cost
+        +Decimal cost
+        +Decimal net
+        +WonOrLost or None came_to
+    }
+    StrategyResult "1" o-- "1..*" DayResult
+    StrategyResult "1" o-- "0..*" PositionResult
+```
+
+`total` adds up every `net` so far, and `fall` is how far `total` stands below the highest it has been, counting the zero it started from. A position's `net` is its `before_cost` less its `cost`, and `came_to` says whether it won, lost or came out even. While a position is open, `closed` and `came_to` are `None`.
+
+A session in which the strategy holds nothing and trades nothing has a result of zero. The function sees no decisions, so such a session gives the same zero when its decision did not run. The reader has to know which sessions those are. A search, for one, leaves them missing, as [A result counts its positions](../design.md#a-result-counts-its-positions-and-keeps-every-trials-returns-a-spread-earns-only-from-its-legs-a-fitted-value-is-tested-where-its-answer-is-known-and-a-model-is-never-scored-on-what-it-trained-on) asks.
+
+**Which price marks a session.** The caller picks it. A sample's registered measure marks at each session's official close, because past data holds only that price. The retiring check marks at the session's last decision, the only marks stored by the time it runs. The two differ within a day and agree over a whole position, because a closed position is worth the cash its fills moved.
+
+A `charge` term is a commission or fee the broker books. A `gap` term estimates the distance from the quote's midpoint to the fill.
+
+**Table:** What each trade is charged
+
+| Trade | `charge` terms | `gap` terms | Why |
+| --- | --- | --- | --- |
+| A broker's own fill, as on paper | yes | no | Its price already holds the gap from the midpoint |
+| A simulated fill at the ask or the bid | yes | no | Its price holds the gap too |
+| A simulated fill at a close | yes | yes | It is priced at the close itself, with no gap |
+| The trade that would close a position still open | yes | yes | It is priced at the mark |
+
+An order is one trade however many fills it takes, so a term's `fixed` part is charged on its first fill alone. On paper the gap is inside `before_cost`, and at a simulated close it is inside the costs, so only the figures after costs compare a paper run with a backtest.
+
+**What an open position costs.** Each session charges an open position what closing it at that session's marks would cost. So the total always stands where it would if the position closed there, and the estimate comes off once the real closing fills are charged. The price is that the session a position opens carries the cost of both its trades.
+
+**When a position opens and closes.** A position runs from flat to flat, whatever its count of fills, orders or legs. An order that has begun to fill and has a fill still to come keeps its position open. A position that closes at exactly zero counts as a position, and as neither a win nor a loss.
+
+These bounds serve fills with no journal beside them. A reader that holds the journal takes a position's bounds from [the journal's own calculation](#a-positions-initial-risk-comes-from-the-journal-alone) instead. The journal also holds each order sent and not filled, which no list of fills shows, so the two can differ.
+
+- The journal keeps a position open while an order is still working or in doubt. Say one decision sells all of one instrument and buys another, and the sale fills first. The fills then show two positions, and the journal one.
+- The journal opens a position when its first order is sent, so an opening order that never fills gives a position there and none here.
+
+On [the backtest that reproduces a replicated strategy](10-quality.md), the journal and the fills give the same 77 positions.
+
+**What the broker booked by itself.** A broker's fee, interest or dividend record names no order and no strategy, so it is part of no result. `booked` holds the account's total of each kind over the span, without the owner's own deposits and withdrawals. A record counts on its date in UTC, so one dated on the weekend between two spans is in neither. Two things follow.
+
+1. The results hold each `charge` term's estimate of a fee, so adding the booked fee as well counts that estimate twice. Whatever the broker booked above the estimate, or for a fee no term covers, is a cost the results lack.
+2. The results hold no interest, borrow fee or dividend. A strategy that is short or borrows can lose more than its result and its fall show.
+
+**What halts it.** A held instrument with no mark, fills that do not come to the book's shares, and a trade with no cost term each halt, naming what is missing. So does a fill or a broker's record it cannot use, such as one outside the span or one listed twice. A session with no mark halts every later span that holds it too, until the caller has a mark for it.
+
+**What it cannot see.** The fills and the book's shares both come from the journal, so three faults pass without a halt.
+
+1. A fill the journal keeps as unmatched is in neither of them.
+2. A fill whose price is in dispute keeps the first price it came with.
+3. A buy and a sale that cancel out and are both left out change no shares.
+
+Before a caller reads a result, it must check for the first two. It must also check that each mark is of its own session, and that the span's last session has happened.
+
+**The Sharpe ratio.** `sharpe_ratio` reads the daily results over the strategy's stated gross, the dollars its registration names, as simple returns. It scales by 252 sessions a year and divides by the standard deviation with the n − 1 divisor. It subtracts an interest rate of zero, because the results hold no interest earned or paid, and the ratio carries that rate beside it. Its standard error is Lo's for the ratio (["The Statistics of Sharpe Ratios"](https://doi.org/10.2469/faj.v58.n4.2453), 2002), widened or narrowed by how far each day's effect on the ratio repeats the effect of the day before. A ratio can still read better than it is in four ways.
+
+1. The error assumes that repeat fades from day to day at one rate, so it misses a dependence that lasts longer.
+2. The error runs small for a strategy that holds a position in few of its sessions.
+3. Scaling to a year is right only where days do not depend on each other, so good days that follow good days raise the ratio.
+4. The results hold no interest or borrow fee, and no dividend a short owes, which flatters a strategy that borrows or is short. The interest rate is zero, which flatters one that holds a position with the account's own cash.
+
+So a claim of significance still needs a null built in blocks, as [A result is read against the luck that could have produced it](../design.md#a-result-is-read-against-the-luck-that-could-have-produced-it) asks. The stated gross covers every session, so a reader whose strategy changed size must scale each session's result first.
+
 #### How a target is sized
 
 Portfolio construction turns each strategy's forecast into a target portfolio, the shares the strategy should hold after the decision. With one basket per strategy, equal risk weight comes down to one number, how many baskets to hold. One stage named `portfolio` does this for the whole deployment, and it sizes each strategy's target as if the account held nothing else. So the target reads no position, open order, cash, profit or account value, except through the limits. It is absolute, and the order manager and the gate count what is held and sent.
@@ -2505,6 +2599,7 @@ An arrow means "may import". The diagram draws four rules.
    - `parse_caps`, `check_constraints`, `require_current` and `tighten`, which read the hard caps blob, the share step included, check each field of a strategy's limits, refuse a V or a stress move a decision may not use, and take the tighter of each limit and its cap, and the decimal arithmetic limits are compared in, which is exact or halts;
    - `moves`, `largest_move`, `stress_vintage` and `STRESS_WINDOW`, which measure the stress move, name the bars it read and give the two sessions it spans, the tracked stress records and their reader, and `hold_to_record`, which holds the caps to them, because the gate, the risk model and portfolio construction each call it;
    - `mark`, `exposure`, `classify`, `held`, `value_book`, `session_bar`, `worst_loss` and `fall_from_peak`, the one price, range, adding-or-reducing, list of what is held, valuation, bar of the session a valuation is of, loss under the stress move and fall from the peak, so the gate, the daily report, the risk model, portfolio construction and execution each count a book one way, and the alpha model's signal reads the price its position is sized at, `quote_faults`, `require_quote`, `readable_until` and `midpoint`, the one judge of a quote, the last moment one can be read and the price read of one, because data judges the quote the mark values at, and `series_of` and `unstated_fields`, which data reads too, because no worker may import another;
+   - `strategy_result` and `sharpe_ratio`, the one calculation of what a strategy made each session after costs and of the ratio quoted from it, as [A strategy's daily result comes from one function](#a-strategys-daily-result-comes-from-one-function) says, because the supervisor, monitoring and a backtest may each import it and none may import another;
    - `clock_faults`, the one rule that halts on a reading of the machine's clock, with `CLOCK_BOUND`, which is also added to every quote's age, `SYNC_BOUND`, `ANSWER_BOUND` and `DRIFT_PPM`, because data, execution and monitoring each judge a clock;
    - `read_ahead`, which reads a log's blobs 16 at a time and hands them over in order, because the journal and the simulated account's log are both read from their start by it;
    - `reconcile`, the one comparison of a book and the journal's records of its open orders with the broker's account.
