@@ -473,3 +473,10 @@ def test_the_worker_builds_a_replayer_on_shadow_and_paper_with_an_account_and_a_
     )
     handler = made.handlers[REPLAY_STAGE]
     assert isinstance(handler, ReplayStage) and handler.replays is replays
+    # The replay reads settings and builds its broker by its mode, so another mode's would misread.
+    if replays:
+        assert handler._reads.replayer._mode is mode  # noqa: SLF001
+    assert isinstance(handler, PaperReplayStage) is (mode is Mode.PAPER)
+    if mode is Mode.PAPER:
+        ran = {d.at: d.strategies for d in day.plan.decisions}
+        assert handler._ran == ran and all(ran.values())  # noqa: SLF001

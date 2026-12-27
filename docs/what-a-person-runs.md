@@ -671,29 +671,30 @@ Monitoring's report after each decision, which [#11](https://github.com/l3a0/ith
 
 After each paper session, monitoring replays the session's decisions and compares the orders paper sent with the ones the replay emits, as [How paper's decisions are judged](architecture/06-runtime.md#how-papers-decisions-are-judged) says. Three alarms ask for a step.
 
-**The comparison found an error.** Paper sent an order its strategy would not give, or did not send one it would, and nothing on record says why. So the strategy stops until somebody knows the cause.
+Before any of them, sign in with `aws login --profile ithildin-owner`. Then read the alarm's reason with `uv run --locked --extra ithildin ithildin alarm explain --account paper1 --since "<the phone's time in UTC>"`.
 
-1. Read the alarm's reason with `uv run --locked --extra ithildin ithildin alarm explain --account paper1 --since "<the phone's time in UTC>"`. It names each strategy and the key of the session's `replay.json`.
-2. Switch each named strategy off before the next session's first decision, with `uv run --locked --extra ithildin ithildin strategy off --account paper1 --strategy <s>`. A session holding the operator's role on paper does this. Nothing is flattened, and the strategy's positions stay as they are.
-3. Sign in with `aws login --profile ithildin-owner`, then read the comparison with `aws s3 cp s3://ithildin-runtime-paper/<key> - --profile ithildin-paper`. Each decision whose `end` is `differs` says why. The file holds order ids and quantities, so it stays on the laptop.
-4. Look for a clear made between the decision's time and its send. Where the reason says a stage halted on the replay alone, and a hold or a stop was cleared in those minutes, the clear is the cause and no code differs. The strategy can go back on.
+**The comparison found an error.** Paper sent an order its strategy would not give, sent one while a stop stood, or did not send one it would, and nothing on record says why. So the strategy stops until somebody knows the cause. The reason names each strategy and the key of the session's `replay.json`.
+
+1. Switch each named strategy off before the next session's first decision, with `uv run --locked --extra ithildin ithildin strategy off --account paper1 --strategy <s> --reason "<why>"`. A session holding the operator's role on paper does this. The switch stops the strategy's new orders. It cancels none and flattens nothing.
+2. Read the open orders that command lists. The comparison runs after the session's last decision, 20 minutes before the close, so an order can still rest and fill at the close. Where one should not fill, cancel it at the broker's console before the [cancel cutoff](architecture/06-runtime.md#the-cancel-cutoff). A cancel there halts all trading on the account until the owner confirms it.
+3. Read the comparison with `aws s3 cp s3://ithildin-runtime-paper/<key> - --profile ithildin-paper`. Each decision whose `end` is `differs` says why in its `why`. The file holds order ids and quantities, so it stays on the laptop.
+4. Where `why` says the replay did not emit an order, or that a stage halted on the replay alone, look for a loss stop cleared between that decision's time and its send. `uv run --locked --extra ithildin ithildin status --account paper1` names the newest clear and its time. Such a clear is the cause, no code differs, and the strategy can go back on.
 5. Otherwise file an issue that names the session, the decision and the kind of difference, with no order id, quantity or position, since issues are public.
-6. Switch the strategy back on with `uv run --locked --extra ithildin ithildin strategy on --account paper1 --strategy <s>` once the fix runs on paper, or once the cause is known not to be in code.
+6. Switch the strategy back on with `uv run --locked --extra ithildin ithildin strategy on --account paper1 --strategy <s> --reason "<why>"` once the fix runs on paper, or once the cause is known not to be in code.
 
-**The comparison could not read an input.** The session does not read as a match, and no strategy is switched off.
+**The comparison could not read an input.** The session does not read as a match, and no strategy is switched off. The reason names the first decision not compared, and the blob or the kind of input that could not be read there.
 
-1. Read the reason as in step 1 above. It names the blob or the kind of input that could not be read.
-2. Read that decision with `uv run --locked --extra ithildin ithildin status --account paper1`. Where a stage of it halted, follow the row of that halt in [Every alarm and its drill](halts-and-drills.md#every-alarm-and-its-drill).
-3. Where the input is `caps.json` or a blob under `releases/` on every session, paper's monitoring role lacks the read, so apply paper's bootstrap as [Grant monitoring the replay's reads](#grant-monitoring-the-replays-reads) says.
-4. Where the reason names the caps file on one session alone, somebody rewrote it before the session's last decision, and no step follows.
-5. Where it names the replay's own folder, read the VM's memory as [Read the VM after a memory or CPU page](#read-the-vm-after-a-memory-or-cpu-page) says, and file an issue where it recurs.
+1. Read that decision's send stage with `uv run --locked --extra ithildin ithildin halt explain --account paper1 paper/<YYYY-MM-DD>/<decision>/execution/send`, with the session's date and the decision's time as `<YYYYMMDD>T<HHMMSS>Z`. Where it halted, follow the row of that halt in [Every alarm and its drill](halts-and-drills.md#every-alarm-and-its-drill).
+2. Where the input is `caps.json` or a blob under `releases/` on every session, paper's monitoring role lacks the read. Tell the owner, who applies paper's bootstrap as [Grant monitoring the replay's reads](#grant-monitoring-the-replays-reads) says.
+3. Where the reason names the caps file on one session alone, somebody rewrote it before the session's last decision, and no step follows.
+4. Where it names the replay's own folder, read the VM's memory as [Read the VM after a memory or CPU page](#read-the-vm-after-a-memory-or-cpu-page) says.
+5. Any other input on one session alone needs no further step. File an issue where the same input is unread again on a later session.
 
-**A session has no result.** The comparison never ran, or its result cannot be read, so nothing says that session's orders match.
+**A session has no result.** The comparison never ran, or its result cannot be read, so nothing says that session's orders match. The reason names the session and the key of what is missing. On the first session after the release that turned the comparison on for paper, expect this page once for the session before, and do nothing.
 
-1. Read the reason as in step 1 above. It names the session and what is missing.
-2. On the first session after the release that turned the comparison on for paper, expect this page once for the session before, and do nothing.
-3. Otherwise read that session with `uv run --locked --extra ithildin ithildin halt explain --account paper1`. Where the comparison halted, or monitoring's unit stopped before the close, follow that halt's or that unit's own row.
-4. Where neither explains it, file an issue that names the session. No later run compares that session again.
+1. Read the comparison's own result with `uv run --locked --extra ithildin ithildin halt explain --account paper1 paper/<YYYY-MM-DD>/<decision>/monitoring/replay`. The id is the key the reason names, without its leading `runs/` and its file name. Where it shows a halt of the comparison, follow that halt's row.
+2. Where it shows a halt of the whole run, or no result, the run stopped or monitoring's unit did. Follow the page that run or that unit sent on the day.
+3. Where neither explains it, file an issue that names the session. No later run compares that session again.
 
 #### When a writing command is needed
 
@@ -4247,7 +4248,7 @@ After a merge replaced the VM, step 4's pages can differ without failing the dri
    aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/<decision>/execution/send/outcome.json - | jq -r '.body.entries[0].orders[] | .client_order_id + " " + .state'
    ```
 
-   Two notices come at about the same time. Monitoring pages that the daily report's last run is past its bound, titled `ithildin shadow: monitoring.report-late`, because day 1's report holds the run's halt. healthchecks.io pushes that the check is up. Neither needs an action.
+   Three notices come at about the same time. Monitoring pages that the daily report's last run is past its bound, titled `ithildin shadow: monitoring.report-late`, because day 1's report holds the run's halt. It pages that day 1 has no comparison with its replay, titled `ithildin shadow: monitoring.replay-late`, for the same reason. healthchecks.io pushes that the check is up. None needs an action.
 
 Record with `--drill order-given-up --session <day 1> --outcome held --push arrived` where steps 4 to 8 held, and with `--outcome failed` otherwise, with `--push missing` where the `execution.given-up` page never arrived. `--push` speaks for that page alone. The session is day 1, because that is the one the drill halted. Where step 4 left the order in doubt, the record is written on day 2, which costs nothing, because a run that halted never counts toward a release's health. The record takes its digest from day 1's plan, and day 2's release is the one that gave the order up. So on day 2 compare the `release` of the two plans. Where they differ, the note says so, and the drill runs again on the digest paper's gate reads. The note also says when each page came and what step 5 printed, and it names no order id. Record from the `main` checkout, as [Record a drill](#record-a-drill) says, then remove the release's worktree.
 

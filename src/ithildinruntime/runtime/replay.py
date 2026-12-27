@@ -130,6 +130,7 @@ from ithildinruntime.monitoring import (
     ReplayInputs,
     ReplayUnreadable,
 )
+from ithildinruntime.monitoring.replay import FOLDER
 
 from .alpha_worker import alpha_handlers
 from .cost_worker import cost_handlers
@@ -214,15 +215,14 @@ class Replayer:
         try:
             store = _Bounded(self._folder(folder), self._limit)
             full = ReplayUnreadable(
-                f"the replay's folder passed its {self._limit} bytes, so the decision is not "
-                "replayed"
+                f"{FOLDER} passed its {self._limit} bytes, so the decision is not replayed"
             )
             try:
                 self._seed(store, inputs, report)
             except StoreError as error:
                 if store.past:
                     raise full from None
-                why = f"the replay's folder refused {error.key}: {type(error).__name__}"
+                why = f"{FOLDER} refused {error.key}: {type(error).__name__}"
                 raise ReplayUnreadable(why) from None
             answers = self._answers(inputs, report)
             halts, unanswered = self._replay(store, inputs.decision_at, answers, report)
@@ -230,7 +230,7 @@ class Replayer:
             if store.past:
                 raise full
             if store.fault is not None:
-                why = f"the replay's folder failed during a stage: {store.fault}"
+                why = f"{FOLDER} failed during a stage: {store.fault}"
                 raise ReplayUnreadable(why)
             return judge(Replayed(store, halts, store.used, self._limit, unanswered))
         finally:

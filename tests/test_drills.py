@@ -1317,6 +1317,7 @@ def test_the_lost_order_drills_steps_name_what_the_code_reads_raises_and_writes(
         "supervisor.unclean-hold",
         "execution.given-up",
         "monitoring.report-late",
+        "monitoring.replay-late",
         "execution.taken-over",
     ]
     assert not set(titles) - {kind.cause for kind in every_kind()}

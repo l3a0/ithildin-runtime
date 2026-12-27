@@ -15,7 +15,7 @@ import os
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -32,9 +32,12 @@ from ithildinruntime.core import (
     Mode,
     OrderIntent,
     OrderType,
+    StopState,
     TimeInForce,
+    order_id,
     result_key,
 )
+from ithildinruntime.execution.brokers.faults import Faults, OrderFault
 from ithildinruntime.journal import (
     AbandonedEntry,
     ClearEntry,
@@ -61,6 +64,7 @@ from ithildinruntime.monitoring import (
     DecisionCompared,
     PaperReplayStage,
     Replayed,
+    ReplayResult,
     ReplayUnreadable,
 )
 from ithildinruntime.monitoring.paper import _unread
@@ -97,6 +101,9 @@ from tests.test_replay_comparison import INPUTS, TABLE, Day
 FIRING = "execution-book_differs-20261130T190000Z-1"
 # Where the planted send stage's result was stored, after its decision.
 STORED = timedelta(minutes=1)
+# The last moment a record stands at the end of that send stage: the store gives whole seconds, and
+# the VM's clock may differ from its own by `CLOCK_BOUND`.
+ENDED = STORED + timedelta(seconds=1) + CLOCK_BOUND
 SAID = "an input the test names halted it"
 
 
@@ -121,6 +128,8 @@ class Paper:
         self.fault: Exception | None = None
         self.asked = 0
         self.took = timedelta(seconds=3)
+        self.decisions = (self.at,)
+        self.account: str | None = ACCOUNT
 
     def on_both(self, record: Record) -> int:
         """Journal a record from before the decision, which the replay's copy holds too."""
@@ -162,11 +171,11 @@ class Paper:
         clock = iter((100.0, 100.0 + self.took.total_seconds()))
         return PaperReplayStage(
             self.world.storage,
-            ran={self.at: (CHAN, OTHER)},
+            ran=dict.fromkeys(self.decisions, (CHAN, OTHER)),
             pages=self.world.pages,
             stage=REPLAY_STAGE,
             kind=TABLE.stage(REPLAY_STAGE).kind,
-            decisions=(self.at,),
+            decisions=self.decisions,
             send=SEND_STAGE,
             send_inputs=INPUTS,
             deployment=DEPLOYMENT,
@@ -178,7 +187,7 @@ class Paper:
             slow_after=timedelta(minutes=30),
             compares=True,
             store=self.world.store,
-            account=ACCOUNT,
+            account=self.account,
             replayer=self.replayer,
         )
 
@@ -194,9 +203,13 @@ class Paper:
         return self.judge()
 
     def judge(self) -> DecisionCompared:
+        return only(self.session())
+
+    def session(self) -> ReplayResult:
+        """The comparison of every decision of the session."""
         result = self.stage()(_Item(self.at), lambda: None)
         assert result.halt is None, result.halt.reason
-        return only(self.day.written(self.at))
+        return self.day.written(self.at)
 
     @property
     def alarms(self) -> list:
@@ -276,9 +289,7 @@ def standing(kind: str, paper: Paper) -> Record:
     }[kind]
 
 
-@pytest.mark.parametrize("kind", ["hold", "pull", "stop"])
-def test_1_an_extra_order_with_a_halt_before_it_is_a_found_error(paper: Paper, kind: str) -> None:
-    paper.on_both(standing(kind, paper))
+def test_1_an_extra_order_is_a_found_error(paper: Paper) -> None:
     one = paper.order(1)
     paper.plans(one)
     paper.sends(one)
@@ -288,6 +299,102 @@ def test_1_an_extra_order_with_a_halt_before_it_is_a_found_error(paper: Paper, k
     name = one.client_order_id
     assert found.why == f"order {name} was sent on paper and the replay did not emit it"
     assert pages(paper) == [PAPER_DIFFERS.row]
+
+
+@pytest.mark.parametrize("emitted", [False, True])
+@pytest.mark.parametrize(
+    ("kind", "said"),
+    [
+        ("hold", "the hold"),
+        ("pull", "the kill switch pulled"),
+        ("stop", "the loss stop fired"),
+        ("off", f"{CHAN} switched off"),
+    ],
+)
+def test_1_an_order_sent_while_a_control_stood_is_a_found_error_whatever_the_replay_did(
+    paper: Paper, kind: str, said: str, emitted: bool
+) -> None:
+    """The replay reads no control's blob, so it repeats the fault and its orders agree."""
+    seq = paper.on_both(off_entry(paper) if kind == "off" else standing(kind, paper))
+    one = paper.order(1)
+    paper.plans(one)
+    paper.sends(one)
+    paper.emits(*([one] if emitted else []))
+    found = paper.compare()
+    assert found.end is Compared.DIFFERS
+    name = one.client_order_id
+    assert found.why == f"order {name} was sent on paper past {said} at entry {seq}"
+    assert pages(paper) == [PAPER_DIFFERS.row]
+    assert f"in {CHAN}." in paper.alarms[0].reason
+
+
+@pytest.mark.parametrize("kind", ["hold", "pull", "stop", "off"])
+def test_1_a_control_that_ended_before_the_order_or_began_after_it_is_no_error(
+    paper: Paper, kind: str
+) -> None:
+    def began() -> Record:
+        return off_entry(paper) if kind == "off" else standing(kind, paper)
+
+    seq = paper.on_both(began())
+    paper.on_both(on_entry(paper) if kind == "off" else clears(kind, paper, seq))
+    one = paper.order(1)
+    paper.plans(one)
+    paper.sends(one)
+    paper.journals(began() if kind != "off" else off_entry(paper, later=1))
+    paper.emits(one)
+    found = paper.compare()
+    assert found.end is Compared.MATCHED, found.why
+
+
+def test_1_another_strategys_switch_off_is_no_error(paper: Paper) -> None:
+    paper.on_both(off_entry(paper, OTHER))
+    one = paper.order(1)
+    paper.plans(one)
+    paper.sends(one)
+    paper.emits(one)
+    assert paper.compare().end is Compared.MATCHED
+
+
+def test_1_an_order_at_a_time_the_plan_does_not_list_is_the_last_decisions_error(
+    paper: Paper,
+) -> None:
+    paper.decisions = (paper.day.early, paper.at)
+    paper.stored()
+    paper.day.store(RISK_STAGE, paper.day.early, SAID)
+    for name in (*INPUTS, SEND_STAGE):
+        if name != RISK_STAGE:
+            paper.day.store(name, paper.day.early, SAID if name == SEND_STAGE else None)
+    stray = planned(1, 10, strategy=OTHER, at=paper.at - timedelta(minutes=10))
+    paper.plans()
+    paper.sends(stray)
+    paper.emits()
+    early, last = paper.session().decisions
+    assert early.end is Compared.MATCHED, early.why
+    assert last.end is Compared.DIFFERS
+    assert f"order {stray.client_order_id} was sent on paper" in last.why
+    assert f"in {OTHER}." in paper.alarms[0].reason
+
+
+def test_1_a_listed_decisions_order_is_judged_at_its_own_decision_alone(paper: Paper) -> None:
+    """The early decision halted before its send stage, so its order is that decision's error."""
+    sent_early(paper)
+    paper.plans()
+    paper.emits()
+    early, last = paper.session().decisions
+    assert early.end is Compared.DIFFERS and last.end is Compared.MATCHED, last.why
+
+
+def sent_early(paper: Paper) -> OrderIntent:
+    """An order of `OTHER` sent at an earlier decision whose risk stage had halted."""
+    early = paper.day.early
+    paper.decisions = (early, paper.at)
+    paper.stored()
+    for name in (*INPUTS, SEND_STAGE):
+        paper.day.store(name, early, SAID if name in (RISK_STAGE, SEND_STAGE) else None)
+    one = planned(1, 10, strategy=OTHER, at=early)
+    for journal in (paper.paper, paper.replay):
+        add(journal, SendingEntry(one.client_order_id), early)
+    return one
 
 
 def test_1_an_order_the_replays_gate_refused_is_not_one_it_emitted(paper: Paper) -> None:
@@ -353,8 +460,7 @@ def test_2_a_record_counts_up_to_the_end_of_the_send_stage_and_no_later(
     paper: Paper, kind: str
 ) -> None:
     missing(paper, paper.order(1))
-    ended = STORED + CLOCK_BOUND
-    paper.journals(every(kind, paper), ended + timedelta(microseconds=1))
+    paper.journals(every(kind, paper), ENDED + timedelta(microseconds=1))
     late = paper.compare()
     assert late.end is Compared.DIFFERS, late.why
     assert late.why.endswith(
@@ -366,7 +472,7 @@ def test_2_a_record_counts_up_to_the_end_of_the_send_stage_and_no_later(
 @pytest.mark.parametrize("kind", [kind for kind, _ in KINDS])
 def test_2_a_record_at_the_very_end_of_the_send_stage_counts(paper: Paper, kind: str) -> None:
     missing(paper, paper.order(1))
-    paper.journals(every(kind, paper), STORED + CLOCK_BOUND)
+    paper.journals(every(kind, paper), ENDED)
     assert paper.compare().end is Compared.EXPLAINED
 
 
@@ -399,7 +505,7 @@ def test_3_a_clear_before_the_end_ends_a_record_and_a_later_one_erases_none(
     other = Paper(_PaperWorld(tmp_path / "later"))
     missing(other, other.order(1))
     seq = other.journals(standing(kind, other))
-    other.journals(clears(kind, other, seq), STORED + CLOCK_BOUND + timedelta(seconds=1))
+    other.journals(clears(kind, other, seq), ENDED + timedelta(seconds=1))
     assert other.compare().end is Compared.EXPLAINED
 
 
@@ -413,8 +519,43 @@ def test_3_a_pull_that_may_have_ended_explains_nothing(paper: Paper) -> None:
     assert paper.compare().end is Compared.DIFFERS
 
 
-def off_entry(paper: Paper, strategy: str = CHAN) -> StrategyOffEntry:
-    return StrategyOffEntry(strategy, '"off-1"', paper.before, "a drill", BY)
+def test_3_a_hold_journaled_after_the_clear_that_released_it_explains_nothing(
+    paper: Paper,
+) -> None:
+    """Recover journals a blob it found with no entry, which a clear may have released first."""
+    paper.on_both(clears("hold", paper, 0))
+    missing(paper, paper.order(1))
+    paper.journals(standing("hold", paper))
+    assert paper.compare().end is Compared.DIFFERS
+
+
+@pytest.mark.parametrize("kind", ["hold", "pull", "stop"])
+def test_3_one_of_two_records_cleared_leaves_the_other_standing(paper: Paper, kind: str) -> None:
+    missing(paper, paper.order(1))
+    first = paper.journals(standing(kind, paper))
+    second = paper.journals(
+        {
+            "hold": HoldEntry(FIRING.replace("book_differs", "quote_aged"), "a quote aged"),
+            "pull": SwitchPullEntry('"q"', paper.at, "a second drill", BY),
+            "stop": StopFiredEntry("b" * 32, None, None, None, None, "the loss passed its limit"),
+        }[kind]
+    )
+    paper.journals(clears(kind, paper, first))
+    found = paper.compare()
+    assert found.end is Compared.EXPLAINED, found.why
+    assert f"at entry {second} explains" in found.why
+
+
+def off_entry(paper: Paper, strategy: str = CHAN, later: int = 0) -> StrategyOffEntry:
+    """A switch-off, or the one `later` minutes after it, whose blob has a tag of its own."""
+    stored_at = paper.before + timedelta(minutes=later)
+    return StrategyOffEntry(strategy, f'"off-{later}"', stored_at, "a drill", BY)
+
+
+def on_entry(paper: Paper, later: int = 0) -> StrategyOnEntry:
+    """The switch-on of the switch-off `off_entry` gives."""
+    off = off_entry(paper, later=later)
+    return StrategyOnEntry(CHAN, off.off, off.stored_at, "done", BY)
 
 
 def test_3_a_strategy_off_explains_its_own_orders_alone(paper: Paper) -> None:
@@ -446,11 +587,26 @@ def test_3_with_one_strategy_held_back_and_another_trading_only_the_firsts_order
     )
 
 
-def test_3_a_strategy_switched_back_on_is_no_longer_explained(paper: Paper) -> None:
-    paper.on_both(off_entry(paper))
-    paper.on_both(StrategyOnEntry(CHAN, '"off-1"', paper.before, "done", BY))
+@pytest.mark.parametrize(
+    ("switched", "off"),
+    [
+        ("off0 on0", False),
+        # The second switch-off wrote over the first, so the switch-on names the second alone.
+        ("off0 off1 on1", False),
+        ("off0 off1 on1 off2", True),
+        ("off0 on0 off1", True),
+        # A switch-on journaled first ends the switch-off it names, and no later one.
+        ("on0 off0", False),
+        ("off1 on0", True),
+    ],
+)
+def test_3_a_switch_on_ends_every_switch_off_up_to_the_one_it_names(
+    paper: Paper, switched: str, off: bool
+) -> None:
+    for step in switched.split():
+        paper.on_both((off_entry if "off" in step else on_entry)(paper, later=int(step[-1])))
     missing(paper, paper.order(1))
-    assert paper.compare().end is Compared.DIFFERS
+    assert paper.compare().end is (Compared.EXPLAINED if off else Compared.DIFFERS)
 
 
 def test_3_an_order_paper_abandoned_is_explained_and_no_other(paper: Paper) -> None:
@@ -494,6 +650,29 @@ def test_3_an_order_paper_alone_refused_is_a_found_error_and_its_partner_is_not(
     assert pages(paper) == [PAPER_DIFFERS.row]
 
 
+def test_3_an_order_refused_over_a_stop_nobody_could_read_is_explained_by_the_halt(
+    paper: Paper,
+) -> None:
+    one = paper.order(1)
+    paper.plans(one)
+    refusal = verdict(one.client_order_id, approved=False)
+    paper.journals(replace(refusal, stop=StopState.UNREADABLE))
+    paper.emits(one)
+    found = paper.compare(halt="the loss stop could not be read")
+    assert found.end is Compared.EXPLAINED, found.why
+    assert pages(paper) == []
+
+
+@pytest.mark.parametrize("kind", ["hold", "pull", "stop", "off"])
+def test_3_a_refused_order_is_explained_by_a_control_that_stood(paper: Paper, kind: str) -> None:
+    one = paper.order(1)
+    paper.plans(one)
+    paper.journals(verdict(one.client_order_id, approved=False))
+    paper.journals(off_entry(paper) if kind == "off" else standing(kind, paper))
+    paper.emits(one)
+    assert paper.compare(halt="the gate refused an order").end is Compared.EXPLAINED
+
+
 def test_3_a_send_halt_with_no_other_record_explains_every_order(paper: Paper) -> None:
     """A send stage that takes over from a lost runner halts, and can leave no `takeover`."""
     missing(paper, paper.order(1), paper.order(2, strategy=OTHER))
@@ -525,8 +704,8 @@ def test_4_a_passed_order_that_was_abandoned_is_explained(paper: Paper) -> None:
 @pytest.mark.parametrize(
     ("after", "end"),
     [
-        (STORED + CLOCK_BOUND, Compared.EXPLAINED),
-        (STORED + CLOCK_BOUND + timedelta(microseconds=1), Compared.MATCHED),
+        (ENDED, Compared.EXPLAINED),
+        (ENDED + timedelta(microseconds=1), Compared.MATCHED),
     ],
 )
 def test_4_an_order_sent_then_abandoned_counts_as_sent_unless_the_stage_abandoned_it(
@@ -586,6 +765,30 @@ def test_a_close_both_sides_sent_matches_and_one_paper_alone_sent_differs(
             add(one.replay, verdict(leg.client_order_id), one.at)
         found = one.compare()
         assert found.end is (Compared.MATCHED if sent_by_replay else Compared.DIFFERS), found.why
+
+
+@pytest.mark.parametrize("kind", ["hold", "pull"])
+def test_a_close_sent_past_a_hold_or_a_pull_is_a_found_error(paper: Paper, kind: str) -> None:
+    leg = paper.order(1, -10)
+    paper.on_both(off_entry(paper))
+    seq = paper.on_both(standing(kind, paper))
+    paper.journals(close(leg, fill=2, at=paper.at))
+    paper.sends(leg)
+    add(paper.replay, close(leg, fill=2, at=paper.at), paper.at)
+    add(paper.replay, verdict(leg.client_order_id), paper.at)
+    found = paper.compare()
+    assert found.end is Compared.DIFFERS and f"at entry {seq}" in found.why
+
+
+def test_a_close_paper_abandoned_is_explained(paper: Paper) -> None:
+    leg = paper.order(1, -10)
+    paper.on_both(off_entry(paper))
+    paper.journals(close(leg, fill=2, at=paper.at))
+    paper.journals(AbandonedEntry(leg.client_order_id, "the cutoff passed"))
+    add(paper.replay, close(leg, fill=2, at=paper.at), paper.at)
+    add(paper.replay, verdict(leg.client_order_id), paper.at)
+    found = paper.compare()
+    assert found.end is Compared.EXPLAINED and "its abandoned entry" in found.why
 
 
 def test_a_strategy_off_never_explains_a_missing_order_of_a_close(paper: Paper) -> None:
@@ -649,6 +852,17 @@ def test_7_an_unreadable_journal_is_not_compared_even_past_an_early_halt(
         assert found.why.startswith(f"journal {ACCOUNT} could not be read")
         assert pages(one) == [PAPER_UNCOMPARED.row]
         assert "could not read the account's journal" in one.alarms[0].reason
+
+
+@pytest.mark.parametrize("early", [None, RISK_STAGE])
+def test_7_a_worker_that_names_no_account_compares_nothing(paper: Paper, early: str | None) -> None:
+    paper.account = None
+    paper.plans()
+    paper.emits()
+    found = paper.compare(halt=None if early is None else SAID, early=early)
+    assert found.end is Compared.UNCOMPARED and "names no account" in found.why
+    assert pages(paper) == [PAPER_UNCOMPARED.row]
+    assert "this monitoring worker names no account or folder" in paper.alarms[0].reason
 
 
 def test_7_a_missing_send_result_is_not_compared(paper: Paper) -> None:
@@ -787,15 +1001,41 @@ def test_10_the_found_errors_page_says_what_to_do(paper: Paper) -> None:
 
 def test_10_the_uncompared_page_names_the_session_and_what_could_not_be_read(paper: Paper) -> None:
     paper.plans()
-    paper.fault = ReplayUnreadable("runs/a/b/account.json could not be read: BlobMissing")
+    # The whole page is compared, so none of the reason's own words can reach it.
+    name = paper.order(1).client_order_id
+    paper.fault = ReplayUnreadable(f"runs/a/b/account.json holds 7 of {name}: BlobMissing")
     paper.compare()
     (alarm,) = paper.alarms
     assert alarm.row == PAPER_UNCOMPARED.row
-    assert alarm.reason.startswith(
+    key = f"runs/{DEPLOYMENT}/{paper.day.run}/{paper.at:%Y%m%dT%H%M%SZ}/{REPLAY_STAGE}/replay.json"
+    assert alarm.reason == (
         "the comparison of paper's session of 2026-11-30 with its replay did not compare 1 of 1 "
         "decisions, so the session does not read as a match. The first is the decision of "
-        f"{paper.at:%Y-%m-%dT%H:%M}Z, where the comparison could not read runs/a/b/account.json."
+        f"{paper.at:%Y-%m-%dT%H:%M}Z, where the comparison could not read runs/a/b/account.json. "
+        f"Read {key}"
     )
+
+
+def test_10_a_session_with_both_faults_pages_each(paper: Paper) -> None:
+    sent_early(paper)
+    paper.fault = ReplayUnreadable("a thing could not be read")
+    early, last = paper.session().decisions
+    assert (early.end, last.end) == (Compared.DIFFERS, Compared.UNCOMPARED)
+    assert pages(paper) == [PAPER_UNCOMPARED.row, PAPER_DIFFERS.row]
+    assert "did not compare 1 of 2" in paper.alarms[0].reason
+    assert f"at 1 of 2 decisions, in {OTHER}. " in paper.alarms[1].reason
+
+
+def test_10_the_found_errors_page_names_the_strategies_of_every_decision(paper: Paper) -> None:
+    sent_early(paper)
+    one = paper.order(1)
+    paper.plans(one)
+    paper.sends(one)
+    paper.emits()
+    assert [d.end for d in paper.session().decisions] == [Compared.DIFFERS] * 2
+    assert pages(paper) == [PAPER_DIFFERS.row]
+    assert f"at 2 of 2 decisions, in {CHAN}, {OTHER}. " in paper.alarms[0].reason
+    assert f"{paper.day.early:%Y-%m-%dT%H:%M}Z" in paper.alarms[0].reason
 
 
 @pytest.mark.parametrize(
@@ -860,8 +1100,11 @@ def test_10_a_halt_of_the_comparison_pages_without_the_halts_own_words(
 
 
 @pytest.fixture
-def run(every_session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # noqa: ANN001, ANN201
-    """Test 1's run on an account whose broker holds a configuration, as paper's does."""
+def papers(every_session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # noqa: ANN001, ANN201
+    """Test 1's run on an account whose broker holds a configuration, as paper's does.
+
+    Each is made in a folder of its own, with the broker's faults it is given.
+    """
     from tests.support.replaying import Replaying
     from tests.test_replay import _caps_of
 
@@ -870,7 +1113,14 @@ def run(every_session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # noqa
         "ithildinruntime.execution.brokers.simulated.SimulatedBroker.settings",
         lambda self, cash, whitelist=True: settings(),
     )
-    return Replaying(every_session, tmp_path, mode=Mode.PAPER)
+    return lambda name, faults=None: Replaying(
+        every_session, tmp_path / name, mode=Mode.PAPER, faults=faults
+    )
+
+
+@pytest.fixture
+def run(papers):  # noqa: ANN001, ANN201
+    return papers("run")
 
 
 def test_paper_matches_its_replay_from_recorded_fills_and_settings(run) -> None:  # noqa: ANN001
@@ -885,6 +1135,34 @@ def test_paper_matches_its_replay_from_recorded_fills_and_settings(run) -> None:
     assert run.channel.alarms == []
 
 
+@pytest.mark.parametrize(
+    ("place", "fault"),
+    [
+        (1, OrderFault.REJECT),
+        (2, OrderFault.REJECT),
+        (2, OrderFault.LOSE_REQUEST),
+        (2, OrderFault.LOSE_ANSWER),
+    ],
+)
+def test_7_a_brokers_real_fault_on_an_order_is_no_found_error(
+    papers,  # noqa: ANN001
+    every_session,  # noqa: ANN001
+    place: int,
+    fault: OrderFault,
+) -> None:
+    """The run's own send stage meets the fault, which its replay never sees."""
+    from tests.support.replication import LOOKBACK, cut
+    from tests.test_replay import NAME
+
+    first = papers("plain").made.first
+    at = cut(every_session, first, LOOKBACK).decision_at
+    run = papers("faulted", Faults(orders={order_id(NAME, at, place): fault}))
+    assert run.decide(0) == at
+    one = only(run.compare(at))
+    assert one.end in (Compared.MATCHED, Compared.EXPLAINED), one.why
+    assert run.channel.alarms == []
+
+
 def test_paper_replayed_in_shadows_mode_reads_its_settings_wrongly(run) -> None:  # noqa: ANN001
     """Why the replay's worker takes the run's own mode: shadow's broker holds no settings."""
     from tests.test_replay import _replayer
@@ -892,6 +1170,28 @@ def test_paper_replayed_in_shadows_mode_reads_its_settings_wrongly(run) -> None:
     at = run.decide(0)
     one = only(run.compare(at, _replayer(run)))
     assert one.end is Compared.DIFFERS and f"{RECOVER_STAGE} stored a halt on the replay" in one.why
+
+
+@pytest.mark.parametrize("kind", ["hold", "pull", "off"])
+def test_a_real_replay_repeats_an_order_sent_past_a_control_and_the_journal_shows_it(
+    run,  # noqa: ANN001
+    kind: str,
+) -> None:
+    """The entry stands with no blob behind it, as where paper's own read of the blob failed it."""
+    from tests.test_replay import NAME, journaled
+
+    when = run.made.days[run.made.first - 1]
+    before = datetime(when.year, when.month, when.day, 21, tzinfo=UTC)
+    record = {
+        "hold": HoldEntry(FIRING, "the book differs"),
+        "pull": SwitchPullEntry('"p"', before, "a drill", BY),
+        "off": StrategyOffEntry(NAME, '"off"', before, "a drill", BY),
+    }[kind]
+    seq = journaled(run, record, before)
+    one = only(run.compare(run.decide(0)))
+    assert one.end is Compared.DIFFERS, one.why
+    assert one.why.count("was sent on paper past ") == 2 and f"at entry {seq}" in one.why
+    assert [a.row for a in run.channel.alarms] == [PAPER_DIFFERS.row]
 
 
 def test_a_real_replay_that_plans_nothing_makes_each_order_paper_sent_a_found_error(

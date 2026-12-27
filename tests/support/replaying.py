@@ -12,7 +12,10 @@ shadow session. So the replay is tested on real stage output with no shadow
 data.
 
 The run trades as a backtest and the replay as shadow, or as paper where `mode`
-says so, which is the mode its worker keeps and whose rules judge it. The
+says so, which is the mode its worker keeps and whose rules judge it. So a match
+in paper's mode shows that the replay repeats the platform's own stages from
+what they stored. It shows nothing of paper's broker, its credentials or the
+rights of its roles, which only a paper session does. The
 comparison's stage writes its result into the run's store, under a row the run's
 table does not hold, which no handler of the run reads.
 """

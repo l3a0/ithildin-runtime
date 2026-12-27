@@ -235,13 +235,6 @@ def test_8_a_half_day_pages_once_over_the_weekend(world: World) -> None:
     assert late(world) == ["2026-11-27"]
 
 
-def test_8_a_session_with_every_strategy_off_raises_nothing(world: World) -> None:
-    """Its comparison still writes a result, which matches with no orders on either side."""
-    Session(world, TUESDAY).monitored().compared()
-    check(world, WEDNESDAY)
-    assert world.channel.alarms == []
-
-
 @pytest.mark.parametrize("fault", ["unanswered", "garbled"])
 def test_8_a_plan_that_cannot_be_read_pages_and_hides_no_other(world: World, fault: str) -> None:
     Session(world, TUESDAY).monitored()
@@ -291,22 +284,63 @@ def test_8_the_walk_ends_at_its_look_back(world: World) -> None:
     assert world.channel.alarms == []
 
 
-def test_8_monitorings_own_record_that_cannot_be_probed_leaves_more_to_check(
-    world: World, monkeypatch: pytest.MonkeyPatch
+def test_8_a_run_the_supervisor_halted_does_not_count_as_monitoring_having_worked(
+    world: World,
 ) -> None:
-    from ithildinruntime.core import StoreUnavailable
-
+    """The supervisor writes its halt as the result of every stage that stored none."""
     Session(world, TUESDAY).monitored()
-    Session(world, WEDNESDAY).monitored().compared()
+    halted = Session(world, WEDNESDAY)
+    halt = HaltRecord("the run is halted", None, (), (), ())
+    for stage in (MONITORING_STAGE, REPLAY_STAGE):
+        key = result_key(DEPLOYMENT, halted.run, halted.last, stage)
+        put(world, key, encode(DecisionResult(halted.header(stage), (), halt)))
+    check(world, FRIDAY, times=2)
+    assert late(world) == ["2026-11-24", "2026-11-25"]
 
-    def down(key: str) -> object:
-        raise StoreUnavailable(key, "no answer")
 
-    monkeypatch.setattr(world.store, "head", down)
+def test_8_a_result_at_an_early_decision_counts_as_monitoring_having_worked(world: World) -> None:
+    Session(world, TUESDAY).monitored()
+    wednesday = Session(world, WEDNESDAY, plan=False)
+    (only,) = wednesday.plan.decisions
+    early = replace(only, at=only.at - timedelta(minutes=5))
+    plan = replace(wednesday.plan, decisions=(early, only))
+    put(world, plan_key(DEPLOYMENT, wednesday.run), encode(plan))
+    key = result_key(DEPLOYMENT, wednesday.run, early.at, MONITORING_STAGE)
+    put(world, key, encode(DecisionResult(wednesday.header(MONITORING_STAGE), (), None)))
+    check(world, FRIDAY)
+    # Tuesday was Wednesday's to page, and Wednesday's own result is missing.
+    assert late(world) == ["2026-11-25"]
+
+
+def test_8_plans_that_are_no_plan_hide_no_session_however_many(world: World) -> None:
+    Session(world, WEDNESDAY).monitored()
+    for day in (26, 27, 28, 29):
+        put(world, plan_key(DEPLOYMENT, f"2026-11-{day}"), b"not a plan")
+    check(world, MONDAY)
+    assert late(world) == ["2026-11-25"] and len(unread(world)) == 4
+
+
+def test_8_a_later_entry_reads_no_session_again(world: World) -> None:
+    Session(world, TUESDAY).monitored().compared()
+    asked: list[str] = []
+    get = world.store.get
+    world.store.get = lambda key: asked.append(key) or get(key)  # type: ignore[method-assign]
+    job = ReplayJob(world.store, deployment=DEPLOYMENT, run="2026-11-25")
+    at = plan_of(WEDNESDAY).decisions[-1].at
+    assert job.late(at).late == ()
+    first = len(asked)
+    assert job.late(at).late == () and first > 0 and len(asked) == first
+
+
+def test_8_monitorings_own_record_that_cannot_be_probed_leaves_more_to_check(world: World) -> None:
+    Session(world, TUESDAY).monitored()
+    wednesday = Session(world, WEDNESDAY).monitored().compared()
+
+    world.store.unread = result_key(DEPLOYMENT, "2026-11-25", wednesday.last, MONITORING_STAGE)
     job = ReplayJob(world.store, deployment=DEPLOYMENT, run="2026-11-27")
     owed = job.late(plan_of(FRIDAY).decisions[-1].at)
     assert [one.name for one in owed.late] == ["2026-11-24"]
-    monkeypatch.undo()
+    world.store.unread = None
     # The fault is not kept, so the next entry ends its walk at Wednesday.
     assert job.late(plan_of(FRIDAY).decisions[-1].at).late == ()
 

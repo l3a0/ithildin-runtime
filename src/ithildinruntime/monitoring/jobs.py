@@ -49,14 +49,17 @@ itself, which pages nothing where it never ran. It takes four steps.
 
 1. **Which sessions it checks.** It walks back day by day from the day before
    the entry's own run, which keys a run by its date, to the newest run in which
-   monitoring stored a result or a ping-only record, that run included. So each
-   session is checked by the next run in which monitoring works, and a session
-   skipped between two compared ones still alerts. A session's own run never
-   checks it, because the comparison runs after the last decision's entry.
+   monitoring stored a result with no halt or a ping-only record, that run
+   included. So each session is checked by the next run in which monitoring
+   works, and a session skipped between two compared ones still alerts. A halt
+   there proves nothing, because the supervisor writes one for every stage of a
+   run it halts. A session's own run never checks it, because the comparison
+   runs after the last decision's entry.
 2. **Where the walk stops.** It goes back `REPLAY_LOOK_BACK` at most, so a new
-   deployment's first run ends its search. It also stops once `_MOST_UNREAD`
-   plans could not be read, each of which has alerted, since that many say the
-   store is at fault rather than the plans.
+   deployment's first run ends its search. It also stops once the store has not
+   answered for `_MOST_UNREAD` plans, each of which has alerted, and a later
+   entry walks again. A plan that was read and holds no plan alerts and stops
+   nothing, since no later entry would read it either.
 3. **What owes a result.** A run whose `plan.json` holds a decision, one with
    every strategy off included. A day with no plan held no run, and a plan that
    cannot be read alerts rather than reading as no session.
@@ -135,12 +138,16 @@ class Late(NamedTuple):
 
 
 class Unread(Exception):
-    """A job that cannot tell whether it ran: the part of its claim's key, and why."""
+    """A job that cannot tell whether it ran: the part of its claim's key, and why.
 
-    def __init__(self, name: str, reason: str) -> None:
+    `unanswered` says the store gave no answer, so a later read may.
+    """
+
+    def __init__(self, name: str, reason: str, *, unanswered: bool = False) -> None:
         super().__init__(reason)
         self.name = name
         self.reason = reason
+        self.unanswered = unanswered
 
 
 class Owed(NamedTuple):
@@ -328,13 +335,15 @@ class ReplayJob:
     def late(self, at: datetime) -> Owed:
         late: list[Late] = []
         unread: list[Unread] = []
+        unanswered = 0
         for back in range(1, REPLAY_LOOK_BACK.days + 1):
             day = self._own - timedelta(days=back)
             try:
                 plan = self._plan(day)
             except Unread as error:
                 unread.append(error)
-                if len(unread) == _MOST_UNREAD:
+                unanswered += error.unanswered
+                if unanswered == _MOST_UNREAD:
                     break
                 continue
             if plan is None:
@@ -363,7 +372,8 @@ class ReplayJob:
         except BlobMissing:
             plan = None
         except StoreError as error:
-            raise Unread(name, f"{key} could not be read: {code_of(error)}") from None
+            why = f"{key} could not be read: {code_of(error)}"
+            raise Unread(name, why, unanswered=True) from None
         except CodecError:
             raise Unread(name, f"{key} is no plan this release reads") from None
         self._plans[day] = plan
@@ -381,26 +391,36 @@ class ReplayJob:
         return why.said
 
     def _ran(self, day: date, plan: Plan) -> bool:
-        """Whether monitoring stored a result or a ping-only record in the run on `day`.
+        """Whether monitoring itself stored a result or a ping-only record in the run on `day`.
 
-        A store that does not answer reads as no, so the walk goes on and checks more.
+        A result that holds a halt may be the supervisor's, which writes one for
+        each stage of a run it halts, so it reads as no. So does one that cannot
+        be read. Each such no only makes the walk check more.
         """
         if day in self._monitored:
             return self._monitored[day]
         run = day.isoformat()
-        keys = [ping_entry_key(self._deployment, run, ping) for ping in plan.pings]
-        keys += [result_key(self._deployment, run, d.at, MONITORING_STAGE) for d in plan.decisions]
-        for key in reversed(keys):
-            try:
+        try:
+            ran = any(
+                self._holds(result_key(self._deployment, run, d.at, MONITORING_STAGE), halted=False)
+                for d in reversed(plan.decisions)
+            ) or any(
+                self._holds(ping_entry_key(self._deployment, run, ping)) for ping in plan.pings
+            )
+        except StoreError:
+            return False
+        self._monitored[day] = ran
+        return ran
+
+    def _holds(self, key: str, *, halted: bool = True) -> bool:
+        """Whether the store holds a blob at `key`, which `halted` lets be a halt's result."""
+        try:
+            if halted:
                 self._store.head(key)
-            except BlobMissing:
-                continue
-            except StoreError:
-                return False
-            self._monitored[day] = True
-            return True
-        self._monitored[day] = False
-        return False
+                return True
+            return decode(self._store.get(key), DecisionResult).halt is None
+        except (BlobMissing, CodecError):
+            return False
 
 
 class _Lack(NamedTuple):

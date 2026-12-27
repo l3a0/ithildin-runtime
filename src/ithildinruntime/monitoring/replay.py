@@ -213,6 +213,11 @@ _CLOCK = re.compile(r"clock-(ith-.+)-([0-9]+)\.json")
 # a lookup, or a read of the clock.
 _ANSWER = re.compile(rf"broker-read-[0-9]+\.json|{_LOOKUP.pattern}|{_CLOCK.pattern}")
 # The words a difference adds where shadow's send stage stopped before the broker answered it.
+# What a reason says where a decision was not compared, which paper's page tells apart by them.
+CLOCK_UNLISTED = "the send result lists no read of the broker's clock"
+NO_ANSWER = "stored no answer at this decision to the broker's calls"
+UNNAMED = "monitoring worker names no account"
+FOLDER = "the replay's folder"
 UNANSWERED = "and shadow's send stage stored no answer from the broker at this decision"
 # What a halt's words hold that differs between shadow and its replay, which `_plain` sets
 # aside: the alarm's fate, which only shadow sends, each time read, and a quote's age.
@@ -659,7 +664,7 @@ class _Comparing:
         if replayer is None or account is None or stage.store is None:
             why = (
                 f"{stage.send} read every input, so it may have planned orders, and this "
-                "monitoring worker names no account or no folder to replay the decision in"
+                f"{UNNAMED} or no folder to replay the decision in"
             )
             return DecisionCompared(at, Compared.UNCOMPARED, why)
         shadow = self._journal()
@@ -819,8 +824,7 @@ class _Comparing:
             return True
         calls = ", ".join(f"{call} by {name}" for name, call in made.unanswered)
         raise ReplayUnreadable(
-            f"{self.run} stored no answer at this decision to the broker's calls: {calls}, so "
-            "the replay could not read an input"
+            f"{self.run} {NO_ANSWER}: {calls}, so the replay could not read an input"
         )
 
     def _replayed(self, made: Replayed, through: int) -> list[Record]:
@@ -960,9 +964,8 @@ def _clocks(
     }
     if unread := sorted((sending - last.keys()) | stopped):
         raise ReplayUnreadable(
-            f"{run} journaled {', '.join(unread)} as sending and the send result lists no read "
-            "of the broker's clock it was judged on, so the replay cannot judge the read as the "
-            "run did"
+            f"{run} journaled {', '.join(unread)} as sending and {CLOCK_UNLISTED} it was judged "
+            "on, so the replay cannot judge the read as the run did"
         )
     return tuple(last.values())
 

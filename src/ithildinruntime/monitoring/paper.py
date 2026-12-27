@@ -10,15 +10,20 @@ of its `decision` entry and of each `close` entry it journaled.
 
 1. **An order paper sent** has a `sending` entry, and no `abandoned` entry by
    the end of the decision's send stage. That end is the time the store gives
-   the send result, plus `CLOCK_BOUND`, the second by which the VM's clock may
-   differ from the store's.
+   the send result, plus two seconds: one because the store gives whole
+   seconds, and `CLOCK_BOUND`, by which the VM's clock may differ from the
+   store's. The session's last decision also takes any order of that day
+   stamped with a time the plan does not list.
 2. **An order the replay emitted** is one it planned and its gate passed.
-3. **A found error** is any of four things, and the decision then `differs`.
+3. **A found error** is any of five things, and the decision then `differs`.
    1. Paper sent an order the replay did not emit, whatever record stands.
    2. Both hold an order, and it differs in a field, whatever record stands.
-   3. The replay emitted an order paper did not send, and no record below
+   3. Paper sent an order while a hold, a kill switch pull, a fired loss stop
+      or its strategy's switch-off stood in the journal. The replay reads no
+      control's blob, so it repeats that fault and cannot show it.
+   4. The replay emitted an order paper did not send, and no record below
       explains that order.
-   4. A stage halted on the replay alone.
+   5. A stage halted on the replay alone.
 4. **A record explains a missing order** only where it stood at the end of the
    send stage. A later record does not count, and a later clear erases none.
    1. A `hold`, a kill switch pull or a fired loss stop explains every order of
@@ -31,10 +36,13 @@ of its `decision` entry and of each `close` entry it journaled.
    4. An `abandoned` entry explains its order, and a halt of paper's send stage
       explains every order, unless a `verdict` refused the order. A refusal
       leaves its partners an `abandoned` and the stage a halt, so without that
-      exception a gate that wrongly refuses on paper would explain itself.
+      exception a gate that wrongly refuses on paper would explain itself. A
+      refusal over a loss stop nobody could read is the store's fault, so the
+      halt explains that one.
 5. **A halt on paper with no order that differs is no error**, since a broker's
    fault can halt a send. The decision is `explained`, its reason names the
-   halt, and the halt pages by itself.
+   halt, and the halt pages by itself. Where the replay halted in the same
+   words, the decision matches.
 6. **Where a stage before the send stage halted**, neither side should hold an
    order, so the decision is a match with no replay, as on shadow. The journal
    is read first all the same, and an order sent past that halt is a found
@@ -58,7 +66,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, override
 
 from ithildinruntime.core import (
@@ -68,14 +76,15 @@ from ithildinruntime.core import (
     OrderIntent,
     Progress,
     StageDecision,
+    StopState,
     Storage,
     StoreError,
     read_order_id,
     result_key,
 )
 from ithildinruntime.journal import (
-    AbandonedEntry,
     ClearEntry,
+    CloseEntry,
     HoldEntry,
     OutsideFillEntry,
     Record,
@@ -84,7 +93,12 @@ from ithildinruntime.journal import (
     StopFiredEntry,
     StrategyOffEntry,
     StrategyOnEntry,
+    SwitchClearEntry,
+    SwitchClearNamedEntry,
+    SwitchPullEntry,
+    SwitchPullNamedEntry,
     TakeoverEntry,
+    abandonment,
     standing_pulls,
 )
 
@@ -92,7 +106,11 @@ from .alarms import PAPER_DIFFERS, PAPER_UNCOMPARED
 from .load import NEAR
 from .replay import (
     _OUTSIDE,
+    CLOCK_UNLISTED,
+    FOLDER,
+    NO_ANSWER,
     ORDER_FIELDS,
+    UNNAMED,
     Compared,
     DecisionCompared,
     Replayed,
@@ -114,6 +132,9 @@ __all__ = ["PaperReplayStage"]
 
 type _Entries = Sequence[tuple[JournalEntry, Record]]
 
+# The store gives a stored time in whole seconds, so a blob can be this much newer than it says.
+_STORED_GRAIN = timedelta(seconds=1)
+
 # How a reason opens where no order differs, and what stands before a halt named beside orders.
 # The page reads both, to tell an order's strategy from an id a halt's words hold.
 _HALT_ALONE = "no order differs, and "
@@ -121,7 +142,33 @@ _BESIDE = ". Beside that, "
 _NAMED = re.compile(r"(?:^|; )order (ith-\S+) ")
 # Each blob a reason names, whose key holds no quantity. A read of the clock's key names an order.
 _BLOB = re.compile(r"\b(?:runs|journal|accounts)/[^\s:,]+")
+# The records that say whether a hold, a pull, a fired stop or a strategy's switch-off stands.
+_CONTROLS = (
+    HoldEntry,
+    ClearEntry,
+    StopFiredEntry,
+    StopClearedEntry,
+    StrategyOffEntry,
+    StrategyOnEntry,
+    SwitchPullEntry,
+    SwitchPullNamedEntry,
+    SwitchClearEntry,
+    SwitchClearNamedEntry,
+)
 _ID = re.compile(r"ith-[A-Za-z0-9_.-]+-[0-9]{8}T[0-9]{6}Z-[0-9]+")
+
+
+@dataclass(frozen=True)
+class _Controls:
+    """The controls that stood after some of the journal's entries, each by its entry's number.
+
+    `account` holds the holds and the kill switch's pulls, `stops` the fired
+    loss stops and `off` the switch-off of each strategy.
+    """
+
+    account: Mapping[int, str]
+    stops: Mapping[int, str]
+    off: Mapping[str, int]
 
 
 @dataclass(frozen=True)
@@ -144,7 +191,7 @@ class _PaperComparing(_Comparing):
         stage = self._stage
         if stage.store is None or stage.account is None:
             why = (
-                f"{name} stored a halt, and this monitoring worker names no account, so whether "
+                f"{name} stored a halt, and this {UNNAMED}, so whether "
                 "an order was sent past it cannot be read"
             )
             return DecisionCompared(at, Compared.UNCOMPARED, why)
@@ -152,7 +199,7 @@ class _PaperComparing(_Comparing):
         if isinstance(paper, str):
             return DecisionCompared(at, Compared.UNCOMPARED, paper)
         try:
-            sent = _sent(paper.entries, at, self._ended(at))
+            sent = self._sent(paper.entries, at, self._ended(at))
         except ReplayUnreadable as unread:
             return DecisionCompared(at, Compared.UNCOMPARED, unread.reason)
         if sent:
@@ -177,11 +224,21 @@ class _PaperComparing(_Comparing):
         theirs = {name: halt for name, halt in made.halts if halt is not None}
         passed = {v.client_order_id for v in _verdicts(replayed, at) if v.approved}
         emitted = {name: one for name, one in _orders(replayed, at).items() if name in passed}
-        planned, sent = _orders(records, at), _sent(shadow.entries, at, ended)
-        refused = {v.client_order_id for v in _verdicts(records, at) if v.approved is False}
+        planned, sent = _orders(records, at), self._sent(shadow.entries, at, ended)
+        # A gate handed a stop nobody could read refuses for the store's fault, which its halt says.
+        refused = {
+            v.client_order_id
+            for v in _verdicts(records, at)
+            if v.approved is False and v.stop is not StopState.UNREADABLE
+        }
         standing = _standing(shadow.entries, at, ended, through)
         closing = {one.client_order_id for e in _closes(replayed, at).values() for one in e.orders}
-        errors = [said for one in sent if (said := _wrong(one, planned, emitted)) is not None]
+        passed_over = _past(shadow.entries, sent, _closes(records, at).values())
+        errors = [
+            said
+            for one in sent
+            if (said := passed_over.get(one) or _wrong(one, planned, emitted)) is not None
+        ]
         explained: list[str] = []
         for name, one in emitted.items():
             if name in sent:
@@ -224,36 +281,42 @@ class _PaperComparing(_Comparing):
         stage = self._stage
         key = result_key(stage.deployment, stage.plan_run, at, stage.send)
         try:
-            return stage.store.head(key).stored_at + CLOCK_BOUND  # type: ignore[union-attr]
+            stored_at = stage.store.head(key).stored_at  # type: ignore[union-attr]
         except StoreError as error:
             why = f"the time {key} was stored could not be read: {type(error).__name__}"
             raise ReplayUnreadable(why) from None
+        return stored_at + _STORED_GRAIN + CLOCK_BOUND
+
+    def _sent(self, entries: _Entries, at: datetime, ended: datetime) -> tuple[str, ...]:
+        """Each order paper sent at the decision at `at`, in the journal's order.
+
+        A `sending` counts whenever it was journaled, so an order sent after its
+        send stage ended is judged too. The session's last decision also takes
+        each order of that day stamped with a time the plan does not list. No
+        stage makes one, and no other decision would judge it.
+        """
+        listed = self._stage.decisions
+        last = at == max(listed)
+        gone = {
+            done[0]
+            for e, r in entries
+            if e.built_at <= ended and (done := abandonment(r)) is not None
+        }
+        found = []
+        for _, record in entries:
+            if not isinstance(record, SendingEntry) or record.client_order_id in gone:
+                continue
+            strategy, decided, _ = read_order_id(record.client_order_id)
+            stray = last and decided.date() == at.date() and decided not in listed
+            if strategy != SUITE and (decided == at or stray):
+                found.append(record.client_order_id)
+        return tuple(dict.fromkeys(found))
 
 
 def _orders(records: Sequence[Record], at: datetime) -> dict[str, OrderIntent]:
     """Each order planned at `at`, by its id: the closes' first, then the decision's own."""
     plans = [*_closes(records, at).values(), _decided(records, at)]
     return {one.client_order_id: one for plan in plans if plan is not None for one in plan.orders}
-
-
-def _sent(entries: _Entries, at: datetime, ended: datetime) -> tuple[str, ...]:
-    """Each order of the decision at `at` paper sent, in the journal's order.
-
-    A `sending` counts whenever it was journaled, so an order sent after its
-    send stage ended is judged too.
-    """
-    gone = {
-        r.client_order_id
-        for e, r in entries
-        if isinstance(r, AbandonedEntry) and e.built_at <= ended
-    }
-    found = [r.client_order_id for _, r in entries if isinstance(r, SendingEntry)]
-    return tuple(dict.fromkeys(one for one in found if _mine(one, at) and one not in gone))
-
-
-def _mine(client_order_id: str, at: datetime) -> bool:
-    """Whether an order is a strategy's at the decision at `at`, and no contract suite's."""
-    return _of(client_order_id, at) and read_order_id(client_order_id)[0] != SUITE
 
 
 def _wrong(
@@ -271,6 +334,38 @@ def _wrong(
     return None
 
 
+def _controls(entries: Iterable[tuple[int, Record]]) -> _Controls:
+    """The controls that stand once `entries` are journaled, each entry under its number.
+
+    What ends one is judged by what it names, never by where its entry sits.
+    The hold of a blob found with no entry is journaled after the `clear` that
+    released it. A second switch-off writes over the first, so the switch-on
+    names the second alone, and it ends each one stored no later.
+    """
+    read = list(entries)
+    cleared = {record.firing for _, record in read if isinstance(record, ClearEntry)}
+    ended = {record.fired for _, record in read if isinstance(record, StopClearedEntry)}
+    on: dict[str, datetime] = {}
+    for _, record in read:
+        if isinstance(record, StrategyOnEntry):
+            on[record.strategy] = max(record.stored_at, on.get(record.strategy, record.stored_at))
+    account: dict[int, str] = {}
+    stops: dict[int, str] = {}
+    off: dict[str, int] = {}
+    for seq, record in read:
+        match record:
+            case HoldEntry() if record.firing not in cleared:
+                account[seq] = "the hold"
+            case StopFiredEntry() if seq not in ended:
+                stops[seq] = "the loss stop fired"
+            case StrategyOffEntry():
+                if record.strategy not in on or record.stored_at > on[record.strategy]:
+                    off[record.strategy] = seq
+    for seqs in standing_pulls(read, stand_in_doubt=False).values():
+        account |= dict.fromkeys(seqs, "the kill switch pulled")
+    return _Controls(account, stops, off)
+
+
 def _standing(entries: _Entries, at: datetime, ended: datetime, through: int) -> _Standing:
     """What stood at `ended`, the end of the send stage of the decision at `at`.
 
@@ -278,41 +373,55 @@ def _standing(entries: _Entries, at: datetime, ended: datetime, through: int) ->
     was journaled from the decision on.
     """
     read = [(entry.seq, record) for entry, record in entries if entry.built_at <= ended]
-    held: dict[int, str] = {}
-    firing: dict[str, int] = {}
-    off: dict[tuple[str, str], int] = {}
+    controls = _controls(read)
+    held = {**controls.account, **controls.stops}
     gone: set[str] = set()
     for seq, record in read:
+        if (done := abandonment(record)) is not None and _of(done[0], at):
+            gone.add(done[0])
+        if seq <= through:
+            continue
         match record:
-            case HoldEntry():
-                firing.setdefault(record.firing, seq)
-            case ClearEntry():
-                firing.pop(record.firing, None)
-            case StrategyOffEntry():
-                off[(record.strategy, record.off)] = seq
-            case StrategyOnEntry():
-                off.pop((record.strategy, record.off), None)
-            case StopFiredEntry():
-                held[seq] = "the loss stop fired"
-            case StopClearedEntry():
-                held.pop(record.fired, None)
-            case AbandonedEntry() if _of(record.client_order_id, at):
-                gone.add(record.client_order_id)
-            case TakeoverEntry() if seq > through:
+            case TakeoverEntry():
                 held[seq] = "the takeover"
-            case OutsideFillEntry() if seq > through:
+            case OutsideFillEntry():
                 held[seq] = "the outside fill"
-            case _ if isinstance(record, _OUTSIDE) and seq > through:
+            case _ if isinstance(record, _OUTSIDE):
                 held[seq] = "the broker's own record"
-    held |= dict.fromkeys(firing.values(), "the hold")
-    pulls = standing_pulls(read, stand_in_doubt=False).values()
-    held |= {seq: "the kill switch pulled" for seqs in pulls for seq in seqs}
     first = min(held, default=None)
     return _Standing(
         every=None if first is None else f"{held[first]} at entry {first}",
-        off={name: f"{name} switched off at entry {seq}" for (name, _), seq in off.items()},
+        off={name: f"{name} switched off at entry {seq}" for name, seq in controls.off.items()},
         abandoned=frozenset(gone),
     )
+
+
+def _past(entries: _Entries, sent: Iterable[str], closes: Iterable[CloseEntry]) -> dict[str, str]:
+    """Each order of `sent` that paper sent while a control stood, with what stood.
+
+    The replay cannot show one. It reads no control's blob, so it emits the
+    order as paper did. The order path reads each control before an order's
+    `sending` entry and again after it, so a control journaled before that entry
+    and still standing there should have stopped the order. A `close` entry's
+    order goes out while its strategy is off, and #117 lets one past a fired
+    stop, so neither counts against it.
+    """
+    closing = {one.client_order_id for close in closes for one in close.orders}
+    controls = [(entry.seq, r) for entry, r in entries if isinstance(r, _CONTROLS)]
+    sending = {r.client_order_id: entry.seq for entry, r in entries if isinstance(r, SendingEntry)}
+    found = {}
+    for name in sent:
+        stood = _controls((seq, r) for seq, r in controls if seq < sending[name])
+        over = dict(stood.account)
+        strategy = read_order_id(name)[0]
+        if name not in closing:
+            over |= stood.stops
+            if strategy in stood.off:
+                over[stood.off[strategy]] = f"{strategy} switched off"
+        if over:
+            first = min(over)
+            found[name] = f"order {name} was sent on paper past {over[first]} at entry {first}"
+    return found
 
 
 def _why(
@@ -410,10 +519,12 @@ def _unread(why: str) -> str:
         return _ID.sub("<order>", blob[0])
     if why.startswith("journal "):
         return "the account's journal"
-    if "broker's clock" in why:
-        return "the broker's clock as an order was judged on it"
-    if "stored no answer" in why:
-        return "the broker's answer to a call the replay made"
-    if "folder" in why:
-        return "or write the replay's own folder"
+    for words, said in (
+        (CLOCK_UNLISTED, "the broker's clock as an order was judged on it"),
+        (NO_ANSWER, "the broker's answer to a call the replay made"),
+        (UNNAMED, "the replay's settings, since this monitoring worker names no account or folder"),
+        (FOLDER, "or write the replay's own folder"),
+    ):
+        if words in why:
+            return said
     return "an input that the file below names"
