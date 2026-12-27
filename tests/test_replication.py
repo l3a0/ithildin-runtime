@@ -196,6 +196,9 @@ def test_its_positions_are_the_ones_the_journal_counts(results, traded) -> None:
         assert mine.opened == opened.decision_at.date()
         assert (mine.closed is None) == (theirs.closed is None)
         if mine.closed is not None:
+            its_decisions = {view.orders[c.client_order_id].decision for c in theirs.counted}
+            last = max(view.decisions[name].decision_at for name in its_decisions)
+            assert mine.closed == last.date()
             assert mine.before_cost == result_before_cost(view, theirs)
 
 

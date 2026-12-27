@@ -1,8 +1,8 @@
 """What a strategy made each session, net of cost, worked out one way for every reader.
 
 The retiring check, the research behind a registration and a sample's verdict
-each read this number, so a sample is judged by the figure its limits were set
-on. The code lives in `core` because the supervisor, monitoring and a backtest
+are each to read this number, so a sample is judged by the figure its limits were
+set on. The code lives in `core` because the supervisor, monitoring and a backtest
 may all import it. None of them may import `ithildinruntime.cost`, so `runtime`
 reads the terms and hands them in. docs/architecture/05-building-blocks.md's
 `##### A strategy's daily result comes from one function` says how each part is
@@ -26,7 +26,17 @@ charged.
 **What a missing input does.** A held instrument with no mark, a fill the
 strategy's shares show is missing, and a term nobody wrote each halt, naming
 what is missing (hard limit 3). None reads as zero, and no session is skipped
-or carried forward.
+or carried forward. So a session with no mark halts every later span that holds
+it too, until the caller has a mark for it.
+
+**What the caller has to know**, because the inputs cannot show it.
+
+- That the fills and the book's shares are current and settled. Both come from the
+  journal, so a fill it keeps as unmatched is in neither, and one in dispute keeps
+  its first price.
+- That each mark is of its own session, and that `last` has happened.
+- Which flat sessions had a decision that did not run. Each gives a zero here,
+  as one that chose to hold nothing does.
 """
 
 from __future__ import annotations
@@ -111,6 +121,10 @@ class DayResult(NamedTuple):
     - `total` is the sum of every `net` so far.
     - `fall` is how far `total` stands below the highest it has been. The
       series starts at zero, so a strategy that only lost has fallen from zero.
+
+    Only `net`, `total` and `fall` compare a paper run with a backtest. A paper
+    fill's price holds the gap from the midpoint, so there the gap is in
+    `before_cost`, and at a simulated close it is in the costs.
     """
 
     session: date
@@ -129,6 +143,12 @@ class PositionResult:
     - `before_cost` is the cash its fills moved, and `cost` what they were
       charged. An open position's also hold its shares at the last session's
       marks, and what closing it there would cost.
+
+    A position is flat once every leg is at zero and no order that has begun to
+    fill has a fill still to come. The fills show nothing of an order sent and not
+    filled yet, which `journal/initial_risk.py` counts as keeping a position open.
+    So a reader that holds the journal takes a position's bounds and any count of
+    positions from there.
     """
 
     opened: date
@@ -157,14 +177,17 @@ class StrategyResult(NamedTuple):
       zero among them.
     - `positions` holds each position in the order they opened, the one still
       open last. Their `net` sums to the last day's `total`.
-    - `booked` is the cash the broker's own fees, interest, dividends and
-      other records moved, a debit below zero. Such a record names no order and
-      no strategy, so it stands beside the results and is part of none.
+    - `booked` is the cash the broker's own records moved on the account, by
+      their kind and a debit below zero. Such a record names no order and no
+      strategy, so it is part of no result. Never add its fees to a result, because
+      the `charge` terms may already hold them. Its interest and dividends are in
+      no result, so a strategy that is short or borrows can lose more than `net`
+      and `fall` show.
     """
 
     days: tuple[DayResult, ...]
     positions: tuple[PositionResult, ...]
-    booked: Decimal
+    booked: Mapping[RecordKind, Decimal]
 
 
 class Sharpe(NamedTuple):
@@ -202,9 +225,10 @@ def strategy_result(
     fills at one time keep the order they come in. `marks` gives each session's
     price of each instrument held after that session's fills. `held` is the
     shares the strategy's book holds after the last fill, which shows a fill
-    left out. A round trip left out whole changes no shares, so only the
-    journal's own comparison with the broker shows that. `records` are the
-    broker's own over the same span.
+    left out here. A round trip left out whole changes no shares, so nothing here
+    shows that. `schedule` comes from the cost model, which refuses a negative term
+    and one that covers sales alone. `records` are the broker's own over the same
+    span, by the date the broker gave each.
 
     It halts, naming the input, on each of these.
 
@@ -212,13 +236,15 @@ def strategy_result(
     2. Fills that do not come to the shares in `held`.
     3. A trade in an instrument with no term of a kind it is charged.
     4. A span with no session, a fill outside it, one listed twice, one for zero shares, one
-       priced at or below zero, and one that carries a correction's id.
+       priced at or below zero, one that names no order, and one that carries a correction's id.
+    5. A record of the broker's from outside the span, or listed twice.
     """
     sessions = [s.day for s in load_sessions().between(first, last)]
     if not sessions:
         raise Halt(f"there is no session from {first.isoformat()} to {last.isoformat()}")
     placed = _by_session(fills, first, last)
     _hold_to(placed, held)
+    booked = _booked(records, first, last)
     still_to_come: dict[str, int] = defaultdict(int)
     for fill in (fill for day in placed.values() for fill in day):
         still_to_come[fill.broker_order_id] += 1
@@ -279,9 +305,6 @@ def strategy_result(
         marked = exact_total("the open position", (position.cash, value))
         charged = exact_total("the open position's cost", (position.cost, to_close))
         closed.append(PositionResult(position.opened, None, marked, charged))
-    booked = exact_total(
-        "what the broker booked", (r.amount for r in records if r.kind not in _OWNERS)
-    )
     return StrategyResult(tuple(days), tuple(closed), booked)
 
 
@@ -296,8 +319,16 @@ def sharpe_ratio(results: Sequence[Decimal | float], gross: Decimal) -> Sharpe:
     mean and r the ratio a day, as Lo's "The Statistics of Sharpe Ratios" (2002)
     derives it. The variance of the mean of those pulls is scaled by
     (1 + ρ)/(1 − ρ), where ρ is how far each day's pull repeats the one before.
-    So it allows for a dependence that fades from day to day at that rate, and
-    not for one that lasts longer, which takes a null built in blocks.
+    Three things make a ratio read better than it is.
+
+    1. A dependence that lasts longer than that rate of fading, which the error
+       does not see.
+    2. A strategy that holds a position in few of the sessions, whose error runs small.
+    3. Good days that follow good days, because the yearly scale is right only for
+       days that do not depend on each other.
+
+    So a claim of significance takes a null built in blocks. `gross` stands for every
+    session, so a reader whose strategy's size changed scales each result first.
 
     It halts on fewer than two results, on one that is no finite number, on a
     gross not above zero, on results that are all equal, and where the pulls
@@ -349,6 +380,8 @@ def _by_session(fills: Iterable[Fill], first: date, last: date) -> dict[date, li
         if fill.fill_id in seen:
             raise Halt(f"{who} is listed twice")
         seen.add(fill.fill_id)
+        if not fill.broker_order_id:
+            raise Halt(f"{who} names no order, so its fixed cost cannot be charged once")
         if fill.correction_id is not None:
             raise Halt(f"{who} carries a correction's id, and no result reads a correction")
         if finite(f"the shares of {who}", fill.qty) == 0:
@@ -362,6 +395,28 @@ def _by_session(fills: Iterable[Fill], first: date, last: date) -> dict[date, li
             )
         placed[day].append(fill)
     return placed
+
+
+def _booked(records: Iterable[BrokerRecord], first: date, last: date) -> dict[RecordKind, Decimal]:
+    """What the broker booked by itself, for each kind it booked, each record checked.
+
+    A record is dated by the day the broker gave it, which is no moment of a session.
+    """
+    seen: set[str] = set()
+    amounts: dict[RecordKind, list[Decimal]] = defaultdict(list)
+    for record in records:
+        who = f"the broker's record {record.record_id}"
+        if record.record_id in seen:
+            raise Halt(f"{who} is listed twice")
+        seen.add(record.record_id)
+        if not first <= record.at.date() <= last:
+            raise Halt(
+                f"{who} is dated {record.at.date().isoformat()}, outside "
+                f"{first.isoformat()} to {last.isoformat()}"
+            )
+        if record.kind not in _OWNERS:
+            amounts[record.kind].append(record.amount)
+    return {kind: exact_total(f"the {kind} booked", found) for kind, found in amounts.items()}
 
 
 def _without_fixed(schedule: CostSchedule) -> CostSchedule:

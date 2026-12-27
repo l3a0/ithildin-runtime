@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 import random
 import statistics
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal as D
 
 import pytest
@@ -35,6 +35,7 @@ from ithildinruntime.core import (
     StrategyResult,
     WonOrLost,
     load_sessions,
+    results,
     sharpe_ratio,
     strategy_result,
 )
@@ -99,6 +100,12 @@ def result(
     records: tuple[BrokerRecord, ...] = (),
 ) -> StrategyResult:
     return strategy_result(fills, marks, schedule, first, last, held=held or {}, records=records)
+
+
+def record(kind: RecordKind, amount: str, day: date = MON) -> BrokerRecord:
+    """A record the broker dated `day`, which its adapter reads as that day's midnight."""
+    at = datetime(day.year, day.month, day.day, tzinfo=UTC)
+    return BrokerRecord(f"{kind}/{day}", kind, D(amount), None, at, at, ())
 
 
 def gld(**closes: int) -> dict[date, dict[InstrumentId, D]]:
@@ -239,10 +246,6 @@ def test_an_order_filled_in_parts_pays_its_fixed_cost_once() -> None:
 
 
 def test_what_the_broker_booked_stands_beside_the_result_and_changes_none() -> None:
-    def record(kind: RecordKind, amount: str) -> BrokerRecord:
-        at = datetime(2026, 11, 3, tzinfo=UTC)
-        return BrokerRecord(kind.value, kind, D(amount), None, at, at, ())
-
     marks = gld(tue=100, wed=110)
     fills = [fill(TUE, 10, 100), fill(THU, -10, 120)]
     alone = result(fills, marks)
@@ -251,6 +254,7 @@ def test_what_the_broker_booked_stands_beside_the_result_and_changes_none() -> N
         marks,
         records=(
             record(RecordKind.FEE, "-0.35"),
+            record(RecordKind.FEE, "-0.10", FRI),
             record(RecordKind.INTEREST, "-0.10"),
             record(RecordKind.DIVIDEND, "2"),
             record(RecordKind.OTHER, "-1"),
@@ -259,7 +263,13 @@ def test_what_the_broker_booked_stands_beside_the_result_and_changes_none() -> N
             record(RecordKind.WITHDRAWAL, "-300"),
         ),
     )
-    assert beside.booked == D("0.55") and alone.booked == 0
+    assert beside.booked == {
+        RecordKind.FEE: D("-0.45"),
+        RecordKind.INTEREST: D("-0.10"),
+        RecordKind.DIVIDEND: D(2),
+        RecordKind.OTHER: D(-1),
+    }
+    assert alone.booked == {}
     assert beside.days == alone.days and beside.positions == alone.positions
 
 
@@ -316,6 +326,47 @@ def test_a_flip_filled_in_parts_that_stops_at_zero_is_still_one_position() -> No
     assert found.positions == (PositionResult(MON, WED, D(15), ZERO),)
 
 
+def test_another_orders_fill_still_to_come_keeps_a_position_open() -> None:
+    # The two orders cancel out on Monday, and the first has 5 shares left to fill on Tuesday.
+    found = result(
+        [
+            fill(MON, 5, 100, order="buy"),
+            fill(MON, -5, 100, order="sale"),
+            fill(TUE, 5, 100, order="buy"),
+            fill(WED, -5, 103),
+        ],
+        gld(mon=100, tue=100),
+        FREE,
+    )
+    assert found.positions == (PositionResult(MON, WED, D(15), ZERO),)
+
+
+def test_fills_count_in_time_order_and_at_one_time_as_they_were_given() -> None:
+    # 10 held are sold on Tuesday and bought again, which is two positions. The other way
+    # round, the shares go from 10 to 20 to 10 and it is one.
+    at = load_sessions().session(TUE).close
+    sale = fill(TUE, -10, 101, fill_id="z")
+    buy = fill(TUE, 10, 100, fill_id="a")
+    ends = [fill(MON, 10, 100), fill(WED, -10, 100)]
+
+    def count(*tuesday: Fill) -> int:
+        return len(result([*ends, *tuesday], gld(mon=100, tue=100), FREE).positions)
+
+    assert count(sale, buy) == 2 and count(buy, sale) == 1
+    earlier = fill(TUE, -10, 101, fill_id="z", at=at - timedelta(hours=1))
+    assert count(buy, earlier) == 2
+
+
+def test_a_swap_counts_by_which_order_fills_first() -> None:
+    # The fills cannot show that both orders were sent together, so a sale that fills first
+    # leaves the strategy flat. The journal counts one position either way.
+    ends = [fill(MON, 10, 100), fill(WED, -5, 50, USO)]
+    sale, buy = fill(TUE, -10, 100), fill(TUE, 5, 50, USO)
+    marks = {MON: {GLD: D(100)}, TUE: {USO: D(50)}}
+    assert len(result([*ends, sale, buy], marks, FREE).positions) == 2
+    assert len(result([*ends, buy, sale], marks, FREE).positions) == 1
+
+
 def test_a_position_opened_and_closed_in_one_session_needs_no_mark() -> None:
     found = result([fill(MON, 10, 100), fill(MON, -10, 99)], {}, FREE, last=MON)
     assert nets(found) == [D(-10)]
@@ -347,6 +398,70 @@ def test_an_overnight_fill_counts_in_the_session_before_it() -> None:
     assert nets(found) == [ZERO, D(10), ZERO]
 
 
+# The same figures by a second, plain calculation
+
+
+def test_random_fills_give_what_a_plain_rebuild_gives() -> None:
+    """Each session's figures are worked out afresh from every fill so far, with no running sum."""
+    days, draw = (MON, TUE, WED, THU, FRI), random.Random(911)
+    compared = 0
+    for _ in range(400):
+        fills = [
+            fill(
+                day := draw.choice(days),
+                draw.choice([-6, -4, -2, 2, 4, 6]),
+                draw.randint(40, 60),
+                leg := draw.choice([GLD, USO]),
+                draw.choice([None, *FillBasis]),
+                order=f"{leg}/{draw.randint(0, 5)}",
+                fill_id=str(k),
+                at=load_sessions().session(day).close - timedelta(minutes=k * 7 % 50),
+            )
+            for k in range(draw.randint(1, 9))
+        ]
+        marks = {day: {leg: D(draw.randint(40, 60)) for leg in (GLD, USO)} for day in days}
+        held = {leg: sum((f.qty for f in fills if f.instrument == leg), ZERO) for leg in (GLD, USO)}
+        found = result(fills, marks, held=held)
+        fills.sort(key=lambda f: f.at)
+
+        totals = [ZERO]
+        for day, got in zip(days, found.days, strict=True):
+            so_far = [f for f in fills if f.at.date() <= day]
+            total = ZERO
+            for k, f in enumerate(so_far):
+                first = all(f.broker_order_id != g.broker_order_id for g in so_far[:k])
+                gap = f.basis in (FillBasis.SIGNAL_CLOSE, FillBasis.OFFICIAL_CLOSE)
+                total -= f.qty * f.price + _paid(f.qty, f.price, gap, fixed=first)
+            for leg in (GLD, USO):
+                if shares := sum((f.qty for f in so_far if f.instrument == leg), ZERO):
+                    price = marks[day][leg]
+                    total += shares * price - _paid(-shares, price, gap=True, fixed=True)
+            assert (got.total, got.net) == (total, total - totals[-1])
+            totals.append(total)
+            assert got.fall == max(totals) - total
+            compared += 1
+
+        ends = [
+            k
+            for k in range(1, len(fills) + 1)
+            if all(sum(f.qty for f in fills[:k] if f.instrument == leg) == 0 for leg in (GLD, USO))
+            and not {f.broker_order_id for f in fills[:k]} & {f.broker_order_id for f in fills[k:]}
+        ]
+        assert len(found.positions) == len({*ends, len(fills)})
+        assert sum(p.net for p in found.positions) == totals[-1]
+    assert compared == 2000
+
+
+def _paid(qty: D, price: D, gap: bool, fixed: bool) -> D:
+    """What `TERMS` charge a trade, written out."""
+    paid = D(1) if fixed else ZERO
+    if qty < 0:
+        paid += D("0.01") * -qty
+    if gap:
+        paid += D("0.001") * abs(qty) * price
+    return paid
+
+
 # The fall from the peak
 
 
@@ -360,6 +475,12 @@ def test_the_fall_starts_from_zero_and_ends_at_a_new_peak() -> None:
     # Totals of 0, -30, 50, 10 and 20: 30 below the start, then a peak of 50 never seen again.
     assert [day.fall for day in found.days] == [ZERO, D(30), ZERO, D(40), D(30)]
     assert max(day.fall for day in found.days) == 40
+
+
+def test_a_loss_on_the_first_session_is_a_fall() -> None:
+    found = result([fill(MON, 10, 100)], gld(mon=100), last=MON, held={GLD: D(10)})
+    # The $1 paid, and 1 + 0.10 + 1 to sell 10 at 100.
+    assert found.days[0].fall == D("3.10")
 
 
 # What halts
@@ -408,6 +529,7 @@ def test_a_missing_term_halts_naming_the_instrument_and_the_kind(kind: CostKind)
         (fill(TUE, 0, 100), "is for zero shares"),
         (fill(TUE, 10, 0), "is priced at 0, not above zero"),
         (fill(TUE, 10, 100, correction_id="c-1"), "carries a correction's id"),
+        (fill(TUE, 10, 100, broker_order_id=""), "names no order"),
         (fill(TUE, "NaN", 100), "not a finite decimal"),
         (fill(TUE, 10, "Infinity"), "not a finite decimal"),
     ],
@@ -423,6 +545,17 @@ def test_a_fill_listed_twice_halts() -> None:
         result([bought, bought], gld(tue=100), last=TUE, held={GLD: D(20)})
 
 
+def test_a_brokers_record_from_outside_the_span_or_listed_twice_halts() -> None:
+    fee = record(RecordKind.FEE, "-5", FRI)
+    assert result([], {}, records=(fee,)).booked == {RecordKind.FEE: D(-5)}
+    with pytest.raises(Halt, match="fee/2026-11-06 is listed twice"):
+        result([], {}, records=(fee, fee))
+    with pytest.raises(Halt, match="fee/2026-11-06 is dated 2026-11-06, outside"):
+        result([], {}, last=THU, records=(fee,))
+    with pytest.raises(Halt, match="deposit/2026-11-02 is dated 2026-11-02, outside"):
+        result([], {}, first=TUE, records=(record(RecordKind.DEPOSIT, "5"),))
+
+
 def test_a_span_with_no_session_halts() -> None:
     with pytest.raises(Halt, match="there is no session from 2026-11-03 to 2026-11-02"):
         result([], {}, first=TUE, last=MON)
@@ -432,7 +565,7 @@ def test_a_span_with_no_session_halts() -> None:
 
 def test_a_strategy_that_never_traded_made_zero_each_session() -> None:
     found = result([], {})
-    assert nets(found) == [ZERO] * 5 and found.positions == () and found.booked == 0
+    assert nets(found) == [ZERO] * 5 and found.positions == () and found.booked == {}
 
 
 # The Sharpe ratio and its standard error
@@ -482,15 +615,24 @@ def test_a_gross_that_is_no_size_halts(gross: str) -> None:
         sharpe_ratio([D(1), D(2)], D(gross))
 
 
+def test_an_interest_rate_comes_off_each_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 25.2% a year is 0.1% a session, which on a gross of 1,000 is a dollar.
+    monkeypatch.setattr(results, "INTEREST_RATE", 0.252)
+    charged = sharpe_ratio([D(3), D(5), D(1), D(4)], D(1000))
+    monkeypatch.undo()
+    free = sharpe_ratio([D(2), D(4), D(0), D(3)], D(1000))
+    assert charged.ratio == pytest.approx(free.ratio) and charged.interest_rate == 0.252
+
+
 @pytest.mark.parametrize(("carried", "inside"), [(0.0, True), (0.4, True), (0.4, False)])
 def test_the_error_matches_the_spread_of_ratios_from_a_known_series(
     carried: float, inside: bool
 ) -> None:
     """600 made-up series whose answer is known, each day repeating `carried` of the one before.
 
-    The mark was set before the first run: the median error is within 12% of
-    the spread the 600 ratios really had. The last case shuffles each series, which
-    hides the dependence from the error, and must fail the same mark.
+    The median error has to be within 12% of the spread the 600 ratios really had.
+    The last case shuffles each series, which hides the dependence from the error,
+    and must fail the same mark.
     """
     draw = random.Random(911)
     ratios, errors = [], []
