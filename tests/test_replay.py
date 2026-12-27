@@ -1258,6 +1258,10 @@ def test_4_a_close_shadow_sent_is_planned_by_the_replay_too(made: Replaying, tol
     late = datetime.combine(day, datetime.min.time(), UTC).replace(hour=9)
     journaled(made, StrategyOffEntry(NAME, '"off-1"', early, "at once", BY), late)
     at = made.decide(1)
+    # A person declines the close after the decision, under a version newer than the trade's.
+    after = made.made.store.head(off_switch_key(ACCOUNT, NAME)).stored_at + timedelta(days=1)
+    declined = StrategyOffEntry(NAME, '"off-2"', after, "leave it", BY)
+    journaled(made, declined, at + timedelta(minutes=5))
     journal = Journal(made.made.store, ACCOUNT)
     (entry,) = journal.view().closes.values()
     assert entry.fill == trade and entry.decision_at == at and len(entry.orders) == 2

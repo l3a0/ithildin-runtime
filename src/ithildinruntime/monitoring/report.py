@@ -738,13 +738,17 @@ class _Figures:
         self._positions(journal, view, through, previous)
 
     def _lone_legs(self, view: View) -> None:
-        found: list[tuple[str, str]] = []
         try:
-            found += lone_legs(view, planned_orders(view, self._day), self._day)
-            # A journal that gives no book halts this one alone, so the legs found still show.
-            found += open_closes(view, self._day)
+            found = lone_legs(view, planned_orders(view, self._day), self._day)
         except Halt as halt:
             self._gap(LONE_LEGS, halt.reason, by_construction=False)
+            return
+        try:
+            found += open_closes(view, self._day)
+        except Halt as halt:
+            shown = "it lists the lone legs it found" if found else "it found no lone leg"
+            why = f"{shown}, but what a broker's own trade left to close could not be read"
+            self._gap(LONE_LEGS, f"{why}: {halt.reason}", by_construction=False)
             if not found:
                 return
         self.fields["lone_legs"] = tuple(LoneLeg(scope, reason) for scope, reason in found)

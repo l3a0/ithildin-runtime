@@ -1473,6 +1473,8 @@ def test_a_strategy_off_that_ends_a_close_says_nothing_closes_the_rest(working: 
     assert (code, err) == (ithildin.DONE, "")
     (line,) = [one for one in out.splitlines() if one.startswith("the close of what the broker")]
     assert "until another trade of the broker's own is confirmed, no decision closes GLD" in line
+    turned = f"`ithildin strategy on --account {NAME} --strategy {CHAN} --reason <why>` makes the"
+    assert turned in line
     assert ("the broker already took may still fill" in line) == working
     assert ("Leave each order of a close" in out.splitlines()[-1]) == working
     # A second one ends nothing new, and says the same of what is still held.

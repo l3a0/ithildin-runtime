@@ -145,13 +145,18 @@ def closing_of(view: View, strategy: str) -> Closing | None:
     if fill is None:
         return None
     try:
-        held = view.book.positions_by_strategy.get(strategy, {})
-        left = tuple(sorted(name for name, qty in held.items() if qty != _ZERO))
+        left = _left(view, strategy)
     except Halt:
         left = None
     working = working_closes(view, strategy)
     off = _version(view, fill)
     return Closing(fill, left, working, _declined(view, strategy, fill), (off.off, off.stored_at))
+
+
+def _left(view: View, strategy: str) -> tuple[str, ...]:
+    """Each instrument `strategy` still holds, or the `Halt` of a journal that gives no book."""
+    held = view.book.positions_by_strategy.get(strategy, {})
+    return tuple(sorted(name for name, qty in held.items() if qty != _ZERO))
 
 
 def working_closes(view: View, strategy: str) -> tuple[OrderRecord, ...]:
@@ -174,13 +179,15 @@ def open_closes(view: View, day: date) -> list[tuple[str, str]]:
     or later switch-off, as `View.closing` and the journal's switch-offs say. It
     is named while it holds any position, a lone one included, with what became
     of each order its closes of the session planned. The reason names no
-    quantity and no order id, as the page it goes on may not.
+    quantity and no order id, as the page it goes on may not. The book is read
+    only where a strategy is closing, so a journal that gives none halts this
+    only then.
     """
     sessions = load_sessions()
     found = []
-    for strategy in sorted(view.book.positions_by_strategy):
+    for strategy in sorted({one.entry.strategy for one in view.outside_fills.values()}):
         closing = closing_of(view, strategy)
-        if closing is None or not closing.left or closing.declined:
+        if closing is None or closing.declined or not (left := _left(view, strategy)):
             continue
         ends = [
             f"{intent.instrument} {_ended(order)}"
@@ -195,7 +202,7 @@ def open_closes(view: View, day: date) -> list[tuple[str, str]]:
             else "no decision of the session planned one"
         )
         reason = (
-            f"{strategy} still holds {', '.join(closing.left)} after the close of "
+            f"{strategy} still holds {', '.join(left)} after the close of "
             f"{day.isoformat()}, which the broker's own trade at entry {closing.fill} left it to "
             f"close: {said}"
         )
