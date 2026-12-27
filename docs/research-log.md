@@ -138,4 +138,239 @@ A batch of tests needs a control on the share of its passes that are false. An o
 
 ### The figures
 
-None has been computed yet. They follow in a later commit.
+`python -m research.chan_bollinger` works every figure out again, and `tests/test_research_figures.py` holds each one and each table below. G is $9,936. Every figure here is exploratory.
+
+#### What the backtest earned
+
+1. **The edge.** After cost the strategy's Sharpe ratio is 0.95 over 1,461 sessions, with a standard error of 0.40. The 90 percent interval from resampled positions runs from 0.33 to 1.59. It allows for no choice of settings.
+2. **The result.** It earned 17.9 percent of G a year, with a yearly spread of 19.0 percent. The costs came to 0.47 percent of G a year. Its deepest fall was 23 percent of G.
+3. **The positions.** 46 of 77 made money. The average win was 4.4 percent of G and the average loss 3.1 percent. These 77 positions are the count of independent results.
+4. **Against no edge.** With the drift taken out, a strategy with no edge does as well in 0.16 percent of runs. That p-value reads the null of rule 2 over 10,000 runs, and it takes the 20-session windows as given.
+
+#### The result rests on the 20-session windows
+
+**Moving both windows by five sessions removes the edge.** At 15 sessions the Sharpe ratio is −0.20, and at 25 it is 0.07. design.md asks for a setting that sits among good neighbours, because a lone peak is more likely an accident of the sample. Chan calls 20 near-optimal with the benefit of hindsight. The interval, the p-value and every power figure below take 20 as given, so each reads better than the evidence is. The entry and the exit are not like this. Each moves the ratio by less than 0.2.
+
+**Table:** The Sharpe ratio after cost of the strategy and of each run beside it
+
+| Run | Sharpe ratio |
+| --- | --- |
+| As tracked | 0.95 |
+| Each decision one session late | 1.00 |
+| Every cost times five | 0.85 |
+| The same average exposure, no timing | −0.73 |
+| Windows of 15 sessions | −0.20 |
+| Windows of 25 sessions | 0.07 |
+| Entry at 0.75 | 0.96 |
+| Entry at 1.25 | 0.78 |
+| Exit at −0.25 | 1.05 |
+| Exit at 0.25 | 0.93 |
+
+The average signed exposure is −20 percent of G in GLD and −5 percent in USO, while GLD rose 20 percent a year on average and USO fell 2 percent. Held with no timing, that exposure loses 3.8 percent of G a year. So the strategy's result does not come from the direction its positions lean.
+
+Trading one session late earns slightly more, not less. Costs five times higher take 2.35 percent of G a year, 1.88 percent more than the tracked ones. A cost of holding overnight would have to reach about that size to do the same.
+
+#### How often a strategy with no edge passes
+
+The bar sits a little below the normal one. Costs pull a strategy with no edge below zero, which accounts for about 0.02 of that. Changing the length of the blocks, or drawing pieces instead, moves the rate by less than 1.5 points.
+
+**Table:** The bar, and how often a strategy with no edge passes it
+
+| Years | Level | Bar | Normal bar | Passes | Blocks of 5 | Blocks of 40 | Pieces |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 5% | 1.60 | 1.64 | 4.9% | 4.5% | 4.6% | 3.8% |
+| 1 | 10% | 1.25 | 1.28 | 9.6% | 9.2% | 9.2% | 8.4% |
+| 1 | 20% | 0.82 | 0.84 | 19.1% | 18.8% | 18.9% | 18.4% |
+| 2 | 5% | 1.09 | 1.16 | 5.0% | 5.5% | 4.8% | 4.6% |
+| 2 | 10% | 0.86 | 0.91 | 9.8% | 10.2% | 9.7% | 9.5% |
+| 2 | 20% | 0.55 | 0.60 | 19.5% | 19.8% | 19.3% | 19.7% |
+| 3 | 5% | 0.92 | 0.95 | 4.4% | 4.5% | 4.6% | 4.1% |
+| 3 | 10% | 0.71 | 0.74 | 9.1% | 9.8% | 9.0% | 9.2% |
+| 3 | 20% | 0.45 | 0.49 | 19.1% | 20.2% | 20.4% | 20.1% |
+| 5 | 5% | 0.71 | 0.74 | 4.4% | 4.7% | 4.0% | 4.2% |
+| 5 | 10% | 0.55 | 0.57 | 9.0% | 9.5% | 8.9% | 8.8% |
+| 5 | 20% | 0.35 | 0.38 | 19.1% | 19.5% | 18.8% | 19.2% |
+
+#### What each length of sample can find
+
+**No sample of five years or less finds half the backtest's edge four times in five.** Half is a Sharpe ratio of 0.47, and the smallest edge a five-year sample finds that often is 0.74, at a level of 20 percent. At the backtest's own edge, two years at 20 percent finds it 72 percent of the time. A real edge half that size passes the same sample 44 percent of the time.
+
+**Table:** How often a strategy with an edge passes, by the length of the sample
+
+| Years | Level | Bar | Backtest's edge | The same, no retiring limit | Half the edge | Smallest edge found 80% of the time |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 5% | 1.60 | 24% | 24% | 11% | 2.39 |
+| 1 | 10% | 1.25 | 36% | 36% | 20% | 2.04 |
+| 1 | 20% | 0.82 | 55% | 55% | 34% | 1.62 |
+| 2 | 5% | 1.09 | 41% | 41% | 17% | 1.63 |
+| 2 | 10% | 0.86 | 55% | 55% | 28% | 1.41 |
+| 2 | 20% | 0.55 | 72% | 72% | 44% | 1.10 |
+| 3 | 5% | 0.92 | 50% | 50% | 19% | 1.39 |
+| 3 | 10% | 0.71 | 66% | 66% | 31% | 1.18 |
+| 3 | 20% | 0.45 | 81% | 82% | 50% | 0.93 |
+| 5 | 5% | 0.71 | 71% | 72% | 27% | 1.07 |
+| 5 | 10% | 0.55 | 82% | 83% | 41% | 0.92 |
+| 5 | 20% | 0.35 | 91% | 92% | 59% | 0.74 |
+
+The four choices on [#41](https://github.com/l3a0/ithildin-runtime/issues/41) came from the normal approximation. The simulation agrees with each to within three points.
+
+**Table:** The four choices the board has, from the simulation
+
+| Level | Power wanted | Years | Bar | Backtest's edge | Half the edge | Smallest edge found at the power wanted |
+| --- | --- | --- | --- | --- | --- | --- |
+| 5% | 80% | 6.7 | 0.61 | 81% | 33% | 0.93 |
+| 10% | 80% | 4.9 | 0.55 | 82% | 41% | 0.92 |
+| 10% | 70% | 3.5 | 0.66 | 71% | 35% | 0.94 |
+| 20% | 70% | 2 | 0.55 | 72% | 44% | 0.90 |
+
+The strategy opens 1.10 positions a month. A sample that ends at its lower bound on trades has the same power as one that ends on its sessions, to within two points.
+
+**Table:** Samples that end at the lower bound on trades
+
+| Years | Level | Least trades | Months to reach it, median | Months, 5th to 95th percentile | Backtest's edge | Half the edge |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 5% | 13 | 12 | 9 to 14 | 24% | 11% |
+| 1 | 10% | 13 | 12 | 9 to 14 | 37% | 20% |
+| 1 | 20% | 13 | 12 | 9 to 14 | 54% | 34% |
+| 2 | 5% | 26 | 24 | 20 to 27 | 41% | 17% |
+| 2 | 10% | 26 | 24 | 20 to 27 | 55% | 27% |
+| 2 | 20% | 26 | 24 | 20 to 27 | 72% | 45% |
+| 3 | 5% | 39 | 35 | 31 to 40 | 52% | 21% |
+| 3 | 10% | 39 | 35 | 31 to 40 | 67% | 33% |
+| 3 | 20% | 39 | 35 | 31 to 40 | 82% | 51% |
+| 5 | 5% | 65 | 59 | 53 to 65 | 71% | 28% |
+| 5 | 10% | 65 | 59 | 53 to 65 | 83% | 42% |
+| 5 | 20% | 65 | 59 | 53 to 65 | 91% | 59% |
+| 6.7 | 5% | 88 | 80 | 73 to 87 | 81% | 34% |
+| 4.9 | 10% | 64 | 58 | 52 to 64 | 82% | 42% |
+| 3.5 | 10% | 46 | 42 | 37 to 47 | 72% | 35% |
+
+#### Under the two worse assumptions
+
+The bars and the retiring limit are the ones above.
+
+**Table:** How often each run passes the same bar under the two worse assumptions
+
+| Years | Level | Late: no edge | Late: its own edge | Late: half of it | Cost: no edge | Cost: its own edge | Cost: half of it |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 5% | 5% | 28% | 14% | 4% | 21% | 10% |
+| 1 | 10% | 10% | 41% | 23% | 8% | 32% | 18% |
+| 1 | 20% | 19% | 58% | 38% | 16% | 50% | 32% |
+| 2 | 5% | 5% | 45% | 20% | 4% | 35% | 15% |
+| 2 | 10% | 10% | 58% | 31% | 8% | 49% | 25% |
+| 2 | 20% | 20% | 74% | 47% | 16% | 67% | 41% |
+| 3 | 5% | 4% | 55% | 23% | 3% | 43% | 17% |
+| 3 | 10% | 9% | 68% | 35% | 7% | 59% | 28% |
+| 3 | 20% | 19% | 81% | 52% | 15% | 76% | 46% |
+| 5 | 5% | 4% | 72% | 31% | 3% | 62% | 23% |
+| 5 | 10% | 9% | 81% | 44% | 6% | 75% | 36% |
+| 5 | 20% | 19% | 89% | 58% | 14% | 86% | 54% |
+
+#### The retiring limit
+
+The rule picks 45 percent of G, which is $4,471. It retires a strategy with the backtest's edge in 3.3 percent of runs over five years, one with half the edge in 16.3 percent, and one with no edge in 60.9 percent. The live check marks a position 20 minutes before the close, so it widens by 2 percent of G, to 47 percent, or $4,670.
+
+In one year the limit retires a strategy with no edge in 3.8 percent of runs. So it bounds a slow loss over years and says little within the first one.
+
+**Table:** How often each limit retires a strategy, by its true edge
+
+| Limit, share of G | Backtest's edge, 1 year | 5 years | Half the edge, 1 year | 5 years | No edge, 1 year | 5 years |
+| --- | --- | --- | --- | --- | --- | --- |
+| 10% | 81.7% | 100.0% | 88.4% | 100.0% | 95.3% | 100.0% |
+| 15% | 42.0% | 95.4% | 56.0% | 99.1% | 77.0% | 100.0% |
+| 20% | 17.3% | 72.2% | 29.8% | 90.8% | 53.6% | 99.3% |
+| 25% | 6.6% | 43.8% | 14.4% | 73.0% | 34.6% | 96.3% |
+| 30% | 2.4% | 23.7% | 6.3% | 52.9% | 21.7% | 89.4% |
+| 35% | 0.9% | 12.7% | 2.6% | 36.7% | 12.7% | 80.8% |
+| 40% | 0.2% | 6.5% | 1.1% | 24.6% | 7.2% | 70.8% |
+| 45% | 0.0% | 3.3% | 0.3% | 16.3% | 3.8% | 60.9% |
+| 50% | 0.0% | 1.6% | 0.1% | 10.4% | 2.0% | 51.3% |
+| 55% | 0.0% | 0.7% | 0.0% | 6.8% | 0.9% | 42.4% |
+| 60% | 0.0% | 0.4% | 0.0% | 4.3% | 0.4% | 34.6% |
+| 65% | 0.0% | 0.2% | 0.0% | 2.5% | 0.2% | 28.3% |
+| 70% | 0.0% | 0.1% | 0.0% | 1.6% | 0.1% | 22.7% |
+| 75% | 0.0% | 0.1% | 0.0% | 1.0% | 0.0% | 18.2% |
+| 80% | 0.0% | 0.0% | 0.0% | 0.6% | 0.0% | 14.1% |
+| 85% | 0.0% | 0.0% | 0.0% | 0.4% | 0.0% | 11.0% |
+| 90% | 0.0% | 0.0% | 0.0% | 0.2% | 0.0% | 8.5% |
+| 95% | 0.0% | 0.0% | 0.0% | 0.1% | 0.0% | 6.6% |
+| 100% | 0.0% | 0.0% | 0.0% | 0.1% | 0.0% | 5.0% |
+
+#### The falls and streaks to expect
+
+**Table:** The deepest fall and the longest losing streak to expect
+
+| Years | Deepest fall, share of G | Losing positions in a row |
+| --- | --- | --- |
+| 1 | 7% to 33% | 1 to 6 |
+| 2 | 11% to 44% | 2 to 7 |
+| 3 | 13% to 51% | 2 to 8 |
+| 5 | 15% to 61% | 2 to 8 |
+
+#### The link between GLD and USO
+
+**No link was shown.** The statistic is −1.51 against a critical value of −3.34 at the 5 percent level, with a p-value of 0.76. The gap between the two takes 215 sessions to close half of a stretch, while a position is held 14 sessions at the median and 40 at most. So the positions do not wait for that gap to close.
+
+This is the second test known on this pair and these years. The first, in the sibling repository, found no link either. How many Chan ran is unknown.
+
+By rule 7 the failure stops nothing, and the specification says it. These are the words the research supports.
+
+1. **What it bets on.** The spread `USO − h·GLD`, with `h` fitted over 20 sessions, comes back to its own 20-session average within days after it moves more than one standard deviation away.
+2. **Why it might hold.** No mechanism was tested. The backtest is the only evidence, and it goes when the windows move by five sessions.
+3. **When it loses.** When gold and oil part and keep parting, so the spread's average follows it instead of the spread coming back. The sign expected then is a loss.
+4. **What else it holds.** USO sells each month's oil contract to buy the next, so a position in it earns or pays that roll beside oil's own moves.
+5. **How a position ends.** The z-score crosses zero. Nothing bounds how long that takes.
+
+#### The reading that would show a break
+
+The range is 1 to 40 decisions in a row on one side of the average. It comes from 496 sessions before 2008-07-14, whose largest count was 39.
+
+1. **False alarms.** None in the 737 sessions after the first break period, less the second.
+2. **In the breaks.** The largest count was 24 in the first and 32 in the second. So the reading would have raised no alarm in either.
+3. **What follows a reading outside the range** was not measured, because no session was outside it.
+4. **One reading was tried**, and the events of 2020 are not measured.
+
+So this window gives no evidence on whether a reading outside its range should stop new entries.
+
+#### The two gaps to the close
+
+The assumed spread of the 20-minute move is 0.44 percent for GLD and 0.75 percent for USO. The gap the cost terms assume is 0.0026 percent for GLD and 0.014 percent for USO. Even five years of positions finds only an average gap more than ten times either one.
+
+**Table:** The smallest average gap to the close found 80% of the time, as a share of the price
+
+| Years | Days counted | GLD | USO |
+| --- | --- | --- | --- |
+| 1 | 26 | 0.25% | 0.43% |
+| 2 | 52 | 0.18% | 0.30% |
+| 3 | 78 | 0.14% | 0.24% |
+| 5 | 130 | 0.11% | 0.19% |
+
+#### The control on false discoveries
+
+The first test's level is below the batch rate under every control. LOND and LORD++ both use the sequence published for LORD in 2018. No published sequence gives a first level of 20 percent at any batch rate below 100 percent. With half the weight on the first test, LOND needs a batch rate of 40 percent, LORD++ 80 percent, and SAFFRON cannot reach it.
+
+**Table:** The level each control gives the first test, and the batch rate a first level needs
+
+| Control and sequence | Batch rate 10% | Batch rate 20% | Batch rate 30% | Batch rate 50% | Rate for a first level of 5% | Rate for a first level of 10% | Rate for a first level of 20% |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| LOND, published | 0.5% | 1.1% | 1.6% | 2.7% | 91% | none below 100% | none below 100% |
+| LOND, half first | 5.0% | 10.0% | 15.0% | 25.0% | 10% | 20% | 40% |
+| LORD++, published | 0.3% | 0.5% | 0.8% | 1.4% | none below 100% | none below 100% | none below 100% |
+| LORD++, half first | 2.5% | 5.0% | 7.5% | 12.5% | 20% | 40% | 80% |
+| SAFFRON, published | 1.1% | 2.2% | 3.3% | 5.5% | 46% | 91% | none below 100% |
+| SAFFRON, half first | 1.2% | 2.5% | 3.8% | 6.2% | 40% | 80% | none below 100% |
+
+**Table:** The second test's level at a batch rate of 30%
+
+| Control and sequence | First test | After a pass | After a failure |
+| --- | --- | --- | --- |
+| LOND, published | 1.6% | 0.7% | 0.4% |
+| LOND, half first | 15.0% | 15.0% | 7.5% |
+| LORD++, published | 0.8% | 1.0% | 0.2% |
+| LORD++, half first | 7.5% | 11.2% | 3.8% |
+| SAFFRON, published | 3.3% | 6.6% | 1.1% |
+| SAFFRON, half first | 3.8% | 7.5% | 1.9% |
+
+### The variants tried
+
+At least 18 variants of this strategy have been run on these years. The sibling repository's Entry 21 ran six forms of the signal, and its Entry 26 ran the band, a second divisor and two delays. This entry ran the late run, the higher cost and six neighbours. How many Chan ran while choosing the rule is unknown, so the true count is unknown.

@@ -1,0 +1,159 @@
+"""Every figure of `docs/research-log.md`'s entry 1, for #916.
+
+`figures.json` holds the figures as they were computed. One test works them out again from the
+closes, and the rest hold the log's tables and sentences to that file. Every figure is
+exploratory.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+from research.chan_bollinger import report, runs
+from research.chan_bollinger.tables import load, pct, ratio, signed, tables
+
+LOG = Path(__file__).resolve().parents[1] / "docs" / "research-log.md"
+G = float(runs.G)
+# A rate counts whole runs out of 10,000, and another machine's last digit can move a few of
+# them across a bar. A smallest edge can move by the one step it was searched to.
+RATE, STEP = 0.002, 0.0101
+
+
+def differences(made: object, kept: object, at: str = "") -> list[str]:
+    if isinstance(kept, dict):
+        assert isinstance(made, dict) and made.keys() == kept.keys(), at
+        return [d for k in kept for d in differences(made[k], kept[k], f"{at}/{k}")]
+    if isinstance(kept, list):
+        assert isinstance(made, list) and len(made) == len(kept), at
+        return [
+            d
+            for k, (a, b) in enumerate(zip(made, kept, strict=True))
+            for d in differences(a, b, f"{at}/{k}")
+        ]
+    if not isinstance(kept, float) or not isinstance(made, float):
+        return [] if made == kept else [f"{at}: {made} is not {kept}"]
+    simulated = re.search(r"/(power|worse|no_edge|retiring)/", at)
+    close = STEP if at.endswith("/smallest") else RATE if simulated else 1e-6
+    return [] if made == pytest.approx(kept, abs=close) else [f"{at}: {made} is not {kept}"]
+
+
+def test_the_closes_give_every_figure_again(vintages) -> None:
+    made = json.loads(json.dumps(report.work_out(runs.read_closes(vintages))))
+    assert differences(made, load()) == []
+
+
+@pytest.mark.parametrize("name", list(tables(load())))
+def test_the_log_holds_each_table_as_the_figures_print_it(name) -> None:
+    assert tables(load())[name] in LOG.read_text(encoding="utf-8")
+
+
+def sentences() -> list[str]:
+    f = load()
+    b, link, seen, gap = f["backtest"], f["link"], f["reading"], f["gaps"]["spread"]
+    limits, untimed = f["retiring"], f["no_timing"]
+    dear = f["worse"]["costs times five"]
+    (at_limit,) = [r for r in limits["rates"] if r["limit"] == limits["limit"]]
+    row = {(r["years"], r["level"]): r for r in f["power"]["sizes"]}
+    wide = limits["limit"] + limits["widening"]
+
+    def said(share: float, places: int = 0) -> str:
+        return pct(share, places).replace("%", " percent")
+
+    return [
+        f"Sharpe ratio is {ratio(b['edge'])} over {b['sessions']:,} sessions",
+        f"a standard error of {ratio(b['standard_error'])}",
+        f"runs from {ratio(b['interval'][0])} to {ratio(b['interval'][1])}",
+        f"earned {said(b['a_year'], 1)} of G a year",
+        f"a yearly spread of {said(b['spread_a_year'], 1)}",
+        f"costs came to {said(b['cost_a_year'], 2)} of G a year",
+        f"accounts for about {b['cost_a_year'] / b['spread_a_year']:.2f} of that",
+        f"deepest fall was {said(b['deepest_fall'])} of G",
+        f"{b['won']} of {b['positions']} made money",
+        f"average win was {said(b['average_win'], 1)} of G",
+        f"average loss {said(-b['average_loss'], 1)}.",
+        f"does as well in {said(b['p_value'], 2)} of runs",
+        f"At 15 sessions the Sharpe ratio is {ratio(f['neighbours']['windows of 15 sessions'])}",
+        f"at 25 it is {ratio(f['neighbours']['windows of 25 sessions'])}.",
+        f"{signed(untimed['exposure']['GLD'], 0)[:-1]} percent of G in GLD",
+        f"{signed(untimed['exposure']['USO'], 0)[:-1]} percent in USO",
+        f"GLD rose {said(b['drift_a_year']['GLD'])} a year",
+        f"USO fell {said(-b['drift_a_year']['USO'])}.",
+        f"loses {said(-untimed['a_year'], 1)} of G a year",
+        f"take {said(dear['cost_a_year'], 2)} of G a year",
+        f"{said(dear['cost_a_year'] - b['cost_a_year'], 2)} more than the tracked ones",
+        f"Half is a Sharpe ratio of {ratio(b['edge'] / 2)}",
+        f"finds that often is {ratio(row[5, 0.2]['smallest'])}, at a level of 20 percent",
+        f"two years at 20 percent finds it {said(row[2, 0.2]['full'])} of the time",
+        f"passes the same sample {said(row[2, 0.2]['half'])} of the time",
+        f"opens {f['power']['positions_a_month']:.2f} positions a month",
+        f"picks {said(limits['limit'])} of G, which is ${limits['limit'] * G:,.0f}",
+        f"backtest's edge in {said(at_limit['full 5'], 1)} of runs",
+        f"half the edge in {said(at_limit['half 5'], 1)}",
+        f"no edge in {said(at_limit['none 5'], 1)}.",
+        f"widens by {said(limits['widening'])} of G, to {said(wide)}, or ${wide * G:,.0f}",
+        f"no edge in {said(at_limit['none 1'], 1)} of runs",
+        f"statistic is {ratio(link['statistic'])} against a critical value of "
+        f"{ratio(link['critical'])}",
+        f"p-value of {ratio(link['p_value'])}",
+        f"takes {link['half_life']:.0f} sessions",
+        f"The range is 1 to {seen['high']} decisions",
+        f"{seen['built_from']} sessions before 2008-07-14, whose largest count was "
+        f"{seen['largest']}",
+        f"None in the {seen['others']} sessions",
+        f"largest count was {seen['in_breaks'][0]} in the first and {seen['in_breaks'][1]}",
+        f"{said(gap['GLD'], 2)} for GLD and {said(gap['USO'], 2)} for USO",
+    ]
+
+
+@pytest.mark.parametrize("sentence", sentences())
+def test_the_log_quotes_the_figure(sentence) -> None:
+    assert sentence in LOG.read_text(encoding="utf-8")
+
+
+def test_what_the_log_says_in_words_holds() -> None:
+    """The claims that quote no figure of their own."""
+    f = load()
+    half = f["backtest"]["edge"] / 2
+    assert all(r["smallest"] > half and r["half"] < 0.80 for r in f["power"]["sizes"])
+    assert not f["link"]["shown"]
+    assert f["reading"]["outside"] == f["reading"]["days_after_outside"] == 0
+    assert f["reading"]["after_outside"] is None
+    assert max(f["reading"]["in_breaks"]) <= f["reading"]["high"]
+    assert f["worse"]["one session late"]["edge"] > f["backtest"]["edge"]
+    for r in f["no_edge"]:
+        assert r["bar"] < r["normal"]
+        assert max(abs(v - r["passes"]["blocks of 15"]) for v in r["passes"].values()) < 0.015
+    near = {k: v for k, v in f["neighbours"].items() if not k.startswith("windows")}
+    assert len(near) == 4
+    assert all(abs(v - f["backtest"]["edge"]) < 0.2 for v in near.values())
+    for r in (*f["power"]["sizes"], *f["power"]["choices"]):
+        assert abs(r["full at the bound"] - r["full"]) < 0.02
+        assert abs(r["half at the bound"] - r["half"]) < 0.02
+    for r in f["power"]["choices"]:
+        assert abs(r["full"] - r["wanted"]) < 0.03
+    # Rule 5's own words: the smallest candidate at or under 5 percent over five years.
+    kept = [r["limit"] for r in f["retiring"]["rates"] if r["full 5"] <= 0.05]
+    assert f["retiring"]["limit"] == min(kept)
+    gaps = f["gaps"]["sizes"][-1]
+    assert gaps["GLD"] > 10 * 0.000026 and gaps["USO"] > 10 * 0.00014
+    first = {k: v["first"]["0.3"] for k, v in f["discovery"].items()}
+    assert max(first.values()) < 0.3
+    needs = {k: v["needs"]["0.2"] for k, v in f["discovery"].items()}
+    assert needs == {
+        "LOND, published": None,
+        "LOND, half first": pytest.approx(0.4),
+        "LORD++, published": None,
+        "LORD++, half first": pytest.approx(0.8),
+        "SAFFRON, published": None,
+        "SAFFRON, half first": None,
+    }
+
+
+def test_the_assumed_gaps_the_log_quotes_are_the_tracked_ones() -> None:
+    terms = runs.LinearCostModel(runs.STRATEGY).stated().terms
+    gap = {i: [t.per_dollar for t in terms[i] if t.kind == "gap"] for i in runs.LEGS}
+    assert [str(v) for (v,) in gap.values()] == ["0.000026", "0.00014"]
+    assert "0.0026 percent for GLD and 0.014 percent for USO" in LOG.read_text(encoding="utf-8")

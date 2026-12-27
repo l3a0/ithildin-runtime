@@ -1,0 +1,284 @@
+"""`chan_bollinger` traded over its in-sample closes, and each variant rule 4 asks for.
+
+The strategy's decisions are put together from the alpha model's own functions, so a
+neighbouring setting runs without a store or a snapshot, and `tests/test_research_runs.py`
+holds the tracked settings to the forecasts the alpha stage stored. Every result comes from
+`core.strategy_result` at a schedule of the cost model's, never from arithmetic here.
+"""
+
+from __future__ import annotations
+
+import csv
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import date
+from decimal import ROUND_HALF_DOWN, Context, Decimal, localcontext
+from pathlib import Path
+
+import numpy as np
+
+from ithildinruntime.alpha.bollinger import deviation, held_unit, mean, slope
+from ithildinruntime.core import (
+    STRATEGIES,
+    CostSchedule,
+    Fill,
+    FillBasis,
+    InstrumentId,
+    StrategyResult,
+    load_sessions,
+    load_strategies,
+    strategy_result,
+)
+from ithildinruntime.cost import LinearCostModel
+from ithildinruntime.portfolio.sizing import gross
+
+GLD, USO = InstrumentId("GLD"), InstrumentId("USO")
+LEGS = (GLD, USO)
+FIRST, LAST = date(2006, 4, 26), date(2012, 4, 9)
+FIRST_DECISION = date(2006, 6, 21)
+(STRATEGY,) = load_strategies(STRATEGIES, ["chan_bollinger"])
+G = gross(STRATEGY)
+STEP = Decimal("0.000000001")
+# The places a stored forecast carries, which sizing reads.
+STORED = Decimal("0.00000001")
+STRESS = 5
+_ARITHMETIC = Context(prec=28)
+
+type Closes = dict[date, dict[InstrumentId, Decimal]]
+
+
+@dataclass(frozen=True)
+class Settings:
+    """The four settings the band reads."""
+
+    hedge: int = 20
+    band: int = 20
+    entry: Decimal = Decimal(1)
+    exit_at: Decimal = Decimal(0)
+
+
+NEIGHBOURS = {
+    "windows of 15 sessions": Settings(15, 15),
+    "windows of 25 sessions": Settings(25, 25),
+    "entry at 0.75": Settings(entry=Decimal("0.75")),
+    "entry at 1.25": Settings(entry=Decimal("1.25")),
+    "exit at -0.25": Settings(exit_at=Decimal("-0.25")),
+    "exit at 0.25": Settings(exit_at=Decimal("0.25")),
+}
+
+
+@dataclass(frozen=True)
+class Decision:
+    """What the strategy held after one session's close: a unit, its hedge and the z-score."""
+
+    session: date
+    unit: int
+    hedge: Decimal
+    z: Decimal
+
+
+@dataclass(frozen=True)
+class Run:
+    """One way of trading the window, as the arrays the simulations read.
+
+    Row t of `dollars` is what each leg was worth as session t opened, at the close before
+    it, and row t of `changes` is each leg's move over session t. So `before` is their
+    product, summed over the legs.
+    """
+
+    sessions: tuple[date, ...]
+    dollars: np.ndarray
+    changes: np.ndarray
+    before: np.ndarray
+    net: np.ndarray
+    result: StrategyResult
+
+    @property
+    def cost(self) -> np.ndarray:
+        return self.before - self.net
+
+
+def read_closes(folder: Path) -> Closes:
+    """GLD's and USO's closes from the two saved files, refusing any later than the window."""
+    found: Closes = {}
+    for leg in LEGS:
+        with (folder / f"{leg.lower()}.csv").open(encoding="utf-8", newline="") as file:
+            rows = csv.reader(file)
+            # The file opens on three rows of names: the fields, the instrument and the date's.
+            names = [next(rows) for _ in range(3)][0]
+            if names[:2] != ["Price", "Close"]:
+                raise ValueError(f"{file.name} opens with {names[:2]}, not a date and a close")
+            for row in rows:
+                found.setdefault(date.fromisoformat(row[0]), {})[leg] = Decimal(row[1])
+    days = sorted(found)
+    if days != [s.day for s in load_sessions().between(FIRST, LAST)]:
+        raise ValueError(f"the closes run from {days[0]} to {days[-1]}, not the in-sample window")
+    if short := [day for day in days if len(found[day]) != len(LEGS)]:
+        raise ValueError(f"{short[0]} has no close of both legs")
+    return {day: found[day] for day in days}
+
+
+def decide(closes: Closes, settings: Settings = Settings()) -> list[Decision]:  # noqa: B008
+    """Each decision from `FIRST_DECISION`, or from the first the settings can make."""
+    days = list(closes)
+    gold = [closes[day][GLD] for day in days]
+    oil = [closes[day][USO] for day in days]
+    made: list[Decision] = []
+    with localcontext(_ARITHMETIC):
+        hedges: dict[int, Decimal] = {}
+        spreads: dict[int, Decimal] = {}
+        scores: dict[int, Decimal] = {}
+        for n, day in enumerate(days):
+            if n < settings.hedge - 1:
+                continue
+            window = slice(n - settings.hedge + 1, n + 1)
+            hedges[n] = slope(oil[window], gold[window])
+            spreads[n] = oil[n] - hedges[n] * gold[n]
+            band = [spreads[k] for k in range(n - settings.band + 1, n + 1) if k in spreads]
+            if len(band) < settings.band:
+                continue
+            scores[n] = (spreads[n] - mean(band)) / deviation(band)
+            if day < FIRST_DECISION:
+                continue
+            found = held_unit(
+                (scores[k] for k in sorted(scores, reverse=True)), settings.entry, settings.exit_at
+            )
+            if found is None:
+                if made:
+                    raise ValueError(f"no z-score settles the unit held on {day}")
+                continue
+            made.append(Decision(day, found[0], hedges[n], scores[n]))
+    return made
+
+
+def targets(closes: Closes, decisions: Iterable[Decision]) -> dict[date, dict]:
+    """The shares each decision asks for: one basket scaled to G, as sizing scales it."""
+    asked = {}
+    for made in decisions:
+        basket = {USO: Decimal(1), GLD: (-made.hedge).quantize(STORED)}
+        dollars = sum(abs(q) * closes[made.session][i] for i, q in basket.items())
+        asked[made.session] = {
+            i: (made.unit * q * G / dollars).quantize(STEP, ROUND_HALF_DOWN)
+            for i, q in basket.items()
+        }
+    return asked
+
+
+def trade(
+    closes: Closes, asked: Mapping[date, Mapping[InstrumentId, Decimal]], schedule: CostSchedule
+) -> Run:
+    """Fill each session's target at its close, and work out every session's result.
+
+    A session with no target keeps what it held.
+    """
+    days = [day for day in closes if day >= FIRST_DECISION]
+    table = {s.day: s for s in load_sessions().between(FIRST_DECISION, LAST)}
+    held = dict.fromkeys(LEGS, Decimal(0))
+    fills: list[Fill] = []
+    dollars, changes = [], []
+    before = closes[max(day for day in closes if day < FIRST_DECISION)]
+    for day in days:
+        dollars.append([float(held[i] * before[i]) for i in LEGS])
+        changes.append([float(closes[day][i] / before[i] - 1) for i in LEGS])
+        for i in LEGS:
+            if qty := asked.get(day, held)[i] - held[i]:
+                at = table[day].close
+                name = f"{day.isoformat()}-{i}"
+                fills.append(
+                    Fill(
+                        fill_id=name,
+                        correction_id=None,
+                        broker_order_id=name,
+                        client_order_id=None,
+                        instrument=i,
+                        qty=qty,
+                        price=closes[day][i],
+                        at_text=at.isoformat(),
+                        at=at,
+                        received_at=at,
+                        excess_places=(),
+                        basis=FillBasis.SIGNAL_CLOSE,
+                    )
+                )
+                held[i] += qty
+        before = closes[day]
+    result = strategy_result(fills, closes, schedule, days[0], LAST, held=held, records=())
+    return Run(
+        tuple(days),
+        np.array(dollars),
+        np.array(changes),
+        np.array([float(d.before_cost) for d in result.days]),
+        np.array([float(d.net) for d in result.days]),
+        result,
+    )
+
+
+def late(asked: Mapping[date, Mapping], days: Sequence[date], sessions: int = 1) -> dict:
+    """The same shares, each asked for so many sessions after its own decision."""
+    places = {day: n for n, day in enumerate(days)}
+    return {
+        days[places[day] + sessions]: shares
+        for day, shares in asked.items()
+        if places[day] + sessions < len(days)
+    }
+
+
+def dearer(schedule: CostSchedule, times: int = STRESS) -> CostSchedule:
+    """Every rate of every term, so many times over."""
+    return CostSchedule(
+        {
+            i: tuple(
+                replace(
+                    t,
+                    fixed=t.fixed * times,
+                    per_share=t.per_share * times,
+                    per_dollar=t.per_dollar * times,
+                )
+                for t in terms
+            )
+            for i, terms in schedule.terms.items()
+        }
+    )
+
+
+def untimed(closes: Closes, asked: Mapping[date, Mapping]) -> tuple[dict, dict]:
+    """The average signed share of G in each leg, and the shares that hold it every session."""
+    days = [day for day in closes if day >= FIRST_DECISION]
+    shares = {i: sum(asked[day][i] * closes[day][i] for day in days) / len(days) / G for i in LEGS}
+    held = {day: {i: (shares[i] * G / closes[day][i]).quantize(STEP) for i in LEGS} for day in days}
+    return shares, held
+
+
+@dataclass(frozen=True)
+class Runs:
+    """The strategy as it is, and each run beside it."""
+
+    closes: Closes
+    decisions: list[Decision]
+    base: Run
+    late: Run
+    dearer: Run
+    untimed: Run
+    exposure: dict[InstrumentId, Decimal]
+    neighbours: dict[str, Run]
+
+
+def trade_all(closes: Closes) -> Runs:
+    schedule = LinearCostModel(STRATEGY).stated()
+    decisions = decide(closes)
+    asked = targets(closes, decisions)
+    days = [day for day in closes if day >= FIRST_DECISION]
+    exposure, steady = untimed(closes, asked)
+    return Runs(
+        closes=closes,
+        decisions=decisions,
+        base=trade(closes, asked, schedule),
+        late=trade(closes, late(asked, days), schedule),
+        dearer=trade(closes, asked, dearer(schedule)),
+        untimed=trade(closes, steady, schedule),
+        exposure=exposure,
+        neighbours={
+            name: trade(closes, targets(closes, decide(closes, settings)), schedule)
+            for name, settings in NEIGHBOURS.items()
+        },
+    )

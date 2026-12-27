@@ -1,0 +1,127 @@
+"""The link test, the break reading, the gaps and the controls, each on a hand case, for #916."""
+
+from __future__ import annotations
+
+import math
+from datetime import date, timedelta
+from decimal import Decimal
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from research.chan_bollinger import discovery, gaps, link, reading
+from research.chan_bollinger.runs import Decision
+
+
+def test_the_half_life_by_hand() -> None:
+    # Each day keeps half of the day before, so each change is −0.5 times the level.
+    level = np.array([8.0, 4.0, 2.0, 1.0, 0.5])
+    assert link.half_life(level) == pytest.approx(math.log(2) / 0.5)
+    assert link.half_life(np.array([1.0, 2.0, 4.0, 8.0])) is None
+
+
+def test_the_half_life_of_series_made_with_one() -> None:
+    """The pass mark the log wrote first: within 10 percent of 6.93 sessions."""
+    rng = np.random.default_rng(916)
+    found = []
+    for _ in range(200):
+        fresh = rng.normal(size=1_500)
+        level = np.zeros(1_500)
+        for k in range(1, 1_500):
+            level[k] = 0.9 * level[k - 1] + fresh[k]
+        found.append(link.half_life(level))
+    assert np.median(found) == pytest.approx(6.93, rel=0.10)
+
+
+def test_the_gap_is_what_one_regression_leaves() -> None:
+    x = np.array([1.0, 2.0, 3.0, 4.0])
+    assert link.gap(3 * x + 1, x) == pytest.approx([0, 0, 0, 0], abs=1e-12)
+
+
+def test_the_link_test_tells_a_link_from_none() -> None:
+    rng = np.random.default_rng(3)
+    walk = rng.normal(size=1_500).cumsum()
+    assert link.engle_granger(2 * walk + rng.normal(size=1_500), walk).shown
+    assert not link.engle_granger(rng.normal(size=1_500).cumsum(), walk).shown
+
+
+def test_the_count_starts_at_the_first_change_of_sign_and_again_at_each() -> None:
+    scores = [Decimal(s) for s in ("1", "2", "-1", "-3", "0", "-1", "-1", "2")]
+    assert reading.counts(scores) == [None, None, 1, 2, 0, 1, 2, 1]
+
+
+def test_the_range_reads_only_sessions_before_the_first_break() -> None:
+    """Runs of 3 before the break, 9 inside it, then 4, 7 and 2 after it."""
+    first = reading.BREAKS[0][0]
+    after = reading.BREAKS[0][1]
+    days, scores = [], []
+
+    def add(start: date, runs: list[int], sign: int) -> int:
+        day = start
+        for n in runs:
+            sign = -sign
+            for _ in range(n):
+                days.append(day)
+                scores.append(Decimal(sign))
+                day += timedelta(days=1)
+        return sign
+
+    sign = add(first - timedelta(days=8), [2, 3, 3], 1)
+    sign = add(first, [9], sign)
+    add(after + timedelta(days=1), [4, 7, 2], sign)
+    days += [reading.BREAKS[1][0]]
+    scores += [scores[-1]]
+    decisions = [Decision(d, 0, Decimal(0), z) for d, z in zip(days, scores, strict=True)]
+    net = np.arange(len(days), dtype=float)
+    found = reading.read(decisions, SimpleNamespace(sessions=tuple(days), net=net))
+    assert (found.high, found.largest, found.built_from) == (5, 3, 6)
+    assert (found.others, found.outside, found.episodes) == (13, 2, 1)
+    assert found.in_breaks == (9, 3)
+    # The counts past 5 are the last four of the nine and the last two of the seven.
+    outside = [k + 1 for k in (13, 14, 15, 16, 26, 27)]
+    assert found.days_after_outside == 6
+    assert found.after_outside == pytest.approx(np.mean(outside))
+
+
+def test_the_smallest_gap_is_found_as_often_as_wanted() -> None:
+    rng = np.random.default_rng(4)
+    count, shift = 26, gaps.smallest(26)
+    made = rng.normal(shift, 1, size=(20_000, count))
+    score = made.mean(axis=1) / made.std(axis=1, ddof=1) * np.sqrt(count)
+    assert (np.abs(score) >= 2.0595).mean() == pytest.approx(0.80, abs=0.01)
+    assert gaps.power(0.0, count) == pytest.approx(0.05)
+
+
+def test_each_published_sequence_adds_up_to_one() -> None:
+    # 0.07908197 and 0.43749017 are the constants the onlineFDR package ships.
+    assert 1 / discovery._slow_total() == pytest.approx(0.07908197, abs=5e-9)
+    assert discovery.lord_shares(1) == pytest.approx(0.07908197 * math.log(2), abs=5e-9)
+    assert discovery.saffron_shares(1) == pytest.approx(0.43749017, abs=5e-9)
+
+
+PASS, FAIL = (0.0, True), (1.0, False)
+
+
+def test_each_controls_levels_by_hand() -> None:
+    """At a rate of 0.4 with shares of a half, a quarter and an eighth."""
+    half = discovery.halves
+    assert discovery.lond(0.4, half, ()) == pytest.approx(0.2)
+    assert discovery.lond(0.4, half, [PASS]) == pytest.approx(0.1 * 2)
+    assert discovery.lond(0.4, half, [FAIL, PASS]) == pytest.approx(0.05 * 2)
+    # LORD++ starts with 0.2, and the first pass adds the 0.2 it held back.
+    assert discovery.lord(0.4, half, ()) == pytest.approx(0.1)
+    assert discovery.lord(0.4, half, [FAIL]) == pytest.approx(0.05)
+    assert discovery.lord(0.4, half, [PASS]) == pytest.approx(0.05 + 0.1)
+    assert discovery.lord(0.4, half, [PASS, PASS]) == pytest.approx(0.025 + 0.05 + 0.2)
+    # SAFFRON is allowed 0.2, starts with 0.1, and a p-value under 0.5 costs no step.
+    assert discovery.saffron(0.4, half, ()) == pytest.approx(0.05)
+    assert discovery.saffron(0.4, half, [FAIL]) == pytest.approx(0.025)
+    assert discovery.saffron(0.4, half, [(0.3, False)]) == pytest.approx(0.05)
+    assert discovery.saffron(0.4, half, [PASS]) == pytest.approx(0.05 + 0.05)
+    assert discovery.saffron(0.4, half, [PASS, PASS]) == pytest.approx(0.05 + 0.05 + 0.1)
+
+
+def test_the_rate_a_first_level_needs() -> None:
+    assert discovery.rate_for(discovery.lond, discovery.halves, 0.2) == pytest.approx(0.4)
+    assert discovery.rate_for(discovery.lord, discovery.halves, 0.2) == pytest.approx(0.8)
+    assert discovery.rate_for(discovery.saffron, discovery.halves, 0.2) is None
