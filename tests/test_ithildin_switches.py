@@ -2626,9 +2626,10 @@ def test_a_journaled_switch_off_on_paper_whose_orders_cannot_be_listed_names_the
     assert _main_on(PAPER, argv, made, out, err) == ithildin.UNREACHABLE
     said = err.getvalue()
     assert (
-        "Meanwhile, read what rests at the broker's own console, and cancel it with `ithildin "
-        f"switch pull --account {PAPER.name}`. A cancel at the console alone leaves the account "
-        "halted until a kill switch pull settles it"
+        "Meanwhile, read what rests at the broker's own console, and stop the whole account with "
+        f"`ithildin switch pull --account {PAPER.name}`, which cancels it or says to cancel it "
+        "there. A cancel at the console alone leaves the account halted until a kill switch pull "
+        "settles it"
     ) in said and NO_SITE[1:] not in said
 
 

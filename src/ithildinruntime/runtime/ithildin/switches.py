@@ -772,8 +772,9 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
             )
         else:
             where = (
-                "read what rests at the broker's own console, and cancel it with `ithildin switch "
-                f"pull --account {account.name}`. A cancel at the console alone {_ALONE}"
+                "read what rests at the broker's own console, and stop the whole account with "
+                f"`ithildin switch pull --account {account.name}`, which cancels it or says to "
+                f"cancel it there. A cancel at the console alone {_ALONE}"
             )
         raise type(error)(
             f"{stays}, and entry {seq} journals it, but its open orders could not be listed: "

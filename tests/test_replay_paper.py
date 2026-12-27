@@ -903,6 +903,14 @@ def test_6_an_order_sent_past_a_halt_before_the_send_stage_is_a_found_error(pape
     assert f"in {CHAN}." in paper.alarms[0].reason
 
 
+def test_6_an_unlisted_order_of_a_last_decision_halted_early_is_a_found_error(
+    paper: Paper,
+) -> None:
+    paper.sends(planned(1, 10, at=paper.at - timedelta(minutes=10)))
+    found = paper.compare(halt=SAID, early=RISK_STAGE)
+    assert found.end is Compared.DIFFERS and paper.asked == 0
+
+
 def test_6_an_order_abandoned_past_a_halt_before_the_send_stage_was_never_sent(
     paper: Paper,
 ) -> None:

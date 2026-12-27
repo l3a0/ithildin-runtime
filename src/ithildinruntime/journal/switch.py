@@ -152,7 +152,8 @@ def standing_pulls(
     `persons`. Records of any other kind are passed over. A name with no pull
     standing is left out, so an empty mapping says no pull stands.
     `stand_in_doubt` says whether a pull in doubt, as the module says, reads as
-    standing, as the clear reads it, or as removed, as the replay reads it.
+    standing, as the clear reads it and paper's check of sent orders does, or as
+    removed, as the replay reads it.
     """
     pulls: dict[int, tuple[str, datetime, str, str | None]] = {}
     created = _Cleared()
