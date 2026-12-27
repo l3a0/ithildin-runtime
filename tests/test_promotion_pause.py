@@ -326,8 +326,7 @@ def test_a_pause_is_lifted_only_once_every_cause_it_stands_for_has_ended() -> No
     assert (
         "\n1. Lift a pause only once every cause it stands for has ended. "
         "A fault has ended once its fix is on the digest the next promotion takes, which is the "
-        "one shadow's pin names, or that of shadow's newest finished run while paper has a "
-        "registered sample open, and a compromised build once its recovery's own steps say to "
+        "one shadow's pin names, and a compromised build once its recovery's own steps say to "
         "lift the pause. "
     ) in resume
     # The words each line holds are the words the search looks for, in a closed issue too.

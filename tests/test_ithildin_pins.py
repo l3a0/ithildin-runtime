@@ -28,9 +28,12 @@ from ithildinruntime.core import (
     EARLIEST,
     LENGTH_READERS,
     READERS,
+    SAMPLE_FORMAT,
     START_READERS,
     BlobMissing,
     Conflict,
+    SampleEnded,
+    SampleOpened,
     StaleTag,
     StoreError,
     StoreUnavailable,
@@ -44,6 +47,9 @@ from ithildinruntime.core import (
     pin_change_key,
     release_pin_key,
     run_stop_key,
+    sample_ended_key,
+    sample_opened_key,
+    sha256_of,
     supervisor_start_key,
 )
 from ithildinruntime.core.runs import SUPERVISOR_START_FORMAT
@@ -181,7 +187,8 @@ def test_a_move_blocks_the_digest_it_replaces_moves_the_pin_and_records_the_chan
     assert store.blobs[PIN] == f'{{"digest": "{NEW}"}}\n'.encode()
     shared = {"format": 1, "at": AT, "by": BY, "why": "it halts at recover"}
     assert json.loads(store.blobs[BLOCK]) == {**shared, "digest": OLD, "replaced_by": NEW}
-    assert json.loads(store.blobs[CHANGE]) == {**shared, "digest": NEW, "replaced": OLD}
+    change = {**shared, "digest": NEW, "replaced": OLD, "replay_owed": []}
+    assert json.loads(store.blobs[CHANGE]) == change
     assert f"shadow's pin will move from {OLD} to {NEW}, built from commit cccccccccccc" in out
     assert f"and {OLD} will be blocked on shadow, because it halts at recover" in out
     assert "shadow1's journal holds 1 entries" in out
@@ -215,7 +222,7 @@ def test_the_record_is_written_first_then_the_block_and_the_pin_last() -> None:
 def test_paper_moves_on_its_promotion_record_and_its_own_workflow_and_journal() -> None:
     store = Memory()
     put(store, PIN, {"digest": OLD})
-    assert promotion.promotion_record(store, promotion.unwaited(NEW), COMMIT, "1", NOW)
+    assert promotion.promotion_record(store, NEW, COMMIT, "1", NOW)
     store._keys = sorted(store.blobs)
     entry(store, "suite", "paper1")
     hub = Hub()
@@ -223,6 +230,59 @@ def test_paper_moves_on_its_promotion_record_and_its_own_workflow_and_journal() 
     assert (code, err, pinned(store)) == (ithildin.DONE, "", NEW)
     assert hub.asked == ["promote.yml", "promote.yml"] and READERS["suite"] in hub.compared
     assert "paper1's journal holds 1 entries" in out
+
+
+@pytest.mark.parametrize("record", ["open", "half-written", "ended"])
+def test_4_a_rollback_during_a_sample_records_the_replay_it_owes(record: str) -> None:
+    store = Memory()
+    put(store, PIN, {"digest": OLD})
+    assert promotion.promotion_record(store, NEW, COMMIT, "1", NOW)
+    entry(store, "suite", "paper1")
+    opened = SampleOpened(SAMPLE_FORMAT, "paper1", "chan-1", "a" * 64, NOW, BY)
+    data = b"{" if record == "half-written" else encode(opened)
+    store.create(sample_opened_key("paper1", "chan-1"), data, sha256_of(data))
+    if record == "ended":
+        end = encode(SampleEnded(SAMPLE_FORMAT, "paper1", "chan-1", "a" * 64, 1, 2, NOW))
+        store.create(sample_ended_key("paper1", "chan-1"), end, sha256_of(end))
+    code, out, err = move(store, environment="paper", typed="paper")
+    # The rollback goes through whatever the sample's record says.
+    assert (code, err, pinned(store)) == (ithildin.DONE, "", NEW)
+    (change,) = [json.loads(b) for k, b in store.blobs.items() if k.startswith("release/changes/")]
+    owed = [one["registration"] for one in change["replay_owed"]]
+    assert owed == ([] if record == "ended" else ["chan-1"])
+    assert ("owes it a replay" in out) is (record != "ended")
+
+
+def test_a_rollback_whose_samples_cannot_be_listed_still_records_a_replay_owed() -> None:
+    class Unlisting(Memory):
+        def list(self, prefix: str, after: str | None = None):
+            if "/samples/" in prefix:
+                raise StoreUnavailable(prefix, "503 SlowDown")
+            return super().list(prefix, after)
+
+    store = Unlisting()
+    put(store, PIN, {"digest": OLD})
+    assert promotion.promotion_record(store, NEW, COMMIT, "1", NOW)
+    entry(store, "suite", "paper1")
+    code, out, err = move(store, environment="paper", typed="paper")
+    assert (code, err, pinned(store)) == (ithildin.DONE, "", NEW)
+    (change,) = [json.loads(b) for k, b in store.blobs.items() if k.startswith("release/changes/")]
+    assert [one["registration"] for one in change["replay_owed"]] == [""]
+
+
+def test_a_move_on_shadow_owes_no_sample_a_replay() -> None:
+    # Only paper holds a sample, so shadow's folder of samples is never listed.
+    class Refusing(Memory):
+        def list(self, prefix: str, after: str | None = None):
+            if "/samples/" in prefix:
+                raise AssertionError(prefix)
+            return super().list(prefix, after)
+
+    store = Refusing()
+    store.blobs.update(stocked().blobs)
+    assert move(store)[0] == ithildin.DONE
+    (change,) = [json.loads(b) for k, b in store.blobs.items() if k.startswith("release/changes/")]
+    assert change["replay_owed"] == []
 
 
 def test_a_rollback_and_its_way_forward_again() -> None:
@@ -992,6 +1052,7 @@ def test_the_readers_that_decide_a_pin_back_past_option_2_are_these() -> None:
         881: {"lost"},
         896: {"disputed_fill"},
         921: {"close"},
+        924: {"sample_opened", "sample_ended"},
     }
 
 
@@ -1032,6 +1093,9 @@ FORMATS = {
     "core/names.py RECOVER_SETTINGS_FORMAT": 3,
     "core/plan.py PLAN_FORMAT": 2,
     "core/records.py HEARTBEAT_FORMAT": 2,
+    # A registration ships in the image, so each release reads the files it holds itself.
+    "core/registration.py REGISTRATION_FORMAT": 1,
+    "core/samples.py SAMPLE_FORMAT": 1,
     "core/runs.py RUN_RECORD_FORMAT": 1,
     "core/runs.py SUPERVISOR_START_FORMAT": 2,
     "core/stages.py _CLAIM_FORMAT": 1,

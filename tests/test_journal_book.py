@@ -271,6 +271,8 @@ def test_3_the_list_names_every_state_and_every_kind_of_an_order() -> None:
     # tests/test_outside_fill.py folds it.
     # A close plans orders as a decision does, and moves none, and tests/test_close_entry.py
     # folds it.
+    # A registered sample's opening and its end move none, and tests/test_sample_entries.py
+    # folds both.
     assert {names.get(act, act) for act in ACTS} == set(KINDS) - {
         "opening",
         "read",
@@ -292,6 +294,8 @@ def test_3_the_list_names_every_state_and_every_kind_of_an_order() -> None:
         "suite_end",
         "breaker_release",
         "outside_fill",
+        "sample_opened",
+        "sample_ended",
         *unowned,
         *stop,
     }

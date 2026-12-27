@@ -356,7 +356,7 @@ locals {
         Resource = ["arn:aws:logs:us-east-1:${local.account_id}:log-group:${local.host_log_group}:log-stream:*"]
       },
     ]
-    supervisor = [
+    supervisor = concat([
       local.list_the_bucket,
       local.reads_runs,
       local.refuse_broker_pages,
@@ -409,7 +409,26 @@ locals {
       },
       # Every container's restart switch, whose positions each heartbeat carries.
       local.read_restart_switches,
-    ]
+      ], [for s in [
+        {
+          # The records of each registered sample on the account, which the supervisor ends.
+          Sid    = "ReadTheSamplesRecords"
+          Effect = "Allow"
+          Action = ["s3:GetObject"]
+          Resource = [
+            "${local.bucket}/accounts/${local.account}/samples/*/ended.json",
+            "${local.bucket}/accounts/${local.account}/samples/*/opened.json",
+          ]
+        },
+        {
+          # A sample's end. The opening's record is a person's to write.
+          Sid      = "CreateASamplesEnd"
+          Effect   = "Allow"
+          Action   = ["s3:PutObject"]
+          Resource = ["${local.bucket}/accounts/${local.account}/samples/*/ended.json"]
+        },
+        # Only the environment a promotion reaches holds a registered sample.
+    ] : s if local.promotes == 1])
     data = [
       local.list_the_bucket,
       local.reads_runs,

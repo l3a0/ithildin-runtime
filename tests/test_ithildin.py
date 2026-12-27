@@ -147,7 +147,7 @@ def promoted(store: Memory, digest: str = DIGEST, commit: str = PROMOTED) -> Non
     """
     store.blobs[release_pin_key()] = json.dumps({"digest": digest}).encode()
     store._keys = sorted(store.blobs)
-    assert promotion.promotion_record(store, promotion.unwaited(digest), commit, "1", NOW)
+    assert promotion.promotion_record(store, digest, commit, "1", NOW)
     store._keys = sorted(store.blobs)
 
 

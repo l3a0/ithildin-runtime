@@ -25,6 +25,7 @@ from .names import (
     SYNC_STAGE,
     VALUATION_OUTPUT,
     is_name,
+    is_registration_name,
     is_sha256,
 )
 from .records import Mode
@@ -95,6 +96,9 @@ __all__ = [
     "suite_record_key",
     "restart_key",
     "result_key",
+    "sample_ended_key",
+    "sample_opened_key",
+    "samples_prefix",
     "run_cap_key",
     "run_caps_prefix",
     "run_halt_key",
@@ -674,6 +678,25 @@ def overrides_prefix(account: str) -> str:
 
 def override_key(account: str, sha256: str) -> str:
     return f"{overrides_prefix(account)}{_sha256(sha256)}.json"
+
+
+def samples_prefix(account: str) -> str:
+    """The folder of an account's registered samples, one folder each, which a reader lists."""
+    return f"accounts/{_name(account, 'account')}/samples/"
+
+
+def _sample_prefix(account: str, registration: str) -> str:
+    if not is_registration_name(registration):
+        raise ValueError(f"registration {registration!r} cannot be part of a key")
+    return f"{samples_prefix(account)}{registration}/"
+
+
+def sample_opened_key(account: str, registration: str) -> str:
+    return f"{_sample_prefix(account, registration)}opened.json"
+
+
+def sample_ended_key(account: str, registration: str) -> str:
+    return f"{_sample_prefix(account, registration)}ended.json"
 
 
 def release_key(account: str, sha256: str) -> str:

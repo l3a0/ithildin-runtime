@@ -1563,6 +1563,37 @@ def _papers(doc: dict) -> dict:
     return json.loads(text.replace(SHADOW.name.capitalize(), PAPER.name.capitalize()))
 
 
+def _samples_grants() -> list[dict]:
+    """The two statements paper's supervisor holds and shadow's does not, written out whole."""
+    samples = "arn:aws:s3:::ithildin-runtime-paper/accounts/paper1/samples/*"
+    return [
+        {
+            "Sid": "ReadTheSamplesRecords",
+            "Effect": "Allow",
+            "Action": ["s3:GetObject"],
+            "Resource": [f"{samples}/ended.json", f"{samples}/opened.json"],
+        },
+        {
+            "Sid": "CreateASamplesEnd",
+            "Effect": "Allow",
+            "Action": ["s3:PutObject"],
+            "Resource": [f"{samples}/ended.json"],
+        },
+    ]
+
+
+@pytest.mark.parametrize("role", sorted(p.stem for p in PAPER_POLICIES.glob("*.json")))
+def test_only_the_supervisor_ends_a_sample_and_no_role_opens_one(role) -> None:
+    opened = paper(keys.sample_opened_key(PAPER_ACCOUNT, "chan-1"))
+    ended = paper(keys.sample_ended_key(PAPER_ACCOUNT, "chan-1"))
+    reads = role in ("supervisor", "promotion")
+    for key in (opened, ended):
+        assert allowed(role, "s3:GetObject", key, folder=PAPER_POLICIES) is reads
+        assert not allowed(role, "s3:DeleteObject", key, folder=PAPER_POLICIES)
+    assert not allowed(role, "s3:PutObject", opened, folder=PAPER_POLICIES)
+    assert allowed(role, "s3:PutObject", ended, folder=PAPER_POLICIES) is (role == "supervisor")
+
+
 def test_paper_differs_from_shadow_only_where_the_modules_inputs_say() -> None:
     # Both files sets come from one module, so any other difference is a grant one
     # environment holds and the other does not, which no input explains.
@@ -1582,6 +1613,11 @@ def test_paper_differs_from_shadow_only_where_the_modules_inputs_say() -> None:
     drift_state = expected["drift"]["Statement"][0]["Resource"]
     vm_state = "arn:aws:s3:::example-state/paper-vm/terraform.tfstate"
     drift_state += [vm_state, f"{vm_state}.tflock"]
+    # Only paper holds a registered sample, so only its supervisor reads one's records and
+    # writes one's end.
+    supervisor = expected["supervisor"]["Statement"]
+    at = [s["Sid"] for s in supervisor].index("ReadTheRestartSwitches") + 1
+    supervisor[at:at] = _samples_grants()
     # Paper's VM change role holds shadow's apply role's VM grants, less the launch of
     # Canonical's images, which shadow keeps only until a VM has run on its baked image.
     vm_grants = _papers(shadow["apply-vm"])
@@ -2007,12 +2043,15 @@ def paper(key: str) -> str:
 
 
 PROMOTION_ROWS = [
-    # Steps 1 and 3: shadow's finished sessions and their health.
-    ("1, 3", "s3:ListBucket", BUCKET, True),
-    ("1", "s3:GetObject", obj(keys.run_stop_key(DEPLOYMENT, SHADOW_RUN)), True),
-    ("3", "s3:GetObject", obj(keys.run_halt_key(DEPLOYMENT, SHADOW_RUN)), True),
+    # Step 9: whether a registered sample is open on paper, which is owed a replay.
+    ("9", "s3:ListBucket", PAPER_BUCKET, True),
+    ("9", "s3:GetObject", paper(keys.sample_opened_key(PAPER_ACCOUNT, "chan-1")), True),
+    ("9", "s3:GetObject", paper(keys.sample_ended_key(PAPER_ACCOUNT, "chan-1")), True),
+    ("none", "s3:GetObject", paper(f"accounts/{PAPER_ACCOUNT}/samples/chan-1/other.json"), False),
+    # Step 3: shadow's sessions and each one's comparison with a replay.
+    ("3", "s3:ListBucket", BUCKET, True),
+    ("3", "s3:GetObject", obj(keys.run_stop_key(DEPLOYMENT, SHADOW_RUN)), True),
     ("3", "s3:GetObject", obj(keys.plan_key(DEPLOYMENT, SHADOW_RUN)), True),
-    ("3", "s3:GetObject", obj(keys.result_key(DEPLOYMENT, SHADOW_RUN, AT, "data")), True),
     ("3", "s3:GetObject", obj(keys.result_key(DEPLOYMENT, SHADOW_RUN, AT, REPLAY_STAGE)), True),
     (
         "3",
@@ -2020,9 +2059,7 @@ PROMOTION_ROWS = [
         obj(keys.output_key(DEPLOYMENT, SHADOW_RUN, AT, REPLAY_STAGE, REPLAY_OUTPUT)),
         True,
     ),
-    # Step 3: the records of the drills that halt a session.
-    ("3", "s3:GetObject", obj(keys.drill_record_key("stored-halt", AT)), True),
-    # Step 1, while no registered sample is open on paper: shadow's pin.
+    # Step 1: shadow's pin.
     ("1", "s3:GetObject", obj(keys.release_pin_key()), True),
     # Steps 2, 4 and 8: shadow's deploy records and block records.
     ("2, 4", "s3:GetObject", obj(keys.deploy_record_key(DIGEST)), True),
@@ -2047,6 +2084,10 @@ PROMOTION_ROWS = [
     ("none", "s3:GetObject", paper(keys.kill_switch_key(PAPER_ACCOUNT)), False),
     ("none", "s3:GetObject", paper(keys.account_lease_key(PAPER_ACCOUNT)), False),
     ("none", "s3:GetObject", paper(f"runs/{PAPER.deployment.name}/{SHADOW_RUN}/plan.json"), False),
+    # The job reads neither a halt nor a drill record of shadow's.
+    ("none", "s3:GetObject", obj(keys.run_halt_key(DEPLOYMENT, SHADOW_RUN)), False),
+    ("none", "s3:GetObject", obj(keys.result_key(DEPLOYMENT, SHADOW_RUN, AT, "data")), False),
+    ("none", "s3:GetObject", obj(keys.drill_record_key("stored-halt", AT)), False),
     ("none", "s3:GetObject", obj(f"heartbeats/{DEPLOYMENT}/x.json"), False),
     ("none", "s3:GetObject", obj(f"journal/{ACCOUNT}/1.json"), False),
     (
@@ -2065,6 +2106,8 @@ PROMOTION_ROWS = [
     ("none", "s3:PutObject", obj(keys.release_pin_key()), False),
     ("none", "s3:PutObject", paper(keys.blocked_record_key(DIGEST)), False),
     ("none", "s3:PutObject", paper(keys.deploy_record_key(DIGEST)), False),
+    ("none", "s3:PutObject", paper(keys.sample_opened_key(PAPER_ACCOUNT, "chan-1")), False),
+    ("none", "s3:PutObject", paper(keys.sample_ended_key(PAPER_ACCOUNT, "chan-1")), False),
     ("none", "s3:PutObject", paper(keys.kill_switch_key(PAPER_ACCOUNT)), False),
     ("none", "s3:DeleteObject", paper(keys.release_pin_key()), False),
     ("none", "s3:DeleteObject", paper(keys.promotion_record_key(DIGEST)), False),
