@@ -1,9 +1,10 @@
-"""The data module's five files that only grow, pinned row by row.
+"""The data module's six files that only grow, pinned row by row.
 
 Acceptance test 20 on #5, acceptance 1 of #189 for the record of splits, and
-#250 for the listing of saved split answers. CI's checkout holds no history to
+#250 for the listing of saved split answers, and #171 for the list of held-out
+windows, whose entries are pinned by the SHA-256 of their text. CI's checkout holds no history to
 compare with, so each row the security master, the two kind contracts, the
-record of splits and the listing held when it was added is written here by
+record of splits, the listing and the list held when it was added is written here by
 hand. Editing or removing a row fails the test, and
 adding one means adding it here too.
 """
@@ -11,7 +12,9 @@ adding one means adding it here too.
 from __future__ import annotations
 
 import csv
+import hashlib
 import re
+import tomllib
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -19,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from ithildinruntime.core import Halt, InstrumentId, load_sessions
+from ithildinruntime.data.held_out import HELD_OUT
 from ithildinruntime.data.reference import (
     CAPTURE_SOURCE,
     MASTER,
@@ -932,3 +936,146 @@ def test_each_instruments_earliest_covered_row_starts_where_its_captured_bars_do
         "GLD": date(2026, 10, 30),
         "USO": date(2026, 10, 30),
     }
+
+
+# Each entry of the list of held-out windows, by a name to find it and the SHA-256 of its text.
+HELD_OUT_ROWS = {
+    "window": [
+        (
+            "gld-uso-2012-2026",
+            "be3d3497357039d54a4e0fdbc2aa4a1a527b5393a8e705bd48b655ed322cec1c",
+        ),
+    ],
+    "read": [
+        (
+            "GLD read 2026-06-10, 63a91730da3736c45a9003c99e9683ae",
+            "84d984021b8c675b0c974958591175039d21486e35df571e63226f1f6e32a79e",
+        ),
+        (
+            "GLD read 2026-06-17, 4f30b06ee495c869dfeb938a312f6225",
+            "3959e6e7383dd94b97e0fd933db833e85f7b6314a71695d794d6fc982108480f",
+        ),
+        (
+            "GLD read 2026-06-17, 64928a8bc6d112c75c6c10383566bee9",
+            "661b1eeb4d9d5e56ad52bd81097b992efddd993692c373f2f4d741895c772a31",
+        ),
+        (
+            "GLD read 2026-06-21, 1eca6f5e03de32e361e5e1136796b412",
+            "9546e175d145e3fa7f0cef06dde028f724994f1938d041629812462e8c2463ff",
+        ),
+        (
+            "GLD read 2026-07-18, 4804cb2295502281374c03fccdf9d1d0",
+            "527dd84d7a63b22b05aea54e864438d7bd77dd2b5e36f30bfcde638bd202adbe",
+        ),
+        (
+            "GLD read 2026-07-19, ba1b5703df94405eda64fa8f94a46d28",
+            "c83a9a4477eae1b7fca3334eb0909daf9d5f87c0e1104d55b854668524e838f9",
+        ),
+        (
+            "GLD read 2026-07-20, 52a62b3925f0aa3e9741994f59d9e858",
+            "d6ba0f81191ef2bcfb320d08671a175649e5d428401ce087e9594ffb027bc7cc",
+        ),
+        (
+            "GLD read 2026-07-20, 3b7700d13f0dedcc7c9ce478ff6cc36d",
+            "30bbc8f8c8938ae6ff6f57363e93759162c71bd0065513e36858a714665fc45a",
+        ),
+        (
+            "GLD read 2026-08-28, e3a6c0d7d997bc814082476a98fb3633",
+            "41eb43b71fec1f43358e00c922ef8fbee1d3fdad6676624e3832259ca357765b",
+        ),
+        (
+            "GLD read 2026-08-30, 3656442483142225b3184d4d729e6299",
+            "90a7f62ee90266f663791ea7886edc50faecc4c123554e0f3ec5502669363ec5",
+        ),
+        (
+            "GLD read 2026-09-18, f93e5aff71a4724c90577d00474dda36",
+            "34834c3d7c9ae65e598f042c2861babb5f6c037608e2aa51e39bc4a7cd6b3953",
+        ),
+        (
+            "GLD read 2026-10-02, cd7f73231626465873d17da8397c1bc2",
+            "8049be9522abd998d11db7898019527f6d59b840dd67efc390b8177dac4feaa9",
+        ),
+        (
+            "GLD read 2026-10-03, cb30336f136adaac0fb9d1ed0386f0d1",
+            "1027eae7033772bf7a8f370d9778269dcf6fb506b600c59c0d63a1e2210ea74f",
+        ),
+        (
+            "GLD read 2026-10-03, cb30336f136adaac0fb9d1ed0386f0d1",
+            "0a17f5d58fe6bb0542a93d3a76979972e18825e8bc1356b92c5cab6fdf3f9205",
+        ),
+        (
+            "GLD and USO read 2026-11-05, 7#issuecomment-6651385698",
+            "682caf3b792fed294e99c309f3e751d3e8be1abf13da4579c8888573310d214d",
+        ),
+        (
+            "GLD and USO read 2026-11-22, 101#issuecomment-7082630434",
+            "94fcef723171ef86e7d0d6194d43aeabd647e5debc2b16095ed6a7a0bf11f8c0",
+        ),
+        (
+            "GLD and USO read 2026-11-22, 5#issuecomment-7087079447",
+            "c4926393c8724b66a0e955b3d6220c92e877984b2efbec323dbe8b2a4ab7ef68",
+        ),
+        (
+            "GLD and USO read 2026-11-24, 1025",
+            "bfe9f5dfbfdeeabbe8f6eee045a76f2758c209b608407df09a6ef564e0df8fc9",
+        ),
+        (
+            "GLD and USO read 2026-11-24, 41#issuecomment-7122847336",
+            "0631020ebd603860304be869f1295a8b8b939bd77e9aa5a47ef933faff62e36f",
+        ),
+        (
+            "GLD and USO read 2026-11-24, 6#issuecomment-7131560352",
+            "9a367f79ef2733f01d468644487d8010003ce31e3fa35813292e5b4245f11abd",
+        ),
+        (
+            "GLD and USO read 2026-11-24, 110#issuecomment-7138177804",
+            "c543e096e36c096862bd8fadeee4a7c6f121c8ca061a1510317b83ddc1ae59e0",
+        ),
+        (
+            "GLD and USO read 2026-11-25, 174",
+            "f5a19527c37207d2f43cf67b5e2870f4df4abd28ec3a677051364f33e4eef737",
+        ),
+        (
+            "GLD and USO read 2026-11-25, 137#issuecomment-7180871898",
+            "fc2dd21af043bd5a99b11add2559e6b650992ddfbe1d3dda275d26a042ef2a63",
+        ),
+    ],
+    "load": [],
+}
+
+
+def held_out_rows(text: str) -> dict[str, list[tuple[str, str]]]:
+    """Each entry's kind, with a name to find it by and the SHA-256 of its text, comments out."""
+    body = "\n".join(line for line in text.splitlines() if not line.startswith("#"))
+    found: dict[str, list[tuple[str, str]]] = {"window": [], "read": [], "load": []}
+    for entry in re.split(r"(?m)^(?=\[\[)", body):
+        if not entry.strip():
+            continue
+        kind = entry[2 : entry.index("]]")]
+        held = tomllib.loads(entry)[kind][0]
+        if kind == "window":
+            named = held["name"]
+        elif kind == "load":
+            named = f"load {held['number']}"
+        else:
+            where = held["where"].rpartition("/")[2][:32]
+            named = f"{' and '.join(held['instruments'])} read {held['made_from']}, {where}"
+        found[kind].append((named, hashlib.sha256(entry.strip().encode()).hexdigest()))
+    return found
+
+
+def test_every_entry_of_the_list_of_held_out_windows_is_pinned() -> None:
+    assert held_out_rows(HELD_OUT.read_text()) == HELD_OUT_ROWS
+
+
+@pytest.mark.parametrize("kind", ["window", "read"])
+def test_an_edited_or_removed_entry_of_the_list_is_caught(kind: str) -> None:
+    """#171's test 7. A date moved by one day in each kind, and an entry taken out."""
+    text = HELD_OUT.read_text()
+    at = text.index(f"[[{kind}]]")
+    moved = text[:at] + re.sub(
+        r"(last|first) = (\d{4}-\d{2}-)\d{2}", r"\1 = \g<2>28", text[at:], count=1
+    )
+    removed = text[:at] + text[text.index("[[read]]", at + 1) :]
+    for changed in (moved, removed):
+        assert held_out_rows(changed)[kind] != HELD_OUT_ROWS[kind]

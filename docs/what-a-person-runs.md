@@ -11,6 +11,7 @@ This page is for the owner and the operator. It is reference and how-to: the one
   - [Steps the owner takes once per account](#steps-the-owner-takes-once-per-account)
   - [Measure a stress move](#measure-a-stress-move)
   - [Write a row of the record of splits](#write-a-row-of-the-record-of-splits)
+  - [Hold out a window, and load one](#hold-out-a-window-and-load-one)
   - [Count how often quotes would be refused](#count-how-often-quotes-would-be-refused)
   - [Measure the capture lag](#measure-the-capture-lag)
   - [Store the sealed rows of a session](#store-the-sealed-rows-of-a-session)
@@ -1139,6 +1140,92 @@ A halt that says the record of splits does not reach a pair of sessions is relea
 3. A false split is a `withdrawn` row, added on a later date than the split row it ends, whose `read_from` says why the row was wrong.
 
 A release that changes the file while a Paper sample is open keeps the sample open only once a replay that reads the new file shows the strategy's orders unchanged.
+
+### Hold out a window, and load one
+
+A strategy tested on prices an earlier study already used can look better than it is. So a span of prices held back from research is written down before the first search that could load it, and each load of it is recorded before any price is handed over. The design doc's rule that [a held-out window is spent once it is loaded](design.md#a-backtest-is-judged-against-its-position-bias-and-a-significance-test-is-built-where-its-null-holds) says why.
+
+Two things hold this.
+
+1. **The list**, `src/ithildinruntime/data/held_out.toml`. It holds each window, each read known to have been made before loads were recorded, and each load whose run has been reported. Entries are only ever added, by a pull request the owner merges, and `tests/test_data_files.py` pins each one.
+2. **The records of loads**, one blob for each load, numbered from 1, under `ithildin-runtime/held-out/loads/` of marketlake's backup bucket. S3 refuses a second blob at a number, so the numbers give the order of two loads made at once.
+
+#### See whether a span is spent
+
+Run this before a search is written. It reads no price and writes nothing. Sign in first with `aws login` under the owner's profile for marketlake's AWS account, and set `AWS_PROFILE` to it.
+
+```bash
+uv run --locked --extra save-answer python -m ithildinruntime.runtime.held_out --bucket <marketlake's backup bucket> [--instruments <ticker>,<ticker> --first <YYYY-MM-DD> --last <YYYY-MM-DD> [--strategy <name>]]
+```
+
+1. It prints the windows, the listed reads and the stored loads. With a span, it also prints the label a load of that span would get. `--strategy` keeps the label to that strategy's settings.
+2. A label that starts `in-sample` names each earlier load and listed read that shares an instrument and a session with the span, and each setting chosen or checked on one. A result there is never quoted as out-of-sample evidence.
+3. A label that starts `no earlier read is recorded` says only that. A read nobody listed is unknown.
+4. It reads the list as the checkout holds it, so update `main` first.
+5. It refuses a bucket that lacks the newest saved split answer `data/split_answers.csv` lists, because an empty listing of the wrong bucket would read as no loads. A refusal is one line on stderr and a non-zero exit.
+
+#### Add a window
+
+1. Add a `[[window]]` entry below the last one. Give it a name, its instruments, its first and last session, the date it is added, the source and SHA-256 of each instrument's bars, and a link to the ruling.
+2. To change a window, add a new entry that names the old one in `supersedes`. Never edit or remove an entry, so dates once held out stay known as held out.
+3. Add the entry's pin to `HELD_OUT_ROWS` in `tests/test_data_files.py`, or the pull request's checks fail.
+4. Merge it before the first search that could load the window. The merge is the proof that it came first.
+
+A read found later is a new `[[read]]` entry, added the same way. Write a bound nobody knows as `"unknown"`, which counts as overlapping.
+
+#### Load a window
+
+A run reaches a window only through `load` in `runtime.held_out_load`, and [#922](https://github.com/l3a0/ithildin-runtime/issues/922) builds the first run that calls it. Before a run:
+
+1. Merge the written test, and every entry the list needs. The step compares both files with the ones GitHub's `main` holds at that moment.
+2. Run from a clean checkout, on a commit pushed to GitHub, with `gh` signed in.
+3. Have a folder that holds a copy of marketlake's lake, with a partition for each instrument and session of the span.
+4. Sign in to marketlake's AWS account as above.
+5. Run the command above, which tries the login and the bucket before a load depends on them.
+
+A run decides from the first session the step names, the first whose lookback fits the span. It saves what its figures are computed from, with the load's key, because reading the prices again is another load. It reports no figure where the step says a read was refused, because the receive loop turns a refused read into one halted decision and goes on.
+
+A run repeated after a fault names the load it repeats and the reason. It gets a record of its own, and the first one stays.
+
+#### List a load
+
+Add a `[[load]]` entry in the pull request that reports the run, a failed run included. It holds the record's number, its SHA-256 and the time the store gave it, which the command prints, and a link to the pull request. That entry is the second trace of a record only the bucket holds.
+
+Commit it after the last repeat, or merge it before the next load. The step refuses a list that differs from `main`'s.
+
+#### When a load is refused
+
+Each refusal below comes before a price is read. All but the last two leave no record.
+
+**Table:** What a refusal asks of a person
+
+| What it says | What to do |
+| --- | --- |
+| No window overlaps the span | Read the prices without the step, or add a window first |
+| Uncommitted changes, or a commit GitHub does not hold | Commit, and push |
+| The list or the written test differs from GitHub's `main` | Merge the change, or merge `main` into the branch |
+| GitHub did not answer | Sign in with `gh auth login`, or wait, and run again |
+| The store is not the place, or holds other bytes than are listed | Check the bucket's name and the login. If both are right, stop and tell the owner |
+| A record is missing, cannot be read, or differs from the list | Put it back, as the next section says |
+| An earlier load is of the same strategy, configuration and written test | Name the load this one repeats, and the reason |
+| The lake lacks a session, or holds bars from another file than the window names | Copy the right lake, or add a window on the new file |
+| The store gave no answer to the record | Run the command above. A record that landed late counts as a load, so the next try names it as the one it repeats |
+| The lake's manifest changed since the load was recorded | The record stays and counts. Leave the folder alone during a run, and repeat the load with the reason |
+
+#### Put a lost record back
+
+1. Find the record's old version in the bucket, which keeps the versions of a deleted or replaced blob.
+2. Copy it back to its own key, byte for byte, and check its SHA-256 against the load's entry on the list. The copy gets a new time, so the entry keeps the first one.
+3. Where no version survives, or a record with no entry on the list cannot be checked, stop and ask the owner. The step stays refused until the owner rules.
+
+Never create anything else at an old number.
+
+#### What a held-out window costs
+
+1. The price of a step that holds by convention is that a script reading the lake or a price file itself leaves no record, as most of the listed reads did. [#926](https://github.com/l3a0/ithildin-runtime/issues/926) holds the check on the platform's own reads.
+2. A load that fails after its record is stored counts as a load. That errs toward calling a window spent.
+3. The newest record, deleted before its entry reaches the list, is not missed, and the next load takes its number. Only the bucket's old versions then hold it.
+4. A load needs a sign-in to marketlake's AWS account as its root user, which reaches the whole account. Sign out once the load is done.
 
 ### Count how often quotes would be refused
 
