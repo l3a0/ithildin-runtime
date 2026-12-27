@@ -82,6 +82,7 @@ package.
 | What captured bars state of their prices, in their price-kind row, and what a split in them did until the platform first had a record of splits | [#174](https://github.com/l3a0/ithildin-runtime/issues/174) |
 | The record of splits, its checks of every decision, and the halt on a split it does not hold | [#189](https://github.com/l3a0/ithildin-runtime/issues/189) |
 | The listing of saved split answers, the record's check of each SHA-256 a row cites against it, and `runtime.save_answer`, which saves, locks, copies and lists an answer | [#250](https://github.com/l3a0/ithildin-runtime/issues/250) |
+| The list of held-out windows, the record of each load of one, `runtime.held_out_load`, which stores that record before it hands a price over, and the command `runtime.held_out` | [#171](https://github.com/l3a0/ithildin-runtime/issues/171) |
 | The risk model `LimitRisk`, the `[risk]` section of a strategy's file, and the risk stage, which writes each decision's `Constraints`, with the steps `core` gives every model's stage | [#115](https://github.com/l3a0/ithildin-runtime/issues/115) |
 | The form of each strategy's data section, and data's settings built from it | [#110](https://github.com/l3a0/ithildin-runtime/issues/110) |
 | The stress move's calculation, `Verdict.stress_move`, the command that prints a record, the records' file and reader, and the hold of the caps to them by the gate, the risk model and portfolio construction | [#116](https://github.com/l3a0/ithildin-runtime/issues/116) |

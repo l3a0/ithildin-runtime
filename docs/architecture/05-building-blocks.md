@@ -2078,6 +2078,42 @@ The price is seven things.
 6. **A leg the strategy holds and the constraints do not limit counts at the m of the legs they do**, whatever its own record holds. Portfolio construction halts on a held leg its forecast does not name, so no order forms.
 7. **While the risk stage halts on the records, the send stage reads the day's loss after that halt.** It reads each strategy's stop from its own `[risk]` section and the caps blob, and no output of the risk stage, so a loss past the stop still fires it. What stays untested is a decision whose loss cannot be read at all, such as one whose data or recover halted. Such a decision holds the account until a person clears it, under the cause `loss_unread`, on the hold [#309](https://github.com/l3a0/ithildin-runtime/issues/309) built, unless the account has never sent an order, or its caps set `release_needs_blob` to `false` and list `holding_causes` without it.
 
+#### A held-out window is loaded after its record is stored
+
+A load nobody recorded cannot be recovered later. So `runtime.held_out_load` stores each load's record before it reads a price, and hands over prices that record covers and no others. The rule behind it is that [a held-out window is spent once it is loaded](../design.md#a-backtest-is-judged-against-its-position-bias-and-a-significance-test-is-built-where-its-null-holds).
+
+The figure below is a C4 dynamic diagram of one load that nothing refuses.
+
+```mermaid
+sequenceDiagram
+    participant R as The research run
+    participant S as runtime.held_out_load
+    participant G as GitHub
+    participant B as marketlake's<br/>backup bucket
+    participant L as The lake folder
+    R->>S: asks for a span and<br/>names its written test
+    S->>G: checks the list and the<br/>written test against main
+    S->>B: checks it is the right place and reads the stored records
+    S->>L: checks the manifest lists each bar from the right file
+    S->>B: creates the record at the next number
+    B-->>S: confirms it holds the record
+    S-->>R: hands over the reader, with its label
+    loop each decision
+        R->>S: asks for the decision's bars
+        S->>L: checks the manifest is unchanged and reads the bars
+        S-->>R: returns the bars
+    end
+```
+
+The figure leaves out four cases.
+
+1. A check drawn above the create that fails refuses the load, before a record is stored or a price is read.
+2. Another load can take the number first. The step then reads the records again and tries the next number.
+3. The bucket can give no answer to the record. The step then reads the number back, and hands nothing over unless it finds its own bytes there.
+4. A manifest that changed after the record, or a read the record does not cover, is refused. The record stays and counts as a load.
+
+The record names its bars by one SHA-256, `core.vintage_of`, the form a stress record's vintage takes. `LoadRecord` in that module holds each of its fields. [Hold out a window, and load one](../what-a-person-runs.md#hold-out-a-window-and-load-one) holds what a person does before a load and after a refusal, and what it costs.
+
 #### The risk model writes each decision's limits
 
 Portfolio construction sizes a target within the limits, and the gate refuses an order that would go past them. So the limits have to be stored where portfolio construction can read them before it sizes. The risk stage does that. It is one stage for the whole deployment, named `risk`, because it reads the account's book.
@@ -2606,7 +2642,7 @@ An arrow means "may import". The diagram draws four rules.
 
    `core` holds ports and no adapter, so no module can build an S3 store or an SQS queue and choose its own mode.
 2. **Only `runtime` imports the modules together.**
-   - The command that [measures a stress move](#how-the-stress-move-is-measured) lives there, in `runtime.stress_move`, because it reads through `data` and `adapters`. So does `runtime.quote_refusals`, which counts how often recorded quotes would be refused at a step of maximum ages and spreads, because it reads through `data`'s sealed read and `core`'s judge of a quote. [Count how often quotes would be refused](../what-a-person-runs.md#count-how-often-quotes-would-be-refused) says how to run it. So does `runtime.save_answer`, which saves a fetched split answer once, locks it, copies it to S3 and lists it in `data/split_answers.csv`, because it writes through the folder and S3 adapters and reads `data`'s listing. [Fetch and save what a row is read from](../what-a-person-runs.md#fetch-and-save-what-a-row-is-read-from) says how to run it. So does `runtime.key_read`, the drill that tries to read the broker key from every role but execution's, because it lists roles, asks IAM's policy simulator and reads through `adapters`, from the laptop under the owner's own login. [Drill reading the broker key](../what-a-person-runs.md#drill-reading-the-broker-key) says how to run it. So does `runtime.address_read`, step 5 of the push topic's drill, which asks IAM's policy simulator whether any role or user but the VM's may read the push or ping address, for the same reason. [Drill the push topic](../what-a-person-runs.md#drill-the-push-topic) says how to run it. So does `runtime.store_write`, the drill that asks IAM's policy simulator whether the protected stores' policy lets each writer through its journal writes and refuses the rest, for the same reason. [Drill writing the protected stores](../what-a-person-runs.md#drill-writing-the-protected-stores) says how to run it. So does `runtime.sealed_rows`, which stores the sealed rows of each quote a provisional snapshot used, beside the snapshot, as a `core.SealedRows`, because it reads marketlake through `data.sealed_rows` and writes through the S3 adapter, in the data worker's role. [Store the sealed rows of a session](../what-a-person-runs.md#store-the-sealed-rows-of-a-session) says how to run it.
+   - The command that [measures a stress move](#how-the-stress-move-is-measured) lives there, in `runtime.stress_move`, because it reads through `data` and `adapters`. So does `runtime.quote_refusals`, which counts how often recorded quotes would be refused at a step of maximum ages and spreads, because it reads through `data`'s sealed read and `core`'s judge of a quote. [Count how often quotes would be refused](../what-a-person-runs.md#count-how-often-quotes-would-be-refused) says how to run it. So does `runtime.save_answer`, which saves a fetched split answer once, locks it, copies it to S3 and lists it in `data/split_answers.csv`, because it writes through the folder and S3 adapters and reads `data`'s listing. [Fetch and save what a row is read from](../what-a-person-runs.md#fetch-and-save-what-a-row-is-read-from) says how to run it. So do `runtime.held_out_load`, the step that records a load of a held-out window and then hands its prices over, and `runtime.held_out`, the command that prints the windows, the reads known of them and the loads, because both read `data`'s list and the records through the S3 adapter. No worker imports either, which `tests/test_held_out.py` checks. [Hold out a window, and load one](../what-a-person-runs.md#hold-out-a-window-and-load-one) says how to run them. So does `runtime.key_read`, the drill that tries to read the broker key from every role but execution's, because it lists roles, asks IAM's policy simulator and reads through `adapters`, from the laptop under the owner's own login. [Drill reading the broker key](../what-a-person-runs.md#drill-reading-the-broker-key) says how to run it. So does `runtime.address_read`, step 5 of the push topic's drill, which asks IAM's policy simulator whether any role or user but the VM's may read the push or ping address, for the same reason. [Drill the push topic](../what-a-person-runs.md#drill-the-push-topic) says how to run it. So does `runtime.store_write`, the drill that asks IAM's policy simulator whether the protected stores' policy lets each writer through its journal writes and refuses the rest, for the same reason. [Drill writing the protected stores](../what-a-person-runs.md#drill-writing-the-protected-stores) says how to run it. So does `runtime.sealed_rows`, which stores the sealed rows of each quote a provisional snapshot used, beside the snapshot, as a `core.SealedRows`, because it reads marketlake through `data.sealed_rows` and writes through the S3 adapter, in the data worker's role. [Store the sealed rows of a session](../what-a-person-runs.md#store-the-sealed-rows-of-a-session) says how to run it.
    - Each worker's entry point lives there, in `runtime.entry`, and so does the one receive loop every worker runs. An entry point reads the machine's settings once, picks the adapters its environment's row in `runtime.deployment` names, and hands them to a core, `run_<worker>`, which CI starts with stand-ins. The execution worker's entry point hands the risk module's `RiskGate` to the order path.
    - The supervisor lives there too, in `runtime.supervisor`, and imports `core`, `journal`, `adapters` and the receive loop's module, `runtime.loop`, and nothing else. `runtime.loop` itself imports nothing from `ithildinruntime` but `core`, so the supervisor reaches no worker module through it. So `runtime.entry` builds the supervisor's table and adapters and hands them in. The supervisor runs no receive loop, because the loop refuses a component with no stage, and reads storage on its own tick instead.
    - The table that declares each stage's kind and inputs, and the function that generates the routes from it, live in `runtime.loop` beside the loop, because the supervisor reads the table too. Each worker's file declares its own stage's row, and `runtime.deployment` puts every row into one table for the strategies a deployment names, so every worker and the routes read the same one. The `Route` type and its key matcher live in `core`, because the folder adapter matches routes to deliver its events.

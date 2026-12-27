@@ -1,0 +1,286 @@
+# The windows held back from research, and what is known to have read them.
+#
+# A read not listed here is unknown, not absent. These rows are a floor. Each
+# read was found on 2026-12-26 by searching the code, commits, issues and pull
+# requests of l3a0's repositories, and one that left no trace there is not here.
+#
+# Rows are only ever added, so tests/test_data_files.py pins each one. A window
+# changes by a new one that names it in `supersedes`, and a missed read is a new
+# row. `data/held_out.py` holds the form, docs/design.md's rule 5 under "A
+# backtest is judged against its position bias" why it is kept, and
+# docs/what-a-person-runs.md the steps for adding to it.
+
+[[window]]
+name = "gld-uso-2012-2026"
+instruments = ["GLD", "USO"]
+first = 2012-04-10
+last = 2026-09-03
+added = 2026-12-26
+ruling = "https://github.com/l3a0/ithildin-runtime/issues/41#issuecomment-8110733752"
+
+[window.bars]
+GLD = { source = "yahoo:gld_daily_yahoo_2026-11-22.csv", sha256 = "b6675ed455acf0174854377f8a51061fb18c0b1bf0a9a0f7632ac557b6fcb4f9" }
+USO = { source = "yahoo:uso_daily_yahoo_2026-11-22.csv", sha256 = "72bb286f57f637c9ef517b98631a68f7e8f2d7869af4935441b555b11f60d561" }
+
+# The reads made before the record of loads began, oldest first. A bound of
+# "unknown" is one nobody wrote down, and counts as overlapping.
+
+[[read]]
+instruments = ["GLD"]
+first = "unknown"
+last = "unknown"
+made_from = 2026-06-10
+made_to = 2026-06-10
+computed = "Implied volatility and premiums of GLD options over 174 monthly rolls to about 2026-06, beside a proxy built on GLD's realized volatility"
+returns = false
+settings = []
+where = "https://github.com/l3a0/trading-strategies/commit/63a91730da3736c45a9003c99e9683aec29739ab"
+
+[[read]]
+instruments = ["GLD"]
+first = 2010-12-01
+last = 2026-06-05
+made_from = 2026-06-17
+made_to = 2026-06-17
+computed = "A check of GLD's option chains for bad rows"
+returns = false
+settings = []
+where = "https://github.com/l3a0/trading-strategies/commit/4f30b06ee495c869dfeb938a312f62251a41961c"
+
+[[read]]
+instruments = ["GLD"]
+first = 2010-12-01
+last = 2026-06-06
+made_from = 2026-06-17
+made_to = 2026-07-17
+computed = "Searches over option strategies on GLD, recorded in data/idea_ledger.jsonl and data/gen_ledger.jsonl"
+returns = true
+settings = []
+where = "https://github.com/l3a0/trading-strategies/commit/64928a8bc6d112c75c6c10383566bee9b48c8b0e"
+
+[[read]]
+instruments = ["GLD"]
+first = 2010-12-01
+last = "unknown"
+made_from = 2026-06-21
+made_to = 2026-06-21
+computed = "Option overlays run again on GLD's chains to show that two engines give the same results"
+returns = true
+settings = []
+where = "https://github.com/l3a0/trading-strategies/commit/1eca6f5e03de32e361e5e1136796b4126434b8ba"
+
+[[read]]
+instruments = ["GLD"]
+first = 2004-11-18
+last = 2026-06-30
+made_from = 2026-07-18
+made_to = 2026-07-18
+computed = "A trend system with random entries, in engine/tharp_random_entry.py"
+returns = true
+settings = []
+where = "https://github.com/l3a0/trading-strategies/commit/4804cb2295502281374c03fccdf9d1d02c9d6e5e"
+
+[[read]]
+instruments = ["GLD"]
+first = 2010-12-01
+last = 2026-06-06
+made_from = 2026-07-19
+made_to = 2026-07-19
+computed = "A wing-premium signal on GLD's option chains, in search/wing_premium.py"
+returns = false
+settings = []
+where = "https://github.com/l3a0/trading-strategies/commit/ba1b5703df94405eda64fa8f94a46d2812732e2f"
+
+[[read]]
+instruments = ["GLD"]
+first = 2010-12-01
+last = 2026-06-06
+made_from = 2026-07-20
+made_to = 2026-07-20
+computed = "A covered-call book beside buy-and-hold, in docs/explorations.md"
+returns = true
+settings = []
+where = "https://github.com/l3a0/trading-strategies/commit/52a62b3925f0aa3e9741994f59d9e858f2806dce"
+
+[[read]]
+instruments = ["GLD"]
+first = 2004-11-18
+last = 2026-06-30
+made_from = 2026-07-20
+made_to = 2026-07-20
+computed = "Support and resistance signals, in engine/tharp_sr_replication.py"
+returns = true
+settings = []
+where = "https://github.com/l3a0/trading-strategies/commit/3b7700d13f0dedcc7c9ce478ff6cc36d21622dd7"
+
+[[read]]
+instruments = ["GLD"]
+first = 2006-06-19
+last = 2026-06-16
+made_from = 2026-08-27
+made_to = 2026-08-28
+computed = "A cointegration test of GLD against GDX over the whole span, now in Entry 1 of l3a0/quantitative-trading's replication log"
+returns = false
+settings = []
+where = "https://github.com/l3a0/trading-strategies/commit/e0198f41912255c809a9d363ebe08e1a1916166d"
+
+[[read]]
+instruments = ["GLD"]
+first = 2006-05-22
+last = 2026-08-27
+made_from = 2026-08-30
+made_to = 2026-08-30
+computed = "Cointegration tests of GLD against GDX in rolling years, now in l3a0/quantitative-trading's src/chan/regime_figure.py"
+returns = false
+settings = []
+where = "https://github.com/l3a0/trading-strategies/commit/3656442483142225b3184d4d729e6299f4ecfbaf"
+
+[[read]]
+instruments = ["GLD"]
+first = 2004-11-18
+last = 2026-08-27
+made_from = 2026-09-18
+made_to = 2026-09-18
+computed = "A scan of GLD's price files for a break in their scale"
+returns = false
+settings = []
+where = "https://github.com/l3a0/quantitative-trading/commit/f93e5aff71a4724c90577d00474dda361ffd1bb0"
+
+[[read]]
+instruments = ["GLD"]
+first = 2006-06-19
+last = 2026-06-16
+made_from = 2026-10-02
+made_to = 2026-10-02
+computed = "A comparison of GLD's adjusted closes with its raw ones on 5,030 days"
+returns = false
+settings = []
+where = "https://github.com/l3a0/quantitative-trading/commit/cd7f73231626465873d17da8397c1bc27193f6aa"
+
+[[read]]
+instruments = ["GLD"]
+first = 2006-05-22
+last = 2020-12-31
+made_from = 2026-10-03
+made_to = 2026-10-03
+computed = "An intraday strategy on the z-score of GLD's spread against GDX, 803 tries, in Entry 16 of the replication log"
+returns = true
+settings = []
+where = "https://github.com/l3a0/quantitative-trading/commit/cb30336f136adaac0fb9d1ed0386f0d15bcd3b44"
+
+[[read]]
+instruments = ["GLD"]
+first = "unknown"
+last = 2020-12-31
+made_from = 2026-10-03
+made_to = 2026-10-03
+computed = "A comparison of GLD's minute closes with its daily ones on 3,776 days from 2006"
+returns = false
+settings = []
+where = "https://github.com/l3a0/quantitative-trading/commit/cb30336f136adaac0fb9d1ed0386f0d15bcd3b44"
+
+[[read]]
+instruments = ["GLD", "USO"]
+first = "unknown"
+last = 2026-11-04
+made_from = 2026-11-05
+made_to = 2026-11-05
+computed = "The largest two-session move of each fund from April 2006, and over the last five years"
+returns = false
+settings = []
+where = "https://github.com/l3a0/ithildin-runtime/issues/7#issuecomment-6651385698"
+
+[[read]]
+instruments = ["GLD", "USO"]
+first = 2012-04-10
+last = 2026-09-03
+made_from = 2026-11-22
+made_to = 2026-11-22
+computed = "A check that the download lacks no session, 3,622 for each fund"
+returns = false
+settings = []
+where = "https://github.com/l3a0/ithildin-runtime/issues/101#issuecomment-7082630434"
+
+[[read]]
+instruments = ["GLD", "USO"]
+first = 2004-11-18
+last = 2026-09-03
+made_from = 2026-11-22
+made_to = 2026-11-22
+computed = "How many sessions pass each spike multiple at a lookback of 40 sessions, USO from 2006-04-10. The multiple was kept at 10 on it"
+returns = false
+settings = ["chan_bollinger.data.spike_multiple"]
+where = "https://github.com/l3a0/ithildin-runtime/issues/5#issuecomment-7087079447"
+
+[[read]]
+instruments = ["GLD", "USO"]
+first = 2012-04-10
+last = 2026-09-03
+made_from = 2026-11-24
+made_to = 2026-11-24
+computed = "A comparison with two other vendors, each fund's return over the whole span included"
+returns = false
+settings = []
+where = "https://github.com/l3a0/marketlake/issues/1025"
+
+[[read]]
+instruments = ["GLD", "USO"]
+first = 2012-04-10
+last = 2026-09-03
+made_from = 2026-11-24
+made_to = 2026-11-24
+computed = "The 20-session z-scores of the pair's spread, how many sessions the held unit takes to settle, and which sessions the spike multiple flags. The lookback was chosen after it, as #6 says"
+returns = false
+settings = ["chan_bollinger.data.lookback", "chan_bollinger.data.spike_multiple"]
+where = "https://github.com/l3a0/ithildin-runtime/issues/41#issuecomment-7122847336"
+
+[[read]]
+instruments = ["GLD", "USO"]
+first = 2004-11-18
+last = 2026-09-03
+made_from = 2026-11-24
+made_to = 2026-11-24
+computed = "A count of the bars whose own prices contradict each other, USO from 2006-04-10. It was put to the owner with the choice of lookback"
+returns = false
+settings = ["chan_bollinger.data.lookback"]
+where = "https://github.com/l3a0/ithildin-runtime/issues/6#issuecomment-7131560352"
+
+[[read]]
+instruments = ["GLD", "USO"]
+first = 2004-11-18
+last = 2026-09-03
+made_from = 2026-11-24
+made_to = 2026-11-24
+computed = "The spike multiple checked again at a lookback of 60 sessions, USO from 2006-04-10"
+returns = false
+settings = ["chan_bollinger.data.spike_multiple"]
+where = "https://github.com/l3a0/ithildin-runtime/issues/110#issuecomment-7138177804"
+
+[[read]]
+instruments = ["GLD", "USO"]
+first = "unknown"
+last = "unknown"
+made_from = 2026-11-25
+made_to = 2026-11-25
+computed = "How many of 10,354 closes reach the bound past which a one-session step halts a decision, and how often the spike multiple misses a split planted on a real lookback. The platform's bound, which no strategy's file sets, was chosen after it"
+returns = false
+settings = ["chan_bollinger.data.spike_multiple"]
+where = "https://github.com/l3a0/ithildin-runtime/issues/174"
+
+[[read]]
+instruments = ["GLD", "USO"]
+first = 2006-04-26
+last = 2026-11-25
+made_from = 2026-11-25
+made_to = 2026-11-26
+computed = "The stress move, and a second vendor's closes on the sessions of the largest moves. The size of a position was set from the move, and each limit named here from that size"
+returns = false
+settings = [
+    "chan_bollinger.portfolio.gross",
+    "chan_bollinger.risk.max_gross",
+    "chan_bollinger.risk.max_net",
+    "chan_bollinger.risk.loss_stop",
+    "chan_bollinger.risk.max_order_qty",
+    "chan_bollinger.risk.max_position",
+]
+where = "https://github.com/l3a0/ithildin-runtime/issues/137#issuecomment-7180871898"
