@@ -46,8 +46,8 @@ SIDES: Mapping[date, Mapping[str, tuple[float, float]]] = {
     NARROW: {"GLD": (99.99, 100.01), "USO": (49.99, 50.01)},
     WIDE: {"GLD": (99.97, 100.03), "USO": (49.96, 50.04)},
     WIDER: {"GLD": (199.84, 200.16), "USO": (24.9775, 25.0225)},
-    # USO's 0.24 on 50 is 0.0048 of the midpoint, past the 0.002 the file writes.
-    REFUSED: {"GLD": (99.99, 100.01), "USO": (49.88, 50.12)},
+    # GLD alone is too wide. Its 0.48 on 100 is 0.0048, past the 0.002 the file writes.
+    REFUSED: {"GLD": (99.76, 100.24), "USO": (49.99, 50.01)},
     # Refused for its age and for USO's width, so one session counts under two reasons.
     OLD: {"GLD": (99.99, 100.01), "USO": (49.88, 50.12)},
     UNSHARED: {"GLD": (99.99, 100.01), "USO": (49.99, 50.01)},
@@ -214,14 +214,15 @@ def test_a_strategy_that_closes_outside_the_auction_is_refused(tmp_path: Path) -
         qs.measure(FolderBucket(tmp_path), tmp_path / "m", mixed, NARROW, OLD, clock=Clock())
 
 
+@pytest.mark.parametrize(("kind", "named"), [(OSError, "OSError: "), (Halt, "")])
 def test_an_error_that_names_folders_prints_none(
-    lake: Path, monkeypatch: pytest.MonkeyPatch
+    lake: Path, monkeypatch: pytest.MonkeyPatch, kind: type[Exception], named: str
 ) -> None:
     def broken(*args: object, **kwargs: object) -> None:
-        raise OSError(f"{lake}/manifest.jsonl and /elsewhere/x went missing")
+        raise kind(f"{lake}/manifest.jsonl and /elsewhere/x went missing")
 
     monkeypatch.setattr(qs, "measure", broken)
-    said = "quoted_spread: OSError: <lake>/manifest.jsonl and <path> went missing\n"
+    said = f"quoted_spread: {named}<lake>/manifest.jsonl and <path> went missing\n"
     assert run(lake) == (1, "", said)
 
 

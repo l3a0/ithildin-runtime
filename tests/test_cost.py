@@ -389,7 +389,10 @@ BAD_TERMS = {
     "a-kind-in-capitals": ({**TERM, "kind": '"CHARGE"'}, "has the kind 'CHARGE'"),
     "a-kind-that-is-a-list": ({**TERM, "kind": '["charge"]'}, "has the kind"),
     "an-unknown-side": ({**TERM, "side": '"buy"'}, "has the side 'buy'"),
-    "an-empty-source": ({**TERM, "source": '""'}, "has the source ''"),
+    "an-empty-source": (
+        {**TERM, "source": '""'},
+        "has the source ''. Write a dated published text, `Assumed` and how the figure was",
+    ),
     "a-blank-source": ({**TERM, "source": '"  "'}, "has the source '  '"),
     "a-placeholder-with-no-reason": (
         {**TERM, "source": '"placeholder: "'},
@@ -560,8 +563,9 @@ def test_each_of_chans_tracked_terms_alone() -> None:
         said = ("No commission", "SEC fee of $20.60 per million", "FINRA trading activity fee")
         said += ("the sum of 0.000008 in fee alert 2026-3, 0.000002 in 2026-2 and 0.000021",)
         said += ("over 32 of the 38 sessions from 2026-11-02 to 2026-12-24",)
-        for text, term in zip(said, terms, strict=True):
-            assert text in term.source
+        sites = ("alpaca.markets", "www.sec.gov", "www.finra.org", "www.catnmsplan.com", "")
+        for text, site, term in zip(said, sites, terms, strict=True):
+            assert text in term.source and site in term.source
 
 
 def test_each_of_chans_tracked_terms_names_a_source_and_the_day_it_was_read() -> None:

@@ -96,7 +96,7 @@ __all__ = ["DECISION", "Spreads", "half_spread", "main", "measure", "round_trip"
 DECISION = BeforeClose(20)
 # The fewest sessions a mean and its standard error are read from.
 FEWEST = 2
-# The one `[execution]` section whose every order fills in the closing auction.
+# The one `[execution]` section this command serves. Its every order fills in the closing auction.
 AT_THE_CLOSE = {"order": "market_on_close"}
 
 

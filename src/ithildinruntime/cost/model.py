@@ -145,7 +145,7 @@ def _term(entry: object, refuse: Callable[[str], Halt]) -> CostTerm:
 
 
 def _named(source: str) -> bool:
-    """Whether a source names a published text, or is `placeholder:` and a reason."""
+    """Whether a source names a text or an assumption, or is `placeholder:` and a reason."""
     if not source.casefold().startswith("placeholder"):
         return bool(source)
     return source.startswith(_PLACEHOLDER) and bool(source.removeprefix(_PLACEHOLDER).strip())
