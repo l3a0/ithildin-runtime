@@ -181,7 +181,8 @@ CLOSE_RULE = (
 # cancels every order in the account and a close's leg has no partner to wait for.
 RESTS_ALONE = (
     "An order of a close after a broker's own trade rests alone on purpose, so it is no reason to "
-    "pull. `ithildin status` names each one, so count any other as a leg that may rest unhedged"
+    "pull. Where it can read the journal, `ithildin status` names each one on its line "
+    "`<account> close of <strategy>`"
 )
 
 # What a page adds where it asks for a cancel of any order that rests into the next session.

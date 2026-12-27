@@ -84,8 +84,7 @@ this order. docs/architecture/06-runtime.md's
       before the decision's own plan, and no end of it cancels another. One left
       in doubt halts the stage, and so does one the gate refused because the
       loss stop could not be read. Any other refused or held one pages and stops
-      nothing else. A leg held at the last check before the broker's call is one
-      of those whatever held it, since each later order reads every control again.
+      nothing else.
 6. `plan_orders`, and then the `decision` entry, which names every file the plan
    was made from, before anything is asked or sent. A plan of this decision the
    journal already holds that is not this one halts, with an alarm naming both.
@@ -917,11 +916,8 @@ class SendStage:
         `close` entry, and the next decision pages again, where the other order
         would leave a close nobody was told of.
 
-        A leg refused on a cap, or held, stops no other strategy. Three things halt
-        the stage: a leg still in doubt after its lookups, a leg the gate refused
-        because the loss stop could not be read, and a store that stops answering.
-        Where the journal took the leg's `abandoned` all the same, that store held
-        this leg alone, and each later order makes every check again.
+        A leg refused on a cap, or held, stops no other strategy. `_leg` says what
+        halts the stage.
         """
         account, path, at = self._account, ready.path, pair.at
         view = ready.view
@@ -1001,7 +997,9 @@ class SendStage:
         and the next decision plans it again. A leg in doubt is looked up as any
         order is. In three cases each later leg is journaled `abandoned` and the
         stage halts: the leg stays in doubt, a stop was asked during the lookups,
-        or the gate refused the leg because the loss stop could not be read.
+        or the gate refused the leg because the loss stop could not be read. An
+        `Outage` of the path halts it too, and so does a journal that cannot be read
+        after the send. The next recover then settles the rest.
         """
         order = orders[place]
         name = order.client_order_id

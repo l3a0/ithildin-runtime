@@ -1636,6 +1636,20 @@ def test_a_rerun_on_an_older_trade_says_what_the_newest_one_left(newest: str) ->
     assert ("Switch it on last with" in out) is (newest == "other")
 
 
+@pytest.mark.parametrize("flat", [False, True])
+def test_a_rerun_with_no_switch_says_whether_anything_is_left_to_close(flat: bool) -> None:
+    store, journal = world()
+    first = kept(journal, fill("x::0", "x-0", 1))
+    assert confirm(store, first, source="other")[0] == ithildin.DONE
+    journal.view()
+    newest = kept(journal, fill("x::1", "x-1", -1 if flat else 1))
+    assert confirm(store, newest, source="broker")[0] == ithildin.DONE
+    del store.blobs[off_switch_key(NAME, DRILL)]
+    code, out, _ = confirm(store, first, source="other")
+    assert code == ithildin.DONE and f"{DRILL} is not off" in out
+    assert ("no decision closes what is left" in out) is not flat
+
+
 def test_a_rerun_says_a_close_under_another_switch_off_goes_out() -> None:
     """The first trade's close was declined, and the second trade started one of its own."""
     store, journal = world()

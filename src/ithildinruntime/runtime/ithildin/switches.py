@@ -796,7 +796,8 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
             f"the close of what the broker's own trade left {strategy} is over, so until "
             f"another trade of the broker's own is confirmed, no decision closes {left} and no "
             f"page after a session's close names it.{may} "
-            "`ithildin strategy on` makes the next decision trade to its full target again"
+            "`ithildin strategy on` makes the next decision trade to its full target again, once "
+            "nothing else stops the account"
         )
     say(_resting(view, strategy, account.mode))
 

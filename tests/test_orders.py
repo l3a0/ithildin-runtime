@@ -274,6 +274,11 @@ def test_a_close_never_passes_flat_however_many_orders_fill(held, opens, wanted)
     assert closing(gates.book({CHAN: {GLD: held}}, orders)) == wanted
 
 
+def test_an_order_that_closes_one_instrument_shortens_no_other_leg() -> None:
+    book = gates.book({CHAN: {GLD: 3, USO: 5}}, (gates.order(-1),))
+    assert closing(book) == [(GLD, -2), (USO, -5)]
+
+
 @pytest.mark.parametrize(
     ("held", "step", "wanted"),
     [("2.5", ONE, -2), ("-2.5", ONE, 2), ("0.4", ONE, None), ("0.4", d("0.1"), "-0.4")],

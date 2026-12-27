@@ -498,13 +498,14 @@ def _switch_off(tools: Tools, account: Account, view: View, one: OutsideFill, sa
     named = view.persons[one.entry.off]
     assert isinstance(named, StrategyOffEntry)
     stands = _stored(tools.store, off_switch_key(account.name, strategy))
+    closing = closing_of(view, strategy)
+    left = closing is not None and closing.left != ()
     if stands is None:
-        said = ", so no decision closes what is left" if one.entry.source == "broker" else ""
+        said = ", so no decision closes what is left" if left else ""
         say(f"{strategy} is not off: the switch-off entry {one.seq} names no longer stands{said}")
         return
     standing = (stands.etag, stands.stored_at)
-    closing = closing_of(view, strategy)
-    if closing is not None and closing.left != () and closing.off == standing:
+    if closing is not None and left and closing.off == standing:
         by = view.outside_fills[closing.fill].entry.off
         switch = view.persons[by]
         assert isinstance(switch, StrategyOffEntry)
@@ -526,8 +527,8 @@ def _switch_off(tools: Tools, account: Account, view: View, one: OutsideFill, sa
         return
     # #152's close of what the broker left reads the standing version, so it would not start.
     declined = (
-        ". A close of what the broker left reads that as declined, so none starts from this entry"
-        if one.entry.source == "broker"
+        ". A close of what the broker left reads that as declined, so no decision closes it"
+        if left
         else ""
     )
     say(

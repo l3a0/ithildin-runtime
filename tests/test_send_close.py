@@ -34,17 +34,21 @@ from ithildinruntime.core import (
     strategy_halts_prefix,
 )
 from ithildinruntime.core.broker_step import CLOSE_RULE
+from ithildinruntime.execution import send as send_module
 from ithildinruntime.execution.brokers.faults import Faults, Late, OrderFault
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
+from ithildinruntime.execution.latch import Latch
 from ithildinruntime.execution.order_path import OrderPath
 from ithildinruntime.execution.retrying import TRIES
 from ithildinruntime.journal import (
     CancelEntry,
     CloseEntry,
     Journal,
+    StopFiredEntry,
     StrategyOffEntry,
     StrategyOnEntry,
     VerdictEntry,
+    closing_of,
     open_closes,
     record_of,
 )
@@ -55,6 +59,7 @@ from tests.support.send_world import CHAN, ONE, RESTARTED, SendWorld, lapsing, s
 from tests.support.sim_world import ACCOUNT, FULL, GLD, USO, after, close_of
 from tests.support.watched_broker import watch_cancels, watch_submits
 from tests.test_close import closed
+from tests.test_close_past_stop import PAST
 
 DAYS = [FULL, after(FULL), after(FULL, 2), after(FULL, 3), after(FULL, 4)]
 CLOSES = {GLD: {day: 100 + n for n, day in enumerate(DAYS)}, USO: dict.fromkeys(DAYS, 20)}
@@ -144,6 +149,9 @@ def test_the_next_decision_closes_what_the_strategy_holds_and_the_one_after_find
         *["intent", "verdict", "sending", "ack"] * 2,
         "decision",
     ]
+    view = made.view()
+    decided = view.decisions[max(view.decisions)]
+    assert decided.synced >= view.orders[smaller].entries[-1].seq
     outcome = made.outcome(result)
     assert [(o.client_order_id, o.state) for o in outcome.orders] == [
         (larger, OrderState.ACKNOWLEDGED),
@@ -889,6 +897,86 @@ def test_the_read_after_the_close_names_the_entry_of_a_leg_the_broker_rejected()
     named = made.view().orders[first].entries[-1].seq
     assert named < made.view().through.seq
     assert f"GLD Rejected (journal entry {named} holds the broker's answer)" in reason
+
+
+def _just_before_the_close(monkeypatch, act) -> list[CloseEntry]:
+    """Run `act` once, between the plan of a `close` and the write that stores it."""
+    real, seen = send_module.recorded, []
+
+    def recorded(account, view, decide, report):
+        entry = decide(view)
+        if isinstance(entry, CloseEntry) and not seen:
+            seen.append(entry)
+            act(entry)
+        return real(account, view, decide, report)
+
+    monkeypatch.setattr(send_module, "recorded", recorded)
+    return seen
+
+
+def test_a_close_another_writer_planned_first_sends_no_order_of_this_one(monkeypatch) -> None:
+    made = world()
+    before = len(made.submits())
+
+    def another(entry: CloseEntry) -> None:
+        writer = Journal(made.store, ACCOUNT, "d" * 32)
+        view = writer.view()
+        _, view = writer.record(view, view.reads[entry.read], made.clock.now())
+        seq = view.through.seq
+        writer.record(view, replace(entry, read=seq, synced=seq), made.clock.now())
+
+    seen = _just_before_the_close(monkeypatch, another)
+    assert made.send_stage().halt is None
+    (stored,) = closes(made)
+    assert len(seen) == 1 and stored != seen[0] and len(made.submits()) == before
+
+
+def test_a_switch_on_just_before_the_close_is_stored_ends_it_and_halts_nothing(monkeypatch) -> None:
+    made = world()
+    before = len(made.submits())
+
+    def on(_: CloseEntry) -> None:
+        off = made.store.head(off_switch_key(ACCOUNT, CHAN))
+        assert off is not None
+        writer = Journal(made.store, ACCOUNT, "d" * 32)
+        entry = StrategyOnEntry(CHAN, off.etag, off.stored_at, "back on", BY)
+        writer.record(writer.view(), entry, made.clock.now())
+
+    seen = _just_before_the_close(monkeypatch, on)
+    assert made.send_stage().halt is None
+    assert len(seen) == 1 and closes(made) == [] and len(made.submits()) == before
+
+
+def test_a_firing_the_journal_has_not_taken_sends_no_close(monkeypatch) -> None:
+    """The process holds the firing in memory as the stage reads the stop."""
+    made = world({GLD: -3, USO: 0})
+    before = len(made.submits())
+    real, held = Latch.state, []
+
+    def state(self, *args, **given):
+        if not held:
+            held.append(StopFiredEntry("a" * 32, "d-1", "r-1", made.at, PAST, "a loss past it"))
+            self._pending.extend(held)
+        return real(self, *args, **given)
+
+    monkeypatch.setattr(Latch, "state", state)
+    assert made.send_stage().halt is not None
+    assert held and closes(made) == [] and len(made.submits()) == before
+
+
+def test_a_switch_off_stored_first_and_journaled_last_ends_no_close() -> None:
+    """The version the trade names still stands, so the close goes out and what it leaves pages."""
+    made = world(faults=Faults(orders={order_id(CHAN, close_of(DAYS[1]), 1): OrderFault.REJECT}))
+    (named,) = (e for e in made.view().persons.values() if isinstance(e, StrategyOffEntry))
+    writer = Journal(made.store, ACCOUNT, "c" * 32)
+    early = named.stored_at - timedelta(seconds=1)
+    older = StrategyOffEntry(CHAN, "an-older-version", early, "at once", BY)
+    writer.record(writer.view(), older, made.clock.now())
+    closing = closing_of(made.view(), CHAN)
+    assert closing is not None and not closing.declined
+    assert made.send_stage().halt is None
+    assert [made.states()[name] for name in ids(made)] == ["Rejected", "Acknowledged"]
+    assert [name for name, _ in open_closes(made.view(), DAYS[1])] == [CHAN]
 
 
 def test_a_strategy_whose_close_a_person_ended_is_not_named_after_the_close() -> None:

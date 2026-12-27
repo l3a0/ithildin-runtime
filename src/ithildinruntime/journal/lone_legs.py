@@ -220,10 +220,17 @@ def _version(view: View, fill: int) -> StrategyOffEntry:
 
 
 def _declined(view: View, strategy: str, fill: int) -> bool:
-    """Whether a switch-off after the one the `outside_fill` at `fill` names ended its close."""
+    """Whether a switch-off after the one the `outside_fill` at `fill` names ended its close.
+
+    A switch-off is journaled after its write, so one stored first can be
+    journaled last. It wrote no version over the one that stands, so it ends
+    nothing. A store's times are whole seconds, so of two stored in one second the
+    later entry reads as the one that stands.
+    """
     named, version = view.outside_fills[fill].entry.off, _version(view, fill)
     return any(
         (entry.off, entry.stored_at) != (version.off, version.stored_at)
+        and entry.stored_at >= version.stored_at
         for seq, entry in view.persons.items()
         if seq > named and isinstance(entry, StrategyOffEntry) and entry.strategy == strategy
     )

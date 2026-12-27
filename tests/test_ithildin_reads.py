@@ -266,7 +266,9 @@ def test_status_shows_what_holds_the_account_with_each_halts_reason_and_age() ->
         journal, StrategyOffEntry("drill_rest", off.etag, off.stored_at, "a found error", BY)
     )
     # Two switch-offs at once can be journaled in the other order from their writes.
-    add(journal, StrategyOffEntry("drill_rest", "older", off.stored_at, "an older one", BY))
+    earlier = off.stored_at - timedelta(seconds=1)
+    add(journal, StrategyOffEntry("drill_rest", off.etag, earlier, "an older one", BY))
+    add(journal, StrategyOffEntry(CHAN, off.etag, off.stored_at, "another strategy's", BY))
     hold(store)
     stopped = StrategyHalt(
         1, NAME, "drill_rest", "unclean_stop", "the supervisor stopped uncleanly", RUN, NOW
@@ -634,10 +636,14 @@ def test_a_read_that_fails_is_said_and_the_rest_still_prints(answer: str, code: 
 def test_a_journal_that_cannot_be_read_lists_every_halt_as_standing() -> None:
     store, _ = base()
     hold(store)
+    put(store, off_switch_key(NAME, "drill_rest"), b"")
     put(store, journal_entry_key(NAME, 2), b"not json")
     code, out, _ = run(store, "status")
     assert code == ithildin.REFUSED
     assert lines_of(out, "journal could not be read:")
+    assert "switched off" in lines_of(out, "strategy drill_rest:")[0]
+    # An entry nobody could read may name the switch-off, so the line claims nothing of one.
+    assert not [line for line in out if "No entry of the journal says" in line]
     assert (
         f"{NAME} open halts: the journal could not be read, so no clear is counted and every "
         "halt stored is listed as standing. Each unmatched entry, fill in dispute and "

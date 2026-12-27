@@ -517,7 +517,7 @@ def test_each_step_keeps_its_urgency_and_the_act_its_reason_asks_for() -> None:
     assert "Leave the strategy off until `ithildin status` says the close is done" in planned
     assert "only the owner raising that cap lets it out" in left
     assert "For the kill switch, the close waits for its clear" in left
-    assert "For a loss stop nobody could read, every strategy's orders stopped too" in left
+    assert "For a loss stop nobody could read, find why the read failed" in left
     assert "For a rejection, tell the owner which journal entry" in left
     # A takeover's and a late cancel's reasons describe a switch already pulled and ask for no
     # pull at once, so their step is the cancel alone.
