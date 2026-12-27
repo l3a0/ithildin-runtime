@@ -84,7 +84,7 @@ _ENDED_DISPUTE = 896
 _CLOSE = 921
 # #910's pull request reads a registered sample's opening and its end one release before #914's
 # command writes the one and #915's supervisor the other.
-_SAMPLE = 923
+_SAMPLE = 924
 
 READERS: Mapping[str, int] = MappingProxyType(
     {
