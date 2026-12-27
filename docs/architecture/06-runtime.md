@@ -1087,7 +1087,7 @@ Paper's comparison, in `monitoring/paper.py`, asks one question of each decision
 1. **An order paper sent** has a `sending` entry in the journal, and no `abandoned` entry by the end of the decision's send stage. A gate's pass is not enough, because an order can pass the gate and never leave.
 2. **An order the replay emitted** is one the replay planned and its gate passed.
 3. **The end of the send stage** is the time the store gives the stage's result, plus two seconds. The store gives a time in whole seconds, so one second covers what it cuts off. The other is `CLOCK_BOUND`, by which the VM's clock may differ from the store's.
-4. **An order under a time the plan does not list** is judged at the session's last decision, where that time or its `sending` entry is of that day, since no other decision would judge it. An order is judged by none where no comparison of its time's day, or of its `sending` entry's day, runs after that entry.
+4. **An order under a time the plan does not list** is judged at the session's last decision, where that time or its `sending` entry is of that day, since no other decision would judge it. An order is judged by none where no comparison of its time's day, or of its `sending` entry's day, runs after that entry. One sent after its own decision's send stage ended is no error where the replay gives it too and no stop it should have obeyed stood before its `sending` entry.
 
 **Table:** How each paper decision ends
 

@@ -180,7 +180,9 @@ PAPER_DIFFERS = Kind(
         "strategy off`. An order it lists as open can still fill at the close. Where one "
         f"should not, pull the kill switch with {pull_step('<account>', DIFFERS_ENTRY)}, which "
         f"cancels every open order in the account, before the cancel cutoff {CANCEL_CUTOFF} "
-        "minutes before the close. Past the cutoff, pull at once all the same"
+        "minutes before the close. Past the cutoff, pull at once all the same. Where the "
+        "comparison says an order went out past a stop or a stored halt, tell the owner and pull "
+        "at once, whether or not an order is open"
     ),
 )
 PAPER_UNCOMPARED = Kind(

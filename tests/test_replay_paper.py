@@ -1084,7 +1084,8 @@ def test_10_the_found_errors_page_says_what_to_do(paper: Paper) -> None:
         "strategy off`. An order it lists as open can still fill at the close. Where one should "
         f"not, pull the kill switch with `{pull}`, which cancels every open order in the account, "
         f"before the cancel cutoff {CANCEL_CUTOFF} minutes before the close. Past the cutoff, "
-        "pull at once all the same"
+        "pull at once all the same. Where the comparison says an order went out past a stop or a "
+        "stored halt, tell the owner and pull at once, whether or not an order is open"
     )
     # The runbook's step pulls under the same name, which its clear then names.
     runbook = (Path(__file__).parents[1] / "docs/what-a-person-runs.md").read_text(encoding="utf-8")
