@@ -919,6 +919,9 @@ def test_a_kill_beside_the_close_entry_still_pages_and_the_next_decision_closes(
     assert len(closes(made)) == (when == "after") and len(made.submits()) == 2
     # The page went before the entry, so no close is journaled that nobody was told of.
     assert len(pages(made, PLANNED)) == 1
+    ((_, left),) = open_closes(made.view(), DAYS[1])
+    ends = "GLD with no entry, USO with no entry" if when == "after" else "no decision of the"
+    assert ends in left
     made.restart()
     again = made.send_attempt(made.sender(writer="f" * 32, runner=RESTARTED), lapsing(made))
     assert "claim" in reason_of(again) and len(made.submits()) == 2

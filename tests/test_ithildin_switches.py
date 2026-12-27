@@ -1523,6 +1523,39 @@ def test_a_strategy_on_refuses_while_an_order_of_a_close_may_still_fill(ended: b
     assert "Only the kill switch cancels it sooner" in err
 
 
+def test_a_close_sent_as_a_strategy_on_is_journaled_still_refuses_it(monkeypatch) -> None:
+    store = ready()
+    order = planned(1, -1, strategy=CHAN)
+    (traded,) = _closing(store).view().outside_fills
+    real, sent = Journal.record, []
+
+    def record(self, view, entry, *given, **named):
+        if isinstance(entry, StrategyOnEntry) and not sent:
+            sent.append(order)
+            stage = Journal(store, NAME, "e" * 32)
+            stage.view()
+            closed = close(order, fill=traded, read=add(stage, read()), strategy=CHAN)
+            add(stage, IntentEntry(add(stage, closed), order))
+        return real(self, view, entry, *given, **named)
+
+    monkeypatch.setattr(Journal, "record", record)
+    argv = ("strategy", "on", "--account", NAME, "--strategy", CHAN, "--reason", "r")
+    code, _, err = run(store, *argv)
+    assert sent and code == ithildin.REFUSED and OFF in store.blobs
+    assert f"an order of a close at the broker or unanswered: {order.client_order_id}." in err
+
+
+def test_an_ordinary_order_of_a_strategy_is_no_order_of_a_close() -> None:
+    store = ready()
+    order = planned(1, 1, strategy=CHAN)
+    journal = Journal(store, NAME, WRITER)
+    journal.view()
+    add(journal, IntentEntry(add(journal, decision(order, read=add(journal, read()))), order))
+    off(store)
+    argv = ("strategy", "on", "--account", NAME, "--strategy", CHAN, "--reason", "r")
+    assert run(store, *argv)[0] == ithildin.DONE and OFF not in store.blobs
+
+
 def test_an_order_of_a_close_that_a_later_trade_ended_still_refuses_the_switch_on() -> None:
     """A trade that is not the broker's own ends the close, and the order may fill all the same."""
     store = ready()

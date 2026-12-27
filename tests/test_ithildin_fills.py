@@ -1654,13 +1654,14 @@ def test_a_rerun_with_the_switch_changed_says_whether_anything_is_left_to_close(
     code, out, _ = confirm(store, first, source="other")
     assert code == ithildin.DONE
     assert (f"{DRILL} is not off" if gone else "is off by another switch-off") in out
-    left = "so no decision closes it until another"
+    left = ["so no decision closes it until another"]
     if gone:
-        left = (
-            "no decision closes what is left, and once nothing else stops the account the next one "
-            "trades to its full target, which `ithildin strategy off` stops"
-        )
-    assert (left in out) is not flat
+        left = [
+            "no decision closes what is left",
+            "once nothing else stops the account the next one trades to its full target, which "
+            f"`ithildin strategy off --account {NAME} --strategy {DRILL} --reason <why>` stops",
+        ]
+    assert [words in out for words in left] == [not flat] * len(left)
 
 
 def test_a_rerun_says_a_close_under_another_switch_off_goes_out() -> None:

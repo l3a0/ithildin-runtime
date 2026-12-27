@@ -372,6 +372,26 @@ def test_a_strategy_that_still_holds_what_a_brokers_trade_left_is_named(world: W
     assert " 3" not in leg.reason and report.missing == ()
 
 
+def test_a_lone_leg_shows_though_an_unmatched_fill_leaves_the_journal_no_book(
+    world: World,
+) -> None:
+    from tests.support.journals import unmatched_fill
+
+    account = Account.in_world(world)
+    lone, other = account.decide(MON, (GLD, 2), (USO, -6))
+    account.send(MON, lone, other)
+    account.fill(MON, lone, 2, "205")
+    at = decided(MON)
+    seq = account.put(read(at), at)
+    account.put(unmatched_fill(fill("z::1", "z-1", 1, "200", at=at), seq), at)
+    report = Session(world, MON).stored(close_halt="the book differs").report()
+    # The read after the close halts before its page, so the report is what names the leg.
+    (leg,) = report.lone_legs or ()
+    assert leg.scope == lone.client_order_id
+    # What a broker's trade left is still unknown, and the figure says so.
+    assert missing(report)[LONE_LEGS] is True
+
+
 def test_a_halted_close_still_shows_the_figures_beside_its_halt(world: World) -> None:
     Account.in_world(world)
     halt = "the broker did not answer the read after the close"
@@ -831,7 +851,7 @@ def test_each_figure_goes_missing_alone(world: World, monkeypatch: pytest.Monkey
     with monkeypatch.context() as patched:
         patched.setattr(module, "lone_legs", broken)
         report = Session(world, MON).stored().report()
-    assert missing(report) == {LONE_LEGS: True}
+    assert missing(report) == {LONE_LEGS: True} and report.lone_legs is None
     # A position whose opening order the view does not hold leaves the window missing alone.
     stray = Position(ACCOUNT, CHAN, 1, None, (Counted("no-such-order", 1, D(RISK)),))
     with monkeypatch.context() as patched:

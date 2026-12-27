@@ -1063,6 +1063,9 @@ def _explaining(
     if ours is not None and theirs is not None:
         found.append(_Explaining("the halt shadow's send stage stored", _in_orders))
     held: dict[str, int] = {}
+    # A hold found with no entry is journaled after the `clear` that released it, so what ends
+    # one is judged by the firing the clear names, never by where its entry sits.
+    cleared: set[str] = set()
     # Every entry under the bound, which the switch's fold reads for its four kinds.
     read: list[tuple[int, Record]] = []
     off: dict[tuple[str, str], tuple[int, bool, datetime]] = {}
@@ -1078,7 +1081,7 @@ def _explaining(
             case HoldEntry():
                 held.setdefault(record.firing, entry.seq)
             case ClearEntry():
-                held.pop(record.firing, None)
+                cleared.add(record.firing)
             case StrategyOffEntry():
                 off[record.strategy, record.off] = entry.seq, entry.seq > through, record.stored_at
             case StrategyOnEntry():
@@ -1100,7 +1103,11 @@ def _explaining(
                 if AGED_WORDS in gone[1]:
                     said = f"the quote's age that ended {gone[0]}"
                     found.append(_Explaining(said, _touches(gone[0])))
-    found += [_Explaining(f"the hold at entry {seq}", stopped) for seq in held.values()]
+    found += [
+        _Explaining(f"the hold at entry {seq}", stopped)
+        for firing, seq in held.items()
+        if firing not in cleared
+    ]
     # The journal's one fold of the switch's kinds says which pulls stand, as the tool's clear
     # reads it. A clear journaled whose write never landed removes its pull here while the blob
     # still holds it, so the difference reads as unexplained, which pages. A pull stored in the

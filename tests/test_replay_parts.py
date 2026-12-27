@@ -201,6 +201,14 @@ def test_a_record_that_stops_shadow_explains_where_shadow_stopped_until_cleared(
     assert explained(shadow((BEFORE, standing), (BEFORE, cleared)), SHADOW_STOPPED) == []
 
 
+def test_a_hold_journaled_after_its_own_clear_explains_nothing() -> None:
+    """Recover journals the hold of a blob it finds, though a person cleared it first."""
+    hold, clear = HoldEntry(FIRING, "the book differs"), ClearEntry(FIRING, None, "put right", BY)
+    assert explained(shadow((BEFORE, clear), (BEFORE, hold)), SHADOW_STOPPED) == []
+    other = dataclasses.replace(clear, firing="another")
+    assert len(explained(shadow((BEFORE, other), (BEFORE, hold)), SHADOW_STOPPED)) == 1
+
+
 def test_a_fired_stop_explains_no_close_and_a_hold_still_does() -> None:
     """A stop lets a close out, so one shadow did not send pages. A hold stops every order."""
     leg = dataclasses.replace(SHADOW_STOPPED, close=True)
