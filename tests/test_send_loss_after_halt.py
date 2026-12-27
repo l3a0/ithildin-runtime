@@ -1153,6 +1153,7 @@ class _View:
 
     def __init__(self, doubt: tuple[str, ...], sent: bool) -> None:
         self.stop, self.persons, self.suite_ends, self.breaker_releases = _Stop(), {}, {}, {}
+        self.sample_ends: dict[int, object] = {}
         self.reads: dict[int, object] = {}
         self.account_book = _Book(doubt)
         self.sent_at = gates.DECISION if sent else None
@@ -1175,6 +1176,14 @@ def test_the_syncs_halts_that_prove_nothing_of_the_loss_are_marked(
     with pytest.raises(send._Unproven, match=why) as halted:
         send._synced(view, recovered, seq, None, None)  # type: ignore[arg-type]
     assert halted.value.sent is sent
+
+
+def test_a_sample_s_entries_never_let_another_writer_s_through() -> None:
+    """An opening at 2 and an end at 3 pass, and the entry at 4 halts and is the one named."""
+    view = _View((), False)
+    view.persons, view.sample_ends = {2: object()}, {3: object()}
+    with pytest.raises(send._Unproven, match="entries 4 came after the book recover stored"):
+        send._synced(view, 1, 5, None, None)  # type: ignore[arg-type]
 
 
 def test_an_account_that_never_sent_an_order_holds_nothing() -> None:

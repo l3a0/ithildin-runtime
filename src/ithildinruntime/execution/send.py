@@ -2740,12 +2740,14 @@ def _synced(view: View, recovered: int, seq: int, ref: BlobRef, read: AccountRea
 
     Between recover's book and this sync's `read` entry the journal may hold
     reads, the loss stop's entries, a person's entries, a contract-suite run's
-    `suite_end` and a breaker's releases alone, since anything else moved the
-    book after recover stored it. Another thread's firing may land there, and
-    so may a person's `clear`, switch or switch-off through the `ithildin`
+    `suite_end`, a breaker's releases and a registered sample's end alone, since
+    anything else moved the book after recover stored it. Another thread's firing
+    may land there, and so may a person's `clear`, switch or switch-off through the `ithildin`
     tool, a contract-suite run's `suite_end`, which a person's release may
-    write and which moves no book, and a `breaker_release`, which another
-    instance's breaker may write and which moves no book either. None of a
+    write and which moves no book, a `breaker_release`, which another
+    instance's breaker may write and which moves no book either, and a
+    `sample_ended`, which the supervisor is to write and which moves none. A
+    sample's opening, `sample_opened`, is a person's entry. None of a
     person's kinds moves a book recover stored: a `clear` releases only an
     unmatched entry or a dispute, and recover's book halts while either stands,
     and the send reads the kill switch and each strategy's off switch before
@@ -2754,7 +2756,7 @@ def _synced(view: View, recovered: int, seq: int, ref: BlobRef, read: AccountRea
     it moves the book, so one that lands here halts, and the account holds.
     """
     latch, persons, ended = view.stop.entries, view.persons, set(view.suite_ends.values())
-    released = view.breaker_releases
+    released, samples = view.breaker_releases, view.sample_ends
     sent = view.sent_at is not None
     if moved := [
         n
@@ -2764,6 +2766,7 @@ def _synced(view: View, recovered: int, seq: int, ref: BlobRef, read: AccountRea
         and n not in persons
         and n not in ended
         and n not in released
+        and n not in samples
     ]:
         raise _Unproven(
             f"entries {', '.join(map(str, moved))} came after the book recover stored, and before "

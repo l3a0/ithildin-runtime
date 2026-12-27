@@ -1,8 +1,8 @@
 """The comparison of each shadow session's orders with a replay of the same day.
 
-07-deployment.md's rule that shadow is healthy on a digest only when every
-decision's orders on it match what a replay of the same day emits needs a
-result each session, which paper's promotion job reads. Monitoring's stage
+07-deployment.md's rule that a digest is held from paper while a decision's
+orders on it differ from what a replay of the same day emits needs a result
+each session, which paper's promotion job reads. Monitoring's stage
 pings the dead-man check at each decision, and a replay that runs a session's
 stages again must not hold that ping back, so the comparison is a stage of its
 own, `monitoring/replay`, in a row that reads the send stage. Its handler works
@@ -108,8 +108,7 @@ journaled record of the kinds listed above. This stage writes its result once a
 session, right after the send stage of the session's last decision, and a
 drill's own record is written after the drill, so even if this stage read it, a
 drill that acts on that last decision would write its own record too late. A
-session a drill halted is compared like any other, and `runtime.promotion`
-leaves it out of a release's health.
+session a drill halted is compared like any other.
 
 Paper compares too, by the rules `monitoring/paper.py` gives, which judge its
 orders rather than its halts. A backtest is its own replay, and the Live step
@@ -309,7 +308,7 @@ class ReplayResult:
 
     - `session` is the session it compares.
     - `release` is the release digest the run's plan names, so paper's
-      promotion counts the result toward that digest alone.
+      promotion reads the result for that digest alone.
     - `started_at` and `ended_at` stamp the comparison on the wall clock, and
       `seconds` is how long it took, rounded up to a whole second on the
       monotonic clock, which a stepped wall clock cannot shorten. `replayed`

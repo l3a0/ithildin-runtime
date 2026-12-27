@@ -18,9 +18,9 @@ but a pull of the kill switch still owed, as `outside_pull` says.
    skips. Each bound has a reader that would halt on an entry written across
    it: the send stage halts on an entry between recover's book and its own
    read unless it is a `read`, an entry of the loss stop or of a person, a
-   contract-suite run's `suite_end`, or a `breaker_release`, the replay
-   copies the journal only up to the decision's time, and the read after the
-   close reconciles.
+   contract-suite run's `suite_end`, a `breaker_release` or a
+   `sample_ended`, the replay copies the journal only up to the decision's
+   time, and the read after the close reconciles.
 2. **It never crosses the next decision.** It starts only where one pass at
    its limits, `PASS_LIMIT`, ends before the next decision, and no write or
    lookup starts within `NEAR` of it. No write starts where it could end past
