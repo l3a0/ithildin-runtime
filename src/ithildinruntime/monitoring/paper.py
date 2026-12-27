@@ -44,7 +44,9 @@ of its `decision` entry and of each `close` entry it journaled.
       refusal by a gate handed a loss stop is right whatever the journal says,
       such as over one the store would not let it read, or one a clear journaled
       and could not delete, so the halt explains that one. For a `close` only a
-      stop that could not be read makes it right.
+      stop that could not be read makes it right. A halt the replay's send stage
+      stored in the same words explains no order of a `close`, because a fired
+      stop halts both once the close has gone.
 5. **A halt on paper with no order that differs is no error**, since a broker's
    fault can halt a send. The decision is `explained`, its reason names the
    halt, and the halt pages by itself. Where the replay halted in the same
@@ -239,11 +241,14 @@ class _PaperComparing(_Comparing):
             for one in sent
             if (said := passed_over.get(one) or _wrong(one, planned, emitted)) is not None
         ]
+        # A fired stop halts both send stages once a close has gone, so that halt excuses no close.
+        same = send in ours and send in theirs and _plain(ours[send]) == _plain(theirs[send])
         explained: list[str] = []
         for name, one in emitted.items():
             if name in sent:
                 continue
-            why = _why(one, standing, refused, name in closing, send in ours)
+            close = name in closing
+            why = _why(one, standing, refused, close, send in ours and not (close and same))
             if why is None:
                 errors.append(
                     f"order {name} was emitted by the replay and not sent on paper, and no "
@@ -506,8 +511,8 @@ class PaperReplayStage(ReplayStage):
                 f"paper's session of {day} differs from its replay at {len(wrong)} of {total} "
                 f"decisions, in {', '.join(named)}. The first is the decision of "
                 f"{wrong[0].decision_at:%Y-%m-%dT%H:%M}Z. A session holding the operator's role "
-                "switches each strategy off next, with `ithildin strategy off --account "
-                f"{account} --strategy <s>`. Read {key}",
+                "switches off next each strategy that is still on, with `ithildin strategy off "
+                f"--account {account} --strategy <s>`. Read {key}",
                 scope=f"replay-differs:{day}",
             )
             self._send(alarm, f"replay-differs-{day}")

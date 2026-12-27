@@ -29,6 +29,7 @@ from ithildinruntime.core import (
     SEND_STAGE,
     SUITE,
     Halt,
+    Limit,
     Mode,
     OrderIntent,
     OrderType,
@@ -892,6 +893,22 @@ def test_a_fired_loss_stop_never_explains_a_missing_order_of_a_close(
         assert found.why.count(f"at entry {seq} explains") == 2
 
 
+@pytest.mark.parametrize(("kind", "said"), [one for one in KINDS if one[0] != "stop"])
+def test_every_record_but_a_fired_stop_explains_a_missing_order_of_a_close(
+    paper: Paper, kind: str, said: str
+) -> None:
+    leg = paper.order(1, -10)
+    paper.on_both(off_entry(paper))
+    seq = paper.journals(every(kind, paper))
+    # A second record that stands too is not the one named.
+    paper.journals(HoldEntry(FIRING.replace("book_differs", "quote_aged"), "a quote aged"))
+    add(paper.replay, close(leg, fill=2, at=paper.at), paper.at)
+    add(paper.replay, verdict(leg.client_order_id), paper.at)
+    found = paper.compare()
+    assert found.end is Compared.EXPLAINED, found.why
+    assert f"which {said} at entry {seq} explains" in found.why
+
+
 @pytest.mark.parametrize(
     ("stop", "end"),
     [
@@ -906,11 +923,44 @@ def test_a_close_paper_alone_refused_is_explained_only_by_a_stop_it_could_not_re
     leg = paper.order(1, -10)
     paper.on_both(off_entry(paper))
     paper.journals(close(leg, fill=2, at=paper.at))
-    paper.journals(replace(verdict(leg.client_order_id, approved=False), stop=stop))
+    refusal = verdict(leg.client_order_id, approved=False)
+    if stop is StopState.UNREADABLE:
+        refusal = replace(refusal, verdict=replace(refusal.verdict, limit=Limit.STOP))
+    paper.journals(replace(refusal, stop=stop))
     add(paper.replay, close(leg, fill=2, at=paper.at), paper.at)
     add(paper.replay, verdict(leg.client_order_id), paper.at)
     found = paper.compare(halt="the gate refused the close")
     assert found.end is end, found.why
+
+
+@pytest.mark.parametrize(
+    ("theirs", "end"),
+    [
+        ("loss stop stands: entry 2 fired it", Compared.DIFFERS),
+        ("loss stop stands: entry 3 fired it", Compared.EXPLAINED),
+    ],
+)
+def test_a_halt_both_send_stages_stored_explains_no_missing_close(
+    paper: Paper, theirs: str, end: Compared
+) -> None:
+    """A fired stop halts both sides once the close has gone, so it is no reason to miss one."""
+    leg = paper.order(1, -10)
+    paper.on_both(off_entry(paper))
+    paper.on_both(standing("stop", paper))
+    paper.journals(close(leg, fill=2, at=paper.at))
+    add(paper.replay, close(leg, fill=2, at=paper.at), paper.at)
+    add(paper.replay, verdict(leg.client_order_id), paper.at)
+    paper.replay_halts[SEND_STAGE] = theirs
+    found = paper.compare(halt="loss stop stands: entry 2 fired it")
+    assert found.end is end, found.why
+    assert pages(paper) == ([PAPER_DIFFERS.row] if end is Compared.DIFFERS else [])
+
+
+def test_a_halt_both_send_stages_stored_still_explains_a_decisions_own_order(paper: Paper) -> None:
+    missing(paper, paper.order(1))
+    paper.replay_halts[SEND_STAGE] = "the broker refused the read"
+    found = paper.compare(halt="the broker refused the read")
+    assert found.end is Compared.EXPLAINED, found.why
 
 
 def test_a_halt_explains_a_close_held_while_a_firing_was_not_stored(paper: Paper) -> None:
@@ -1134,13 +1184,15 @@ def test_10_the_found_errors_page_says_what_to_do(paper: Paper) -> None:
     assert alarm.reason == (
         f"paper's session of 2026-11-30 differs from its replay at 1 of 1 decisions, in {CHAN}. "
         f"The first is the decision of {paper.at:%Y-%m-%dT%H:%M}Z. A session holding the "
-        "operator's role switches each strategy off next, with `ithildin strategy off --account "
+        "operator's role switches off next each strategy that is still on, with `ithildin strategy "
+        "off --account "
         f"{ACCOUNT} --strategy <s>`. Read {key}"
     )
     pull = "ithildin switch pull --account <account> --name replay-differs"
     assert alarm.step == (
-        "Read this alarm's reason now, and switch off each strategy it names with `ithildin "
-        "strategy off`. An order it lists as open can still fill at the close. Where one should "
+        "Read this alarm's reason now, and switch off each strategy it names that is still on, "
+        "with `ithildin strategy off`. A second switch-off would end a strategy's close after a "
+        "broker's trade. An order it lists as open can still fill at the close. Where one should "
         f"not, pull the kill switch with `{pull}`, which cancels every open order in the account, "
         f"before the cancel cutoff {CANCEL_CUTOFF} minutes before the close. Past the cutoff, "
         "pull at once all the same. Where the comparison says an order went out past a stop or a "
