@@ -101,7 +101,7 @@ class S3Store:
         try:
             return reply["Body"].read()
         except BotoCoreError as error:
-            raise StoreUnavailable(key, f"no answer: {error}") from None
+            raise StoreUnavailable(key, f"no answer: {type(error).__name__}") from None
 
     def head(self, key: str) -> StoredBlob:
         reply = self._call(
@@ -187,7 +187,7 @@ def _refusal(
     on_missing: type[StoreError],
 ) -> StoreError:
     if not isinstance(error, ClientError):
-        return StoreUnavailable(key, f"no answer: {error}")
+        return StoreUnavailable(key, f"no answer: {type(error).__name__}")
     detail = error.response.get("Error", {})
     code = str(detail.get("Code", ""))
     status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
