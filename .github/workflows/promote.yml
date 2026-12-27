@@ -31,7 +31,9 @@ on:
   schedule:
     - cron: "*/15 23 * * *"
     - cron: "*/15 0-12 * * *"
-  # A dispatch runs the same steps on the same digest a scheduled slot would. The reason
+  # A dispatch runs the same steps a scheduled slot would, and on the same digest while no
+  # registered sample is open. While one is, a run with a reason takes the release shadow last
+  # finished a session on. The reason
   # reaches the script through the environment alone, never inside a `run:` line, which would
   # run it as shell. It is public, as the run's log is.
   workflow_dispatch:

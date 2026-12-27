@@ -8,21 +8,20 @@ are open. `scripts/promote_paper.py` runs the job's steps in order, and this mod
 each step that reads or writes a bucket, so the tests drive them over a folder store.
 
 1. **Which digest a run judges.** The digest shadow's pin names, which `shadow_digest`
-   reads, so paper takes shadow's newest deploy. One digest a run, so a night the schedule
+   reads, so paper takes shadow's newest deploy. While a sample is open, the one shadow last
+   finished a session on, which `newest_digest` reads. One digest a run, so a night the schedule
    drops never lets a later run promote an older digest over a newer one paper already runs.
 2. **Whether paper has taken it.** Paper's pin never moves to a digest shadow deployed
    before the one the pin names, by shadow's deploy records. So the run ends where the pin
    names the digest and paper holds its record, or names a digest deployed later or at the
    same instant, as a shadow rolled back by hand leaves. `taken` says why.
-3. **Whether every deployment is healthy on it**, while a sample is open. While none is
-   open, `differences` holds the digest only where a finished session on it, since shadow's
-   deploy record of it, has a decision that no stored comparison matched, or a run with no
-   stop stored one that does not match. A session still running that has stored no
-   comparison holds nothing. Otherwise,
-   for each deployment, every finished session of the last `LOOK_BACK` whose stop names the
-   digest
-   must hold all of these, and at least `SESSIONS` such sessions and `DECISIONS` counted
-   decisions must exist.
+3. **Whether a comparison differs, and whether every deployment is healthy on it.** With a
+   sample open or not, `differences` holds the digest where a finished session on it, since
+   shadow's deploy record of it, has a decision that no stored comparison matched, or a run
+   with no stop stored one that does not match. A session still running that has stored no
+   comparison holds nothing. While a sample is open, for each deployment, every finished
+   session of the last `LOOK_BACK` whose stop names the digest must hold all of these, and at
+   least `SESSIONS` such sessions and `DECISIONS` counted decisions must exist.
    - No run halt.
    - The plan names the digest, and the stop names the plan's release.
    - The comparison with a replay, found through the plan's last decision, names the digest
@@ -142,7 +141,7 @@ SESSIONS = 1
 DECISIONS = 1
 # How far back the job reads shadow's runs, from the day it runs, while a sample is open. A
 # listing of a deployment's whole history grows with every decision.
-# While none is open, `differences` reads back to shadow's deploy record of the digest.
+# `differences` reads back to shadow's deploy record of the digest, with a sample open or not.
 LOOK_BACK = timedelta(days=14)
 _MATCHES = (Compared.MATCHED, Compared.EXPLAINED)
 # A digest as a pin names it, which every key built from one requires too.
@@ -301,19 +300,32 @@ def _is_day(run: str) -> bool:
 
 
 def newest_digest(shadow: BlobStore, deployments: Iterable[str], now: datetime) -> str:
-    """The release of shadow's newest finished run, across every deployment.
+    """The release of shadow's newest finished session, across every deployment.
 
     A run by hand during a sample judges this one, since shadow's pin moves with every merge and
-    a release merged since the session has none to be healthy on.
+    a release merged since the session has none to be healthy on. A run with no decision, such as
+    a market holiday's, and a session a drill halted are passed over, because `healthy` counts
+    neither, so either would keep an earlier release that is healthy from paper. Where shadow
+    finished no other run, the newest of those stands, and `healthy` then says why it waits.
     """
-    newest: tuple[str, str] | None = None
-    for deployment in deployments:
-        for run, stop in _stopped(shadow, deployment, now).items():
-            if newest is None or run > newest[0]:
-                newest = (run, stop.release)
-    if newest is None:
+    runs = sorted(
+        (
+            (run, deployment, stop.release)
+            for deployment in deployments
+            for run, stop in _stopped(shadow, deployment, now).items()
+        ),
+        reverse=True,
+    )
+    if not runs:
         raise NotYet(f"shadow has finished no run since {(now - LOOK_BACK).date()}")
-    return newest[1]
+    for run, deployment, release in runs:
+        what = f"{deployment}'s session {run}'s plan"
+        plan = _decoded(shadow, plan_key(deployment, run), Plan, what)
+        if plan is not None and not plan.decisions:
+            continue
+        if (deployment, run) not in drilled(shadow, release, now):
+            return release
+    return runs[0][2]
 
 
 def shadow_digest(shadow: BlobStore) -> str:

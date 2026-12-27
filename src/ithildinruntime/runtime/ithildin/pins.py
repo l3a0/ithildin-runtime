@@ -118,8 +118,12 @@ def pin_set(
     shared = {"at": _utc(tools.now()), "by": by, "why": why}
     # A release that moves while a registered sample is open owes the sample a replay over its
     # sessions, and the sample's verdict waits for it. A record that cannot be read counts as open.
-    # Only paper holds a sample, so a move on shadow owes none.
-    places = [a.name for a in ACCOUNTS.values() if a.environment == environment == "paper"]
+    # Shadow runs no sample, so a move there owes none.
+    places = [
+        a.name
+        for a in ACCOUNTS.values()
+        if a.environment == environment and environment != "shadow"
+    ]
     owed = replays_owed([one for name in places for one in open_samples(tools.store, name)])
     change = {
         "format": CHANGE_FORMAT, "digest": digest, "replaced": held, "replay_owed": owed, **shared,

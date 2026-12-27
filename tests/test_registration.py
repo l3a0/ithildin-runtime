@@ -52,14 +52,22 @@ COMPLETE: dict = {
     },
     "measures": [{"name": "net dollars", "definition": "what every trade made, after costs"}],
     "holding_terms": {
-        "counted": [{"term": "short borrow", "source": COMMENT}],
-        "left_out": [{"term": "cash interest", "why": "the strategy holds little cash",
-                      "no_source": "the broker publishes no rate"}],
+        "counted": [
+            {"term": "borrow fee", "source": COMMENT},
+            {"term": "borrow availability", "source": COMMENT},
+            {"term": "distributions", "source": COMMENT},
+        ],
+        "left_out": [
+            {"term": "debit balance", "why": "the strategy holds little cash",
+             "no_source": "the broker publishes no rate"},
+            {"term": "short proceeds", "why": "the broker pays none", "source": COMMENT},
+        ],
     },
     "passing": {
         "measure": "net dollars", "at_least": Decimal("20"), "smallest_effect": Decimal("12.5"),
         "null": "the same positions on scrambled prices", "test": "one side, 1000 runs, seed 7",
-        "level": Decimal("0.05"), "power": Decimal("0.8"),
+        "level": Decimal("0.05"), "level_from": "the first sample gets half the rate",
+        "power": Decimal("0.8"),
         "independent_results": "one trade a result, since no two overlap",
     },
     "batch": {"control": "LORD++, first wealth 0.05", "rate": Decimal("0.1")},
@@ -76,12 +84,14 @@ COMPLETE: dict = {
     "specification": {
         "bets_on": "the spread returns to its mean", "why_it_holds": "one driver moves both",
         "loses_when": "the spread trends", "sign_then": "negative",
-        "exits": "the spread crosses its mean", "trades_against": "hedgers",
+        "exits": "the spread crosses its mean", "trades_against": "hedgers", "skips": "none",
         "break_reading": {
             "name": "half-life in sessions", "low": 2, "high": 30, "readings_tried": 3,
         },
-        "longest_hold_sessions": 60,
+        "longest_hold_sessions": 60, "variants_tried": 12,
         "reversion": {
+            "null": "the spread wanders", "vintage": "the committed closes",
+            "written_first": COMMENT, "tests_run": 2,
             "test": "augmented Dickey-Fuller", "library": "statsmodels 0.14", "settings": "one lag",
             "level": Decimal("0.05"), "window": "2006 to 2012", "result": "it did not reject",
             "half_life_sessions": Decimal("7.8"), "half_life_window": "2006 to 2012",
@@ -167,7 +177,10 @@ def _said(path: tuple) -> str:
 # Each is one of two keys of which the file gives exactly one.
 OPTIONAL = {
     ("holding_terms", "counted", 0, "source"), ("holding_terms", "left_out", 0, "no_source"),
+    ("holding_terms", "counted", 1, "source"), ("holding_terms", "counted", 2, "source"),
+    ("holding_terms", "left_out", 1, "source"),
     ("specification", "longest_hold_sessions"), ("specification", "reversion"),
+    ("specification", "variants_tried"), ("specification", "reversion", "half_life_sessions"),
 }  # fmt: skip
 REQUIRED = [path for path in _keys(COMPLETE) if path not in OPTIONAL]
 
@@ -179,7 +192,7 @@ def test_a_complete_registration_is_read_whole() -> None:
     assert read.passing.smallest_effect == Decimal("12.5")
     assert read.holding_terms.left_out[0].why == "the strategy holds little cash"
     assert read.holding_terms.left_out[0].source is None
-    assert len(REQUIRED) == 93
+    assert len(REQUIRED) == 102
 
 
 @pytest.mark.parametrize("path", REQUIRED, ids=_said)
@@ -229,12 +242,25 @@ def test_a_value_of_the_wrong_kind_is_refused_by_name(path: tuple) -> None:
         (("measures",), COMPLETE["measures"] * 2, "names one of its measures twice"),
         (("passing", "measure"), "Sharpe ratio", "a passing.measure that is none of its measures"),
         (("holding_terms",), {"counted": [], "left_out": []}, "holds no holding_terms"),
-        (("holding_terms", "left_out", 0, "term"), "short borrow", "holding_terms twice"),
+        (("holding_terms", "left_out", 0, "term"), "borrow fee", "holding_terms twice"),
+        (
+            ("holding_terms", "left_out", 0, "term"), "margin interest",
+            "names no holding term 'debit balance', counted or left out",
+        ),
+        (("specification", "reversion", "level"), 0, "specification.reversion.level is 0"),
+        (("specification", "reversion", "level"), 1, "specification.reversion.level is 1"),
+        (("specification", "reversion", "half_life_sessions"), 0, "half_life_sessions is 0"),
+        (("specification", "reversion", "tests_run"), 0, "reversion.tests_run is 0"),
+        (("specification", "no_count"), "nobody kept one", "both specification.variants_tried"),
+        (
+            ("specification", "reversion", "no_half_life"), "it drifts",
+            "holds both specification.reversion.half_life_sessions",
+        ),
         (("specification", "no_longest_hold"), "it sets none", "holds both specification.longest"),
         (("specification", "no_spread"), "it bets on one", "holds both specification.reversion"),
         (
             ("holding_terms", "counted", 0, "no_source"), "none",
-            "holds both the holding term 'short borrow''s source",
+            "holds both the holding term 'borrow fee''s source",
         ),
         (("specification", "break_reading", "low"), 30, "low that is not below its high"),
     ],
@@ -253,8 +279,11 @@ def test_a_registration_that_says_too_much_or_contradicts_itself_is_refused(
         (("specification", "longest_hold_sessions"), "no_longest_hold"),
         (("specification", "reversion"), "no_spread"),
         (("holding_terms", "counted", 0, "source"), "no_source"),
+        (("holding_terms", "left_out", 1, "source"), "no_source"),
+        (("specification", "variants_tried"), "no_count"),
+        (("specification", "reversion", "half_life_sessions"), "no_half_life"),
     ],
-    ids=["hold", "spread", "source"],
+    ids=["hold", "spread", "counted-source", "left-out-source", "count", "half-life"],
 )
 def test_a_registration_that_leaves_out_a_term_it_may_says_why(given: tuple, instead: str) -> None:
     document = copy.deepcopy(COMPLETE)
@@ -511,7 +540,13 @@ def test_2_each_file_of_the_path_changed_alone_changes_the_version(
         ("alpha/bollinger.py", "(spreads - 1) * bottom", "(spreads + 1) * bottom"),
         ("cost/model.py", "t.side == CostSide.BOTH", "t.side != CostSide.BOTH"),
         ("cost/model.py", "start=1", "start=2"),
+        ("core/records.py", 'CHARGE = "charge"', 'CHARGE = "fee"'),
         ("core/records.py", 'SELL = "sell"', 'SELL = "sold"'),
+        (
+            "core/records.py",
+            "    per_dollar: Rate\n    source: str",
+            "    per_dollar: Money\n    source: str",
+        ),
         ("core/records.py", "side == CostSide.BOTH or qty < 0", "side == CostSide.BOTH or qty > 0"),
     ],
 )

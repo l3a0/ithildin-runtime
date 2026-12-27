@@ -68,6 +68,11 @@ NEVER_OPENED = "never_opened"
 _END = ".end.toml"
 _FILE = ".toml"
 _CAUSE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+# The holding costs design.md's `### A fill is measured from the decision` asks every sample to
+# name, each counted or left out with why, so none is left out without a word.
+_HOLDING_TERMS = (
+    "borrow availability", "borrow fee", "short proceeds", "debit balance", "distributions",
+)  # fmt: skip
 _COMMENT = re.compile(
     r"https://github\.com/l3a0/ithildin-runtime/(issues|pull)/[0-9]+#issuecomment-[0-9]+"
 )
@@ -235,7 +240,10 @@ class LeftOutTerm:
 
 @dataclass(frozen=True)
 class HoldingTerms:
-    """Which holding costs the measures count, and which they leave out and why."""
+    """Which holding costs the measures count, and which they leave out and why.
+
+    Between them the two lists name each term of `_HOLDING_TERMS`, and may name others.
+    """
 
     counted: tuple[CountedTerm, ...] = _key([CountedTerm])
     left_out: tuple[LeftOutTerm, ...] = _key([LeftOutTerm])
@@ -247,9 +255,11 @@ class Passing:
 
     A sample passes where `measure` is at or above `at_least`. `level` is the chance that a
     strategy with no edge does so, as `null` states no edge and `test` works the chance out.
-    The batch's control fixes it when the sample registers, so it is never above the batch's
-    rate. `power` is the chance that a strategy with an edge of `smallest_effect` passes, at
-    the sample's lower bounds.
+    The batch's control fixes it when the sample registers, and `level_from` shows how: the
+    sample's place in the batch, the passes before it and the arithmetic. The reader refuses a
+    level above the batch's rate, and nothing here checks the arithmetic, so a level under the
+    rate can still be the wrong one. `power` is the chance that a strategy with an edge of
+    `smallest_effect` passes, at the sample's lower bounds.
     """
 
     measure: str = _key(_text)
@@ -259,6 +269,7 @@ class Passing:
     test: str = _key(_text)
     smallest_effect: Decimal = _key(_above)
     level: Decimal = _key(_chance)
+    level_from: str = _key(_text)
     power: Decimal = _key(_chance)
     independent_results: str = _key(_text)
 
@@ -324,20 +335,29 @@ class BreakReading:
 
 @dataclass(frozen=True)
 class Reversion:
-    """The evidence that a strategy's spread returns to its mean, written before the test ran.
+    """The evidence that a strategy's spread returns to its mean.
 
-    `result` holds the test's statistic and what it showed. `half_life_sessions` is how long
-    the spread takes to close half its distance from its mean, over `half_life_window`.
+    `written_first` says where the test, its library, settings, level and window were written
+    down before it ran. `tests_run` counts every such test run on the spread, since each is a
+    try. `result` holds the statistic and what it showed. `half_life_sessions` is how long the
+    spread takes to close half its distance from its mean, over `half_life_window`, and
+    `no_half_life` says why the fit gives none.
     """
 
+    null: str = _key(_text)
     test: str = _key(_text)
     library: str = _key(_text)
     settings: str = _key(_text)
     level: Decimal = _key(_chance)
     window: str = _key(_text)
+    # Which recorded prices the test read.
+    vintage: str = _key(_text)
+    written_first: str = _key(_text)
+    tests_run: int = _key(_count)
     result: str = _key(_text)
-    half_life_sessions: Decimal = _key(_above)
     half_life_window: str = _key(_text)
+    half_life_sessions: Decimal | None = _key(_above, optional=True)
+    no_half_life: str | None = _key(_text, optional=True)
 
 
 @dataclass(frozen=True)
@@ -345,7 +365,10 @@ class Specification:
     """What the strategy bets on, when it loses, how it leaves a position and who it trades against.
 
     It states `longest_hold_sessions`, or `no_longest_hold` with why it sets no bound, and
-    `reversion`, or `no_spread` with why the strategy bets on none.
+    `reversion`, or `no_spread` with why the strategy bets on none. `why_it_holds` includes what
+    forces a spread back, or that nothing does. `skips` lists the skips the strategy may answer
+    a decision with, or says there are none. `variants_tried` counts every variant, setting and
+    universe tried to reach the strategy, or `no_count` says why the count is unknown.
     """
 
     bets_on: str = _key(_text)
@@ -354,11 +377,14 @@ class Specification:
     sign_then: str = _key(_sign)
     exits: str = _key(_text)
     trades_against: str = _key(_text)
+    skips: str = _key(_text)
     break_reading: BreakReading = _key(BreakReading)
     longest_hold_sessions: int | None = _key(_count, optional=True)
     no_longest_hold: str | None = _key(_text, optional=True)
     reversion: Reversion | None = _key(Reversion, optional=True)
     no_spread: str | None = _key(_text, optional=True)
+    variants_tried: int | None = _key(_count, optional=True)
+    no_count: str | None = _key(_text, optional=True)
 
 
 @dataclass(frozen=True)
@@ -491,7 +517,9 @@ def load_registrations(folder: Path) -> tuple[Registration, ...]:
     """Every registration of `folder`, in order of name, all judged under one batch.
 
     Two that declare different controls halt, because a later one could loosen the control
-    after an earlier sample's result was seen. One that never opened joined no batch.
+    after an earlier sample's result was seen. One whose end says it never opened joined no
+    batch. Nothing here checks that claim against the journal, which this module cannot read,
+    so the owner's merge of the end file and #914's opening command are what hold it.
     """
     found = tuple(load_registration(folder, name) for name in registration_names(folder))
     ends = {one.name: load_end(folder, one) for one in found}
@@ -640,6 +668,8 @@ def _contradiction(found: Registration) -> str | None:
         return "holds no holding_terms, counted or left out"
     if len(set(terms)) != len(terms):
         return "names one of its holding_terms twice"
+    if unnamed := [term for term in _HOLDING_TERMS if term not in terms]:
+        return f"names no holding term {shown(unnamed[0])}, counted or left out"
     for at, given, stated, instead in (
         *(
             (f"the holding term {shown(t.term)}'s ", t, "source", "no_source")
@@ -647,6 +677,12 @@ def _contradiction(found: Registration) -> str | None:
         ),
         ("specification.", spec, "longest_hold_sessions", "no_longest_hold"),
         ("specification.", spec, "reversion", "no_spread"),
+        ("specification.", spec, "variants_tried", "no_count"),
+        *(
+            [("specification.reversion.", spec.reversion, "half_life_sessions", "no_half_life")]
+            if spec.reversion
+            else []
+        ),
     ):
         held = [getattr(given, key) is not None for key in (stated, instead)]
         if not any(held):

@@ -15,16 +15,17 @@ takes these in this order.
    reason is given, since the hold may be for a sample that has ended. The digest is the one
    shadow's pin names, which is the newest one shadow deployed. While a sample is open it is
    the one shadow last finished a session on, since step 3 waits for a session and shadow's pin
-   moves with every merge. One digest a run.
+   moves with every merge. A run with no decision and a session a drill halted are passed over.
+   One digest a run.
 2. **Paper has not taken it yet.** The run ends with nothing written where paper's pin names
    it with its promotion record, or names a digest shadow deployed after it or at the same
    instant, so paper's pin never moves back. A pin naming it with no promotion record goes on
    and writes the record. `runtime.promotion.taken` says why.
 3. **Every deployment shadow's table lists is healthy on it**, by environment rule 2, while a
-   registered sample is open on paper. While none is open, the step waits for no session and
-   holds the digest only where a finished session on it since its deploy has a decision that
-   no stored comparison matched, a comparison that halted or was never stored included, or a
-   run with no stop stored a comparison that does not match. A session that a halting
+   registered sample is open on paper. While none is open, the step waits for no session.
+   Either way it holds the digest where a finished session on it since its deploy has a
+   decision that no stored comparison matched, a comparison that halted or was never stored
+   included, or a run with no stop stored a comparison that does not match. A session that a halting
    drill's record in shadow's bucket names is judged and then counts toward nothing, and a
    line of its own names it by that record's key. A digest not
    yet healthy, or held, ends the run with nothing written and pages nothing, since the
@@ -496,7 +497,8 @@ class Promote:
         self.digest = promotion.newest_digest(self.shadow, names, self.at)
         print(
             "pass: a registered sample is open on paper, and the owner gave a reason, so the run "
-            "takes the release shadow last finished a session on and owes the sample a replay"
+            f"takes the release shadow last finished a session on, {self.digest}, and owes the "
+            "sample a replay"
         )
         if pinned != self.digest:
             print(

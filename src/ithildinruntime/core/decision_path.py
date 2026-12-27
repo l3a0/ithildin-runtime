@@ -26,7 +26,9 @@ the rest of `core`, the stage that runs the model, and the function in `alpha/mo
 builds it. design.md keeps a sample open through such a change once a replay of its sessions
 shows the strategy's orders unchanged, which #918 builds. A data file a model opens, a module
 it loads by a name worked out as it runs, and the versions of Python and of each library are
-outside too, and no model opens or loads one today.
+outside too, and no model opens or loads one today. So is the function that works out a
+sample's daily result, which no replay of orders shows a change to. #911 builds it, and the
+version has to cover it before a sample registers.
 
 Two things follow from reading every setting. A smaller size or limit written in the
 strategy's own file closes the sample, where one written in the owner's caps does not, so

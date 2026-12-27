@@ -11,6 +11,7 @@ step that starts a new read fails here rather than on paper's first night.
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import json
 import re
@@ -837,6 +838,7 @@ def write_holiday(
     pings: tuple[datetime, ...] | None = None,
     *,
     plan_release: str = DIGEST,
+    stop_release: str = DIGEST,
     halted: bool = False,
 ) -> tuple[datetime, ...]:
     """A run whose plan holds ping-only entries and no decision, and its stop.
@@ -856,7 +858,7 @@ def write_holiday(
         halt = RunHalt(format=1, deployment="shadow", run=run, reason="x", halted_at=pings[-1])
         _put(shadow, run_halt_key("shadow", run), encode(halt))
     stop = RunStop(
-        format=1, deployment="shadow", run=run, release=DIGEST,
+        format=1, deployment="shadow", run=run, release=stop_release,
         stopped_at=pings[-1] + timedelta(hours=1),
     )  # fmt: skip
     _put(shadow, run_stop_key("shadow", run), encode(stop))
@@ -3272,6 +3274,27 @@ def test_with_a_sample_open_a_later_merge_never_keeps_a_fix_from_paper(
     assert f"shadow's pin names {DIGEST}, which has finished no session" in capsys.readouterr().out
 
 
+def test_with_a_sample_open_a_holiday_s_run_never_keeps_a_fix_from_paper(
+    world: World, capsys
+) -> None:
+    # Shadow was healthy on DIGEST, and a later release ran only the market holiday after it.
+    later = "sha256:" + "7" * 64
+    pings = (AT + timedelta(days=1),)
+    write_holiday(world.shadow, date(2026, 12, 4), pings, plan_release=later, stop_release=later)
+    write_shadow_pin(world.shadow, later)
+    assert world.promote() == 0
+    assert _pin(world) == DIGEST and world.reports == [None]
+    assert f"last finished a session on, {DIGEST}" in capsys.readouterr().out
+
+
+def test_with_a_sample_open_a_drilled_session_never_keeps_a_fix_from_paper(world: World) -> None:
+    after = AT + timedelta(days=1)
+    write_session(world.shadow, run="2026-12-04", at=after, release=OLDER)
+    write_drill(world.shadow, session="2026-12-04", digest=OLDER)
+    assert world.promote() == 0
+    assert _pin(world) == DIGEST and world.reports == [None]
+
+
 def test_with_a_sample_open_a_shadow_that_finished_no_session_waits(world: World, capsys) -> None:
     world.shadow = FolderStore(world.tmp / "none")
     write_deploy(world.shadow)
@@ -3319,6 +3342,7 @@ def test_4_an_open_sample_holds_a_release_and_pages_nothing(world: World, capsys
     assert {key: world.paper.get(key) for key in world.paper.list("", None)} == held
     out = capsys.readouterr().out
     assert "step 1 of 10 waits" in out and "chan-1: it has opened and has not ended" in out
+    assert "for the owner to dispatch this job with a reason" in out
     assert "nothing pages" in out and "::error::" not in out
 
 
@@ -3420,7 +3444,30 @@ def test_a_sample_that_opens_while_the_run_reads_keeps_its_release(
     assert world.reports == [Reason.READ_FAILED if unread else None] and _pin(world) == OLDER
     with pytest.raises(BlobMissing):
         world.paper.get(promotion_record_key(DIGEST))
-    assert "step 8 of 10" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "step 8 of 10" in out and "It opened, or stopped reading, while the run read" in out
+
+
+def test_a_second_sample_that_opens_while_a_run_by_hand_reads_keeps_its_release(
+    world: World, monkeypatch, capsys
+) -> None:
+    _paper_on_older(world)
+    world.samples_read = True
+    plant_sample(world.paper)
+    job = world.job()
+    host_files = job.host_files
+
+    def read_then_open() -> None:
+        host_files()
+        _put(world.paper, sample_opened_key("paper1", "chan-2"), b"{")
+
+    monkeypatch.setattr(job, "host_files", read_then_open)
+    assert job() == 1
+    assert world.reports == [Reason.READ_FAILED] and _pin(world) == OLDER
+    with pytest.raises(BlobMissing):
+        world.paper.get(promotion_record_key(DIGEST))
+    out = capsys.readouterr().out
+    assert "step 8 of 10" in out and "chan-2: its opening could not be read" in out
 
 
 @pytest.mark.parametrize("changed", ["replaced", "commits"])
@@ -3476,6 +3523,20 @@ def test_a_record_from_before_the_sample_never_hides_a_replay_owed(world: World,
     assert world.promote() == 1
     assert world.reports == [Reason.CHECK_FAILED] and _pin(world) == OLDER
     assert "`ithildin pin set`, which records the replay" in capsys.readouterr().out
+
+
+def test_a_kept_record_that_owes_another_sample_never_hides_this_one_s_replay(
+    world: World, capsys
+) -> None:
+    # The first run's pin write failed, its sample ended, and another opened on the same release.
+    _paper_on_older(world)
+    world.pin_fails = True
+    assert world.promote() == 1
+    world.samples = lambda: (dataclasses.replace(OPEN, registration="a-later-1"),)
+    world.pin_fails = False
+    assert world.promote() == 1 and _pin(world) == OLDER
+    assert world.reports[-1] is Reason.CHECK_FAILED
+    assert "does not hold the replay" in capsys.readouterr().out
 
 
 def test_a_named_fix_whose_pin_write_failed_goes_on_from_its_own_record(world: World) -> None:
