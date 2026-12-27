@@ -27,10 +27,10 @@ from ithildinruntime.core import (
     Limit,
     OrderIntent,
     OrderLookup,
+    OrdersRead,
     OrderState,
-    OrderType,
     Outcome,
-    TimeInForce,
+    ReceivedPage,
     encode,
     kill_switch_key,
     load_sessions,
@@ -39,7 +39,7 @@ from ithildinruntime.core import (
     sha256_of,
 )
 from ithildinruntime.core.broker_step import CLOSE_RULE
-from ithildinruntime.execution.alarms import CLAIM_TAKEN, LONE_LEG, TAKEN_OVER
+from ithildinruntime.execution.alarms import CLAIM_TAKEN, TAKEN_OVER
 from ithildinruntime.execution.order_path import OrderPath, TakenOver
 from ithildinruntime.execution.send import (
     SendStage,
@@ -96,6 +96,7 @@ from tests.support.journals import (
     decision,
     fill,
     filled,
+    foreign,
     opening,
     placed,
     planned,
@@ -107,7 +108,7 @@ from tests.support.journals import (
 from tests.support.order_world import DEPLOYMENT, PLANNER, RUN, World, order
 from tests.support.recover_world import RecoverWorld, Waits
 from tests.support.sim_world import close_of
-from tests.test_close import after_close, closed, names
+from tests.test_close import after_close, closed, names, stage
 from tests.test_journal_book import accepts, refuses
 from tests.test_outside_fill import _sold, stopped
 from tests.test_recover import DAYS, doctored
@@ -965,29 +966,33 @@ def test_the_read_after_the_close_names_a_closes_order_as_settled() -> None:
     assert after_close(world).settled == (name,)
 
 
-def test_the_read_after_the_close_names_a_working_leg_as_open_and_as_no_lone_leg() -> None:
-    """One leg filled and the other works, which would be a lone leg of a decision."""
+def test_the_read_after_the_close_names_a_working_leg_as_open() -> None:
+    """One leg given up and the other works, at a broker that only lists it."""
     world, _, started_by = _sold(close_of(DAYS[2]) + timedelta(hours=16), D(50))
     at = close_of(DAYS[3]) - timedelta(minutes=20)
     world.prepare(at)
-    result = world.recover()
-    assert result.halt is None, result.halt.reason
-    # No price of the close is known at the decision, so the order for the close keeps working.
-    kind, tif = OrderType.MARKET, TimeInForce.DAY
-    legs = order(1, -50, gates.USO, at=at, kind=kind, tif=tif), order(2, -5, at=at)
+    legs = order(1, -50, gates.USO, at=at), order(2, -5, at=at)
     seen = world._record(ReadEntry("execution/send", at, REF, at))
     seq = world._record(close(*legs, fill=started_by, at=at, strategy=gates.CHAN, read=seen))
-    for leg in legs:
-        ack = world.broker().submit(leg)
-        for record in route(
-            "Acknowledged", leg, decided=seq, broker=ack.broker_order_id, closing=True
-        ):
+    for leg, state in zip(legs, ("Abandoned", "Acknowledged"), strict=True):
+        for record in route(state, leg, decided=seq, broker="b9", closing=True):
             world._record(placed(world.planner, record))
-    result = closed(world)
+    works = legs[1]
+    listed = foreign(
+        "b9",
+        works.qty,
+        client_order_id=works.client_order_id,
+        instrument=works.instrument,
+        type=works.type,
+        time_in_force=works.time_in_force,
+        submitted_at=at,
+    )
+    page = (ReceivedPage(b"[]", at),)
+    brokers = doctored(world, open_orders=lambda: OrdersRead((listed,), page, True))
+    result = closed(world, stage(world, brokers=brokers))
     assert result.halt is None, result.halt.reason
     found = after_close(world)
-    assert (found.settled, found.open) == (names(legs[0]), names(legs[1]))
-    assert not [a for a in world.alarms.alarms if a.cause.startswith(LONE_LEG.cause)]
+    assert (found.settled, found.open) == (names(legs[0]), names(works))
 
 
 def test_the_sessions_orders_hold_a_closes_and_no_order_of_one_is_a_lone_leg() -> None:
