@@ -60,8 +60,10 @@ from ithildinruntime.core import (
     StaleTag,
     StoreError,
     blocked_record_key,
+    open_samples,
     pin_change_key,
     release_pin_key,
+    replays_owed,
     sha256_of,
 )
 
@@ -114,7 +116,18 @@ def pin_set(
     _idle(tools, environment)
     _unblocked(tools, digest)
     shared = {"at": _utc(tools.now()), "by": by, "why": why}
-    change = {"format": CHANGE_FORMAT, "digest": digest, "replaced": held, **shared}
+    # A release that moves while a registered sample is open owes the sample a replay over its
+    # sessions, and the sample's verdict waits for it. A record that cannot be read counts as open.
+    # Shadow runs no sample, so a move there owes none.
+    places = [
+        a.name
+        for a in ACCOUNTS.values()
+        if a.environment == environment and environment != "shadow"
+    ]
+    owed = replays_owed([one for name in places for one in open_samples(tools.store, name)])
+    change = {
+        "format": CHANGE_FORMAT, "digest": digest, "replaced": held, "replay_owed": owed, **shared,
+    }  # fmt: skip
     block = {"format": BLOCK_FORMAT, "digest": held, "replaced_by": digest, **shared}
     try:
         _record(tools, change)
@@ -127,6 +140,13 @@ def pin_set(
         raise Refused(
             f"the pin moved to {digest}, and another writer has since moved it to {now}. This "
             f"move left {held} blocked" + (f". {_left(held)}" if now == held else "")
+        )
+    if owed:
+        named = ", ".join(one["registration"] or "one that could not be read" for one in owed)
+        say(
+            f"a registered sample is open on {environment}, {named}, so this move owes it a replay "
+            f"of {digest} over its sessions. Its record keeps that, and the sample's verdict waits "
+            "for the replay"
         )
     say(
         f"{environment}'s pin names {digest}, and this move left {held} blocked on {environment}. "

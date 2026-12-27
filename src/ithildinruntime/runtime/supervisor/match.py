@@ -86,8 +86,8 @@ match, it starts at the journal's head and judges nothing before it, since a
 request made before any check asked for its outcome is not one it can hold a
 strategy on.
 
-**The retiring check.** No registration exists yet, as #41 holds, so it records
-that it measured nothing, and halts nothing.
+**The retiring check.** No registration exists yet, and #915 builds the check that
+reads one, so it records that it measured nothing, and halts nothing.
 """
 
 from __future__ import annotations
@@ -142,7 +142,7 @@ __all__ = [
 # The cause a strategy's halt on a mismatch names, in its key and its blob.
 MATCH_CAUSE = "outcome_match"
 # What the retiring check records while no strategy has a registration.
-RETIRING = "nothing: no strategy has a registration, which #41 builds, so it halts nothing"
+RETIRING = "nothing: no strategy has a registration, and #915 builds the check, so it halts nothing"
 # The states an order waits in under the supervisor's own deadline, so its request stays in flight.
 _PENDING = DOUBTFUL | {OrderState.CANCEL_SENT}
 # The states of an order the broker acknowledged and holds working, whose request on the close stays

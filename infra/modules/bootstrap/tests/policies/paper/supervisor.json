@@ -115,6 +115,27 @@
     },
     {
       "Action": [
+        "s3:GetObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-paper/accounts/paper1/samples/*/ended.json",
+        "arn:aws:s3:::ithildin-runtime-paper/accounts/paper1/samples/*/opened.json"
+      ],
+      "Sid": "ReadTheSamplesRecords"
+    },
+    {
+      "Action": [
+        "s3:PutObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-paper/accounts/paper1/samples/*/ended.json"
+      ],
+      "Sid": "CreateASamplesEnd"
+    },
+    {
+      "Action": [
         "iam:PassRole"
       ],
       "Effect": "Deny",

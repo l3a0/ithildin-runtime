@@ -70,6 +70,8 @@ from ithildinruntime.journal import (
     RejectedEntry,
     RowCancelAnswerEntry,
     RowCancelEntry,
+    SampleEndedEntry,
+    SampleOpenedEntry,
     SendingEntry,
     StopClearedEntry,
     StopFiredEntry,
@@ -230,16 +232,19 @@ SAMPLES: tuple[Record, ...] = (
     OutsideFillEntry((3, 5), CHAN, "broker", 6, "0f" * 32, "a trade at the broker", BY),
     SuiteEntry("paper", "2026-10-01", AT, 3, (planned(1, 1, GLD, SUITE, at=AT),), CHAN),
     SuiteEndEntry(4, True, "every order of the run ended, read at the broker"),
+    SampleOpenedEntry("chan-1", "a" * 64, CHAN, "b" * 64, date(2027, 1, 4), b"{}", "c" * 64, BY),
+    SampleEndedEntry(4, "longest_span", "the sample reached its longest span"),
 )
 
 TAKEOVER = next(record for record in SAMPLES if isinstance(record, TakeoverEntry))
-SUITE_RUN, SUITE_END = SAMPLES[-2], SAMPLES[-1]
+SUITE_RUN = next(record for record in SAMPLES if isinstance(record, SuiteEntry))
+SUITE_END = next(record for record in SAMPLES if isinstance(record, SuiteEndEntry))
 OUTSIDE_FILL = next(record for record in SAMPLES if isinstance(record, OutsideFillEntry))
 
 
 def test_every_kind_has_a_sample() -> None:
     assert {kind_of(record) for record in SAMPLES} == set(KINDS)
-    assert len(KINDS) == 43
+    assert len(KINDS) == 45
 
 
 # Acceptance 1: each kind there and back.
@@ -326,6 +331,9 @@ def test_1_each_kind_goes_in_through_record_and_comes_back() -> None:
     given += [StrategyOffEntry(CHAN, '"off-2"', AT, "a trade at the broker", BY)]
     off_at = len(given)
     given += [OutsideFillEntry((kept_at,), CHAN, "other", off_at, "0f" * 32, "a trade", BY)]
+    # A registered sample's opening and its end.
+    given += [SampleOpenedEntry("a-1", "a" * 64, CHAN, "b" * 64, AT.date(), b"{}", "c" * 64, BY)]
+    given += [SampleEndedEntry(len(given), "declared", "the owner declared its end")]
     view = journal.view()
     kept = []
     for record in given:
@@ -1276,6 +1284,20 @@ def _committed() -> list[tuple[Record, datetime]]:
         dataclasses.replace(
             says(91, 1, in_close, close_entry=89), client_order_id=closing[0].client_order_id
         ),
+        # A registered sample's opening and its end, appended after entry 91 so no earlier entry
+        # is written again. #914's command and #915's supervisor are to write them, and this
+        # release reads them first. Neither moves an order or the book.
+        SampleOpenedEntry(
+            "fixture-1",
+            sha256_of(b"the registration"),
+            CHAN,
+            sha256_of(b"the decision path"),
+            date(2026, 10, 6),
+            b'{"max_gross":"1000"}',
+            sha256_of(b"caps"),
+            BY,
+        ),
+        SampleEndedEntry(92, "declared", "the owner declared its end"),
     ]
     return [(record, t(n)) for n, record in enumerate(records, start=1)]
 
@@ -1369,8 +1391,8 @@ def test_2_the_committed_journal_replays_to_what_was_written_out_by_hand(tmp_pat
     # standing and move nothing. A second switch-off and a person's confirmation of the unmatched
     # fill at entry 52 come next, which moves the cash and one position. The fixture holds no
     # blob of the owner's, so the book halts on that entry in place of entry 52. The close of
-    # what that strategy still holds comes last, with its first order, which the gate refuses,
-    # and moves nothing.
+    # what that strategy still holds comes next, with its first order, which the gate refuses,
+    # and moves nothing. A registered sample's opening and its end come last and move nothing.
     # The clear of the unmatched record at entry 51 releases nothing, because the fixture holds
     # no hard caps, so the book still halts on it and says why.
     late, stood = afterwards["lost"]["order"], afterwards["cancelled"]["order"]
@@ -1395,6 +1417,9 @@ def test_2_the_committed_journal_replays_to_what_was_written_out_by_hand(tmp_pat
             [seq, one.strategy, one.fill, whole.orders[one.orders[0].client_order_id].state.value]
             for seq, one in whole.closes.items()
         ],
+        "samples": [[seq, one.registration] for seq, one in whole.samples.items()],
+        "sample_ends": [[seq, one.opened, one.cause] for seq, one in whole.sample_ends.items()],
+        "open_sample": whole.open_sample,
         "positions": {
             strategy: {i: format(qty, "f") for i, qty in sorted(held.items())}
             for strategy, held in sorted(whole._positions.items())
@@ -1490,6 +1515,7 @@ def test_2_only_a_persons_kinds_are_kept_as_a_persons(tmp_path: Path) -> None:
         "strategy_on",
         "switch_pull_named",
         "switch_clear_named",
+        "sample_opened",
     }
     # PR #538 is the pull request whose merge first reads both named kinds, so #533's writer
     # waits until every running release and the pin hold it.
@@ -1504,7 +1530,7 @@ def test_2_a_reading_taken_before_a_release_holds_no_release(tmp_path: Path) -> 
     """
     shutil.copytree(ORDERS / "journal", tmp_path / "journal")
     folder = tmp_path / "journal" / FIXED
-    for later in range(86, 92):
+    for later in range(86, 94):
         (folder / f"{later:012d}.json").unlink()
     last = folder / "000000000085.json"
     body = last.read_bytes()
