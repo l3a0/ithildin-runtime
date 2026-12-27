@@ -372,14 +372,15 @@ def test_a_strategy_that_still_holds_what_a_brokers_trade_left_is_named(world: W
     assert " 3" not in leg.reason and report.missing == ()
 
 
-@pytest.mark.parametrize("closing", [True, False])
+@pytest.mark.parametrize("close", ["open", "declined", "none"])
 @pytest.mark.parametrize("paired", [True, False])
 def test_a_lone_leg_shows_though_an_unmatched_fill_leaves_the_journal_no_book(
-    world: World, paired: bool, closing: bool
+    world: World, paired: bool, close: str
 ) -> None:
-    from tests.support.journals import bring_in, unmatched_fill
+    from ithildinruntime.journal import StrategyOffEntry
+    from tests.support.journals import BY, bring_in, unmatched_fill
 
-    account = Account.in_world(world)
+    account, closing = Account.in_world(world), close == "open"
     account.traded(MON, 3, "200")
     Session(world, MON).stored().report()
     at = decided(TUE)
@@ -388,8 +389,11 @@ def test_a_lone_leg_shows_though_an_unmatched_fill_leaves_the_journal_no_book(
         account.send(TUE, lone, other)
         account.fill(TUE, lone, 2, "205")
     seq = account.put(read(at), at)
-    if closing:
+    if close != "none":
         bring_in(account.journal, fill("x::0", "x-0", 1, "200"), at=at, read=seq)
+    if close == "declined":
+        later = at + timedelta(days=1)
+        account.put(StrategyOffEntry(CHAN, '"later"', later, "leave it", BY), at)
     account.put(unmatched_fill(fill("z::1", "z-1", 1, "200", at=at), seq), at)
     report = Session(world, TUE).stored(close_halt="the book differs").report()
     # The read after the close halts before its page, so the report is what names the leg.
@@ -400,10 +404,11 @@ def test_a_lone_leg_shows_though_an_unmatched_fill_leaves_the_journal_no_book(
         assert [leg.scope for leg in report.lone_legs or ()] == named
         assert report.lone_legs is not None
     # With a strategy closing, what it still holds is unknown, and the figure's reason says so.
-    said = [one.why for one in report.missing if one.figure == LONE_LEGS]
-    shown = "it lists the lone legs it found" if paired else "it found no lone leg"
+    said = [(one.why, one.pages) for one in report.missing if one.figure == LONE_LEGS]
+    shown = "it lists the lone legs it found" if paired else "the journal shows no lone leg"
     why = f"{shown}, but what a broker's own trade left to close could not be read: "
-    assert [one.startswith(why) for one in said] == [True] * closing
+    (cause,) = {one.why for one in report.missing if one.figure == FALL}
+    assert said == [(why + cause, True)] * closing and "unmatched fill" in cause
 
 
 def test_a_halted_close_still_shows_the_figures_beside_its_halt(world: World) -> None:

@@ -33,8 +33,8 @@ handler works in this order.
 The five figures each show on the report and page nothing of their own.
 
 1. **Each lone leg** the session's decisions left, from `journal.lone_legs`,
-   the function the close's alarm reads, and after them each strategy that still
-   holds what a broker's own trade left, from `journal.open_closes`. Where the
+   the function the close's alarm reads, and after them each closing strategy
+   that still holds something, from `journal.open_closes`. Where the
    close's read halted, the journal may lack the closing auction's fills, and
    the report's `close_halt` says so beside it.
 2. **Each open position's worst loss**, as `core.worst_loss` counts it, as a
@@ -70,7 +70,7 @@ unmatched entry or a fill in dispute, and the owner's confirmation of each
 `outside_fill`.
 Monitoring's role reads them on shadow and on paper, for this report and for
 the replay of each decision. Where a role reads none of them, such a journal
-leaves the journal's figures missing, which pages.
+leaves each figure that needs the book missing, which pages.
 """
 
 from __future__ import annotations
@@ -219,7 +219,7 @@ class Missing:
 
 @dataclass(frozen=True)
 class LoneLeg:
-    """A pair left with one leg, or a strategy that still holds what a broker's own trade left.
+    """A pair left with one leg, or a closing strategy that still holds something.
 
     `scope` is the pair's first leg's client order id, or the strategy, and
     `reason` is the one the read after the close pages.
@@ -746,7 +746,7 @@ class _Figures:
         try:
             found += open_closes(view, self._day)
         except Halt as halt:
-            shown = "it lists the lone legs it found" if found else "it found no lone leg"
+            shown = "it lists the lone legs it found" if found else "the journal shows no lone leg"
             why = f"{shown}, but what a broker's own trade left to close could not be read"
             self._gap(LONE_LEGS, f"{why}: {halt.reason}", by_construction=False)
             if not found:

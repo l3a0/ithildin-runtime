@@ -788,7 +788,8 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
     if closing is not None and closing.declined and closing.left != ():
         left = "anything it still holds" if closing.left is None else ", ".join(closing.left)
         may = (
-            " An order of the close the broker already took may still fill."
+            " An order of the close the broker already took may still fill, and `ithildin strategy "
+            "on` refuses until it ends."
             if closing.working
             else ""
         )
