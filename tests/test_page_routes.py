@@ -1,6 +1,6 @@
 """What each route to the phone is made of, which decides when a drill of it has to run again.
 
-`core.PAGE_ROUTES` lists the code, the unit and the permissions of each route, and
+`core.PAGE_ROUTES` lists the code, the host's files and the permissions of each route, and
 `ithildin sample open` compares those parts between the drill's release and the opening's. A
 part left off the list would change with nobody drilling it, so these follow the code from
 where each route starts and hold the list to what they reach.

@@ -12,7 +12,8 @@ A route is four things, and only those four are compared.
    `core.decision_path` does, so a comment changes nothing.
 2. **The host's files that carry it**: the unit that runs that code, the unit that writes the
    push address, and the settings of the journal the forwarder reads. Shadow's committed files
-   stand for paper's, which `tests/test_host_units.py` holds to the same text.
+   stand for paper's, which `tests/test_page_routes.py` holds to the same text. They are
+   compared as text, so a comment in one counts as a change.
 3. **The host's code that writes the push address** for each process, by name.
 4. **The permission statements** the page writes or posts under, and every statement of the same
    policy that refuses something, since one of those outranks a grant. Shadow's at the drill
@@ -23,9 +24,10 @@ A route is four things, and only those four are compared.
 page and moves outside its route's list fails there. An alarm that needs a permission of its
 own to read its data, or that pushes another way, is a route of its own and joins `PAGE_ROUTES`.
 
-What it cannot see is left out on purpose or for want of a record: the image's `Dockerfile`
-and its packages, the VM's firewall, the policies of the bucket and of the store of
-parameters, and the files on a VM that differ from the repository's, which #505 records.
+What it cannot see is left out on purpose or for want of a record. It leaves out what every
+process of the image or the host shares, such as the `Dockerfile` and its packages, the host's
+users, folders and firewall, and the policies of the bucket and of the store of parameters. It
+also cannot see files on a VM that differ from the repository's, which #505 records.
 """
 
 from __future__ import annotations

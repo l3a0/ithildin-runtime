@@ -817,7 +817,7 @@ def test_2_the_newest_record_of_a_route_decides(how: dict, words: str, world: Wo
 def test_2_the_newest_record_decides_whichever_drill_of_the_route_it_is(
     newer: str, world: World
 ) -> None:
-    """Monitoring's route has three drills, and an older pass of another one covers nothing."""
+    """Monitoring's route has two drills, and an older pass of another one covers nothing."""
     _no_drill(world)
     older = "claim-wait-long" if newer == "stored-halt" else "stored-halt"
     world.drill("switch-cancel-late")
@@ -1007,8 +1007,10 @@ def test_4_an_opening_begun_from_another_file_is_never_finished(world: World) ->
     assert "was begun from another file than main's" in refusals(out)[0]
 
 
-def _races(world: World, monkeypatch, record: object) -> None:
-    """Another writer takes the opening's number first, once."""
+def _races(
+    world: World, monkeypatch, record: object, also: Callable[[], object] | None = None
+) -> None:
+    """Another writer takes the opening's number first, once, and `also` happens with it."""
     real, raced = Journal.record, []
 
     def record_(self, view, entry, now):
@@ -1017,6 +1019,8 @@ def _races(world: World, monkeypatch, record: object) -> None:
             made = [record] if not isinstance(record, list) else record
             for one in made:
                 add(world.journal("e" * 32), one, NOW)
+            if also is not None:
+                also()
         return real(self, view, entry, now)
 
     monkeypatch.setattr(Journal, "record", record_)
@@ -1028,6 +1032,48 @@ def test_4_an_entry_that_came_first_sends_the_accounts_checks_round_again(
     _races(world, monkeypatch, journals.read())
     code, _, err = world.open()
     assert (code, err) == (ithildin.DONE, "") and len(world.opened()) == 1
+
+
+@pytest.mark.parametrize(
+    ("moves", "words"),
+    [
+        (
+            lambda w: put(w.paper, release_pin_key(), json.dumps({"digest": SHOWN}).encode()),
+            "paper's pin moved while this command ran",
+        ),
+        (
+            lambda w: put(w.paper, caps_key(PAPER), CAPS + b"\n"),
+            "the hard caps changed while this command ran",
+        ),
+        (lambda w: setattr(w, "now", RUN_AT), "the run of 2026-12-29 has started or was due to"),
+    ],
+    ids=["the pin", "the caps", "the time"],
+)
+def test_4_an_entry_that_came_first_sends_every_last_check_round_again(
+    moves: Callable[[World], object], words: str, world: World, monkeypatch
+) -> None:
+    _races(world, monkeypatch, journals.read(), lambda: moves(world))
+    code, _, err = world.open()
+    assert code == ithildin.REFUSED and world.opened() == []
+    assert words in err and "sample withdraw" in err
+
+
+def test_4_a_read_nothing_answered_after_the_record_says_to_run_it_again(
+    world: World, monkeypatch
+) -> None:
+    real = samples._in_time
+
+    def times(*given: object) -> None:
+        if OPENED_KEY in world.paper.blobs:
+            raise Unreachable("the starts could not be listed")
+        real(*given)
+
+    monkeypatch.setattr(samples, "_in_time", times)
+    code, _, err = world.open()
+    assert code == ithildin.UNREACHABLE and world.opened() == []
+    assert "which finishes it" in err
+    monkeypatch.setattr(samples, "_in_time", real)
+    assert world.open()[0] == ithildin.DONE
 
 
 def test_4_an_entry_that_came_first_and_holds_the_account_refuses(
@@ -1166,7 +1212,7 @@ def test_4_a_write_whose_answer_was_lost_is_finished_by_a_second_run(
         assert len(world.opened()) == 1
     else:
         assert code in (ithildin.REFUSED, ithildin.UNREACHABLE) and world.opened() == []
-        assert which == "the record" or "--registration chan-1` again" in err
+        assert "--registration chan-1` again" in err or "was not stored" in err
     assert world.open()[0] == ithildin.DONE and len(world.opened()) == 1
     assert [one.registration for one in open_samples(world.paper, PAPER)] == [NAME]
 

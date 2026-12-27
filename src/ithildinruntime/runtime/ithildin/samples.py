@@ -21,9 +21,10 @@ command's own checks are what stand between a merged file and a counted run.
    `sample_opened` second, which is the opening. A second run finds the first write and
    finishes it, or finds both and reports the opening as done. The entry is built on the view
    that was checked, so another writer's entry sends the account's checks round again. The
-   journal and the account's stops are read last, after every download. Paper's pin is read
-   again between the writes, since a promotion that listed the samples before the first owes no
-   replay. That leaves the moment between the job's listing and its write of the pin.
+   journal and the account's stops are read last, after every download. Paper's pin and the
+   caps are read again just before the entry, since a promotion that listed the samples before
+   the first write owes no replay. That leaves the moment between the job's listing and its
+   write of the pin.
 5. **An opening is journaled before its session's run starts, or never.** A command that stopped
    between the two writes and was not run again in time leaves `opened.json` alone, which
    holds nothing back and has each release owe a replay of a sample that never opened.
@@ -256,12 +257,9 @@ def sample_open(
     # The downloads take time, and a record stored past the start could only be withdrawn.
     _in_time(tools, account, registration)
     _write(tools, account, registration, by, say)
-    with _halfway(_half(name)):
-        if _pin(tools.store) != found.digest:
-            raise Refused("paper's pin moved while this command ran")
     for turn in range(_VIEWS):
         if turn:
-            with _halfway(_half(name)):
+            with _halfway(name):
                 view = _view(journal)
             if _reported(view, name, say):
                 return
@@ -272,8 +270,14 @@ def sample_open(
                     f"another writer's entry came first, and {again.refused} of the answers above "
                     f"now refuse. {_half(name)}"
                 )
+        with _halfway(name):
+            if _pin(tools.store) != found.digest:
+                raise Refused("paper's pin moved while this command ran")
+            if _caps(tools.store, account) != caps:
+                raise Refused("the hard caps changed while this command ran")
         with _halfway(
-            f"The record of the opening stands without its entry, and {_withdraw(name)} closes it"
+            name,
+            f"The record of the opening stands without its entry, and {_withdraw(name)} closes it",
         ):
             _in_time(tools, account, registration)
         try:
@@ -335,8 +339,9 @@ def sample_withdraw(tools: Tools, account: Account, name: str, reason: str, say:
     closed = load_sessions().session(registration.opens_on).close
     if tools.now() < closed:
         raise Refused(
-            f"the session of {registration.opens_on} has not closed. Before it starts, "
-            f"`ithildin sample open --registration {name}` finishes this opening"
+            f"the session of {registration.opens_on} has not closed. Run this again after the "
+            f"close. Until 09:00 New York time that day, `ithildin sample open --registration "
+            f"{name}` finishes the opening instead"
         )
     view = _view(tools.journal(account))
     held = _held(view, name)
@@ -413,12 +418,18 @@ def _withdraw(name: str) -> str:
 
 
 @contextmanager
-def _halfway(left: str) -> Iterator[None]:
-    """Adds `left`, what the first write leaves, to a refusal that comes after it."""
+def _halfway(name: str, refused: str | None = None) -> Iterator[None]:
+    """Adds what the first write leaves to a refusal that comes after it.
+
+    `refused` takes that line's place where the refusal leaves nothing to run again. A read
+    nothing answered always does.
+    """
     try:
         yield
-    except (Refused, Unreachable) as error:
-        raise type(error)(f"{error}. {left}") from None
+    except Refused as error:
+        raise Refused(f"{error}. {refused or _half(name)}") from None
+    except Unreachable as error:
+        raise Unreachable(f"{error}. {_half(name)}") from None
 
 
 def _read(store: BlobStore, key: str) -> bytes | None:
@@ -707,7 +718,10 @@ def _account(
         held = view.book.positions_by_strategy.get(strategy, {})
         holds = [str(instrument) for instrument, qty in held.items() if qty != 0]
         if holds:
-            answers.refuses(f"{strategy} holds a position in {', '.join(sorted(holds))}")
+            answers.refuses(
+                f"{strategy} holds a position in {', '.join(sorted(holds))}, and a sample opens "
+                "from flat. Once it is flat, `ithildin strategy off` keeps it so until the opening"
+            )
         if working:
             answers.refuses(f"{strategy} has {len(working)} working orders")
         if not holds and not working:
