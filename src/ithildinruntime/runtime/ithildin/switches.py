@@ -111,7 +111,9 @@ _SHOWN = 80
 _NO_BROKER: frozenset[Mode] = frozenset()
 # A person's steps at the broker's own console, which shadow's simulated broker has none of.
 _CONSOLE = "cancel each order still open at the broker's own console"
-_RESTING = "cancel what rests at the broker's own console"
+# What a cancel there alone leads to, since it matches nothing the journal holds.
+_ALONE = "leaves the account halted until a kill switch pull settles it"
+_RESTING = f"cancel what rests at the broker's own console, which {_ALONE}"
 # The runbook's first rule for a pull by hand never writes over a standing kill switch.
 _BY_HAND = (
     "where no kill switch stands at {key}, or whether one does cannot be told, write the kill "
@@ -769,7 +771,10 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
                 f"which cancels what rests, since {NO_SITE}"
             )
         else:
-            where = f"read and {_RESTING}"
+            where = (
+                "read what rests at the broker's own console, and cancel it with `ithildin switch "
+                f"pull --account {account.name}`. A cancel at the console alone {_ALONE}"
+            )
         raise type(error)(
             f"{stays}, and entry {seq} journals it, but its open orders could not be listed: "
             f"{error}. Meanwhile, {where}"
@@ -1309,8 +1314,7 @@ def _resting(view: View, strategy: str, mode: Mode) -> str:
     cancels = (
         "the kill switch cancels what rests, since shadow's simulated broker has no console"
         if mode is Mode.SHADOW
-        else "the kill switch cancels what rests. A cancel at the broker's console alone leaves "
-        "the account halted until a kill switch pull settles it"
+        else f"the kill switch cancels what rests. A cancel at the broker's console alone {_ALONE}"
     )
     return (
         f"the journal holds these open orders of {strategy}: {where}. No sort runs yet, since "

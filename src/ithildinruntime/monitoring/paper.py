@@ -12,8 +12,8 @@ of its `decision` entry and of each `close` entry it journaled.
    the end of the decision's send stage. That end is the time the store gives
    the send result, plus two seconds: one because the store gives whole
    seconds, and `CLOCK_BOUND`, by which the VM's clock may differ from the
-   store's. The session's last decision also takes any order journaled that
-   day under a time the plan does not list.
+   store's. The session's last decision also takes any order under a time the
+   plan does not list, where that time or its `sending` is of that day.
 2. **An order the replay emitted** is one it planned and its gate passed.
 3. **A found error** is any of five things, and the decision then `differs`.
    1. Paper sent an order the replay did not emit, whatever record stands.
@@ -280,8 +280,9 @@ class _PaperComparing(_Comparing):
 
         A `sending` counts whenever it was journaled, so an order sent after its
         send stage ended is judged too. The session's last decision also takes
-        each order journaled that day under a time the plan does not list. No
-        stage makes one, and no other decision would judge it.
+        each order under a time the plan does not list, where that time or the
+        order's `sending` is of that day. No stage makes one, and no other
+        decision would judge it.
         """
         listed = self._stage.decisions
         last = at == max(listed)
@@ -295,7 +296,8 @@ class _PaperComparing(_Comparing):
             if not isinstance(record, SendingEntry) or record.client_order_id in gone:
                 continue
             strategy, decided, _ = read_order_id(record.client_order_id)
-            stray = last and entry.built_at.date() == at.date() and decided not in listed
+            days = (decided.date(), entry.built_at.date())
+            stray = last and at.date() in days and decided not in listed
             if strategy != SUITE and (decided == at or stray):
                 found.append(record.client_order_id)
         return tuple(dict.fromkeys(found))

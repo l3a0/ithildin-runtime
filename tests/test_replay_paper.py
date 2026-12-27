@@ -37,6 +37,7 @@ from ithildinruntime.core import (
     order_id,
     result_key,
 )
+from ithildinruntime.core.runs import CANCEL_CUTOFF
 from ithildinruntime.execution.brokers.faults import Faults, OrderFault
 from ithildinruntime.journal import (
     AbandonedEntry,
@@ -233,7 +234,7 @@ def paper(tmp_path: Path) -> Paper:
 
 def pages(paper: Paper) -> list[str]:
     """The rows paged, each page read for an order id or a quantity it must not hold (test 10)."""
-    quantity = r"\bqty\b|quantity|\b(?:10|7)(?:\.0+)?\b(?! decisions)"
+    quantity = r"\bqty\b|quantity|\b(?:10|7)(?:\.0+)?\b(?! decisions| minutes before the close)"
     for alarm in paper.alarms:
         for said in (alarm.reason, alarm.row, alarm.step or ""):
             assert not re.search(r"ith-\S+-\d{8}T\d{6}Z-\d+", said), said
@@ -384,6 +385,14 @@ def test_1_an_order_at_a_time_the_plan_does_not_list_is_the_last_decisions_error
     assert last.end is Compared.DIFFERS
     assert f"order {stray.client_order_id} was sent on paper" in last.why
     assert f"in {OTHER}." in paper.alarms[0].reason
+
+
+def test_1_an_order_of_this_session_journaled_the_evening_before_is_an_error(paper: Paper) -> None:
+    paper.plans()
+    paper.emits()
+    stray = planned(1, 10, at=paper.at - timedelta(minutes=10))
+    add(paper.paper, SendingEntry(stray.client_order_id), paper.at - timedelta(days=1))
+    assert paper.compare().end is Compared.DIFFERS
 
 
 def test_1_an_earlier_sessions_order_is_not_this_sessions(paper: Paper) -> None:
@@ -1061,8 +1070,17 @@ def test_10_the_found_errors_page_says_what_to_do(paper: Paper) -> None:
         "operator's role switches each strategy off next, with `ithildin strategy off --account "
         f"{ACCOUNT} --strategy <s>`. Read {key}"
     )
-    assert alarm.step == PAPER_DIFFERS.step and "`ithildin strategy off`" in alarm.step
-    assert "--name replay-differs`, before the cancel cutoff" in alarm.step
+    pull = "ithildin switch pull --account <account> --name replay-differs"
+    assert alarm.step == (
+        "Read this alarm's reason now, and switch off each strategy it names with `ithildin "
+        "strategy off`. An order it lists as open can still fill at the close. Where one should "
+        f"not, pull the kill switch with `{pull}`, which cancels every open order in the account, "
+        f"before the cancel cutoff {CANCEL_CUTOFF} minutes before the close. Past the cutoff, "
+        "pull at once all the same"
+    )
+    # The runbook's step pulls under the same name, which its clear then names.
+    runbook = (Path(__file__).parents[1] / "docs/what-a-person-runs.md").read_text(encoding="utf-8")
+    assert "ithildin switch pull --account paper1 --name replay-differs --reason" in runbook
     assert (paper.world.root / key).is_file()
     # A redelivered event reads the stored result and pages nothing more.
     paper.judge()

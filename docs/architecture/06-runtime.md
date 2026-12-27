@@ -1048,10 +1048,11 @@ A decision with no difference is `matched`. A difference that a record of shadow
 3. A clear by name ends each pull under that name stored before the version it read, and no other name's.
 4. A clear from before named entries deleted the blob, so it ends each pull stored before the version it read, under every name.
 
-A stored time counts whole seconds, so the store's order of two versions in one second is unknown. In the second of the version a clear read, the clear surely ends only the pull it can name: a clear from before named entries the pull whose version it read, and a clear by name a pull of its name whose version or random value it names. In the second of a creating pull's version, only that pull is sure to stand. Any other pull stored in such a second is in doubt, and the two readers settle a doubt in opposite ways, each toward the error that costs it less.
+A stored time counts whole seconds, so the store's order of two versions in one second is unknown. In the second of the version a clear read, the clear surely ends only the pull it can name: a clear from before named entries the pull whose version it read, and a clear by name a pull of its name whose version or random value it names. In the second of a creating pull's version, only that pull is sure to stand. Any other pull stored in such a second is in doubt, and each of three reads settles a doubt toward the error that costs it less.
 
 1. The tool's clear reads a pull in doubt as standing, and refuses where its name is not `unnamed`. Read as ended while it stands, the pull would let the clear delete the switch under a cause that still stands. Read as standing, it keeps the switch pulled until a clear of a later second ends it.
 2. The replay reads a pull in doubt as ended. Read as standing while it is gone, the pull would explain every difference where shadow stopped, so nothing would page until a clear of a later second. Read as ended, the difference pages.
+3. On paper, the check for an order sent past a pull reads a pull in doubt as standing. Read as ended while it stands, the pull would hide such an order. Read as standing, the order pages.
 
 A clear journaled whose write never landed ends its pull here while the blob still holds it, so the replay finds a difference it cannot explain and pages, which errs toward a page.
 
@@ -1086,7 +1087,7 @@ Paper's comparison, in `monitoring/paper.py`, asks one question of each decision
 1. **An order paper sent** has a `sending` entry in the journal, and no `abandoned` entry by the end of the decision's send stage. A gate's pass is not enough, because an order can pass the gate and never leave.
 2. **An order the replay emitted** is one the replay planned and its gate passed.
 3. **The end of the send stage** is the time the store gives the stage's result, plus two seconds. The store gives a time in whole seconds, so one second covers what it cuts off. The other is `CLOCK_BOUND`, by which the VM's clock may differ from the store's.
-4. **An order journaled that day under a time the plan does not list** is judged at the session's last decision, since no other decision would judge it.
+4. **An order under a time the plan does not list** is judged at the session's last decision, where that time or its `sending` entry is of that day, since no other decision would judge it. An order is judged by none where no comparison of its time's day, or of its `sending` entry's day, runs after that entry.
 
 **Table:** How each paper decision ends
 

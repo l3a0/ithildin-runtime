@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from ithildinruntime.core import EXPLAIN, STATUS, Clears, Kind
 from ithildinruntime.core.broker_step import CONSOLE_STEP, ON_SHADOW
+from ithildinruntime.core.runs import CANCEL_CUTOFF
 from ithildinruntime.core.switch import pull_step
 
 __all__ = [
@@ -176,9 +177,10 @@ PAPER_DIFFERS = Kind(
     "A paper session's comparison with its replay found an error",
     step=(
         "Read this alarm's reason now, and switch off each strategy it names with `ithildin "
-        "strategy off`. An order it lists as open can still fill at the close. Cancel one that "
-        f"should not with {pull_step('<account>', DIFFERS_ENTRY)}, before the cancel cutoff, ten "
-        "minutes before the close"
+        "strategy off`. An order it lists as open can still fill at the close. Where one "
+        f"should not, pull the kill switch with {pull_step('<account>', DIFFERS_ENTRY)}, which "
+        f"cancels every open order in the account, before the cancel cutoff {CANCEL_CUTOFF} "
+        "minutes before the close. Past the cutoff, pull at once all the same"
     ),
 )
 PAPER_UNCOMPARED = Kind(
