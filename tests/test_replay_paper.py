@@ -1016,6 +1016,18 @@ def test_10_the_uncompared_page_names_the_session_and_what_could_not_be_read(pap
     )
 
 
+def test_10_the_uncompared_page_names_the_first_decision_not_compared(paper: Paper) -> None:
+    paper.decisions = (paper.day.early, paper.at)
+    paper.stored()
+    for name in (*INPUTS, SEND_STAGE):
+        paper.day.store(name, paper.day.early)
+    paper.fault = ReplayUnreadable("a thing could not be read")
+    assert [d.end for d in paper.session().decisions] == [Compared.UNCOMPARED] * 2
+    (alarm,) = paper.alarms
+    assert "did not compare 2 of 2" in alarm.reason
+    assert f"The first is the decision of {paper.day.early:%Y-%m-%dT%H:%M}Z," in alarm.reason
+
+
 def test_10_a_session_with_both_faults_pages_each(paper: Paper) -> None:
     sent_early(paper)
     paper.fault = ReplayUnreadable("a thing could not be read")
