@@ -33,6 +33,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [What the risk stage reads and stores](05-building-blocks.md#what-the-risk-stage-reads-and-stores)
 - [An empty journal is never a flat book](05-building-blocks.md#an-empty-journal-is-never-a-flat-book)
 - [Where the figures come from](05-building-blocks.md#where-the-figures-come-from)
+- [A strategy's daily result comes from one function](05-building-blocks.md#a-strategys-daily-result-comes-from-one-function)
 - [How a target is sized](05-building-blocks.md#how-a-target-is-sized)
 
 ## Prices in Runtime

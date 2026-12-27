@@ -27,14 +27,21 @@ from decimal import Decimal
 import pytest
 
 from ithildinruntime.core import (
+    CostKind,
+    CostSchedule,
+    CostSide,
+    CostTerm,
     FillBasis,
     InstrumentId,
     Snapshot,
     decode_output,
     encode,
+    sharpe_ratio,
     sim_account_key,
+    strategy_result,
 )
 from ithildinruntime.journal import Journal, record_of
+from ithildinruntime.journal.initial_risk import positions, result_before_cost
 from tests.support.chan_return import PERIODS, chan_figures
 from tests.support.printout import printout_later
 from tests.support.replication import FIRST_DECISION, GLD, REPLICATION, ROWS_BEFORE, USO
@@ -144,6 +151,52 @@ def test_the_same_figures_from_the_account_alone(traded, closes) -> None:
     apr, sharpe = _figures(returns)
     assert apr == pytest.approx(APR, abs=5e-9, rel=0)
     assert sharpe == pytest.approx(SHARPE, abs=5e-9, rel=0)
+
+
+@pytest.fixture(scope="module")
+def results(traded, closes):
+    """What the platform's own function makes of the run's fills, at zero cost.
+
+    It starts at the replication's first row, whose 19 sessions before the first
+    decision hold nothing.
+    """
+    free = tuple(
+        CostTerm(kind, CostSide.BOTH, ZERO, ZERO, ZERO, "zero, as the replication charges")
+        for kind in CostKind
+    )
+    sessions = sorted(closes[GLD])
+    start = sessions[sessions.index(FIRST_DECISION) - ROWS_BEFORE]
+    return strategy_result(
+        Journal(traded.store, ACCOUNT).view().fills.values(),
+        {day: {i: closes[i][day] for i in (GLD, USO)} for day in sessions},
+        CostSchedule({GLD: free, USO: free}),
+        start,
+        sessions[-1],
+        held=_shares(traded.books[AFTER]),
+        records=(),
+    )
+
+
+def test_the_platforms_own_function_gives_the_pinned_sharpe_ratio(results, traded, closes) -> None:
+    """Over G rather than each day's gross, which G is to half a step, as the test above shows."""
+    found = sharpe_ratio([day.net for day in results.days], G)
+    assert found.sessions == len(results.days) == 1480
+    assert found.ratio == pytest.approx(SHARPE, abs=5e-9, rel=0)
+    end = _value(traded.books[AFTER], closes, results.days[-1].session)
+    assert results.days[-1].total == end - CASH
+
+
+def test_its_positions_are_the_ones_the_journal_counts(results, traded) -> None:
+    """Fills alone give the positions `journal/initial_risk.py` reads from the whole record."""
+    journal = Journal(traded.store, ACCOUNT)
+    view, counted = journal.view(), positions(journal)
+    assert len(results.positions) == len(counted) == 77
+    for mine, theirs in zip(results.positions, counted, strict=True):
+        opened = view.decisions[view.orders[theirs.counted[0].client_order_id].decision]
+        assert mine.opened == opened.decision_at.date()
+        assert (mine.closed is None) == (theirs.closed is None)
+        if mine.closed is not None:
+            assert mine.before_cost == result_before_cost(view, theirs)
 
 
 def test_the_accounts_gain_is_the_sum_of_each_days_shares_times_its_move(
