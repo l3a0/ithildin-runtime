@@ -167,6 +167,7 @@ def test_the_drills_whose_session_counts_toward_no_health_are_the_ones_that_halt
         "claim-wait-long",
         "clock",
         "clock-near",
+        "order-given-up",
         "outcome-window",
         "restart-cap",
         "restart-switch-crash",
@@ -1280,6 +1281,86 @@ def test_the_restart_cap_drill_pulls_the_switch_on_each_page_that_lets_trading_g
     assert "Record with `--outcome failed` in every other case" in section
     assert "Where step 4 alone failed, it also gives the line `halt explain` printed" in section
     assert "--drill restart-cap --session <YYYY-MM-DD> --outcome held --push arrived" in section
+
+
+def test_the_lost_order_drills_steps_name_what_the_code_reads_raises_and_writes() -> None:
+    from ithildinruntime.core.keys import drill_faults_key, strategy_halt_key
+    from ithildinruntime.core.release import firing_of
+    from ithildinruntime.execution.alarms import GIVEN_UP
+    from ithildinruntime.execution.brokers.faults import Faults, OrderFault, read_drill
+    from ithildinruntime.runtime.supervisor.hold import CAUSE
+
+    section = RUNBOOK.read_text().split("#### Drill an order given up as lost on shadow\n", 1)[1]
+    section = section.split("\n### ", 1)[0]
+    decided = datetime(2026, 12, 29, 20, 20, tzinfo=UTC)
+    decision = f"{decided:%Y%m%dT%H%M%SZ}"
+    # Step 2's file is a blob shadow takes, and it loses one order's request.
+    (written,) = re.findall(r"printf '(\{[^']+\})'", section)
+    order = f"ith-drill_rest-{decision}-01"
+    assert read_drill(written.replace("<decision>", decision).encode()) == Faults(
+        orders={order: OrderFault.LOSE_REQUEST}
+    )
+    # Steps 5 and 7 clear one id, which is the one the next start's hold takes.
+    ids = set(re.findall(r"halt clear --account shadow1 (\S+)", section))
+    key = strategy_halt_key("shadow1", "drill_rest", "supervisor", CAUSE, decided, 1)
+    assert {found.replace("<decision>", decision) for found in ids} == {firing_of(key, "shadow1")}
+    # Each page the steps name by its title is a kind the platform raises.
+    titles = re.findall(r"`ithildin shadow: ([a-z]+\.[a-z-]+)`", section)
+    assert titles == [
+        "execution.in-doubt",
+        "execution.legs-stand",
+        "monitoring.halt",
+        "supervisor.run-halted",
+        "supervisor.unclean-hold",
+        "execution.given-up",
+        "monitoring.report-late",
+        "execution.taken-over",
+    ]
+    assert not set(titles) - {kind.cause for kind in every_kind()}
+    # What the steps clear is the hold's id, and they say when a person clears nothing.
+    assert "Run this on day 1 only" in section
+    assert "clear only where `ithildin status` says `orders in doubt: none`" in section
+    assert "Do none of what they ask, because step 7 is where this drill clears" in section
+    assert "Where the line says `none`, no order is left" in section
+    assert "so the drill has failed. Record it that day, skip steps 5 to 8" in section
+    assert "until step 7, and do it there. Where step 4 finds no order in doubt" in section
+    assert "says `not known`, clear nothing and read it again" in section
+    assert "Where it lists the order, clear nothing." in section
+    assert "clear each whose reason says a run ended uncleanly" in section
+    assert "clear nothing unless it says `orders in doubt: none`" in section
+    assert "do not start the supervisor's unit again" in section
+    assert "On paper and live, look at the site first. Where it shows an order" in section
+    assert "clear nothing and tell the owner" in section
+    assert "`ithildin: refused: no list of shadow1's open firings shows` and exit code 1" in section
+    # The blob goes where shadow reads it, both times the steps name it.
+    blob = drill_faults_key("shadow", "2026-12-29").replace("2026-12-29", "<YYYY-MM-DD>")
+    assert section.count(f"--key {blob} ") == 2
+    page = page_of("shadow", "execution", GIVEN_UP("a reason"))
+    opener = page.body.split(" `Lost`", 1)[0]
+    assert f"titled `{page.title}`, whose body opens `{opener}`" in section
+    assert (
+        "Record with `--drill order-given-up --session <day 1> --outcome held --push arrived` "
+        "where steps 4 to 8 held, and with `--outcome failed` otherwise, with `--push missing`"
+    ) in section
+
+
+def test_the_newest_reader_takes_the_faults_blob_every_shadow_drill_writes() -> None:
+    # A drill runs only where shadow's release reads its blob, so a later format keeps these.
+    from ithildinruntime.execution.brokers.faults import read_drill
+
+    page = RUNBOOK.read_text()
+    blobs = re.findall(r"""printf '(\{"format": \d+, "(?:orders|cancels|fills)"[^']+\})'""", page)
+    filled = [
+        re.sub(r"<[^>]*HH:MM:SS>", "20:45:00", blob)
+        .replace("<YYYY-MM-DD>", "2026-12-29")
+        .replace("<decision>", "20261229T202000Z")
+        .replace("<client order id>", "ith-drill_rest-20261229T202000Z-01")
+        for blob in blobs
+    ]
+    assert {json.loads(blob)["format"] for blob in filled} == {1, 2, 3, 4}
+    for blob in filled:
+        read_drill(blob.encode())
+    assert "grep -c 'DRILL_FORMAT" not in page
 
 
 def test_the_restart_cap_drill_runs_once_no_decision_is_left_to_send() -> None:
