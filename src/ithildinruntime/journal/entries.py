@@ -1370,11 +1370,15 @@ def _shares(*orders: OrderIntent) -> Iterator[str]:
 
 @dataclass(frozen=True)
 class GateAnswer:
-    """What a `verdict` entry says the gate answered, for a reader outside the order path."""
+    """What a `verdict` entry says the gate answered, for a reader outside the order path.
+
+    `stop` is the loss stop's state the gate was handed.
+    """
 
     client_order_id: str
     approved: bool
     caps_sha256: str
+    stop: StopState = StopState.ABSENT
 
 
 def gate_answer(record: Record) -> GateAnswer | None:
@@ -1385,7 +1389,9 @@ def gate_answer(record: Record) -> GateAnswer | None:
     """
     if not isinstance(record, VerdictEntry):
         return None
-    return GateAnswer(record.client_order_id, record.verdict.approved, record.caps_sha256)
+    return GateAnswer(
+        record.client_order_id, record.verdict.approved, record.caps_sha256, record.stop
+    )
 
 
 def abandonment(record: Record) -> tuple[str, str] | None:

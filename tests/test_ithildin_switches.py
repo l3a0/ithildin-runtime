@@ -2625,7 +2625,23 @@ def test_a_journaled_switch_off_on_paper_whose_orders_cannot_be_listed_names_the
     argv = ["strategy", "off", "--account", PAPER.name, "--strategy", CHAN]
     assert _main_on(PAPER, argv, made, out, err) == ithildin.UNREACHABLE
     said = err.getvalue()
-    assert f"Meanwhile, read and {switches._RESTING}" in said and NO_SITE[1:] not in said
+    assert (
+        "Meanwhile, read what rests at the broker's own console, and stop the whole account with "
+        f"`ithildin switch pull --account {PAPER.name}`, which cancels it or says to cancel it "
+        "there. A cancel at the console alone leaves the account halted until a kill switch pull "
+        "settles it"
+    ) in said and NO_SITE[1:] not in said
+
+
+def test_a_switch_off_on_paper_says_what_a_cancel_at_the_console_alone_leads_to(broker) -> None:
+    out, err = io.StringIO(), io.StringIO()
+    made = Tools(ready(PAPER.name), lambda: BY, Hub(), lambda: NOW, writer=WRITER, sleep=_no_sleep)
+    argv = ["strategy", "off", "--account", PAPER.name, "--strategy", CHAN]
+    assert (_main_on(PAPER, argv, made, out, err), err.getvalue()) == (ithildin.DONE, "")
+    assert (
+        "the kill switch cancels what rests. A cancel at the broker's console alone leaves the "
+        "account halted until a kill switch pull settles it"
+    ) in out.getvalue()
 
 
 def test_a_stops_tag_read_that_is_refused_says_it_was_the_read() -> None:
@@ -2695,7 +2711,7 @@ def test_a_switch_off_on_paper_whose_write_is_unsure_names_the_console(broker) -
             assert "ithildin switch pull --account" not in said.split("Meanwhile, ")[-1][:80]
         else:
             stop = f"ithildin switch pull --account {PAPER.name}`, or cancel what rests at the"
-            assert stop in said
+            assert stop in said and "which leaves the account halted until a kill switch" in said
 
 
 def test_a_switch_off_on_an_account_with_a_broker_whose_write_is_unsure_names_a_fallback(

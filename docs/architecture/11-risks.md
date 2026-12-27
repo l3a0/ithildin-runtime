@@ -43,6 +43,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [After the sweep, on shadow](06-runtime.md#after-the-sweep-on-shadow)
 - [What a missing daily report pages](06-runtime.md#what-a-missing-daily-report-pages)
 - [The comparison with a replay of the same day](06-runtime.md#the-comparison-with-a-replay-of-the-same-day)
+- [Which records explain an order paper did not send](06-runtime.md#which-records-explain-an-order-paper-did-not-send)
 - [When a request leaves flight](06-runtime.md#when-a-request-leaves-flight)
 - [When the session's valuation is built](06-runtime.md#when-the-sessions-valuation-is-built)
 - [When the match cannot run](06-runtime.md#when-the-match-cannot-run)
