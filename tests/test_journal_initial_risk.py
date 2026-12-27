@@ -245,6 +245,21 @@ def test_an_order_in_doubt_keeps_the_position_open() -> None:
     assert position.initial_risk == D("600")
 
 
+def test_a_swap_whose_sale_fills_first_stays_one_position() -> None:
+    """The buy sent with the sale keeps the position open, though the shares pass through flat."""
+    written = Written()
+    (gld,) = written.decide(Leg(GLD, 10, "400"))
+    written.send(gld)
+    written.fill(gld, 10, "200")
+    sale, buy = written.decide(Leg(GLD, -10, "0", False), Leg(USO, 5, "300"))
+    written.send(sale)
+    written.send(buy)
+    written.fill(sale, -10, "200")
+    written.fill(buy, 5, "60")
+    (position,) = positions(written.journal)
+    assert position.closed is None
+
+
 def test_each_order_with_a_sending_counts_and_none_without() -> None:
     """A rejected order counts, as #216 settles, and so does one abandoned after its sending.
 
