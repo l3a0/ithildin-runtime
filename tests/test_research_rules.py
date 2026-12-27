@@ -45,13 +45,28 @@ def test_the_link_test_tells_a_link_from_none() -> None:
     assert not link.engle_granger(rng.normal(size=1_500).cumsum(), walk).shown
 
 
+def test_the_link_test_reads_the_five_percent_value() -> None:
+    """MacKinnon's 2010 surface for two series and a constant, worked out at 1,500 days."""
+    walk = np.random.default_rng(6).normal(size=(2, 1_500)).cumsum(axis=1)
+    n = 1_499
+    wanted = -3.33613 - 6.1101 / n - 6.823 / n**2
+    assert link.engle_granger(*walk).critical == pytest.approx(wanted, abs=1e-3)
+
+
+def test_the_twenty_minutes_spread_by_hand() -> None:
+    changes = np.array([[0.01, 0.02], [-0.01, -0.02], [0.01, 0.02], [-0.01, -0.02]])
+    # Four days one or two percent from zero, whose sample deviation is √(4/3) as much.
+    day = math.sqrt(4 / 3) * math.sqrt(40 / 390)
+    assert gaps.spread(changes) == pytest.approx([0.01 * day, 0.02 * day])
+
+
 def test_the_count_starts_at_the_first_change_of_sign_and_again_at_each() -> None:
     scores = [Decimal(s) for s in ("1", "2", "-1", "-3", "0", "-1", "-1", "2")]
     assert reading.counts(scores) == [None, None, 1, 2, 0, 1, 2, 1]
 
 
 def test_the_range_reads_only_sessions_before_the_first_break() -> None:
-    """Runs of 3 before the break, 9 inside it, then 4, 7 and 2 after it."""
+    """Runs of 3 and 4 before the break, 9 inside it, then 4, 7 and 2 after it."""
     first = reading.BREAKS[0][0]
     after = reading.BREAKS[0][1]
     days, scores = [], []
@@ -66,7 +81,7 @@ def test_the_range_reads_only_sessions_before_the_first_break() -> None:
                 day += timedelta(days=1)
         return sign
 
-    sign = add(first - timedelta(days=8), [2, 3, 3], 1)
+    sign = add(first - timedelta(days=9), [2, 3, 4], 1)
     sign = add(first, [9], sign)
     add(after + timedelta(days=1), [4, 7, 2], sign)
     days += [reading.BREAKS[1][0]]
@@ -74,11 +89,11 @@ def test_the_range_reads_only_sessions_before_the_first_break() -> None:
     decisions = [Decision(d, 0, Decimal(0), z) for d, z in zip(days, scores, strict=True)]
     net = np.arange(len(days), dtype=float)
     found = reading.read(decisions, SimpleNamespace(sessions=tuple(days), net=net))
-    assert (found.high, found.largest, found.built_from) == (5, 3, 6)
+    assert (found.high, found.largest, found.built_from) == (5, 4, 7)
     assert (found.others, found.outside, found.episodes) == (13, 2, 1)
     assert found.in_breaks == (9, 3)
     # The counts past 5 are the last four of the nine and the last two of the seven.
-    outside = [k + 1 for k in (13, 14, 15, 16, 26, 27)]
+    outside = [k + 1 for k in (14, 15, 16, 17, 27, 28)]
     assert found.days_after_outside == 6
     assert found.after_outside == pytest.approx(np.mean(outside))
 
@@ -94,9 +109,23 @@ def test_the_smallest_gap_is_found_as_often_as_wanted() -> None:
 
 def test_each_published_sequence_adds_up_to_one() -> None:
     # 0.07908197 and 0.43749017 are the constants the onlineFDR package ships.
+    assert 0.1 * discovery.lond_shares(1) == pytest.approx(0.0496615, abs=5e-8)
+    assert sum(discovery.lond_shares(j) for j in range(1, 200_000)) == pytest.approx(
+        1 - 1 / (math.log(200_000) * discovery._lond_total()), abs=1e-6
+    )
     assert 1 / discovery._slow_total() == pytest.approx(0.07908197, abs=5e-9)
     assert discovery.lord_shares(1) == pytest.approx(0.07908197 * math.log(2), abs=5e-9)
     assert discovery.saffron_shares(1) == pytest.approx(0.43749017, abs=5e-9)
+
+
+def test_each_control_starts_from_its_own_published_sequence() -> None:
+    first = {k: control(0.1, shares, ()) for k, (control, shares) in discovery.CONTROLS.items()}
+    # A tenth of LOND's first share, half that of LORD's, and a quarter that of SAFFRON's.
+    assert first == {
+        "LOND": pytest.approx(0.0496615, abs=5e-7),
+        "LORD++": pytest.approx(0.0027407, abs=5e-7),
+        "SAFFRON": pytest.approx(0.0109373, abs=5e-7),
+    }
 
 
 PASS, FAIL = (0.0, True), (1.0, False)

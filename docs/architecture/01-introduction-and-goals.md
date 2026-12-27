@@ -325,7 +325,7 @@ of them keeps returning to one level, and Chan states that GLD and USO are not.
 No test quantitative-trading has run on this pair finds that they are
 ([Entry 21](https://github.com/l3a0/quantitative-trading/blob/19aadbeb9730bf34f724af5688669b6bc208d136/docs/replication-log.md#entry-21-price-spread-log-price-spread-and-ratio-chans-algorithmic-trading) and
 [Entry 29](https://github.com/l3a0/quantitative-trading/blob/19aadbeb9730bf34f724af5688669b6bc208d136/docs/replication-log.md#entry-29-gld-gdx-and-uso-around-july-2008-chans-algorithmic-trading)).
-This repository's own test finds no link either
+This repository's own run repeats Entry 21's test and gets the same answer
 ([the research log](../research-log.md#the-link-between-gld-and-uso)). All of
 these tests are exploratory.
 
@@ -345,10 +345,9 @@ and states the thresholds, 1 and 0, without saying how they were chosen
 So no test can show that any of the four settings was knowable before test 1's
 decisions.
 
-The windows matter most. With both at 15 or at 25 sessions, the strategy's
-Sharpe ratio after cost falls from 0.95 to −0.20 and to 0.07, as
-[the research log](../research-log.md#the-result-rests-on-the-20-session-windows)
-shows. Those figures are exploratory too.
+The windows matter most. Moving both by five sessions either way removes the
+edge, as [the research log](../research-log.md#the-result-rests-on-the-20-session-windows)
+shows. That finding is exploratory too.
 
 A backtest quoted as evidence names the corrections its vintage can carry, and
 tests that each value it was given was knowable before its first decision, as

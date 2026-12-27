@@ -46,6 +46,9 @@ def table(title: str, heads: Row, rows: Iterable[Row]) -> str:
 def tables(f: Mapping[str, Any]) -> dict[str, str]:
     sizes, choices = f["power"]["sizes"], f["power"]["choices"]
     late, dear = f["worse"]["one session late"], f["worse"]["costs times five"]
+    # The fourth choice is also one of the plain sizes, so a table of both drops it.
+    every = (*sizes, *choices[:3])
+    once = f["once"]
     return {
         "settings": table(
             "The Sharpe ratio after cost of the strategy and of each run beside it",
@@ -84,7 +87,25 @@ def tables(f: Mapping[str, Any]) -> dict[str, str]:
                         for k in ("blocks of 15", "blocks of 5", "blocks of 40", "pieces")
                     ),
                 )
-                for r in f["no_edge"]
+                for r in f["no_edge"][:-1]
+            ],
+        ),
+        "drift": table(
+            "How often a strategy with no edge passes when its legs drift",
+            ("Years", "Level", "No drift", "Drift of 2006 to 2012", "The same drift reversed"),
+            [
+                (
+                    name,
+                    pct(r["level"]),
+                    *(
+                        pct(r["passes"][k], 1)
+                        for k in ("blocks of 15", "drift kept", "drift reversed")
+                    ),
+                )
+                for name, r in (
+                    *((years(r["years"]), r) for r in f["no_edge"][:-1]),
+                    (f"{once['sessions'] / 252:.1f}, the one test", once),
+                )
             ],
         ),
         "power": table(
@@ -119,6 +140,7 @@ def tables(f: Mapping[str, Any]) -> dict[str, str]:
                 "Years",
                 "Bar",
                 "Backtest's edge",
+                "The same, no retiring limit",
                 "Half the edge",
                 "Smallest edge found at the power wanted",
             ),
@@ -129,10 +151,33 @@ def tables(f: Mapping[str, Any]) -> dict[str, str]:
                     years(r["years"]),
                     ratio(r["bar"]),
                     pct(r["full"]),
+                    pct(r["full unretired"]),
                     pct(r["half"]),
                     ratio(r["smallest"]),
                 )
                 for r in choices
+            ],
+        ),
+        "enough": table(
+            "How many samples close enough positions, and how often those pass",
+            (
+                "Years",
+                "Level",
+                "Least trades",
+                "Samples that close them in time",
+                "Backtest's edge, passes with enough trades",
+                "Half the edge, the same",
+            ),
+            [
+                (
+                    years(r["years"]),
+                    pct(r["level"]),
+                    r["trades"],
+                    pct(r["enough trades"]),
+                    pct(r["full and enough trades"]),
+                    pct(r["half and enough trades"]),
+                )
+                for r in every
             ],
         ),
         "bound": table(
@@ -156,7 +201,7 @@ def tables(f: Mapping[str, Any]) -> dict[str, str]:
                     pct(r["full at the bound"]),
                     pct(r["half at the bound"]),
                 )
-                for r in (*sizes, *choices[:3])
+                for r in every
             ],
         ),
         "worse": table(
@@ -177,7 +222,7 @@ def tables(f: Mapping[str, Any]) -> dict[str, str]:
                     pct(a["level"]),
                     *(pct(r[k]) for r in (a, b) for k in ("no edge", "full", "half")),
                 )
-                for a, b in zip(late["rows"], dear["rows"], strict=True)
+                for a, b in zip(late["rows"][:-1], dear["rows"][:-1], strict=True)
             ],
         ),
         "retiring": table(
@@ -186,15 +231,18 @@ def tables(f: Mapping[str, Any]) -> dict[str, str]:
                 "Limit, share of G",
                 "Backtest's edge, 1 year",
                 "5 years",
+                "6.7 years",
                 "Half the edge, 1 year",
                 "5 years",
+                "6.7 years",
                 "No edge, 1 year",
                 "5 years",
+                "6.7 years",
             ),
             [
                 (
                     pct(r["limit"]),
-                    *(pct(r[f"{e} {y}"], 1) for e in ("full", "half", "none") for y in (1, 5)),
+                    *(pct(r[f"{e} {y}"], 1) for e in ("full", "half", "none") for y in (1, 5, 6.7)),
                 )
                 for r in f["retiring"]["rates"]
             ],

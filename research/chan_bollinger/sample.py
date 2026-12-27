@@ -19,6 +19,8 @@ YEARS = (1, 2, 3, 5)
 CHOICES = ((0.05, 0.80, 6.7), (0.10, 0.80, 4.9), (0.10, 0.70, 3.5), (0.20, 0.70, 2.0))
 CANDIDATES = tuple(n / 100 for n in range(10, 101, 5))
 MOST_RETIRED = 0.05
+# #922's one test: the calendar's sessions from 2012-07-03 to 2026-09-03, and its level.
+ONCE = (3_563, 0.05)
 # The share of a held day's variance the last 20 of 390 minutes are assumed to hold.
 LAST_MINUTES = 40 / 390
 
@@ -51,11 +53,16 @@ def retired(results: np.ndarray, limit: float) -> np.ndarray:
     return falls(results)[:, -1] >= limit
 
 
-def power(results: np.ndarray, at_least: float, limit: float | None) -> float:
-    passed = np.flatnonzero(measure(results) >= at_least)
+def passes(results: np.ndarray, at_least: float, limit: float | None) -> np.ndarray:
+    """Which runs reach the bar, and were not retired on the way."""
+    passed = measure(results) >= at_least
     if limit is not None:
-        passed = passed[~retired(results[passed], limit)]
-    return len(passed) / len(results)
+        passed[passed] = ~retired(results[passed], limit)
+    return passed
+
+
+def power(results: np.ndarray, at_least: float, limit: float | None) -> float:
+    return float(passes(results, at_least, limit).mean())
 
 
 def with_edge(joined: Joined, gain: float) -> np.ndarray:
@@ -65,6 +72,11 @@ def with_edge(joined: Joined, gain: float) -> np.ndarray:
 def least_trades(pieces: Pieces, sessions: int) -> int:
     """The positions the backtest opened per session, times the sample's, rounded down."""
     return int(len(pieces.starts) / pieces.lengths.sum() * sessions)
+
+
+def reaches(joined: Joined, sessions: int, trades: int) -> np.ndarray:
+    """Which runs close at least so many positions inside the sample."""
+    return (joined.closed < sessions).sum(axis=1) >= trades
 
 
 def at_the_bound(joined: Joined, gain: float, at_least: float, limit: float) -> float:

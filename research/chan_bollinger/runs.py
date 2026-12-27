@@ -1,9 +1,10 @@
 """`chan_bollinger` traded over its in-sample closes, and each variant rule 4 asks for.
 
-The strategy's decisions are put together from the alpha model's own functions, so a
-neighbouring setting runs without a store or a snapshot, and `tests/test_research_runs.py`
-holds the tracked settings to the forecasts the alpha stage stored. Every result comes from
-`core.strategy_result` at a schedule of the cost model's, never from arithmetic here.
+No rule of the strategy is written here a second time. Each decision is the platform's own
+`BollingerSpread` run on a snapshot of the closes, and each result is `core.strategy_result`'s
+at the cost model's schedule. Two steps are this module's own, because the platform's need a
+store: scaling a basket to G, which `tests/test_replication.py` holds to portfolio
+construction's targets, and filling at the close.
 """
 
 from __future__ import annotations
@@ -12,17 +13,19 @@ import csv
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
-from decimal import ROUND_HALF_DOWN, Context, Decimal, localcontext
+from decimal import ROUND_HALF_DOWN, Decimal
 from pathlib import Path
 
 import numpy as np
+from tests.support.spreads import bar, snapshot
 
-from ithildinruntime.alpha.bollinger import deviation, held_unit, mean, slope
+from ithildinruntime.alpha import BollingerSpread
 from ithildinruntime.core import (
     STRATEGIES,
     CostSchedule,
     Fill,
     FillBasis,
+    Halt,
     InstrumentId,
     StrategyResult,
     load_sessions,
@@ -39,10 +42,9 @@ FIRST_DECISION = date(2006, 6, 21)
 (STRATEGY,) = load_strategies(STRATEGIES, ["chan_bollinger"])
 G = gross(STRATEGY)
 STEP = Decimal("0.000000001")
-# The places a stored forecast carries, which sizing reads.
-STORED = Decimal("0.00000001")
 STRESS = 5
-_ARITHMETIC = Context(prec=28)
+# The bars a decision reads, and more where a neighbour's take longer to settle the unit held.
+LOOKBACKS = (STRATEGY.sections["data"]["lookback"], 250)
 
 type Closes = dict[date, dict[InstrumentId, Decimal]]
 
@@ -69,7 +71,7 @@ NEIGHBOURS = {
 
 @dataclass(frozen=True)
 class Decision:
-    """What the strategy held after one session's close: a unit, its hedge and the z-score."""
+    """One forecast: the unit held after a session's close, its hedge and the z-score, as stored."""
 
     session: date
     unit: int
@@ -105,11 +107,19 @@ def read_closes(folder: Path) -> Closes:
         with (folder / f"{leg.lower()}.csv").open(encoding="utf-8", newline="") as file:
             rows = csv.reader(file)
             # The file opens on three rows of names: the fields, the instrument and the date's.
-            names = [next(rows) for _ in range(3)][0]
-            if names[:2] != ["Price", "Close"]:
-                raise ValueError(f"{file.name} opens with {names[:2]}, not a date and a close")
+            names, tickers, _ = (next(rows) for _ in range(3))
+            if names[:2] != ["Price", "Close"] or tickers[1] != leg:
+                raise ValueError(
+                    f"{leg.lower()}.csv opens with {names[:2]} of {tickers[1]}, not a date and "
+                    f"{leg}'s close"
+                )
             for row in rows:
-                found.setdefault(date.fromisoformat(row[0]), {})[leg] = Decimal(row[1])
+                day, close = date.fromisoformat(row[0]), Decimal(row[1])
+                if not close.is_finite() or close <= 0:
+                    raise ValueError(f"{leg} closed at {close} on {day}")
+                if leg in found.setdefault(day, {}):
+                    raise ValueError(f"{leg} has two closes on {day}")
+                found[day][leg] = close
     days = sorted(found)
     if days != [s.day for s in load_sessions().between(FIRST, LAST)]:
         raise ValueError(f"the closes run from {days[0]} to {days[-1]}, not the in-sample window")
@@ -118,36 +128,41 @@ def read_closes(folder: Path) -> Closes:
     return {day: found[day] for day in days}
 
 
+def model(settings: Settings) -> BollingerSpread:
+    """The platform's alpha model, with the four settings in place of the tracked ones."""
+    changed = {
+        "hedge_sessions": settings.hedge,
+        "band_sessions": settings.band,
+        "entry": settings.entry,
+        "exit": settings.exit_at,
+    }
+    alpha = {**STRATEGY.sections["alpha"], **changed}
+    return BollingerSpread(replace(STRATEGY, sections={**STRATEGY.sections, "alpha": alpha}))
+
+
 def decide(closes: Closes, settings: Settings = Settings()) -> list[Decision]:  # noqa: B008
     """Each decision from `FIRST_DECISION`, or from the first the settings can make."""
+    alpha = model(settings)
     days = list(closes)
-    gold = [closes[day][GLD] for day in days]
-    oil = [closes[day][USO] for day in days]
+    gold, oil = ([bar(leg, day, closes[day][leg]) for day in days] for leg in LEGS)
     made: list[Decision] = []
-    with localcontext(_ARITHMETIC):
-        hedges: dict[int, Decimal] = {}
-        spreads: dict[int, Decimal] = {}
-        scores: dict[int, Decimal] = {}
-        for n, day in enumerate(days):
-            if n < settings.hedge - 1:
+    for n, day in enumerate(days):
+        if day < FIRST_DECISION:
+            continue
+        for lookback in LOOKBACKS:
+            window = slice(max(0, n + 1 - lookback), n + 1)
+            try:
+                found = alpha.forecast(snapshot(gold[window], oil[window]))
+            except Halt:
                 continue
-            window = slice(n - settings.hedge + 1, n + 1)
-            hedges[n] = slope(oil[window], gold[window])
-            spreads[n] = oil[n] - hedges[n] * gold[n]
-            band = [spreads[k] for k in range(n - settings.band + 1, n + 1) if k in spreads]
-            if len(band) < settings.band:
-                continue
-            scores[n] = (spreads[n] - mean(band)) / deviation(band)
-            if day < FIRST_DECISION:
-                continue
-            found = held_unit(
-                (scores[k] for k in sorted(scores, reverse=True)), settings.entry, settings.exit_at
-            )
-            if found is None:
-                if made:
-                    raise ValueError(f"no z-score settles the unit held on {day}")
-                continue
-            made.append(Decision(day, found[0], hedges[n], scores[n]))
+            signals = {signal.name: signal.value for signal in found.signals}
+            unit = found.forecasts[0].direction
+            made.append(Decision(day, unit, signals["hedge_ratio"], signals["z_score"]))
+            break
+        else:
+            # Early on, too few sessions have passed for the settings to decide.
+            if made:
+                raise ValueError(f"the strategy halts on {day}")
     return made
 
 
@@ -155,7 +170,7 @@ def targets(closes: Closes, decisions: Iterable[Decision]) -> dict[date, dict]:
     """The shares each decision asks for: one basket scaled to G, as sizing scales it."""
     asked = {}
     for made in decisions:
-        basket = {USO: Decimal(1), GLD: (-made.hedge).quantize(STORED)}
+        basket = {USO: Decimal(1), GLD: -made.hedge}
         dollars = sum(abs(q) * closes[made.session][i] for i, q in basket.items())
         asked[made.session] = {
             i: (made.unit * q * G / dollars).quantize(STEP, ROUND_HALF_DOWN)

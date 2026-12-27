@@ -26,11 +26,6 @@ def detrended(changes: np.ndarray) -> np.ndarray:
     return changes - changes.mean(axis=0)
 
 
-def drift_adjusted(run: Run) -> np.ndarray:
-    """Each session's result less what the dollars held into it earned from the average change."""
-    return run.net - run.dollars @ run.changes.mean(axis=0)
-
-
 def blocks(rng: np.random.Generator, runs: int, sessions: int, pool: int, block: int) -> np.ndarray:
     """Which of `pool` sessions each session of each run draws, in blocks that wrap."""
     count = -(-sessions // block)
@@ -45,11 +40,16 @@ def openings(run: Run) -> np.ndarray:
     return np.array([row[p.opened] for p in run.result.positions])
 
 
-def no_edge(run: Run, sessions: int, runs: int, seed: int, block: int = BLOCK) -> np.ndarray:
-    """Results of the strategy's own positions and costs under changes that owe them nothing."""
+def no_edge(
+    run: Run, sessions: int, runs: int, seed: int, block: int = BLOCK, drift: float = 0
+) -> np.ndarray:
+    """Results of the strategy's own positions and costs under changes that owe them nothing.
+
+    `drift` puts back so many times each leg's average change, and 0 leaves it out.
+    """
     rng = np.random.default_rng(seed)
     pool = len(run.sessions)
-    changes = detrended(run.changes)
+    changes = detrended(run.changes) + drift * run.changes.mean(axis=0)
     first = rng.choice(openings(run), size=runs)
     held = (first[:, None] + np.arange(sessions)) % pool
     drawn = blocks(rng, runs, sessions, pool, block)

@@ -1,26 +1,25 @@
 """The runs `research/chan_bollinger` reads, held to the platform's own, for #916.
 
-The research works its decisions out from the closes, without a store. So the tracked settings
-have to give the forecasts the alpha stage stored and the targets portfolio construction sizes.
+The research asks the platform's alpha model for each decision, over a snapshot of the closes
+and with no store. So the tracked settings have to give the forecasts the alpha stage stored,
+and `tests/test_replication.py` holds the shares it asks for to portfolio construction's.
 """
 
 from __future__ import annotations
 
 import ast
-from dataclasses import replace
-from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from statistics import median
 
 import pytest
 from research.chan_bollinger import runs
-from research.chan_bollinger.runs import FIRST_DECISION, GLD, STEP, STORED, STRATEGY, USO, G
+from research.chan_bollinger.runs import FIRST_DECISION, GLD, STEP, STRATEGY, USO, G
 
-from ithildinruntime.alpha import BollingerSpread
 from ithildinruntime.core import CostSchedule, sharpe_ratio
 from ithildinruntime.cost import LinearCostModel
-from tests.support.replication import REPLICATION, cut
+from ithildinruntime.data.spikes import below_low, contradictions, largest_multiple
+from tests.support.replication import REPLICATION
 from tests.test_replication import SHARPE
 
 ZERO = Decimal(0)
@@ -47,35 +46,58 @@ def test_the_decisions_are_the_ones_the_alpha_stage_stored(decisions, replicated
     for made, (day, forecast, signals) in zip(decisions, replicated, strict=True):
         stored = {s.name: s.value for s in signals}
         assert (made.session, made.unit) == (day, forecast.direction)
-        assert made.hedge.quantize(STORED) == stored["hedge_ratio"], day
-        assert made.z.quantize(STORED) == stored["z_score"], day
-        assert forecast.basket.legs == {USO: 1, GLD: -made.hedge.quantize(STORED)}, day
+        assert made.hedge == stored["hedge_ratio"], day
+        assert made.z == stored["z_score"], day
+        assert forecast.basket.legs == {USO: 1, GLD: -made.hedge}, day
+
+
+def test_each_neighbour_changes_the_settings_it_names() -> None:
+    tracked = STRATEGY.sections["alpha"]
+    names = ("hedge_sessions", "band_sessions", "entry", "exit")
+    assert [tracked[n] for n in names] == [20, 20, 1, 0]
+    plain = vars(runs.model(runs.Settings()))
+    changed = {
+        name: {k: v for k, v in vars(runs.model(settings)).items() if v != plain[k]}
+        for name, settings in runs.NEIGHBOURS.items()
+    }
+    assert changed == {
+        "windows of 15 sessions": {"_hedge_sessions": 15, "_band_sessions": 15},
+        "windows of 25 sessions": {"_hedge_sessions": 25, "_band_sessions": 25},
+        "entry at 0.75": {"_entry": Decimal("0.75")},
+        "entry at 1.25": {"_entry": Decimal("1.25")},
+        "exit at -0.25": {"_exit": Decimal("-0.25")},
+        "exit at 0.25": {"_exit": Decimal("0.25")},
+    }
+
+
+def test_a_halt_after_the_first_decision_is_not_passed_over(closes, monkeypatch) -> None:
+    """A session the model refuses is left out only before the settings can first decide."""
+    days = list(closes)
+    first = [d for d in days if d >= FIRST_DECISION][:3]
+    few = {day: closes[day] for day in days if day <= first[-1]}
+    whole = runs.model(runs.Settings())
+
+    class Refuses:
+        def forecast(self, snapshot):
+            if snapshot.bars[GLD]["1d"][-1].session == first[1]:
+                raise runs.Halt("a session with no forecast")
+            return whole.forecast(snapshot)
+
+    monkeypatch.setattr(runs, "model", lambda settings: Refuses())
+    with pytest.raises(ValueError, match=f"halts on {first[1]}"):
+        runs.decide(few)
 
 
 @REPLICATION
-@pytest.mark.parametrize("name", list(runs.NEIGHBOURS))
-def test_each_neighbours_decisions_are_the_alpha_models(name, closes, every_session) -> None:
-    """The platform's own model at the changed settings, on every tenth decision.
-
-    It reads 250 bars rather than the tracked 60, so no window ends before it settles the unit.
-    """
-    settings = runs.NEIGHBOURS[name]
-    changed = {
-        "hedge_sessions": settings.hedge,
-        "band_sessions": settings.band,
-        "entry": settings.entry,
-        "exit": settings.exit_at,
-    }
-    sections = {**STRATEGY.sections, "alpha": {**STRATEGY.sections["alpha"], **changed}}
-    model = BollingerSpread(replace(STRATEGY, sections=sections))
-    days = {day: n for n, day in enumerate(closes)}
-    made = runs.decide(closes, settings)
-    assert made
-    for decision in made[::10]:
-        found = model.forecast(cut(every_session, days[decision.session], 250))
-        assert found.forecasts[0].direction == decision.unit, decision.session
-        stored = {s.name: s.value for s in found.signals}
-        assert decision.z.quantize(STORED) == stored["z_score"], decision.session
+def test_the_platforms_checks_flag_no_bar_of_the_window(every_session) -> None:
+    """The log says no session was halted or flagged, at the tracked lookback and multiple."""
+    data = STRATEGY.sections["data"]
+    assert (data["lookback"], data["spike_multiple"]) == (60, 10)
+    for leg in (GLD, USO):
+        bars = every_session.bars[leg]["1d"]
+        assert len(bars) == 1500
+        assert largest_multiple(bars, data["lookback"]) < data["spike_multiple"]
+        assert not [flag for b in bars for flag in (*contradictions(b), *below_low(b))]
 
 
 @REPLICATION
@@ -126,19 +148,18 @@ def test_no_session_late_is_the_run_itself(closes, decisions) -> None:
     assert runs.late(asked, days, 0) == asked
 
 
-def test_one_session_late_by_hand(schedule) -> None:
-    """Ten shares of GLD asked for on the first day, and none from the second."""
-    days = [date(2012, 4, n) for n in (3, 4, 5, 9)]
-    prices = [100, 110, 121, 100]
-    asked = {day: {GLD: Decimal(q), USO: ZERO} for day, q in zip(days, (10, 0, 0, 0), strict=True)}
+def test_one_session_late_fills_at_the_next_close(closes, schedule) -> None:
+    """Ten shares of GLD asked for on the first decision and none from the second."""
+    days = [day for day in closes if day >= FIRST_DECISION]
+    asked = {day: {GLD: Decimal(10 if n == 0 else 0), USO: ZERO} for n, day in enumerate(days)}
     late = runs.late(asked, days)
-    assert late == {day: {GLD: Decimal(q), USO: ZERO} for day, q in zip(days[1:], (10, 0, 0))}  # noqa: B905
-    earned = [
-        sum(late.get(days[k - 1], {GLD: ZERO})[GLD] * (prices[k] - prices[k - 1]) for _ in (0,))
-        for k in range(1, 4)
-    ]
-    # Bought at 110 and sold at 121, where the run on time buys at 100 and sells at 110.
-    assert earned == [0, 110, 0]
+    assert list(late) == days[1:]
+    free = runs.dearer(schedule, 0)
+    price = [float(closes[day][GLD]) for day in days]
+    on_time = runs.trade(closes, asked, free).before
+    delayed = runs.trade(closes, late, free).before
+    assert on_time[:4] == pytest.approx([0, 10 * (price[1] - price[0]), 0, 0], abs=1e-6)
+    assert delayed[:4] == pytest.approx([0, 0, 10 * (price[2] - price[1]), 0], abs=1e-6)
 
 
 def test_no_timing_holds_the_average_share_of_g(closes, decisions) -> None:
@@ -146,16 +167,37 @@ def test_no_timing_holds_the_average_share_of_g(closes, decisions) -> None:
     shares, held = runs.untimed(closes, asked)
     days = list(held)
     assert len(days) == 1461
+    for leg in (GLD, USO):
+        signed = [asked[day][leg] * closes[day][leg] / G for day in days]
+        assert min(signed) < 0 < max(signed)
+        assert float(shares[leg]) == pytest.approx(float(sum(signed)) / len(signed))
     for day in (days[0], days[700], days[-1]):
         for leg in (GLD, USO):
             assert float(held[day][leg] * closes[day][leg] / G) == pytest.approx(float(shares[leg]))
 
 
-def test_a_close_past_the_window_is_refused(vintages, tmp_path) -> None:
+def _drop(text: str, day: str) -> str:
+    return "".join(line for line in text.splitlines(True) if not line.startswith(day))
+
+
+@pytest.mark.parametrize(
+    ("change", "says"),
+    [
+        (lambda t: t + "2012-04-10,1,1,1,1,1\n", "2012-04-10, not the in-sample window"),
+        (lambda t: _drop(t, "2006-04-26"), "2006-04-26 has no close of both legs"),
+        (lambda t: t + "2012-04-09,1,1,1,1,1\n", "GLD has two closes on 2012-04-09"),
+        (lambda t: _drop(t, "2012-04-09") + "2012-04-09,0,1,1,1,1\n", "GLD closed at 0 on"),
+        (lambda t: _drop(t, "2012-04-09") + "2012-04-09,NaN,1,1,1,1\n", "GLD closed at NaN on"),
+        (lambda t: t.replace("GLD", "USO"), "of USO, not a date and GLD's close"),
+        (lambda t: t.replace("Price,Close", "Price,Open", 1), "not a date and GLD's close"),
+    ],
+)
+def test_a_file_that_is_not_the_windows_closes_is_refused(vintages, tmp_path, change, says) -> None:
     for name in ("gld.csv", "uso.csv"):
         text = (vintages / name).read_text(encoding="utf-8")
-        (tmp_path / name).write_text(text + "2012-04-10,1,1,1,1,1\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="2012-04-10, not the in-sample window"):
+        made = change(text) if name == "gld.csv" else text
+        (tmp_path / name).write_text(made, encoding="utf-8")
+    with pytest.raises(ValueError, match=says):
         runs.read_closes(tmp_path)
 
 

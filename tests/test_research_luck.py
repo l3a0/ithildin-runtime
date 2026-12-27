@@ -8,6 +8,7 @@ own positions and changes in the first check.
 from __future__ import annotations
 
 from datetime import date, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 
 import numpy as np
@@ -79,6 +80,100 @@ def test_a_planted_edge_is_found() -> None:
         return dollars, changes + 0.1 * dollars, cost
 
     assert share_found(planted, luck.BLOCK, seed=3, tries=200) > 0.5
+
+
+def test_opposite_dollars_in_twin_legs_earn_only_their_cost() -> None:
+    """One draw serves both legs, so every scrambled day nets to zero and leaves the cost.
+
+    The cost here is paid to the holder, so a day that did not net to zero would score lower.
+    The real days net to the same, so every scrambled run ties with them and the p-value is 1.
+    Eighths over 64 days keep every sum exact, so a tie is one.
+    """
+    rng = np.random.default_rng(12)
+    each = rng.integers(-8, 9, size=64) / 8
+    changes, dollars = np.stack([each, each], axis=1), np.tile([64.0, -64.0], (64, 1))
+    cost = -np.arange(64.0) - 1
+    assert luck.p_value(dollars, changes, cost, block=7, draws=50, rng=rng) == 1.0
+
+
+@pytest.mark.parametrize("side", [100.0, -100.0])
+def test_a_constant_holding_scores_zero_before_cost(side) -> None:
+    changes = np.random.default_rng(13).normal(0.5, 1, size=(500, 1))
+    held = np.full((500, 1), side)
+    assert luck.measure((held * luck.detrended(changes)).sum(axis=1)) == pytest.approx(0, abs=1e-9)
+
+
+def test_a_cost_counts_against_the_scrambled_runs_as_against_the_real_one() -> None:
+    """With no change at all in the market, what is left is the cost, on both sides."""
+    changes, held = np.zeros((40, 1)), np.ones((40, 1))
+    cost = np.r_[np.zeros(39), 1.0]
+    rng = np.random.default_rng(14)
+    assert luck.p_value(held, changes, cost, block=5, draws=20, rng=rng) == 1.0
+
+
+def test_the_bar_is_the_value_so_many_runs_reach_rounded_up(monkeypatch) -> None:
+    """A hundred runs whose measures are 0.005, 0.015 and on to 0.995."""
+    monkeypatch.setattr(sample, "no_edge", lambda *_: None)
+    monkeypatch.setattr(sample, "measure", lambda _: (np.arange(100) + 0.5) / 100)
+    # 20 of them are at or above 0.805, and 0.81 is the first two-decimal bar at most 20 reach.
+    assert sample.bar(None, 504, 0.20, 1) == 0.81
+    assert sample.bar(None, 504, 0.05, 1) == 0.96
+
+
+def test_no_edge_by_hand() -> None:
+    """Two positions of four sessions each, with each result traced back to the day it drew.
+
+    The second leg moves twice as far as the first and the other way, on the same day. So a
+    result matches a day only where one draw served both legs, in blocks, from an opening.
+    """
+    n = 8
+    up = np.array([0.01, 0.03, 0.05, 0.07, 0.11, 0.13, 0.17, 0.19])
+    changes = np.stack([up, -2 * up], axis=1)
+    dollars = np.stack([np.arange(1.0, 9) * 100, np.arange(1.0, 9) * 10], axis=1)
+    cost = np.arange(8.0) / 1000
+    run = SimpleNamespace(
+        sessions=DAYS,
+        dollars=dollars,
+        changes=changes,
+        net=(dollars * changes).sum(axis=1) - cost,
+        cost=cost,
+        result=SimpleNamespace(
+            positions=[SimpleNamespace(opened=DAYS[k], closed=None, net=0.0) for k in (0, 4)]
+        ),
+    )
+    for drift in (0, 1, -1):
+        level = up - up.mean() + drift * up.mean()
+        # Each session of a run holds what the position held, against one drawn session's changes.
+        possible = {
+            first: np.array(
+                [
+                    (dollars[(first + t) % n, 0] - 2 * dollars[(first + t) % n, 1]) * level
+                    - cost[(first + t) % n]
+                    for t in range(12)
+                ]
+            )
+            for first in (0, 4)
+        }
+        made = luck.no_edge(run, 12, 200, 11, block=3, drift=drift)
+        starts = set()
+        for row in made:
+            found = [
+                (first, [int(np.argmin(abs(possible[first][t] - row[t]))) for t in range(12)])
+                for first in (0, 4)
+                if (abs(possible[first] - row[:, None]).min(axis=1) < 1e-12).all()
+            ]
+            assert len(found) == 1
+            first, drawn = found[0]
+            starts.add(first)
+            # Within a block each session follows the one before it, wrapping at the end.
+            assert all((drawn[t] + 1) % n == drawn[t + 1] for t in range(11) if t % 3 != 2)
+        assert starts == {0, 4}
+
+
+def test_the_falls_are_the_platforms_own(base) -> None:
+    assert sample.falls(base.net[None, :])[0] == pytest.approx(
+        np.maximum.accumulate([float(d.fall) for d in base.result.days]), abs=1e-6
+    )
 
 
 def test_the_measure_is_the_one_sharpe_function(base) -> None:
@@ -160,6 +255,66 @@ def test_a_retired_run_never_passes() -> None:
     assert sample.power(results, 0.0, None) == 1.0
     assert sample.power(results, 0.0, 2.0) == 0.0
     assert sample.power(results, 0.0, 2.01) == 1.0
+
+
+def test_the_least_trades_are_the_average_count_rounded_down() -> None:
+    # Two pieces over 6 sessions, so 11 sessions hold 3.67 positions on average.
+    assert sample.least_trades(luck.cut(made_up()), 11) == 3
+
+
+def test_the_limit_widens_by_what_the_twenty_minutes_can_add() -> None:
+    """A run that never falls at a close, so the whole fall is what an earlier mark adds.
+
+    The same draws are made here without the code under test, from another seed.
+    """
+    runs_made, sessions = 4_000, 50
+    spread = 100.0
+    results = np.tile([2 * spread, 0.0], (runs_made, sessions // 2))
+    joined = SimpleNamespace(results=results, held=np.ones_like(results))
+    sd = results.std() * np.sqrt(40 / 390)
+    rng = np.random.default_rng(15)
+    totals = results.cumsum(axis=1) - rng.normal(0, sd, results.shape)
+    peak = np.maximum(np.maximum.accumulate(totals, axis=1), 0)
+    wanted = np.quantile((peak - totals).max(axis=1), 0.95)
+    found = sample.widening(joined, 0.0, 16, 1_000.0)
+    assert found == pytest.approx(wanted / 1_000, abs=0.012)
+    assert found == round(found, 2)
+
+
+def test_the_smallest_effect_counts_the_runs_the_limit_retires() -> None:
+    pieces = luck.cut(made_up())
+    joined = luck.join(pieces, 2_000, 9, sessions=60)
+    free = sample.smallest_effect(pieces, joined, 0.5, 1e9, 0.5)
+    limited = sample.smallest_effect(pieces, joined, 0.5, 10.0, 0.5)
+    gain = luck.added(pieces, limited)
+    assert limited > free
+    assert sample.power(sample.with_edge(joined, gain), 0.5, 10.0) >= 0.5
+    less = luck.added(pieces, limited - 0.01)
+    assert sample.power(sample.with_edge(joined, less), 0.5, 10.0) < 0.5
+
+
+def test_a_run_counts_only_the_positions_closed_inside_it() -> None:
+    joined = SimpleNamespace(closed=np.array([[1, 3, 5], [1, 2, 9]]))
+    assert sample.reaches(joined, 6, 3).tolist() == [True, False]
+    assert sample.reaches(joined, 5, 3).tolist() == [False, False]
+    assert sample.reaches(joined, 5, 2).tolist() == [True, True]
+
+
+def test_power_at_the_bound_measures_each_run_to_its_last_close() -> None:
+    """Each run's measure is the one Sharpe function's over the sessions up to that close."""
+    pieces = luck.cut(made_up())
+    joined = luck.join(pieces, 50, 7, trades=3)
+    gain, ratios, worst = 0.4, [], []
+    for run in range(50):
+        end = joined.closed[run, -1] + 1
+        kept = joined.results[run, :end] + gain * joined.held[run, :end]
+        ratios.append(sharpe_ratio([Decimal(str(v)) for v in kept], G).ratio)
+        worst.append(sample.falls(kept[None, :])[0, -1])
+    ratios, worst = np.array(ratios), np.array(worst)
+    for at_least in (np.quantile(ratios, 0.3) - 1e-6, np.quantile(ratios, 0.7) + 1e-6):
+        for limit in (2.0, 3.5, 1e9):
+            wanted = ((ratios >= at_least) & (worst < limit)).mean()
+            assert sample.at_the_bound(joined, gain, at_least, limit) == pytest.approx(wanted)
 
 
 def test_a_streak_counts_losing_positions_that_closed_inside_the_run() -> None:

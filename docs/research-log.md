@@ -7,12 +7,41 @@ Each entry has two parts. Its rules come first and are committed before any figu
 ## Contents
 
 - [Entry 1: what a first sample of chan_bollinger could show](#entry-1-what-a-first-sample-of-chan_bollinger-could-show)
+  - [What the board chooses, and where each answer is](#what-the-board-chooses-and-where-each-answer-is)
+  - [What was known when the rules were written](#what-was-known-when-the-rules-were-written)
+  - [The data](#the-data)
+  - [Rule 1: the measure and the pass rule](#rule-1-the-measure-and-the-pass-rule)
+  - [Rule 2: a strategy with no edge](#rule-2-a-strategy-with-no-edge)
+  - [Rule 3: a strategy with an edge](#rule-3-a-strategy-with-an-edge)
+  - [Rule 4: two worse assumptions, and no timing](#rule-4-two-worse-assumptions-and-no-timing)
+  - [Rule 5: the retiring limit](#rule-5-the-retiring-limit)
+  - [Rule 6: the falls and losing streaks to expect](#rule-6-the-falls-and-losing-streaks-to-expect)
+  - [Rule 7: the test of the link](#rule-7-the-test-of-the-link)
+  - [Rule 8: the reading that would show a break](#rule-8-the-reading-that-would-show-a-break)
+  - [Rule 9: the two gaps to the close](#rule-9-the-two-gaps-to-the-close)
+  - [Rule 10: the control on false discoveries](#rule-10-the-control-on-false-discoveries)
+  - [Rules added in review, 2026-12-27](#rules-added-in-review-2026-12-27)
+  - [What these figures cannot hold](#what-these-figures-cannot-hold)
+  - [The figures](#the-figures)
+  - [The variants tried](#the-variants-tried)
 
 ## Entry 1: what a first sample of chan_bollinger could show
 
 `chan_bollinger` trades the price spread between GLD, a fund that holds gold, and USO, a fund that holds oil futures. The board has to choose how long its first registered sample on paper runs and how sure its answer has to be. This entry works out what each choice buys, from the strategy's own past results. [#916](https://github.com/l3a0/ithildin-runtime/issues/916) holds the scope, and [#41](https://github.com/l3a0/ithildin-runtime/issues/41) the four choices.
 
-**Every figure in this entry is exploratory.** Chan chose the rule and its 20-session lookback on these same years, so the strategy's result here is flattered by that choice.
+**Every figure in this entry is exploratory.** The rule comes from Ernest Chan's *Algorithmic Trading* (Wiley, 2013), Example 3.2. He chose it and its 20-session lookback on these same years, so the strategy's result here is flattered by that choice. The pair is hand-picked too. The settings are in [`chan_bollinger.toml`](../src/ithildinruntime/strategies/chan_bollinger.toml).
+
+### What the board chooses, and where each answer is
+
+A sample is a stretch of paper trading whose length and pass mark are written down before it opens. A strategy with a real edge can still have a bad two years, and one with none can have a good two. So each choice below trades years of paper against how often the sample is wrong.
+
+1. **How long the sample runs, and its level.** The level is how often a strategy with no edge may pass. [What each length of sample can find](#what-each-length-of-sample-can-find) gives how often a real edge passes, which is the sample's power, at each length and level.
+2. **How many trades it needs.** [Whether a sample trades enough](#whether-a-sample-trades-enough) shows how often a sample closes too few positions to get a verdict.
+3. **How large a fall switches the strategy off.** [The retiring limit](#the-retiring-limit) shows how often each limit switches off a good strategy and a bad one, and [The falls and streaks to expect](#the-falls-and-streaks-to-expect) what falls are ordinary.
+4. **How many false passes the platform accepts across all its samples.** [The control on false discoveries](#the-control-on-false-discoveries) gives the rate that each level asks for.
+5. **Whether a sign that the idea has broken stops new entries.** [The reading that would show a break](#the-reading-that-would-show-a-break) says what past data shows, which is little.
+
+[The result rests on the 20-session windows](#the-result-rests-on-the-20-session-windows) bears on all five, because it says how far to trust the edge they start from.
 
 ### What was known when the rules were written
 
@@ -27,6 +56,11 @@ These were already in the repository or on its issues. No rule below was written
 ### The data
 
 Every figure reads the daily closes of GLD and USO from 2006-04-26 to 2012-04-09, in the two files that quantitative-trading saved from Chan's own data. Nothing here reads either price after 2012-04-09. [#922](https://github.com/l3a0/ithildin-runtime/issues/922) reads the later years once, after this entry has fixed the measure, the null and every range.
+
+1. **The files** are `gld.csv` and `uso.csv` at quantitative-trading's commit `19aadbe`. `tests/support/lake.py` pins each by its SHA-256, and `figures.json` repeats both.
+2. **They can carry later corrections.** Their prices are adjusted for splits and distributions, and Chan saved them on 2012-04-10. So a price of 2006 can hold a correction made up to that day.
+3. **The source does not say whether a close is the closing auction's price**, which is the price an order at the close would get.
+4. **No session was halted or flagged.** The platform's checks for a wrong price, at the tracked lookback of 60 sessions and multiple of 10, pass every bar of both funds. A smaller error than they catch passes here as a real move.
 
 ### Rule 1: the measure and the pass rule
 
@@ -146,26 +180,32 @@ These corrections apply to the text above.
 
 ### What these figures cannot hold
 
-1. **The costs are of late 2026 and January 2027**, charged on every year from 2006. The largest part is the gap from the midpoint to the fill. It is assumed from quotes, and no fill has measured it.
-2. **Holding overnight is not charged.** The borrow fee, the interest and what the short proceeds earn are unknown, not zero.
+1. **The costs are of late 2026 and January 2027**, charged on every year from 2006. The largest and least certain part is the gap from the midpoint to the fill. Opening and closing $9,936 of the pair in equal legs costs about $1.87, of which about $1.65 is that gap and $0.22 is fees. It is assumed from quotes, and no fill has measured it.
+2. **Holding overnight is not charged.** Five things are unknown, not zero: whether either fund can be borrowed, the fee for borrowing it, what the short proceeds earn, the interest on a debit balance, and what a distribution costs.
 3. **Each trade fills at the close its signal read**, a price no live order reaches. The late run bounds that from one side only.
 4. **Shares are cut to a billionth**, as in the replication, where paper trades whole ones.
 5. **Pieces are joined as if they were independent**, so a run of bad positions that belong to one market event is broken up.
+6. **Random entries were not run.** So nothing here compares the strategy's entries, or its share of winning positions, with entries drawn at random under the same exits. The strategy with no edge in rule 2 stands in for that only in part, because it keeps the real positions and scrambles the market.
 
 ### The figures
 
-`python -m research.chan_bollinger` works every figure out again, and `tests/test_research_figures.py` holds each one and each table below. G is $9,936. Every figure here is exploratory.
+`python -m research.chan_bollinger` works every figure out again, and `tests/test_research_figures.py` holds each one and each table below. G, the gross each position is sized to, is $9,936. Every figure here is exploratory.
+
+The checks of rules 2 and 7 on cases whose answer is known all passed. `tests/test_research_luck.py` and `tests/test_research_rules.py` hold them.
 
 #### What the backtest earned
 
 1. **The edge.** After cost the strategy's Sharpe ratio is 0.95 over 1,461 sessions, with a standard error of 0.40. The 90 percent interval from resampled positions runs from 0.33 to 1.59. It allows for no choice of settings.
-2. **The result.** It earned 17.9 percent of G a year, with a yearly spread of 19.0 percent. The costs came to 0.47 percent of G a year. Its deepest fall was 23 percent of G.
-3. **The positions.** 46 of 77 made money. The average win was 4.4 percent of G and the average loss 3.1 percent. These 77 positions are the count of independent results.
-4. **Against no edge.** With the drift taken out, a strategy with no edge does as well in 0.16 percent of runs. That p-value reads the null of rule 2 over 10,000 runs, and it takes the 20-session windows as given.
+2. **The result.** It earned 17.9 percent of G a year, with a yearly spread of 19.0 percent. The costs came to 0.47 percent of G a year. Its deepest fall was 23 percent of G, and it once spent 251 sessions below an earlier high.
+3. **The positions.** 46 of 77 made money. The average win was 4.4 percent of G and the average loss 3.1 percent. The five best positions made 64 percent of the whole result.
+4. **How many results that is.** The count of 77 runs from flat to flat, and the last position is still open. The simulations treat each one as independent of the others, which nothing here shows.
+5. **No p-value is quoted.** Nobody knows how many settings Chan tried, so nobody can say how surprising the best one is.
 
 #### The result rests on the 20-session windows
 
-**Moving both windows by five sessions removes the edge.** At 15 sessions the Sharpe ratio is −0.20, and at 25 it is 0.07. design.md asks for a setting that sits among good neighbours, because a lone peak is more likely an accident of the sample. Chan calls 20 near-optimal with the benefit of hindsight. The interval, the p-value and every power figure below take 20 as given, so each reads better than the evidence is. The entry and the exit are not like this. Each moves the ratio by less than 0.2.
+**Moving both windows by five sessions removes the edge.** At 15 sessions the Sharpe ratio is −0.20, and at 25 it is 0.07. [design.md](design.md#a-search-is-written-down-before-it-runs-and-a-setting-is-chosen-with-its-neighbours) asks for a setting that sits among good neighbours, because a lone peak is more likely an accident of the sample. Chan calls 20 near-optimal with the benefit of hindsight.
+
+The interval above and every power figure below take 20 as given, so each reads better than the evidence is. Neither window was moved alone. The entry and the exit are not like this. Each moves the ratio by less than 0.2.
 
 **Table:** The Sharpe ratio after cost of the strategy and of each run beside it
 
@@ -182,13 +222,17 @@ These corrections apply to the text above.
 | Exit at −0.25 | 1.05 |
 | Exit at 0.25 | 0.93 |
 
-The average signed exposure is −20 percent of G in GLD and −5 percent in USO, while GLD rose 20 percent a year on average and USO fell 2 percent. Held with no timing, that exposure loses 3.8 percent of G a year. So the strategy's result does not come from the direction its positions lean.
+**The result does not come from the direction the positions lean.** The average signed exposure is −20 percent of G in GLD and −5 percent in USO, while GLD rose 20 percent a year on average and USO fell 2 percent. Held with no timing, that exposure loses 3.8 percent of G a year.
 
-Trading one session late earns slightly more, not less. Costs five times higher take 2.35 percent of G a year, 1.88 percent more than the tracked ones. A cost of holding overnight would have to reach about that size to do the same.
+**One session of delay does no harm here.** Trading one session late earns slightly more, not less.
+
+**Costs five times higher leave a ratio of 0.85.** They take 2.35 percent of G a year, 1.88 percent more than the tracked ones. A cost of holding overnight would have to reach about that size to do the same.
 
 #### How often a strategy with no edge passes
 
-The bar sits a little below the normal one. Costs pull a strategy with no edge below zero, which accounts for about 0.02 of that. Changing the length of the blocks, or drawing pieces instead, moves the rate by less than 1.5 points.
+The bar is the Sharpe ratio a sample has to reach. It is set so that a strategy with no edge reaches it about as often as the level says.
+
+The bar sits a little below the one the normal approximation gives. That approximation treats each day's result as an independent draw from a bell curve. Costs pull a strategy with no edge below zero, which accounts for about 0.02 of the difference. Changing the length of the blocks, or drawing pieces instead, moves the rate by less than 1.5 points.
 
 **Table:** The bar, and how often a strategy with no edge passes it
 
@@ -206,6 +250,32 @@ The bar sits a little below the normal one. Costs pull a strategy with no edge b
 | 5 | 5% | 0.71 | 0.74 | 4.4% | 4.7% | 4.0% | 4.2% |
 | 5 | 10% | 0.55 | 0.57 | 9.0% | 9.5% | 8.9% | 8.8% |
 | 5 | 20% | 0.35 | 0.38 | 19.1% | 19.5% | 18.8% | 19.2% |
+| 6.7 | 5% | 0.61 | 0.64 | 4.3% | 4.7% | 4.6% | 4.4% |
+| 4.9 | 10% | 0.55 | 0.58 | 9.8% | 9.4% | 9.3% | 9.2% |
+| 3.5 | 10% | 0.66 | 0.69 | 9.1% | 9.7% | 9.1% | 9.1% |
+
+**The rate holds only where the drift is gone, and a real sample keeps its drift.** On average the positions leaned short of GLD, which rose. So drift like that of 2006 to 2012 costs a strategy with no edge, and drift the other way pays it. At two years and a level of 20 percent, a strategy with no edge passes 13 percent of the time if the drift of 2006 to 2012 comes back, and 29 percent if it reverses. A measure that takes the drift out of the sample would close that gap. Whether to use one is a choice for the registration, [#917](https://github.com/l3a0/ithildin-runtime/issues/917).
+
+**Table:** How often a strategy with no edge passes when its legs drift
+
+| Years | Level | No drift | Drift of 2006 to 2012 | The same drift reversed |
+| --- | --- | --- | --- | --- |
+| 1 | 5% | 4.9% | 3.1% | 7.3% |
+| 1 | 10% | 9.6% | 6.5% | 13.2% |
+| 1 | 20% | 19.1% | 13.9% | 25.2% |
+| 2 | 5% | 5.0% | 2.7% | 8.9% |
+| 2 | 10% | 9.8% | 5.6% | 15.5% |
+| 2 | 20% | 19.5% | 13.1% | 28.9% |
+| 3 | 5% | 4.4% | 2.0% | 8.6% |
+| 3 | 10% | 9.1% | 4.8% | 15.7% |
+| 3 | 20% | 19.1% | 11.2% | 30.3% |
+| 5 | 5% | 4.4% | 1.5% | 10.2% |
+| 5 | 10% | 9.0% | 4.0% | 18.5% |
+| 5 | 20% | 19.1% | 9.4% | 33.4% |
+| 6.7 | 5% | 4.3% | 1.4% | 11.2% |
+| 4.9 | 10% | 9.8% | 4.5% | 19.4% |
+| 3.5 | 10% | 9.1% | 4.3% | 16.8% |
+| 14.1, the one test | 5% | 4.8% | 0.9% | 17.4% |
 
 #### What each length of sample can find
 
@@ -232,14 +302,40 @@ The four choices on [#41](https://github.com/l3a0/ithildin-runtime/issues/41) ca
 
 **Table:** The four choices the board has, from the simulation
 
-| Level | Power wanted | Years | Bar | Backtest's edge | Half the edge | Smallest edge found at the power wanted |
-| --- | --- | --- | --- | --- | --- | --- |
-| 5% | 80% | 6.7 | 0.61 | 81% | 33% | 0.93 |
-| 10% | 80% | 4.9 | 0.55 | 82% | 41% | 0.92 |
-| 10% | 70% | 3.5 | 0.66 | 71% | 35% | 0.94 |
-| 20% | 70% | 2 | 0.55 | 72% | 44% | 0.90 |
+| Level | Power wanted | Years | Bar | Backtest's edge | The same, no retiring limit | Half the edge | Smallest edge found at the power wanted |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 5% | 80% | 6.7 | 0.61 | 81% | 83% | 33% | 0.93 |
+| 10% | 80% | 4.9 | 0.55 | 82% | 82% | 41% | 0.92 |
+| 10% | 70% | 3.5 | 0.66 | 71% | 71% | 35% | 0.94 |
+| 20% | 70% | 2 | 0.55 | 72% | 72% | 44% | 0.90 |
 
-The strategy opens 1.10 positions a month. A sample that ends at its lower bound on trades has the same power as one that ends on its sessions, to within two points.
+#### Whether a sample trades enough
+
+A registration names a lower bound on trades, and [a sample that ends below it gets no verdict](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it). The strategy opens 1.10 positions a month, which is 76 whole positions over 1,455 sessions. The bound here is that average times the length, so it sits near the middle of what samples do.
+
+**Only 53 to 60 percent of samples close that many positions in their own length.** So at two years and 20 percent, a strategy with the backtest's edge passes with enough trades 40 percent of the time, against 72 percent if the bound did not count.
+
+**Table:** How many samples close enough positions, and how often those pass
+
+| Years | Level | Least trades | Samples that close them in time | Backtest's edge, passes with enough trades | Half the edge, the same |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 5% | 13 | 59% | 12% | 5% |
+| 1 | 10% | 13 | 59% | 19% | 10% |
+| 1 | 20% | 13 | 59% | 29% | 18% |
+| 2 | 5% | 26 | 59% | 21% | 8% |
+| 2 | 10% | 26 | 59% | 30% | 14% |
+| 2 | 20% | 26 | 59% | 40% | 23% |
+| 3 | 5% | 39 | 59% | 27% | 10% |
+| 3 | 10% | 39 | 59% | 36% | 16% |
+| 3 | 20% | 39 | 59% | 46% | 27% |
+| 5 | 5% | 65 | 60% | 41% | 14% |
+| 5 | 10% | 65 | 60% | 47% | 22% |
+| 5 | 20% | 65 | 60% | 54% | 33% |
+| 6.7 | 5% | 88 | 53% | 41% | 16% |
+| 4.9 | 10% | 64 | 57% | 45% | 21% |
+| 3.5 | 10% | 46 | 54% | 36% | 16% |
+
+Two choices avoid that loss, and each has a price. A lower bound lets more samples count and rests the verdict on fewer trades. A longer span lets a slow sample run on until it reaches the bound. A sample that runs until it reaches this bound has the same power as one that ends on its sessions, to within two points. The two-year bound of 26 positions takes 20 to 27 months in nine samples out of ten.
 
 **Table:** Samples that end at the lower bound on trades
 
@@ -263,7 +359,7 @@ The strategy opens 1.10 positions a month. A sample that ends at its lower bound
 
 #### Under the two worse assumptions
 
-The bars and the retiring limit are the ones above.
+The bars and the retiring limit are the ones above. Trading one session late changes little. At five times the cost, two years at 20 percent finds the run's own edge 67 percent of the time, against 72 percent at the tracked costs.
 
 **Table:** How often each run passes the same bar under the two worse assumptions
 
@@ -281,8 +377,21 @@ The bars and the retiring limit are the ones above.
 | 5 | 5% | 4% | 72% | 31% | 3% | 62% | 23% |
 | 5 | 10% | 9% | 81% | 44% | 6% | 75% | 36% |
 | 5 | 20% | 19% | 89% | 58% | 14% | 86% | 54% |
+| 6.7 | 5% | 4% | 80% | 36% | 3% | 73% | 28% |
+| 4.9 | 10% | 10% | 82% | 44% | 7% | 75% | 37% |
+| 3.5 | 10% | 9% | 72% | 38% | 6% | 63% | 31% |
+
+#### The one test on later years
+
+[#922](https://github.com/l3a0/ithildin-runtime/issues/922) runs the strategy once on 2012 to 2026, about 14.1 years, at a level of 5 percent. Its bar is a Sharpe ratio of 0.40.
+
+1. **With the backtest's edge**, it passes 98.6 percent of the time.
+2. **With half of it**, it passes 60.3 percent of the time. So a real edge half the backtest's size fails about 4 times in 10.
+3. **With no edge**, it passes 4.8 percent of the time. If the drift of 2006 to 2012 comes back that is 0.9 percent, and 17.4 percent if it reverses.
 
 #### The retiring limit
+
+The retiring limit is the fall from the strategy's peak at which it is switched off for good. Rule 5 takes the smallest limit that switches off a strategy with the backtest's edge in at most 5 percent of five-year runs.
 
 The rule picks 45 percent of G, which is $4,471. It retires a strategy with the backtest's edge in 3.3 percent of runs over five years, one with half the edge in 16.3 percent, and one with no edge in 60.9 percent. The live check marks a position 20 minutes before the close, so it widens by 2 percent of G, to 47 percent, or $4,670.
 
@@ -290,29 +399,33 @@ In one year the limit retires a strategy with no edge in 3.8 percent of runs. So
 
 **Table:** How often each limit retires a strategy, by its true edge
 
-| Limit, share of G | Backtest's edge, 1 year | 5 years | Half the edge, 1 year | 5 years | No edge, 1 year | 5 years |
-| --- | --- | --- | --- | --- | --- | --- |
-| 10% | 81.7% | 100.0% | 88.4% | 100.0% | 95.3% | 100.0% |
-| 15% | 42.0% | 95.4% | 56.0% | 99.1% | 77.0% | 100.0% |
-| 20% | 17.3% | 72.2% | 29.8% | 90.8% | 53.6% | 99.3% |
-| 25% | 6.6% | 43.8% | 14.4% | 73.0% | 34.6% | 96.3% |
-| 30% | 2.4% | 23.7% | 6.3% | 52.9% | 21.7% | 89.4% |
-| 35% | 0.9% | 12.7% | 2.6% | 36.7% | 12.7% | 80.8% |
-| 40% | 0.2% | 6.5% | 1.1% | 24.6% | 7.2% | 70.8% |
-| 45% | 0.0% | 3.3% | 0.3% | 16.3% | 3.8% | 60.9% |
-| 50% | 0.0% | 1.6% | 0.1% | 10.4% | 2.0% | 51.3% |
-| 55% | 0.0% | 0.7% | 0.0% | 6.8% | 0.9% | 42.4% |
-| 60% | 0.0% | 0.4% | 0.0% | 4.3% | 0.4% | 34.6% |
-| 65% | 0.0% | 0.2% | 0.0% | 2.5% | 0.2% | 28.3% |
-| 70% | 0.0% | 0.1% | 0.0% | 1.6% | 0.1% | 22.7% |
-| 75% | 0.0% | 0.1% | 0.0% | 1.0% | 0.0% | 18.2% |
-| 80% | 0.0% | 0.0% | 0.0% | 0.6% | 0.0% | 14.1% |
-| 85% | 0.0% | 0.0% | 0.0% | 0.4% | 0.0% | 11.0% |
-| 90% | 0.0% | 0.0% | 0.0% | 0.2% | 0.0% | 8.5% |
-| 95% | 0.0% | 0.0% | 0.0% | 0.1% | 0.0% | 6.6% |
-| 100% | 0.0% | 0.0% | 0.0% | 0.1% | 0.0% | 5.0% |
+| Limit, share of G | Backtest's edge, 1 year | 5 years | 6.7 years | Half the edge, 1 year | 5 years | 6.7 years | No edge, 1 year | 5 years | 6.7 years |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 10% | 81.7% | 100.0% | 100.0% | 88.4% | 100.0% | 100.0% | 95.3% | 100.0% | 100.0% |
+| 15% | 42.0% | 95.4% | 98.6% | 56.0% | 99.1% | 99.9% | 77.0% | 100.0% | 100.0% |
+| 20% | 17.3% | 72.2% | 82.8% | 29.8% | 90.8% | 96.3% | 53.6% | 99.3% | 99.9% |
+| 25% | 6.6% | 43.8% | 54.8% | 14.4% | 73.0% | 83.5% | 34.6% | 96.3% | 98.8% |
+| 30% | 2.4% | 23.7% | 31.1% | 6.3% | 52.9% | 64.3% | 21.7% | 89.4% | 95.2% |
+| 35% | 0.9% | 12.7% | 17.2% | 2.6% | 36.7% | 47.4% | 12.7% | 80.8% | 89.3% |
+| 40% | 0.2% | 6.5% | 9.0% | 1.1% | 24.6% | 33.6% | 7.2% | 70.8% | 81.5% |
+| 45% | 0.0% | 3.3% | 4.7% | 0.3% | 16.3% | 23.1% | 3.8% | 60.9% | 72.8% |
+| 50% | 0.0% | 1.6% | 2.5% | 0.1% | 10.4% | 15.9% | 2.0% | 51.3% | 64.5% |
+| 55% | 0.0% | 0.7% | 1.1% | 0.0% | 6.8% | 10.4% | 0.9% | 42.4% | 56.1% |
+| 60% | 0.0% | 0.4% | 0.7% | 0.0% | 4.3% | 7.2% | 0.4% | 34.6% | 48.4% |
+| 65% | 0.0% | 0.2% | 0.4% | 0.0% | 2.5% | 4.6% | 0.2% | 28.3% | 41.7% |
+| 70% | 0.0% | 0.1% | 0.2% | 0.0% | 1.6% | 3.0% | 0.1% | 22.7% | 35.2% |
+| 75% | 0.0% | 0.1% | 0.1% | 0.0% | 1.0% | 2.0% | 0.0% | 18.2% | 29.4% |
+| 80% | 0.0% | 0.0% | 0.1% | 0.0% | 0.6% | 1.3% | 0.0% | 14.1% | 24.5% |
+| 85% | 0.0% | 0.0% | 0.1% | 0.0% | 0.4% | 0.9% | 0.0% | 11.0% | 20.4% |
+| 90% | 0.0% | 0.0% | 0.0% | 0.0% | 0.2% | 0.6% | 0.0% | 8.5% | 16.6% |
+| 95% | 0.0% | 0.0% | 0.0% | 0.0% | 0.1% | 0.4% | 0.0% | 6.6% | 13.3% |
+| 100% | 0.0% | 0.0% | 0.0% | 0.0% | 0.1% | 0.2% | 0.0% | 5.0% | 10.8% |
 
 #### The falls and streaks to expect
+
+Each range runs from a good outcome to a bad one. The low end is what 5 percent of samples stay within if the backtest's edge is real. The high end is what 95 percent of samples stay within if only half of it is. The high end of the fall adds the 2 points of rule 5's widening.
+
+No retiring limit applies in these runs. From three years on the high end is past the widened limit of 47 percent, so the limit would have retired those samples first.
 
 **Table:** The deepest fall and the longest losing streak to expect
 
@@ -321,17 +434,22 @@ In one year the limit retires a strategy with no edge in 3.8 percent of runs. So
 | 1 | 7% to 33% | 1 to 6 |
 | 2 | 11% to 44% | 2 to 7 |
 | 3 | 13% to 51% | 2 to 8 |
+| 3.5 | 13% to 53% | 2 to 8 |
+| 4.9 | 15% to 60% | 2 to 8 |
 | 5 | 15% to 61% | 2 to 8 |
+| 6.7 | 17% to 66% | 3 to 9 |
 
 #### The link between GLD and USO
 
-**No link was shown.** The statistic is −1.51 against a critical value of −3.34 at the 5 percent level, with a p-value of 0.76. The gap between the two takes 215 sessions to close half of a stretch, while a position is held 14 sessions at the median and 40 at most. So the positions do not wait for that gap to close.
+**No link was shown.** Two prices are linked, or cointegrated, when some fixed mix of them keeps returning to one level. The test's statistic is −1.51 against a critical value of −3.34 at the 5 percent level, and it would have to be below that value to show a link. Its p-value of 0.76 says that two unlinked prices give a statistic this low 76 percent of the time.
 
-This is the second test known on this pair and these years. The first, in the sibling repository, found no link either. How many Chan ran is unknown.
+The gap between the two takes 215 sessions to close half of a stretch, while a position is held 14 sessions at the median and 40 at most. So the positions do not wait for that gap to close.
+
+This repeats a known result. The sibling repository's Entry 21 ran the same test on the same prices and got the same −1.51, and at least two more tests came before this one. None found a link. How many Chan ran is unknown.
 
 By rule 7 the failure stops nothing, and the specification says it. These are the words the research supports.
 
-1. **What it bets on.** The spread `USO − h·GLD`, with `h` fitted over 20 sessions, comes back to its own 20-session average within days after it moves more than one standard deviation away.
+1. **What it bets on.** The spread `USO − h·GLD`, with `h` fitted over 20 sessions, comes back to its own 20-session average after it moves more than one standard deviation away. Positions lasted 14 sessions at the median and 40 at most.
 2. **Why it might hold.** No mechanism was tested. The backtest is the only evidence, and it goes when the windows move by five sessions.
 3. **When it loses.** When gold and oil part and keep parting, so the spread's average follows it instead of the spread coming back. The sign expected then is a loss.
 4. **What else it holds.** USO sells each month's oil contract to buy the next, so a position in it earns or pays that roll beside oil's own moves.
@@ -339,18 +457,18 @@ By rule 7 the failure stops nothing, and the specification says it. These are th
 
 #### The reading that would show a break
 
-The range is 1 to 40 decisions in a row on one side of the average. It comes from 496 sessions before 2008-07-14, whose largest count was 39.
+The reading counts how many decisions in a row the spread has stayed on one side of its average. The range is 1 to 40 decisions in a row. It comes from 496 sessions before 2008-07-14, whose largest count was 39.
 
 1. **False alarms.** None in the 737 sessions after the first break period, less the second.
 2. **In the breaks.** The largest count was 24 in the first and 32 in the second. So the reading would have raised no alarm in either.
 3. **What follows a reading outside the range** was not measured, because no session was outside it.
-4. **One reading was tried**, and the events of 2020 are not measured.
+4. **One reading was tried**, and this entry does not read the events of 2020.
 
 So this window gives no evidence on whether a reading outside its range should stop new entries.
 
 #### The two gaps to the close
 
-The assumed spread of the 20-minute move is 0.44 percent for GLD and 0.75 percent for USO. The gap the cost terms assume is 0.0026 percent for GLD and 0.014 percent for USO. Even five years of positions finds only an average gap more than ten times either one.
+The assumed spread of the 20-minute move is 0.44 percent for GLD and 0.75 percent for USO. The gap the cost terms assume is 0.0026 percent for GLD and 0.014 percent for USO. Even the longest sample finds only an average gap more than ten times either one.
 
 **Table:** The smallest average gap to the close found 80% of the time, as a share of the price
 
@@ -359,17 +477,28 @@ The assumed spread of the 20-minute move is 0.44 percent for GLD and 0.75 percen
 | 1 | 26 | 0.25% | 0.43% |
 | 2 | 52 | 0.18% | 0.30% |
 | 3 | 78 | 0.14% | 0.24% |
+| 3.5 | 92 | 0.13% | 0.22% |
+| 4.9 | 128 | 0.11% | 0.19% |
 | 5 | 130 | 0.11% | 0.19% |
+| 6.7 | 176 | 0.09% | 0.16% |
 
 #### The control on false discoveries
 
-The first test's level is below the batch rate under every control. LOND and LORD++ both use the sequence published for LORD in 2018. No published sequence gives a first level of 20 percent at any batch rate below 100 percent. With half the weight on the first test, LOND needs a batch rate of 40 percent, LORD++ 80 percent, and SAFFRON cannot reach it.
+The batch is every sample the platform ever judges. Its rate is the share of its passes allowed to be false. A control splits that rate across the tests as they arrive, by a fixed list of shares called a sequence. So the first test's level is always below the batch rate.
+
+**The level the board picks for this sample therefore sets the batch rate it has to accept.** For example, a first level of 20 percent under LOND asks for a batch rate of 40 percent, which allows 4 false passes in every 10.
+
+1. **LOND**, by [Javanmard and Montanari (2015)](https://arxiv.org/abs/1502.06197), gives about half the batch rate to the first test with the sequence its authors chose.
+2. **LORD++**, by [Ramdas and others (2017)](https://arxiv.org/abs/1710.00499), cannot give a first level of even 5 percent with its published sequence at any batch rate below 100 percent. With half the weight on the first test, 20 percent needs a batch rate of 80 percent.
+3. **SAFFRON**, by [Ramdas and others (2018)](https://arxiv.org/abs/1802.09098), cannot give a first level of 20 percent under either sequence.
+
+**Each guarantee has a condition.** All three are proven where the p-values are independent. Two samples of strategies that trade the same market may not be. LOND has a published form for tests that depend on each other in any way, which divides each test's share by 1 + 1/2 + … + 1/n for the n-th test. The first test's level is the same in that form.
 
 **Table:** The level each control gives the first test, and the batch rate a first level needs
 
 | Control and sequence | Batch rate 10% | Batch rate 20% | Batch rate 30% | Batch rate 50% | Rate for a first level of 5% | Rate for a first level of 10% | Rate for a first level of 20% |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| LOND, published | 0.5% | 1.1% | 1.6% | 2.7% | 91% | none below 100% | none below 100% |
+| LOND, published | 5.0% | 9.9% | 14.9% | 24.8% | 10% | 20% | 40% |
 | LOND, half first | 5.0% | 10.0% | 15.0% | 25.0% | 10% | 20% | 40% |
 | LORD++, published | 0.3% | 0.5% | 0.8% | 1.4% | none below 100% | none below 100% | none below 100% |
 | LORD++, half first | 2.5% | 5.0% | 7.5% | 12.5% | 20% | 40% | 80% |
@@ -380,7 +509,7 @@ The first test's level is below the batch rate under every control. LOND and LOR
 
 | Control and sequence | First test | After a pass | After a failure |
 | --- | --- | --- | --- |
-| LOND, published | 1.6% | 0.7% | 0.4% |
+| LOND, published | 14.9% | 14.9% | 7.4% |
 | LOND, half first | 15.0% | 15.0% | 7.5% |
 | LORD++, published | 0.8% | 1.0% | 0.2% |
 | LORD++, half first | 7.5% | 11.2% | 3.8% |
@@ -389,4 +518,10 @@ The first test's level is below the batch rate under every control. LOND and LOR
 
 ### The variants tried
 
-At least 18 variants of this strategy have been run on these years. The sibling repository's Entry 21 ran six forms of the signal, and its Entry 26 ran the band, a second divisor and two delays. This entry ran the late run, the higher cost and six neighbours. How many Chan ran while choosing the rule is unknown, so the true count is unknown.
+At least 17 variants of this strategy have been run on these years.
+
+1. The sibling repository's [Entry 21](https://github.com/l3a0/quantitative-trading/blob/19aadbeb9730bf34f724af5688669b6bc208d136/docs/replication-log.md#entry-21-price-spread-log-price-spread-and-ratio-chans-algorithmic-trading) ran seven forms of the signal.
+2. Its Entry 26 ran four: the band this strategy trades, a second divisor and two delays.
+3. This entry ran six neighbours. Its late run repeats one of Entry 26's delays, and a higher cost is no new variant.
+
+How many Chan ran while choosing the rule is unknown, so the true count is unknown.

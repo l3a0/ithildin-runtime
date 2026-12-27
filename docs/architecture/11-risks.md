@@ -142,6 +142,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [A release is checked where it runs, and nothing heals by hiding a fault](../design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault)
 - [A strategy is judged over a sample, and runs unchanged through it](../design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it)
 - [A backtest names what it could not have traded, and each model states how it fails](../design.md#a-backtest-names-what-it-could-not-have-traded-and-each-model-states-how-it-fails)
+- [Research on past data runs the platform's own functions](../design.md#research-on-past-data-runs-the-platforms-own-functions)
 - [A fill is measured from the decision, and a position depends on a market it does not control](../design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control)
 - [A result is measured against the risk it took, and size answers to what the owner can bear](../design.md#a-result-is-measured-against-the-risk-it-took-and-size-answers-to-what-the-owner-can-bear)
 - [Data has a cost, except the data that cannot be recaptured](../design.md#data-has-a-cost-except-the-data-that-cannot-be-recaptured)

@@ -1,4 +1,24 @@
 {
+ "label": "exploratory",
+ "inputs": {
+  "commit": "19aadbeb9730bf34f724af5688669b6bc208d136",
+  "sha256": {
+   "gld.csv": "81e6295a8028362f82f9e96a89c686ef89991cb23afe42d4f884756019dc9d4c",
+   "uso.csv": "94b6521980f64ce80feb5cdffb22168ed44f71eeaa93caca672f316eeda60ec2"
+  },
+  "first": "2006-04-26",
+  "last": "2012-04-09",
+  "seeds": {
+   "bar": 916001,
+   "rate": 916002,
+   "edge": 916003,
+   "bound": 916004,
+   "long": 916005,
+   "noise": 916006,
+   "interval": 916008
+  },
+  "runs": 10000
+ },
  "backtest": {
   "edge": 0.946282335837959,
   "standard_error": 0.40325232939497013,
@@ -16,11 +36,12 @@
   "won": 46,
   "average_win": 0.04354333955437711,
   "average_loss": -0.031046228883127542,
+  "best_five": 0.6441960673644341,
+  "longest_below_a_high": 251,
   "drift_a_year": {
    "GLD": 0.2007727743098508,
    "USO": -0.019349726210616938
-  },
-  "p_value": 0.0015998400159984002
+  }
  },
  "no_edge": [
   {
@@ -30,6 +51,8 @@
    "normal": 1.6448536269514729,
    "passes": {
     "blocks of 15": 0.0488,
+    "drift kept": 0.0313,
+    "drift reversed": 0.0731,
     "blocks of 5": 0.0454,
     "blocks of 40": 0.0462,
     "pieces": 0.038
@@ -42,6 +65,8 @@
    "normal": 1.2815515655446004,
    "passes": {
     "blocks of 15": 0.0962,
+    "drift kept": 0.0651,
+    "drift reversed": 0.1319,
     "blocks of 5": 0.0923,
     "blocks of 40": 0.0916,
     "pieces": 0.0843
@@ -54,6 +79,8 @@
    "normal": 0.8416212335729142,
    "passes": {
     "blocks of 15": 0.1906,
+    "drift kept": 0.1387,
+    "drift reversed": 0.2516,
     "blocks of 5": 0.1881,
     "blocks of 40": 0.1894,
     "pieces": 0.1839
@@ -66,6 +93,8 @@
    "normal": 1.1630871536766743,
    "passes": {
     "blocks of 15": 0.0495,
+    "drift kept": 0.0269,
+    "drift reversed": 0.0893,
     "blocks of 5": 0.055,
     "blocks of 40": 0.0482,
     "pieces": 0.046
@@ -78,6 +107,8 @@
    "normal": 0.9061938024368232,
    "passes": {
     "blocks of 15": 0.0978,
+    "drift kept": 0.0558,
+    "drift reversed": 0.1551,
     "blocks of 5": 0.1018,
     "blocks of 40": 0.0974,
     "pieces": 0.0948
@@ -90,6 +121,8 @@
    "normal": 0.5951160814499948,
    "passes": {
     "blocks of 15": 0.1952,
+    "drift kept": 0.1308,
+    "drift reversed": 0.2889,
     "blocks of 5": 0.1977,
     "blocks of 40": 0.1931,
     "pieces": 0.1972
@@ -102,6 +135,8 @@
    "normal": 0.9496566842979651,
    "passes": {
     "blocks of 15": 0.0443,
+    "drift kept": 0.02,
+    "drift reversed": 0.086,
     "blocks of 5": 0.0448,
     "blocks of 40": 0.0456,
     "pieces": 0.0408
@@ -114,6 +149,8 @@
    "normal": 0.7399041413475613,
    "passes": {
     "blocks of 15": 0.0911,
+    "drift kept": 0.048,
+    "drift reversed": 0.1573,
     "blocks of 5": 0.098,
     "blocks of 40": 0.0896,
     "pieces": 0.0925
@@ -126,6 +163,8 @@
    "normal": 0.48591024575902686,
    "passes": {
     "blocks of 15": 0.1906,
+    "drift kept": 0.1119,
+    "drift reversed": 0.3032,
     "blocks of 5": 0.2025,
     "blocks of 40": 0.2037,
     "pieces": 0.2011
@@ -138,6 +177,8 @@
    "normal": 0.7356009045801146,
    "passes": {
     "blocks of 15": 0.0443,
+    "drift kept": 0.0153,
+    "drift reversed": 0.1025,
     "blocks of 5": 0.0471,
     "blocks of 40": 0.0401,
     "pieces": 0.0415
@@ -150,6 +191,8 @@
    "normal": 0.5731272834458008,
    "passes": {
     "blocks of 15": 0.0897,
+    "drift kept": 0.0398,
+    "drift reversed": 0.1851,
     "blocks of 5": 0.0947,
     "blocks of 40": 0.0891,
     "pieces": 0.0879
@@ -162,9 +205,67 @@
    "normal": 0.3763844579152529,
    "passes": {
     "blocks of 15": 0.1908,
+    "drift kept": 0.0941,
+    "drift reversed": 0.3336,
     "blocks of 5": 0.1949,
     "blocks of 40": 0.188,
     "pieces": 0.1916
+   }
+  },
+  {
+   "years": 6.7,
+   "level": 0.05,
+   "bar": 0.61,
+   "normal": 0.6355376825889616,
+   "passes": {
+    "blocks of 15": 0.0427,
+    "drift kept": 0.0136,
+    "drift reversed": 0.1122,
+    "blocks of 5": 0.047,
+    "blocks of 40": 0.0458,
+    "pieces": 0.0437
+   }
+  },
+  {
+   "years": 4.9,
+   "level": 0.1,
+   "bar": 0.55,
+   "normal": 0.5788991036097089,
+   "passes": {
+    "blocks of 15": 0.098,
+    "drift kept": 0.0447,
+    "drift reversed": 0.1944,
+    "blocks of 5": 0.094,
+    "blocks of 40": 0.0926,
+    "pieces": 0.0917
+   }
+  },
+  {
+   "years": 3.5,
+   "level": 0.1,
+   "bar": 0.66,
+   "normal": 0.6850181259645233,
+   "passes": {
+    "blocks of 15": 0.0906,
+    "drift kept": 0.0428,
+    "drift reversed": 0.1683,
+    "blocks of 5": 0.0967,
+    "blocks of 40": 0.0912,
+    "pieces": 0.0913
+   }
+  },
+  {
+   "years": 2.0,
+   "level": 0.2,
+   "bar": 0.55,
+   "normal": 0.5951160814499948,
+   "passes": {
+    "blocks of 15": 0.1952,
+    "drift kept": 0.1308,
+    "drift reversed": 0.2889,
+    "blocks of 5": 0.1977,
+    "blocks of 40": 0.1931,
+    "pieces": 0.1972
    }
   }
  ],
@@ -174,172 +275,229 @@
     "limit": 0.1,
     "full 1": 0.8171,
     "full 5": 0.9998,
+    "full 6.7": 1.0,
     "half 1": 0.8837,
     "half 5": 1.0,
+    "half 6.7": 1.0,
     "none 1": 0.953,
-    "none 5": 1.0
+    "none 5": 1.0,
+    "none 6.7": 1.0
    },
    {
     "limit": 0.15,
     "full 1": 0.4198,
     "full 5": 0.9538,
+    "full 6.7": 0.986,
     "half 1": 0.5603,
     "half 5": 0.9908,
+    "half 6.7": 0.999,
     "none 1": 0.7704,
-    "none 5": 0.9996
+    "none 5": 0.9996,
+    "none 6.7": 0.9999
    },
    {
     "limit": 0.2,
     "full 1": 0.1732,
     "full 5": 0.7224,
+    "full 6.7": 0.8281,
     "half 1": 0.298,
     "half 5": 0.9078,
+    "half 6.7": 0.9634,
     "none 1": 0.5358,
-    "none 5": 0.993
+    "none 5": 0.993,
+    "none 6.7": 0.9989
    },
    {
     "limit": 0.25,
     "full 1": 0.0664,
     "full 5": 0.438,
+    "full 6.7": 0.5476,
     "half 1": 0.144,
     "half 5": 0.73,
+    "half 6.7": 0.8354,
     "none 1": 0.3463,
-    "none 5": 0.9631
+    "none 5": 0.9631,
+    "none 6.7": 0.9883
    },
    {
     "limit": 0.3,
     "full 1": 0.0237,
     "full 5": 0.237,
+    "full 6.7": 0.3111,
     "half 1": 0.0626,
     "half 5": 0.5287,
+    "half 6.7": 0.6431,
     "none 1": 0.2167,
-    "none 5": 0.8943
+    "none 5": 0.8943,
+    "none 6.7": 0.9525
    },
    {
     "limit": 0.35,
     "full 1": 0.0093,
     "full 5": 0.1269,
+    "full 6.7": 0.1722,
     "half 1": 0.0264,
     "half 5": 0.3671,
+    "half 6.7": 0.4744,
     "none 1": 0.1268,
-    "none 5": 0.8076
+    "none 5": 0.8076,
+    "none 6.7": 0.8931
    },
    {
     "limit": 0.4,
     "full 1": 0.0021,
     "full 5": 0.0649,
+    "full 6.7": 0.0905,
     "half 1": 0.0105,
     "half 5": 0.2462,
+    "half 6.7": 0.3362,
     "none 1": 0.0718,
-    "none 5": 0.7084
+    "none 5": 0.7084,
+    "none 6.7": 0.8154
    },
    {
     "limit": 0.45,
     "full 1": 0.0002,
     "full 5": 0.0328,
+    "full 6.7": 0.0472,
     "half 1": 0.0029,
     "half 5": 0.1632,
+    "half 6.7": 0.2308,
     "none 1": 0.0379,
-    "none 5": 0.6086
+    "none 5": 0.6086,
+    "none 6.7": 0.7277
    },
    {
     "limit": 0.5,
     "full 1": 0.0,
     "full 5": 0.0161,
+    "full 6.7": 0.0249,
     "half 1": 0.0007,
     "half 5": 0.1038,
+    "half 6.7": 0.1592,
     "none 1": 0.0202,
-    "none 5": 0.5129
+    "none 5": 0.5129,
+    "none 6.7": 0.6445
    },
    {
     "limit": 0.55,
     "full 1": 0.0,
     "full 5": 0.0071,
+    "full 6.7": 0.0108,
     "half 1": 0.0,
     "half 5": 0.068,
+    "half 6.7": 0.1042,
     "none 1": 0.0089,
-    "none 5": 0.4245
+    "none 5": 0.4245,
+    "none 6.7": 0.5607
    },
    {
     "limit": 0.6,
     "full 1": 0.0,
     "full 5": 0.0037,
+    "full 6.7": 0.0066,
     "half 1": 0.0,
     "half 5": 0.0432,
+    "half 6.7": 0.0723,
     "none 1": 0.004,
-    "none 5": 0.3464
+    "none 5": 0.3464,
+    "none 6.7": 0.4841
    },
    {
     "limit": 0.65,
     "full 1": 0.0,
     "full 5": 0.0023,
+    "full 6.7": 0.0042,
     "half 1": 0.0,
     "half 5": 0.0254,
+    "half 6.7": 0.0462,
     "none 1": 0.0016,
-    "none 5": 0.2826
+    "none 5": 0.2826,
+    "none 6.7": 0.417
    },
    {
     "limit": 0.7,
     "full 1": 0.0,
     "full 5": 0.0011,
+    "full 6.7": 0.0021,
     "half 1": 0.0,
     "half 5": 0.0159,
+    "half 6.7": 0.0298,
     "none 1": 0.0009,
-    "none 5": 0.2268
+    "none 5": 0.2268,
+    "none 6.7": 0.3517
    },
    {
     "limit": 0.75,
     "full 1": 0.0,
     "full 5": 0.0006,
+    "full 6.7": 0.001,
     "half 1": 0.0,
     "half 5": 0.0097,
+    "half 6.7": 0.0196,
     "none 1": 0.0003,
-    "none 5": 0.1823
+    "none 5": 0.1823,
+    "none 6.7": 0.2944
    },
    {
     "limit": 0.8,
     "full 1": 0.0,
     "full 5": 0.0001,
+    "full 6.7": 0.0006,
     "half 1": 0.0,
     "half 5": 0.006,
+    "half 6.7": 0.0132,
     "none 1": 0.0,
-    "none 5": 0.1411
+    "none 5": 0.1411,
+    "none 6.7": 0.2453
    },
    {
     "limit": 0.85,
     "full 1": 0.0,
     "full 5": 0.0001,
+    "full 6.7": 0.0005,
     "half 1": 0.0,
     "half 5": 0.0041,
+    "half 6.7": 0.0091,
     "none 1": 0.0,
-    "none 5": 0.1096
+    "none 5": 0.1096,
+    "none 6.7": 0.2039
    },
    {
     "limit": 0.9,
     "full 1": 0.0,
     "full 5": 0.0,
+    "full 6.7": 0.0002,
     "half 1": 0.0,
     "half 5": 0.002,
+    "half 6.7": 0.0062,
     "none 1": 0.0,
-    "none 5": 0.085
+    "none 5": 0.085,
+    "none 6.7": 0.1663
    },
    {
     "limit": 0.95,
     "full 1": 0.0,
     "full 5": 0.0,
+    "full 6.7": 0.0,
     "half 1": 0.0,
     "half 5": 0.0014,
+    "half 6.7": 0.0038,
     "none 1": 0.0,
-    "none 5": 0.0661
+    "none 5": 0.0661,
+    "none 6.7": 0.1329
    },
    {
     "limit": 1.0,
     "full 1": 0.0,
     "full 5": 0.0,
+    "full 6.7": 0.0,
     "half 1": 0.0,
     "half 5": 0.0007,
+    "half 6.7": 0.0024,
     "none 1": 0.0,
-    "none 5": 0.0497
+    "none 5": 0.0497,
+    "none 6.7": 0.1077
    }
   ],
   "limit": 0.45,
@@ -356,9 +514,12 @@
     "full": 0.2401,
     "full unretired": 0.2401,
     "full at the bound": 0.2386,
+    "full and enough trades": 0.1198,
     "half": 0.1089,
     "half unretired": 0.1089,
     "half at the bound": 0.1136,
+    "half and enough trades": 0.0538,
+    "enough trades": 0.5884,
     "months": [
      9.142857142857142,
      11.666666666666666,
@@ -375,9 +536,12 @@
     "full": 0.3648,
     "full unretired": 0.3648,
     "full at the bound": 0.3658,
+    "full and enough trades": 0.1877,
     "half": 0.1958,
     "half unretired": 0.1958,
     "half at the bound": 0.1971,
+    "half and enough trades": 0.099,
+    "enough trades": 0.5884,
     "months": [
      9.142857142857142,
      11.666666666666666,
@@ -394,9 +558,12 @@
     "full": 0.5462,
     "full unretired": 0.5462,
     "full at the bound": 0.5425,
+    "full and enough trades": 0.2912,
     "half": 0.3426,
     "half unretired": 0.3426,
     "half at the bound": 0.3418,
+    "half and enough trades": 0.1789,
+    "enough trades": 0.5884,
     "months": [
      9.142857142857142,
      11.666666666666666,
@@ -413,9 +580,12 @@
     "full": 0.4056,
     "full unretired": 0.4057,
     "full at the bound": 0.4138,
+    "full and enough trades": 0.2098,
     "half": 0.1684,
     "half unretired": 0.1684,
     "half at the bound": 0.1713,
+    "half and enough trades": 0.0809,
+    "enough trades": 0.5858,
     "months": [
      19.952380952380953,
      23.523809523809526,
@@ -432,9 +602,12 @@
     "full": 0.5541,
     "full unretired": 0.5542,
     "full at the bound": 0.5524,
+    "full and enough trades": 0.2952,
     "half": 0.2753,
     "half unretired": 0.2754,
     "half at the bound": 0.2713,
+    "half and enough trades": 0.1397,
+    "enough trades": 0.5858,
     "months": [
      19.952380952380953,
      23.523809523809526,
@@ -451,9 +624,12 @@
     "full": 0.7245,
     "full unretired": 0.7248,
     "full at the bound": 0.7191,
+    "full and enough trades": 0.3976,
     "half": 0.4423,
     "half unretired": 0.4424,
     "half at the bound": 0.4478,
+    "half and enough trades": 0.232,
+    "enough trades": 0.5858,
     "months": [
      19.952380952380953,
      23.523809523809526,
@@ -470,9 +646,12 @@
     "full": 0.5044,
     "full unretired": 0.5048,
     "full at the bound": 0.5164,
+    "full and enough trades": 0.2693,
     "half": 0.193,
     "half unretired": 0.1931,
     "half at the bound": 0.2051,
+    "half and enough trades": 0.0964,
+    "enough trades": 0.5922,
     "months": [
      30.952380952380953,
      35.38095238095238,
@@ -489,9 +668,12 @@
     "full": 0.6588,
     "full unretired": 0.6596,
     "full at the bound": 0.6655,
+    "full and enough trades": 0.3638,
     "half": 0.3123,
     "half unretired": 0.3128,
     "half at the bound": 0.3273,
+    "half and enough trades": 0.1634,
+    "enough trades": 0.5922,
     "months": [
      30.952380952380953,
      35.38095238095238,
@@ -508,9 +690,12 @@
     "full": 0.8127,
     "full unretired": 0.8151,
     "full at the bound": 0.8161,
+    "full and enough trades": 0.4616,
     "half": 0.4955,
     "half unretired": 0.4985,
     "half at the bound": 0.5067,
+    "half and enough trades": 0.2663,
+    "enough trades": 0.5922,
     "months": [
      30.952380952380953,
      35.38095238095238,
@@ -527,9 +712,12 @@
     "full": 0.7118,
     "full unretired": 0.7173,
     "full at the bound": 0.7116,
+    "full and enough trades": 0.4053,
     "half": 0.2693,
     "half unretired": 0.2727,
     "half at the bound": 0.2779,
+    "half and enough trades": 0.1441,
+    "enough trades": 0.6043,
     "months": [
      53.38095238095238,
      59.07142857142857,
@@ -546,9 +734,12 @@
     "full": 0.8169,
     "full unretired": 0.8263,
     "full at the bound": 0.8257,
+    "full and enough trades": 0.4733,
     "half": 0.4094,
     "half unretired": 0.4178,
     "half at the bound": 0.4155,
+    "half and enough trades": 0.2237,
+    "enough trades": 0.6043,
     "months": [
      53.38095238095238,
      59.07142857142857,
@@ -565,9 +756,12 @@
     "full": 0.9073,
     "full unretired": 0.9236,
     "full at the bound": 0.9117,
+    "full and enough trades": 0.5365,
     "half": 0.5885,
     "half unretired": 0.6139,
     "half at the bound": 0.5869,
+    "half and enough trades": 0.3287,
+    "enough trades": 0.6043,
     "months": [
      53.38095238095238,
      59.07142857142857,
@@ -586,9 +780,12 @@
     "full": 0.8131,
     "full unretired": 0.8285,
     "full at the bound": 0.8113,
+    "full and enough trades": 0.4129,
     "half": 0.3349,
     "half unretired": 0.3491,
     "half at the bound": 0.3374,
+    "half and enough trades": 0.1552,
+    "enough trades": 0.5317,
     "months": [
      73.33333333333333,
      80.04761904761905,
@@ -605,9 +802,12 @@
     "full": 0.8155,
     "full unretired": 0.8239,
     "full at the bound": 0.82,
+    "full and enough trades": 0.4479,
     "half": 0.4146,
     "half unretired": 0.4233,
     "half at the bound": 0.4151,
+    "half and enough trades": 0.2126,
+    "enough trades": 0.573,
     "months": [
      52.38095238095238,
      58.19047619047619,
@@ -624,9 +824,12 @@
     "full": 0.7096,
     "full unretired": 0.7116,
     "full at the bound": 0.7166,
+    "full and enough trades": 0.3583,
     "half": 0.3478,
     "half unretired": 0.3492,
     "half at the bound": 0.3488,
+    "half and enough trades": 0.1644,
+    "enough trades": 0.5435,
     "months": [
      36.904761904761905,
      41.76190476190476,
@@ -643,9 +846,12 @@
     "full": 0.7245,
     "full unretired": 0.7248,
     "full at the bound": 0.7191,
+    "full and enough trades": 0.3976,
     "half": 0.4423,
     "half unretired": 0.4424,
     "half at the bound": 0.4478,
+    "half and enough trades": 0.232,
+    "enough trades": 0.5858,
     "months": [
      19.952380952380953,
      23.523809523809526,
@@ -745,6 +951,34 @@
      "no edge": 0.1911,
      "full": 0.886,
      "half": 0.5783
+    },
+    {
+     "years": 6.7,
+     "level": 0.05,
+     "no edge": 0.0433,
+     "full": 0.8006,
+     "half": 0.3599
+    },
+    {
+     "years": 4.9,
+     "level": 0.1,
+     "no edge": 0.097,
+     "full": 0.8152,
+     "half": 0.4377
+    },
+    {
+     "years": 3.5,
+     "level": 0.1,
+     "no edge": 0.0903,
+     "full": 0.7217,
+     "half": 0.3772
+    },
+    {
+     "years": 2.0,
+     "level": 0.2,
+     "no edge": 0.1953,
+     "full": 0.7391,
+     "half": 0.4666
     }
    ]
   },
@@ -836,9 +1070,49 @@
      "no edge": 0.1384,
      "full": 0.8631,
      "half": 0.5431
+    },
+    {
+     "years": 6.7,
+     "level": 0.05,
+     "no edge": 0.0265,
+     "full": 0.7306,
+     "half": 0.2848
+    },
+    {
+     "years": 4.9,
+     "level": 0.1,
+     "no edge": 0.0696,
+     "full": 0.7492,
+     "half": 0.367
+    },
+    {
+     "years": 3.5,
+     "level": 0.1,
+     "no edge": 0.06,
+     "full": 0.6347,
+     "half": 0.3109
+    },
+    {
+     "years": 2.0,
+     "level": 0.2,
+     "no edge": 0.1635,
+     "full": 0.6719,
+     "half": 0.4106
     }
    ]
   }
+ },
+ "once": {
+  "sessions": 3563,
+  "level": 0.05,
+  "bar": 0.4,
+  "passes": {
+   "blocks of 15": 0.0478,
+   "drift kept": 0.0088,
+   "drift reversed": 0.1744
+  },
+  "full": 0.9855,
+  "half": 0.6026
  },
  "no_timing": {
   "exposure": {
@@ -891,6 +1165,28 @@
    ]
   },
   {
+   "years": 3.5,
+   "fall": [
+    0.13143781254217304,
+    0.5279201186931808
+   ],
+   "streak": [
+    2,
+    8
+   ]
+  },
+  {
+   "years": 4.9,
+   "fall": [
+    0.1503819481138256,
+    0.6009374176923218
+   ],
+   "streak": [
+    2,
+    8
+   ]
+  },
+  {
    "years": 5,
    "fall": [
     0.15162132866695868,
@@ -899,6 +1195,17 @@
    "streak": [
     2,
     8
+   ]
+  },
+  {
+   "years": 6.7,
+   "fall": [
+    0.16916099762518697,
+    0.6607250468741221
+   ],
+   "streak": [
+    3,
+    9
    ]
   }
  ],
@@ -950,28 +1257,46 @@
     "USO": 0.002415705469068563
    },
    {
+    "years": 3.5,
+    "days": 92,
+    "GLD": 0.0013127026574202658,
+    "USO": 0.002219969697466705
+   },
+   {
+    "years": 4.9,
+    "days": 128,
+    "GLD": 0.001109520344250254,
+    "USO": 0.0018763590741858469
+   },
+   {
     "years": 5,
     "days": 130,
     "GLD": 0.0011008217126448965,
     "USO": 0.0018616484323933868
+   },
+   {
+    "years": 6.7,
+    "days": 176,
+    "GLD": 0.0009442190444102354,
+    "USO": 0.001596810713007193
    }
   ]
  },
  "discovery": {
   "LOND, published": {
    "first": {
-    "0.1": 0.0054815442266584295,
-    "0.2": 0.010963088453316859,
-    "0.3": 0.016444632679975285,
-    "0.5": 0.027407721133292144
+    "0.1": 0.0496615000779575,
+    "0.2": 0.099323000155915,
+    "0.3": 0.1489845002338725,
+    "0.5": 0.2483075003897875
    },
    "needs": {
-    "0.05": 0.9121517209846577,
-    "0.1": null,
-    "0.2": null
+    "0.05": 0.1006816143723229,
+    "0.1": 0.2013632287446458,
+    "0.2": 0.4027264574892916
    },
-   "after a pass": 0.007152375447576866,
-   "after a failure": 0.003576187723788433
+   "after a pass": 0.1489845002338725,
+   "after a failure": 0.07449225011693625
   },
   "LOND, half first": {
    "first": {

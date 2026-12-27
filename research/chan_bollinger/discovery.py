@@ -39,8 +39,28 @@ def _slow_total(split: int = 100_000) -> float:
     return math.fsum(_slow(j) for j in range(1, split)) + tail + _slow(split) / 2
 
 
+def _lond_slow(j: float) -> float:
+    return 1 / (j * math.log(max(j, 2)) ** 2)
+
+
+@cache
+def _lond_total(split: int = 100_000) -> float:
+    """The sum of `_lond_slow` over every count, worked out as `_slow_total` is."""
+    # The tail's integral is of 1/(x·ln²x), which is 1/ln(split).
+    terms = math.fsum(_lond_slow(j) for j in range(1, split))
+    return terms + 1 / math.log(split) + _lond_slow(split) / 2
+
+
+def lond_shares(j: int) -> float:
+    """The sequence Javanmard and Montanari chose for LOND in 2015, their equation 24.
+
+    It adds up to one. Its first share is about 0.497.
+    """
+    return _lond_slow(j) / _lond_total()
+
+
 def lord_shares(j: int) -> float:
-    """The sequence Javanmard and Montanari published for LORD in 2018, used for LOND too.
+    """The sequence Javanmard and Montanari published for LORD in 2018, which LORD++ uses.
 
     It adds up to one. Its first share is about 0.055.
     """
@@ -82,7 +102,7 @@ def saffron(rate: float, shares: Shares, earlier: Sequence[tuple[float, bool]]) 
 
 
 CONTROLS = {
-    "LOND": (lond, lord_shares),
+    "LOND": (lond, lond_shares),
     "LORD++": (lord, lord_shares),
     "SAFFRON": (saffron, saffron_shares),
 }
