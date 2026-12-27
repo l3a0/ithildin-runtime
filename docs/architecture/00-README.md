@@ -88,5 +88,5 @@ Each diagram names its level in the [C4 model](https://c4model.com/) in the sent
 
 | Page | What it holds |
 | --- | --- |
-| [what-a-person-runs.md](../what-a-person-runs.md) | The command line tool, its commands, how a person goes from an alarm to a command, the command that measures a stress move, and the one that counts how often recorded quotes would be refused |
+| [what-a-person-runs.md](../what-a-person-runs.md) | The command line tool, its commands, how a person goes from an alarm to a command, the command that measures a stress move, the one that counts how often recorded quotes would be refused, and the one that works out a strategy's gap terms |
 | [halts-and-drills.md](../halts-and-drills.md) | The steps of a sort, every alarm and its drill, and the drills with no alarm |
