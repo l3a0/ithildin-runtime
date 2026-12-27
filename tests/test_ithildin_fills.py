@@ -232,6 +232,27 @@ def test_it_switches_the_strategy_off_stores_the_record_and_moves_the_book() -> 
     assert "again after the next decision" in out.splitlines()[-1]
 
 
+@pytest.mark.parametrize("first", [False, True])
+def test_a_trade_of_the_brokers_own_says_the_next_decision_closes_what_is_left(first: bool) -> None:
+    store, journal = world()
+    if first:
+        # A close a person declined with a later switch-off starts again at the next trade.
+        assert confirm(store, kept(journal, fill("x::0", "x-0", 1)), source="broker")[0] == 0
+        put(store, OFF, b'{"off":true,"why":"declined"}')
+        journal.view()
+    code, out, err = confirm(store, kept(journal), source="broker")
+    assert (code, err) == (ithildin.DONE, "")
+    (line,) = [one for one in out.splitlines() if one.startswith(f"{DRILL} is off, by entry")]
+    assert (
+        f"the next decision closes what {DRILL} still holds, even where an earlier close was "
+        "declined, and each later one closes what is left"
+    ) in line
+    assert f"Leave {DRILL} off until it holds nothing" in line
+    assert "Close nothing by hand at the broker's console" in line
+    assert "strategy on" not in line
+    assert Journal(store, NAME).view().closing(DRILL) == max(outside(store))
+
+
 def test_the_strategy_is_off_before_the_record_and_the_record_before_the_entry() -> None:
     """A crash between two leaves a strategy that is off, and no entry without its record."""
 

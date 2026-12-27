@@ -339,6 +339,8 @@ STEPPED = {
     "command.execution-halted",
     "command.strategy-unloaded",
     "execution.claim-wait-long",
+    "execution.close-leg-open",
+    "execution.close-planned",
     "execution.close-read",
     "execution.given-up",
     "execution.held",

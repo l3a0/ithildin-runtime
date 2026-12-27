@@ -31,6 +31,7 @@ from ithildinruntime.core import (
     account_lease_key,
     encode,
     kill_switch_key,
+    off_switch_key,
     run_halt_key,
     strategy_halts_prefix,
 )
@@ -348,7 +349,7 @@ def world_of(
             fill(f"{strategy}::{n}", f"{strategy}-{n}", qty, 1, name)
             for n, (name, qty) in enumerate(legs.items(), 1)
         ]
-        return bring_in(journal, *made, strategy=strategy)
+        return bring_in(journal, *made, strategy=strategy, switch=by == "close")
 
     if theirs:
         trade(OTHER, theirs)
@@ -588,8 +589,11 @@ ASKED_ON = max(n for n in VIEWS if n < VERDICT)
 BUSY = {*range(1, EVERY.index(("head", KEY)) + 1), *VIEWS}
 
 
-def test_6_a_close_and_a_decisions_order_make_the_same_calls() -> None:
-    assert _calls("decision") == EVERY
+def test_6_a_close_and_a_decisions_order_make_the_same_calls_but_for_the_off_switch() -> None:
+    """A close reads which switch-off stands, and a decision's order whether any does."""
+    off = off_switch_key(ACCOUNT, CHAN)
+    assert _calls("decision") == [("get", key) if key == off else (op, key) for op, key in EVERY]
+    assert EVERY.count(("head", off)) == 2 and ("get", off) not in EVERY
 
 
 @pytest.mark.parametrize(

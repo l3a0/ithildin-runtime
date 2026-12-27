@@ -1,4 +1,4 @@
-"""Each lone leg one session's decisions left, read from the journal alone.
+"""Each lone leg one session's decisions left, and each close not done, from the journal alone.
 
 docs/design.md's `### A fill is measured from the decision, and a position
 depends on a market it does not control` asks for an alarm on a pair left with
@@ -24,9 +24,9 @@ from ithildinruntime.core import (
 from ithildinruntime.core.broker_step import leg_name
 
 from .book import View
-from .entries import DecisionEntry
+from .entries import DecisionEntry, StrategyOffEntry
 
-__all__ = ["lone_legs", "planned_orders", "session_orders"]
+__all__ = ["lone_legs", "open_closes", "planned_orders", "session_orders"]
 
 _ZERO = Decimal(0)
 
@@ -103,6 +103,54 @@ def lone_legs(
         )
         found.append((legs[0].client_order_id, reason))
     return found
+
+
+def open_closes(view: View, day: date) -> list[tuple[str, str]]:
+    """Each strategy whose close is not done after the session of `day`, as a strategy and a reason.
+
+    A strategy is closing from the broker's own trade until a person's switch-on
+    or later switch-off, as `View.closing` and the journal's switch-offs say. It
+    is named while it holds any position, a lone one included, with what became
+    of each order its closes of the session planned. The reason names no
+    quantity and no order id, as the page it goes on may not.
+    """
+    sessions = load_sessions()
+    found = []
+    for strategy, positions in sorted(view.book.positions_by_strategy.items()):
+        fill = view.closing(strategy)
+        left = sorted(name for name, qty in positions.items() if qty != _ZERO)
+        if fill is None or not left or _declined(view, strategy, fill):
+            continue
+        ends = [
+            f"{intent.instrument} {order.state if order is not None else 'with no entry'}"
+            for _, entry in sorted(view.closes.items())
+            if entry.strategy == strategy and sessions.opened_by(entry.decision_at).day == day
+            for intent in entry.orders
+            for order in (view.orders.get(intent.client_order_id),)
+        ]
+        said = (
+            f"the legs its decisions planned ended {', '.join(ends)}"
+            if ends
+            else "no decision of the session planned one"
+        )
+        reason = (
+            f"{strategy} still holds {', '.join(left)} after the close of {day.isoformat()}, which "
+            f"the broker's own trade at entry {fill} left it to close: {said}"
+        )
+        found.append((strategy, reason))
+    return found
+
+
+def _declined(view: View, strategy: str, fill: int) -> bool:
+    """Whether a switch-off after the one the `outside_fill` at `fill` names ended its close."""
+    named = view.outside_fills[fill].entry.off
+    version = view.persons[named]
+    assert isinstance(version, StrategyOffEntry)
+    return any(
+        (entry.off, entry.stored_at) != (version.off, version.stored_at)
+        for seq, entry in view.persons.items()
+        if seq > named and isinstance(entry, StrategyOffEntry) and entry.strategy == strategy
+    )
 
 
 def _shown(leg: OrderIntent, order: OrderRecord | None) -> str:

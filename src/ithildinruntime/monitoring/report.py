@@ -33,9 +33,10 @@ handler works in this order.
 The five figures each show on the report and page nothing of their own.
 
 1. **Each lone leg** the session's decisions left, from `journal.lone_legs`,
-   the function the close's alarm reads. Where the close's read halted, the
-   journal may lack the closing auction's fills, and the report's `close_halt`
-   says so beside it.
+   the function the close's alarm reads, and after them each strategy that still
+   holds what a broker's own trade left, from `journal.open_closes`. Where the
+   close's read halted, the journal may lack the closing auction's fills, and
+   the report's `close_halt` says so beside it.
 2. **Each open position's worst loss**, as `core.worst_loss` counts it, as a
    share of the account's value at the same marks. The marks are `core.mark`
    over data's snapshot at the session's last decision, with that decision's
@@ -140,7 +141,14 @@ from ithildinruntime.core import (
     worth,
 )
 from ithildinruntime.core.switch import pull_step
-from ithildinruntime.journal import Comparison, Journal, View, lone_legs, planned_orders
+from ithildinruntime.journal import (
+    Comparison,
+    Journal,
+    View,
+    lone_legs,
+    open_closes,
+    planned_orders,
+)
 from ithildinruntime.journal.initial_risk import Position, positions, result_before_cost
 
 from .alarms import (
@@ -211,7 +219,11 @@ class Missing:
 
 @dataclass(frozen=True)
 class LoneLeg:
-    """A pair left with one leg: its first leg's client order id, and the close's alarm's reason."""
+    """A pair left with one leg, or a strategy that still holds what a broker's own trade left.
+
+    `scope` is the pair's first leg's client order id, or the strategy, and
+    `reason` is the one the read after the close pages.
+    """
 
     scope: str
     reason: str
@@ -725,7 +737,10 @@ class _Figures:
 
     def _lone_legs(self, view: View) -> None:
         try:
-            found = lone_legs(view, planned_orders(view, self._day), self._day)
+            found = [
+                *lone_legs(view, planned_orders(view, self._day), self._day),
+                *open_closes(view, self._day),
+            ]
         except Halt as halt:
             self._gap(LONE_LEGS, halt.reason, by_construction=False)
             return

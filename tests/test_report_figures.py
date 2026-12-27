@@ -355,6 +355,23 @@ def test_each_figure_on_a_day_with_an_open_pair_and_a_lone_leg(world: World) -> 
     assert report.past_window == () and report.closed_results == ()
 
 
+def test_a_strategy_that_still_holds_what_a_brokers_trade_left_is_named(world: World) -> None:
+    from tests.support.journals import bring_in
+
+    account = Account.in_world(world)
+    account.traded(MON, 3, "200")
+    Session(world, MON).stored().report()
+    at = decided(TUE)
+    legs = [fill(f"x::{n}", f"x-{n}", qty, "200") for n, qty in enumerate((1, -1))]
+    bring_in(account.journal, *legs, at=at, read=account.put(read(at), at))
+    report = Session(world, TUE).stored().report()
+    (leg,) = report.lone_legs or ()
+    assert leg.scope == CHAN
+    assert f"{CHAN} still holds GLD after the close of {TUE.isoformat()}" in leg.reason
+    # No quantity of the book is on the report's line.
+    assert " 3" not in leg.reason and report.missing == ()
+
+
 def test_a_halted_close_still_shows_the_figures_beside_its_halt(world: World) -> None:
     Account.in_world(world)
     halt = "the broker did not answer the read after the close"

@@ -31,7 +31,7 @@ from .chain import (
 from .comparison import Comparison
 from .entries import *  # noqa: F403
 from .entries import __all__ as _entries
-from .lone_legs import lone_legs, planned_orders, session_orders
+from .lone_legs import lone_legs, open_closes, planned_orders, session_orders
 from .orders import DOUBTFUL, ENDED, NOT_SENT, OPEN, lost_from
 from .sessions import earlier_in_session
 from .stop import (
@@ -73,6 +73,7 @@ __all__ = [
     "doubted_reads",
     "earlier_in_session",
     "lone_legs",
+    "open_closes",
     "lost_from",
     "orphan_firing",
     "owed",

@@ -781,8 +781,10 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
     """Journal `strategy_on` naming the `off.json` it deletes, then delete it on its tag.
 
     It refuses a strategy with an unreleased firing of a strategy halt, naming
-    each. Nothing records a retired strategy or a close still under way yet, so
-    it says it did not check those two.
+    each, and one with an order of a close at the broker or unanswered, since
+    its fill would land in the target the next decision reopens. Otherwise it
+    ends a close still under way, and says so. Nothing records a retired
+    strategy yet, so it says it did not check that.
     """
     _named(account, strategy, stopping=False)
     by = _caller(tools)
@@ -802,7 +804,9 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
         done = _newest(
             view, StrategyOnEntry, lambda e, v=version: (e.strategy, e.off, e.stored_at) == v
         )
+        ends = view.closing(strategy) is not None
         if done is None:
+            _no_close_order(account, strategy, view)
             record = StrategyOnEntry(strategy, stored.etag, stored.stored_at, reason, by)
             _bounds(record)
             try:
@@ -818,14 +822,19 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
                     "the switch-on was not journaled",
                 ) from None
             say(f"entry {ack.seq} journals the switch-on of {strategy}, by {_who(by)}")
+            if ends:
+                say(
+                    f"this ends the close of what the broker's own trade left {strategy}, so the "
+                    "next decision trades from what it still holds to its full target"
+                )
         else:
             say(
                 f"entry {done[0]} already journals this switch-on, by {_who(done[1].by)}, so this "
                 "run only deletes"
             )
         say(
-            "not checked: whether the strategy is retired under the sample rules, or has a close "
-            "still under way, since nothing records either yet"
+            "not checked: whether the strategy is retired under the sample rules, since nothing "
+            "records it yet"
         )
         _delete(
             tools.store,
@@ -842,6 +851,22 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
         )
         return
     raise Unreachable(f"other writers took the switch-on's number {_VIEWS} times in a row")
+
+
+def _no_close_order(account: Account, strategy: str, view: View) -> None:
+    """Refuse a switch-on while an order of a close of `strategy` is at the broker or unanswered."""
+    live = sorted(
+        name
+        for name, order in view.live.items()
+        if order.decision in view.closes and order.intent.strategy == strategy
+    )
+    if live:
+        raise Refused(
+            f"{strategy} has an order of a close at the broker or unanswered: {', '.join(live)}. "
+            "Its fill would land after the switch-on, in what the next decision trades from. "
+            f"Leave it to fill, see with `ithildin status --account {account.name}` that it has "
+            "ended, and run this again. Only the kill switch cancels it sooner"
+        )
 
 
 @dataclass(frozen=True)

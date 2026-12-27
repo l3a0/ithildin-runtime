@@ -37,6 +37,7 @@ from ithildinruntime.core.accounts import Account
 from ithildinruntime.core.broker_step import NO_SITE
 from ithildinruntime.journal import (
     REASON_LIMIT,
+    AbandonedEntry,
     IntentEntry,
     Journal,
     StrategyOffEntry,
@@ -51,7 +52,19 @@ from ithildinruntime.runtime.ithildin import switches
 from ithildinruntime.runtime.ithildin.clears import Tools
 from ithildinruntime.runtime.ithildin.release_check import Unreachable
 from ithildinruntime.runtime.ithildin.switches import STOP_REASON
-from tests.support.journals import AT, BY, Memory, add, decision, opening, planned, read
+from tests.support.journals import (
+    AT,
+    BY,
+    Memory,
+    add,
+    bring_in,
+    close,
+    decision,
+    fill,
+    opening,
+    planned,
+    read,
+)
 from tests.test_ithildin import (
     COMMIT,
     HALT,
@@ -1396,6 +1409,58 @@ def test_a_strategy_on_journals_the_version_it_deletes_then_deletes_it() -> None
         store, "strategy", "on", "--account", NAME, "--strategy", CHAN, "--reason", "again"
     )
     assert code == ithildin.DONE and f"is not off on {NAME}, and entry 3 switched it on" in out
+
+
+def _closing(store: Memory, *orders) -> Journal:
+    """The broker's own trade switched the strategy off, and one decision planned `orders`."""
+    journal = Journal(store, NAME, WRITER)
+    journal.view()
+    seen = add(journal, read())
+    given = {"strategy": CHAN, "account": NAME, "read": seen, "switch": True}
+    traded = bring_in(journal, fill("x::1", "x-1", 1), **given)
+    if orders:
+        named = {"fill": traded, "read": add(journal, read())}
+        planned_at = add(journal, close(*orders, strategy=CHAN, **named))
+        for order in orders:
+            add(journal, IntentEntry(planned_at, order))
+    return journal
+
+
+def test_a_strategy_on_ends_a_close_and_says_the_next_decision_reopens_the_target() -> None:
+    store = ready()
+    _closing(store)
+    argv = ("strategy", "on", "--account", NAME, "--strategy", CHAN, "--reason", "r")
+    code, out, err = run(store, *argv)
+    assert (code, err) == (ithildin.DONE, "") and OFF not in store.blobs
+    assert "this ends the close of what the broker's own trade left" in out
+    assert "the next decision trades from what it still holds to its full target" in out
+    assert Journal(store, NAME).view().closing(CHAN) is None
+
+
+def test_a_strategy_on_with_no_close_says_nothing_of_one() -> None:
+    store = ready()
+    off(store)
+    argv = ("strategy", "on", "--account", NAME, "--strategy", CHAN, "--reason", "r")
+    assert "close" not in run(store, *argv)[1]
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_a_strategy_on_refuses_while_an_order_of_a_close_may_still_fill(ended: bool) -> None:
+    store = ready()
+    order = planned(1, -1, strategy=CHAN)
+    name = order.client_order_id
+    journal = _closing(store, order)
+    if ended:
+        add(journal, AbandonedEntry(name, "the switch held it"))
+    argv = ("strategy", "on", "--account", NAME, "--strategy", CHAN, "--reason", "r")
+    before = len(persons(store))
+    code, _, err = run(store, *argv)
+    if ended:
+        assert code == ithildin.DONE and OFF not in store.blobs
+        return
+    assert code == ithildin.REFUSED and OFF in store.blobs and len(persons(store)) == before
+    assert f"an order of a close at the broker or unanswered: {name}." in err
+    assert "Only the kill switch cancels it sooner" in err
 
 
 def test_a_strategy_on_refuses_while_a_strategy_halt_stands() -> None:

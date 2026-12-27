@@ -28,6 +28,8 @@ __all__ = [
     "CLAIM_NO_RUNNER",
     "CLAIM_TAKEN",
     "CLAIM_WAIT_LONG",
+    "CLOSE_LEG_OPEN",
+    "CLOSE_PLANNED",
     "CLOSE_READ",
     "GIVEN_UP",
     "HELD",
@@ -256,6 +258,30 @@ CLOSE_READ = Kind(
     EXPLAIN,
     Clears.BY_MODE,
     step=PULL_ASKED,
+)
+# The step both pages on a close give, which no order or quantity is named in.
+_CLOSE_STEP = (
+    "Each decision plans again what the close has left, so cancel no order of it, and close "
+    "nothing by hand at the broker's console"
+)
+CLOSE_PLANNED = Kind(
+    "execution.close-planned",
+    _FILL,
+    "A close after a broker's trade is first planned",
+    STATUS,
+    Clears.NOBODY,
+    step=f"{_CLOSE_STEP}. Leave the strategy off until the close is done",
+)
+CLOSE_LEG_OPEN = Kind(
+    "execution.close-leg-open",
+    _FILL,
+    "A leg of a close stays open",
+    STATUS,
+    Clears.NOBODY,
+    step=(
+        f"{READ_REASON}. {_CLOSE_STEP}. Where the gate refuses the leg on a cap at every decision, "
+        "only the owner raising that cap lets it out"
+    ),
 )
 LONE_LEG = Kind("execution.lone-leg", _FILL, "A lone leg after the close", STATUS, Clears.BY_MODE)
 # The page before the process's last tries, and the one after them, are two kinds, so a

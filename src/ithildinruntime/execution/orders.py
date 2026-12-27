@@ -16,9 +16,14 @@ it as a target of zero (hard limit 3).
    because cancelling and replacing an order is #272's. A market order for the
    day sent at one decision can still be working at a later decision of its
    session, and a broker may hold one that arrived after the close for the next
-   session's open. This halt stops a later decision from trading more of it.
+   session's open. This halt stops a later decision from trading more of it. A
+   strategy that is off plans no order, so an open order of its close halts no
+   other strategy.
 4. The orders are sorted by strategy and then instrument and numbered from 01.
    A plan of more than 99 orders halts, since an order id holds two digits.
+
+`plan_close` plans the close of what one strategy still holds after a broker's
+own trade, from the book alone, since that strategy's target is no longer read.
 
 `order_type` reads the type a decision's orders take from its strategy's
 `[execution]` section, which holds `order` and may hold `close_order` and
@@ -32,7 +37,7 @@ on a market order whose instrument the snapshot holds no quote of.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import datetime
 from decimal import Decimal
 from fractions import Fraction
@@ -55,7 +60,7 @@ from ithildinruntime.core import (
     to_utc,
 )
 
-__all__ = ["MOST_ORDERS", "Plan", "order_type", "plan_orders"]
+__all__ = ["MOST_ORDERS", "Plan", "order_type", "plan_close", "plan_orders"]
 
 # The most orders one decision may plan, since an order id numbers its place in two digits.
 MOST_ORDERS = 99
@@ -174,15 +179,14 @@ def plan_orders(
             qty = _toward_zero(gap, share_step)
             if qty != gap:
                 remainders.append(Remainder(strategy, instrument, gap - qty))
-            if qty == _ZERO:
+            if qty == _ZERO or strategy in off:
                 continue
             if instrument in opened:
                 raise Halt(
                     f"{strategy} has an open order in {instrument} and needs {qty} more, and "
                     "cancelling and replacing an order is #272's"
                 )
-            if strategy not in off:
-                planned.append((strategy, instrument, qty))
+            planned.append((strategy, instrument, qty))
     if len(planned) > MOST_ORDERS:
         raise Halt(f"the plan holds {len(planned)} orders, past the {MOST_ORDERS} one decision may")
     orders = tuple(
@@ -197,6 +201,57 @@ def plan_orders(
         for place, (strategy, instrument, qty) in enumerate(planned, start=1)
     )
     return Plan(orders, tuple(remainders))
+
+
+def plan_close(
+    strategy: str,
+    book: Book,
+    *,
+    type: OrderType,
+    time_in_force: TimeInForce,
+    share_step: Decimal,
+    decision_at: datetime,
+    mark: Callable[[InstrumentId], Decimal],
+) -> tuple[OrderIntent, ...]:
+    """One order for each leg `strategy` still holds, the larger in dollars first.
+
+    Each order is on the closing side, for what the strategy holds less its open
+    orders on that side, so the leg never passes flat however many of them fill.
+    An open order on the other side is left out, since it may never fill, and
+    the next decision closes what it adds. It is rounded toward zero to the
+    account's share step, and a leg of zero plans no order.
+
+    The larger leg goes first because the gate refuses a smaller one that would
+    widen net past its cap. `mark` gives the price each is sized at.
+    """
+    if share_step <= _ZERO:
+        raise Halt(f"the account's share step is {share_step}, and a step is above zero")
+    legs: list[tuple[InstrumentId, Decimal]] = []
+    for instrument, held in book.positions_by_strategy.get(strategy, {}).items():
+        side = 1 if held > _ZERO else -1
+        closing = sum(
+            (
+                order.qty
+                for order in book.open_orders_by_strategy.get(strategy, ())
+                if order.instrument == instrument and order.qty * side < _ZERO
+            ),
+            _ZERO,
+        )
+        left = _toward_zero(held + closing, share_step)
+        if left * side > _ZERO:
+            legs.append((instrument, -left))
+    legs.sort(key=lambda leg: (-abs(leg[1] * mark(leg[0])), leg[0]))
+    return tuple(
+        OrderIntent(
+            client_order_id=order_id(strategy, decision_at, place),
+            strategy=strategy,
+            instrument=instrument,
+            qty=qty,
+            type=type,
+            time_in_force=time_in_force,
+        )
+        for place, (instrument, qty) in enumerate(legs, start=1)
+    )
 
 
 def _targets(

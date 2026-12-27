@@ -94,11 +94,18 @@ from ithildinruntime.core import (
     load_sessions,
     stand_by,
 )
-from ithildinruntime.journal import ENDED, View, lone_legs, planned_orders, session_orders
+from ithildinruntime.journal import (
+    ENDED,
+    View,
+    lone_legs,
+    open_closes,
+    planned_orders,
+    session_orders,
+)
 
 from .account import Account, broker_at
 from .account_check import checked_settings
-from .alarms import CLOSE_READ, LONE_LEG
+from .alarms import CLOSE_LEG_OPEN, CLOSE_READ, LONE_LEG
 from .recover import fills_since
 from .sync import UNSETTLED, checked_read, same_cause
 
@@ -305,6 +312,8 @@ class CloseStage:
             raise Halt(f"after the close of {day.isoformat()}, {why}")
         for scope, reason in lone_legs(view, planned_orders(view, day), day):
             self._alarm(LONE_LEG, reason, scope, report)
+        for strategy, reason in open_closes(view, day):
+            self._alarm(CLOSE_LEG_OPEN, reason, f"{strategy}:after-close", report)
         names = [o.client_order_id for o in session_orders(view, day)]
         orders = [view.orders[name] for name in names if name in view.orders]
         closed = AfterClose(

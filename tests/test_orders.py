@@ -28,7 +28,7 @@ from ithildinruntime.core import (
     parse_strategy,
     to_utc,
 )
-from ithildinruntime.execution.orders import MOST_ORDERS, order_type, plan_orders
+from ithildinruntime.execution.orders import MOST_ORDERS, order_type, plan_close, plan_orders
 from tests.support import gates
 from tests.support.gates import GLD, USO, d
 
@@ -200,6 +200,85 @@ def test_a_target_that_leaves_out_a_held_or_ordered_leg_halts(held, opens) -> No
     book = gates.book({CHAN: held}, opens=opens)
     with pytest.raises(Halt, match="leaves out USO, .* never reads as zero"):
         plan([target({GLD: 1})], book)
+
+
+def test_an_open_order_of_a_strategy_that_is_off_halts_no_other_strategy() -> None:
+    """Its close may still work while its target asks for more, and the other one still trades."""
+    book = gates.book({CHAN: {GLD: 10}}, (gates.order(-4),))
+    types = {CHAN: MOC, PAIR: MOC}
+    targets = (target({GLD: 10}), target({GLD: 5}, PAIR))
+    with pytest.raises(Halt, match=f"{CHAN} has an open order in GLD"):
+        plan(targets, book, types=types)
+    assert legs(plan(targets, book, types=types, off=(CHAN,))) == [(PAIR, GLD, d(5))]
+
+
+# The close of what a strategy holds after a broker's own trade
+
+
+def closing(book, step=ONE, prices=None, strategy: str = CHAN):
+    made = plan_close(
+        strategy,
+        book,
+        type=MOC[0],
+        time_in_force=MOC[1],
+        share_step=step,
+        decision_at=AT,
+        mark=lambda i: d((prices or {GLD: 100, USO: 20})[i]),
+    )
+    assert [o.client_order_id for o in made] == [
+        order_id(strategy, AT, n) for n in range(1, len(made) + 1)
+    ]
+    assert all((o.strategy, o.type, o.time_in_force) == (strategy, *MOC) for o in made)
+    return [(o.instrument, o.qty) for o in made]
+
+
+@pytest.mark.parametrize(
+    ("held", "prices", "wanted"),
+    [
+        ({GLD: 3, USO: -5}, None, [(GLD, -3), (USO, 5)]),
+        ({GLD: 3, USO: -50}, None, [(USO, 50), (GLD, -3)]),
+        # Equal in dollars, so the instrument's name orders them.
+        ({GLD: 1, USO: -5}, None, [(GLD, -1), (USO, 5)]),
+        ({GLD: 0, USO: -5}, None, [(USO, 5)]),
+        ({}, None, []),
+    ],
+)
+def test_a_close_plans_each_leg_held_with_the_larger_in_dollars_first(held, prices, wanted) -> None:
+    assert closing(gates.book({CHAN: held}), prices=prices) == wanted
+
+
+@pytest.mark.parametrize(
+    ("held", "opens", "wanted"),
+    [
+        (10, (-4,), [(GLD, -6)]),  # a closing order works, so only the rest is planned
+        (10, (-4, -6), []),  # every share has an order that closes it
+        (10, (-12,), []),  # more works than is held, and a close never buys it back
+        (10, (4,), [(GLD, -10)]),  # an order that opens more may never fill
+        (-10, (4,), [(GLD, 6)]),
+        (-10, (-4,), [(GLD, 10)]),
+    ],
+)
+def test_a_close_never_passes_flat_however_many_orders_fill(held, opens, wanted) -> None:
+    orders = tuple(gates.order(qty, name=f"c-{n}") for n, qty in enumerate(opens))
+    assert closing(gates.book({CHAN: {GLD: held}}, orders)) == wanted
+
+
+@pytest.mark.parametrize(
+    ("held", "step", "wanted"),
+    [("2.5", ONE, -2), ("-2.5", ONE, 2), ("0.4", ONE, None), ("0.4", d("0.1"), "-0.4")],
+)
+def test_a_close_rounds_toward_zero_to_the_share_step(held, step, wanted) -> None:
+    expected = [] if wanted is None else [(GLD, d(wanted))]
+    assert closing(gates.book({CHAN: {GLD: held}}), step) == expected
+
+
+def test_a_close_of_one_strategy_reads_no_position_of_another() -> None:
+    assert closing(gates.book({CHAN: {GLD: 3}}), strategy=PAIR) == []
+
+
+def test_a_close_with_a_share_step_at_zero_halts() -> None:
+    with pytest.raises(Halt, match="share step is 0"):
+        closing(gates.book({CHAN: {GLD: 3}}), d(0))
 
 
 def test_a_leg_held_at_zero_may_be_left_out() -> None:

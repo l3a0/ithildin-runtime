@@ -485,9 +485,19 @@ def _switch_off(tools: Tools, account: Account, view: View, one: OutsideFill, sa
     assert isinstance(named, StrategyOffEntry)
     stands = _stored(tools.store, off_switch_key(account.name, strategy))
     if stands is None:
-        say(f"{strategy} is not off: the switch-off entry {one.seq} names no longer stands")
+        said = ", so no decision closes what is left" if one.entry.source == "broker" else ""
+        say(f"{strategy} is not off: the switch-off entry {one.seq} names no longer stands{said}")
         return
     if (stands.etag, stands.stored_at) == (named.off, named.stored_at):
+        if one.entry.source == "broker":
+            say(
+                f"{strategy} is off, by entry {one.entry.off}, for the reason {named.reason!r}. "
+                f"Once nothing else stops the account, the next decision closes what {strategy} "
+                "still holds, even where an earlier close was declined, and each later one closes "
+                f"what is left. Leave {strategy} off until it holds nothing, since switching it on "
+                "ends the close. Close nothing by hand at the broker's console"
+            )
+            return
         say(
             f"{strategy} is off, by entry {one.entry.off}, for the reason {named.reason!r}. Switch "
             f"it on last with `ithildin strategy on --account {account.name} --strategy {strategy} "

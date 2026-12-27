@@ -201,9 +201,8 @@ class CloseEntry:
     """What one decision's send stage plans to close of a strategy the broker traded itself.
 
     Such a trade has no exit of its own: its strategy is off, and what it left
-    was asked for by no decision. #152's second pull request writes one before
-    any order of it, for each such strategy that still holds a position, and
-    this release reads it first.
+    was asked for by no decision. The send stage writes one before any order of
+    it, for each such strategy that still holds a position.
 
     - `deployment`, `run` and `decision_at` name the decision whose send stage
       plans it, whose own `decision` entry comes after it or never.

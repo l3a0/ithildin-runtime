@@ -119,7 +119,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Protocol
@@ -362,6 +362,10 @@ class ReplayInputs:
     - `earlier` holds each earlier decision of the session whose recover reached
       its read in `journal`, oldest first, which the replayed recover reads on
       its way to the session's valuation.
+    - `off_versions` holds the tag and the stored time of the newest switch-off
+      `journal` holds of each strategy in `off`, which a close reads to tell a
+      later switch-off from the one its trade names. The run's own `off.json`
+      cannot be copied, since a store gives each blob it creates a new tag.
     - `settings` names recover's `settings.json` where its result lists one,
       and `predates` says recover's result is of a format before #659's account
       check, so its decision read no settings.
@@ -380,6 +384,7 @@ class ReplayInputs:
     settings: BlobRef | None = None
     predates: bool = False
     doubted: tuple[BlobRef, ...] = ()
+    off_versions: Mapping[str, tuple[str, datetime]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -712,6 +717,10 @@ class _Comparing:
         # The owner's blobs: a clear's release, and the confirmation an `outside_fill` counts by.
         owners = [r.release for r in before if isinstance(r, ClearEntry)]
         owners += [r.record for r in before if isinstance(r, OutsideFillEntry)]
+        off = tuple(dict.fromkeys((*(planned.off if planned is not None else ()), *closes)))
+        versions = {
+            r.strategy: (r.off, r.stored_at) for r in before if isinstance(r, StrategyOffEntry)
+        }
         return ReplayInputs(
             decision_at=at,
             journal=tuple(prefix),
@@ -720,12 +729,13 @@ class _Comparing:
             clocks=clocks,
             caps_sha256=frozenset(v.caps_sha256 for v in verdicts),
             releases=tuple(dict.fromkeys(sha for sha in owners if sha is not None)),
-            off=tuple(dict.fromkeys((*(planned.off if planned is not None else ()), *closes))),
+            off=off,
             snapshot=named.inputs.get("snapshot") if named is not None else None,
             earlier=earlier_in_session(before, RECOVER_STAGE, at),
             settings=settings,
             predates=predates,
             doubted=doubted_reads(stage.account or "", prefix),
+            off_versions={name: versions[name] for name in off if name in versions},
         )
 
     def _judged(self, at: datetime, shadow: _Shadow, made: Replayed) -> DecisionCompared:

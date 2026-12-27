@@ -721,7 +721,19 @@ The steps run in this order.
 
 #### What the first slice builds of these steps
 
-`execution/send.py` builds steps 1 to 7 for market-on-close orders and market orders for the day, in the plan's order, step 6 through each order's own check of its last moment. Three parts wait on later issues.
+`execution/send.py` builds steps 1 to 7 for market-on-close orders and market orders for the day, in the plan's order, step 6 through each order's own check of its last moment.
+
+Between steps 3 and 4, once the day's loss is read, it closes what a broker's own trade left, under the rule that such a trade closes the whole position ([A fill is measured from the decision](../design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control)). It works in this order.
+
+1. It reads the day's loss. A loss it cannot read halts the decision there. A loss past its stop is journaled first and halts the decision only after the close.
+2. It halts on any order whose cancel the broker has not answered, so no close is sized beside one.
+3. For each strategy that is closing and still holds something, it sizes one order for each leg from the book. Each is for what the strategy holds less its working orders on the closing side.
+4. It pages where this trade's close is planned for the first time, then journals the `close` entry.
+5. It sends each leg alone, the larger in dollars first. A refused or held leg is paged and stops nothing else. A leg still in doubt after its lookups halts the stage, and so does a stop asked during them. The legs after it are then journaled `Abandoned`.
+
+The decision's own plan follows. A strategy that is off plans no order in it, so a close order still working halts no other strategy.
+
+Three parts wait on later issues.
 
 1. A plan's own cancels and replacements, and so an open order under a target that wants a change, which halts until [#272](https://github.com/l3a0/ithildin-runtime/issues/272) builds them.
 2. A late forecast read as no change, which is [#54](https://github.com/l3a0/ithildin-runtime/issues/54)'s.
@@ -1551,7 +1563,7 @@ Where the send stage takes a gone runner's stage over, or halts on another call'
 
 #### Which orders a stop refuses
 
-A fired stop has one exception. The close after a broker's trade closes a whole position once the broker has made a trade of its own, under [A fill is measured from the decision](../design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control). A forced close and a large loss can arrive on the same day, so the stop has often fired by then. The gate lets an order of that close past a fired stop, and past a day's loss that reads past its stop, only where the `close` entry that plans the order covers it. No release writes a `close` entry until [#152](https://github.com/l3a0/ithildin-runtime/issues/152)'s second pull request, so until then no order goes past a fired stop.
+A fired stop has one exception. The close after a broker's trade closes a whole position once the broker has made a trade of its own, under [A fill is measured from the decision](../design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control). A forced close and a large loss can arrive on the same day, so the stop has often fired by then. The gate lets an order of that close past a fired stop, and past a day's loss that reads past its stop, only where the `close` entry that plans the order covers it. The send stage writes that entry after it reads the day's loss, as [What the first slice builds of these steps](#what-the-first-slice-builds-of-these-steps) says.
 
 ##### When a close entry covers an order
 
@@ -1646,7 +1658,7 @@ A mismatch in a position means one of two things: a fill the platform never jour
 | A fill the platform never journaled | Halts | Explains the difference |
 | A position the broker changed on its own | Halts | Explains the difference |
 | A split or an assignment, in shadow or on paper | Halts. An outside entry from the broker's own record releases the halt once it explains the whole difference and, for a split, its two records agree, under the rule that any difference from the broker halts trading ([Faults are expected](../design.md#faults-are-expected-and-the-platform-checks-itself-while-it-runs)). A split in captured bars halts every decision that reads bars of its instrument not already adjusted for it, once `data/splits.csv` holds it, and halts on the record's own checks before then. Three kinds still read as a move: one that moves the price by 1 percent or less, one that the step check passes and Schwab does not restate, a forward split under ten for seven or a reverse split whose rise is under 42.9 percent, and one inside a covered row's span that both vendor lists missed, as [the rule on splits](../design.md#a-backtest-names-what-it-could-not-have-traded-and-each-model-states-how-it-fails) says. Shadow's simulated broker and Alpaca's paper account restate nothing, so on both the book and the broker agree | Nothing for a split, whose halt stays until its two records agree. An assignment leaves its strategy off until a person switches it back on |
-| A broker's own trade, such as a forced close or a buy-in | Halts until the trade is in the book, and pulls the kill switch when it journals the fill as one the platform did not send. The first decision after a person clears that pull closes what the broker left, and so does each later one while any is left, under the close after a broker's trade ([A fill is measured from the decision](../design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control)). No close is planned until [#152](https://github.com/l3a0/ithildin-runtime/issues/152)'s second pull request | The owner confirms the fill as the broker's own with `ithildin fill confirm`, on every account, and a person clears the kill switch's pull. A person switches the strategy back on once it is flat |
+| A broker's own trade, such as a forced close or a buy-in | Halts until the trade is in the book, and pulls the kill switch when it journals the fill as one the platform did not send. The first decision after a person clears that pull closes what the broker left, and so does each later one while any is left, under the close after a broker's trade ([A fill is measured from the decision](../design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control)). | The owner confirms the fill as the broker's own with `ithildin fill confirm`, on every account, and a person clears the kill switch's pull. A person switches the strategy back on once it is flat |
 | An order the broker holds and the journal marks lost or abandoned | Halts the day it appears | Explains the difference |
 | A broker record of a type on the closed list, with its amount in range | Journals it with no halt | Nothing |
 | A broker record that leaves a difference unexplained | Halts | Explains the difference |
