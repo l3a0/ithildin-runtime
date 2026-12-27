@@ -934,14 +934,21 @@ def test_a_close_paper_alone_refused_is_explained_only_by_a_stop_it_could_not_re
 
 
 @pytest.mark.parametrize(
-    ("theirs", "end"),
+    ("ours", "end"),
     [
-        ("loss stop stands: entry 2 fired it", Compared.DIFFERS),
-        ("loss stop stands: entry 3 fired it", Compared.EXPLAINED),
+        ("loss stop stands: entry 5 fired it. `--fired 5` clears it", Compared.DIFFERS),
+        # An entry only one side journaled moves the firing's number, and paper's alarm can fail.
+        ("loss stop stands: entry 4 fired it. `--fired 4` clears it", Compared.DIFFERS),
+        (
+            "loss stop stands: entry 5 fired it. `--fired 5` clears it. The alarm could not be "
+            "sent: TimeoutError",
+            Compared.DIFFERS,
+        ),
+        ("loss stop unreadable: 503", Compared.EXPLAINED),
     ],
 )
 def test_a_halt_both_send_stages_stored_explains_no_missing_close(
-    paper: Paper, theirs: str, end: Compared
+    paper: Paper, ours: str, end: Compared
 ) -> None:
     """A fired stop halts both sides once the close has gone, so it is no reason to miss one."""
     leg = paper.order(1, -10)
@@ -950,8 +957,8 @@ def test_a_halt_both_send_stages_stored_explains_no_missing_close(
     paper.journals(close(leg, fill=2, at=paper.at))
     add(paper.replay, close(leg, fill=2, at=paper.at), paper.at)
     add(paper.replay, verdict(leg.client_order_id), paper.at)
-    paper.replay_halts[SEND_STAGE] = theirs
-    found = paper.compare(halt="loss stop stands: entry 2 fired it")
+    paper.replay_halts[SEND_STAGE] = "loss stop stands: entry 5 fired it. `--fired 5` clears it"
+    found = paper.compare(halt=ours)
     assert found.end is end, found.why
     assert pages(paper) == ([PAPER_DIFFERS.row] if end is Compared.DIFFERS else [])
 
@@ -1184,15 +1191,16 @@ def test_10_the_found_errors_page_says_what_to_do(paper: Paper) -> None:
     assert alarm.reason == (
         f"paper's session of 2026-11-30 differs from its replay at 1 of 1 decisions, in {CHAN}. "
         f"The first is the decision of {paper.at:%Y-%m-%dT%H:%M}Z. A session holding the "
-        "operator's role switches off next each strategy that is still on, with `ithildin strategy "
-        "off --account "
+        "operator's role switches each strategy off next, or pulls the kill switch where one is "
+        "off already. The switch-off is `ithildin strategy off --account "
         f"{ACCOUNT} --strategy <s>`. Read {key}"
     )
     pull = "ithildin switch pull --account <account> --name replay-differs"
     assert alarm.step == (
-        "Read this alarm's reason now, and switch off each strategy it names that is still on, "
-        "with `ithildin strategy off`. A second switch-off would end a strategy's close after a "
-        "broker's trade. An order it lists as open can still fill at the close. Where one should "
+        "Read this alarm's reason now, and run `ithildin status`. Where it shows a strategy the "
+        "reason names off already, pull the kill switch at once, because a second switch-off can "
+        "end its close after a broker's trade. Switch off each other one with `ithildin strategy "
+        "off`. An order the switch-off lists as open can still fill at the close. Where one should "
         f"not, pull the kill switch with `{pull}`, which cancels every open order in the account, "
         f"before the cancel cutoff {CANCEL_CUTOFF} minutes before the close. Past the cutoff, "
         "pull at once all the same. Where the comparison says an order went out past a stop or a "

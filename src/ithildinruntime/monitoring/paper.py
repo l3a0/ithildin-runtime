@@ -45,8 +45,8 @@ of its `decision` entry and of each `close` entry it journaled.
       such as over one the store would not let it read, or one a clear journaled
       and could not delete, so the halt explains that one. For a `close` only a
       stop that could not be read makes it right. A halt the replay's send stage
-      stored in the same words explains no order of a `close`, because a fired
-      stop halts both once the close has gone.
+      stored in the same words, an entry's number aside, explains no order of a
+      `close`, because a fired stop halts both once the close has gone.
 5. **A halt on paper with no order that differs is no error**, since a broker's
    fault can halt a send. The decision is `explained`, its reason names the
    halt, and the halt pages by itself. Where the replay halted in the same
@@ -146,6 +146,8 @@ _BESIDE = ". Beside that, "
 _NAMED = re.compile(r"(?:^|; )order (ith-\S+) ")
 # Each blob a reason names, whose key holds no quantity. A read of the clock's key names an order.
 _BLOB = re.compile(r"\b(?:runs|journal|accounts)/[^\s:,]+")
+# The number of a journal's entry, as a halt over the loss stop writes it.
+_NUMBERED = re.compile(r"\b(entry|fired) \d+")
 _ID = re.compile(r"ith-[A-Za-z0-9_.-]+-[0-9]{8}T[0-9]{6}Z-[0-9]+")
 
 
@@ -242,7 +244,7 @@ class _PaperComparing(_Comparing):
             if (said := passed_over.get(one) or _wrong(one, planned, emitted)) is not None
         ]
         # A fired stop halts both send stages once a close has gone, so that halt excuses no close.
-        same = send in ours and send in theirs and _plain(ours[send]) == _plain(theirs[send])
+        same = send in ours and send in theirs and _alike(ours[send], theirs[send])
         explained: list[str] = []
         for name, one in emitted.items():
             if name in sent:
@@ -324,6 +326,15 @@ def _orders(records: Sequence[Record], at: datetime) -> dict[str, OrderIntent]:
     """Each order planned at `at`, by its id: the closes' first, then the decision's own."""
     plans = [*_closes(records, at).values(), _decided(records, at)]
     return {one.client_order_id: one for plan in plans if plan is not None for one in plan.orders}
+
+
+def _alike(ours: str, theirs: str) -> bool:
+    """Whether two halts say the same, the number of an entry aside.
+
+    A record one side alone journaled, such as a `close`, moves each number after it.
+    """
+    mine, other = (_NUMBERED.sub(r"\1", _plain(said)) for said in (ours, theirs))
+    return mine == other
 
 
 def _wrong(
@@ -511,8 +522,9 @@ class PaperReplayStage(ReplayStage):
                 f"paper's session of {day} differs from its replay at {len(wrong)} of {total} "
                 f"decisions, in {', '.join(named)}. The first is the decision of "
                 f"{wrong[0].decision_at:%Y-%m-%dT%H:%M}Z. A session holding the operator's role "
-                "switches off next each strategy that is still on, with `ithildin strategy off "
-                f"--account {account} --strategy <s>`. Read {key}",
+                "switches each strategy off next, or pulls the kill switch where one is off "
+                f"already. The switch-off is `ithildin strategy off --account {account} "
+                f"--strategy <s>`. Read {key}",
                 scope=f"replay-differs:{day}",
             )
             self._send(alarm, f"replay-differs-{day}")

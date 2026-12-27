@@ -176,9 +176,10 @@ PAPER_DIFFERS = Kind(
     _SAMPLES,
     "A paper session's comparison with its replay found an error",
     step=(
-        "Read this alarm's reason now, and switch off each strategy it names that is still on, "
-        "with `ithildin strategy off`. A second switch-off would end a strategy's close after a "
-        "broker's trade. An order it lists as open can still fill at the close. Where one "
+        "Read this alarm's reason now, and run `ithildin status`. Where it shows a strategy the "
+        "reason names off already, pull the kill switch at once, because a second switch-off can "
+        "end its close after a broker's trade. Switch off each other one with `ithildin strategy "
+        "off`. An order the switch-off lists as open can still fill at the close. Where one "
         f"should not, pull the kill switch with {pull_step('<account>', DIFFERS_ENTRY)}, which "
         f"cancels every open order in the account, before the cancel cutoff {CANCEL_CUTOFF} "
         "minutes before the close. Past the cutoff, pull at once all the same. Where the "
