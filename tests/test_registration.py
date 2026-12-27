@@ -612,6 +612,8 @@ def test_the_parts_of_core_a_daily_result_is_worked_out_from() -> None:
     ("file", "outside"),
     [
         ("core/exact.py", {"Halt", "MAX_DIGITS"}),
+        # The names of the types its fields are written in.
+        ("core/records.py", {"Halt", "InstrumentId", "Money", "Rate"}),
         # The calendar's own file, its hash, and two shapes that do no arithmetic.
         ("core/sessions.py", {"Halt", "Session", "SessionTable", "TABLE", "TABLE_SHA256"}),
     ],

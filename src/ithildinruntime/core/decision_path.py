@@ -33,10 +33,11 @@ it loads by a name worked out as it runs, and the versions of Python and of each
 outside too, and no model opens or loads one today.
 
 Four things a daily result reads are outside as well. The calendar's own file is extended
-for each new year, which should close no sample. The shapes of a fill, a broker's
-record and a session do no arithmetic, and a renamed field or a new kind of fill needs an
-edit to the code that reads it. `core/halt.py` holds only the error a missing input raises.
-The most digits `core/codec.py` allows decides when a sum halts, and never rounds one.
+for each new year, which should close no sample, so a correction to a past session's row is
+not seen either. The shapes of a fill, a broker's record and a session do no arithmetic, and
+a renamed field or a new kind of fill needs an edit to the code that reads it.
+`core/halt.py` holds only the error a missing input raises. The most digits `core/codec.py`
+allows decides when a sum halts, and never rounds one.
 
 Two things follow from reading every setting. A smaller size or limit written in the
 strategy's own file closes the sample, where one written in the owner's caps does not, so
@@ -82,7 +83,14 @@ _NAMED = {
         "finite",
         "worth",
     ),
-    "core/records.py": ("CostKind", "CostSchedule", "CostSide", "CostTerm"),
+    "core/records.py": (
+        "CostKind",
+        "CostSchedule",
+        "CostSide",
+        "CostTerm",
+        "_Record",
+        "_freeze",
+    ),
     "core/sessions.py": (
         "SessionTable.between",
         "SessionTable.opened_by",
