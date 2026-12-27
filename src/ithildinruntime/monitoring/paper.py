@@ -522,9 +522,9 @@ class PaperReplayStage(ReplayStage):
                 f"paper's session of {day} differs from its replay at {len(wrong)} of {total} "
                 f"decisions, in {', '.join(named)}. The first is the decision of "
                 f"{wrong[0].decision_at:%Y-%m-%dT%H:%M}Z. A session holding the operator's role "
-                "switches each strategy off next, or pulls the kill switch where one is off "
-                f"already. The switch-off is `ithildin strategy off --account {account} "
-                f"--strategy <s>`. Read {key}",
+                "next switches off each one `ithildin status` shows on, with `ithildin strategy "
+                f"off --account {account} --strategy <s>`, and pulls the kill switch for any "
+                f"other. Read {key}",
                 scope=f"replay-differs:{day}",
             )
             self._send(alarm, f"replay-differs-{day}")

@@ -4122,7 +4122,7 @@ These rules add no limit, no order and no new kind of stop. Rule 3 states that a
    Four things follow from the comparison.
 
    1. A found error is handled as an error in code that sent a paper order, and reaches the owner in the session that finds it under rule 7 of [A backtest names what it could not have traded](#a-backtest-names-what-it-could-not-have-traded-and-each-model-states-how-it-fails).
-   2. A session holding the operator's role on paper then switches that strategy off, or pulls the kill switch where it is off already, as [When a comparison with a replay pages on paper](what-a-person-runs.md#when-a-comparison-with-a-replay-pages-on-paper) says. The code switches nothing off by itself.
+   2. A session holding the operator's role on paper then switches that strategy off, or pulls the kill switch where `ithildin status` does not show it on, as [When a comparison with a replay pages on paper](what-a-person-runs.md#when-a-comparison-with-a-replay-pages-on-paper) says. The code switches nothing off by itself.
    3. A review of a gap between a paper or live result and the backtest reads this comparison first, then the cost, and names overfitting or a change in the market only once those leave the gap unexplained. A cost model revised after reading such a gap counts as a new variant.
    4. All three alerts, the found error, the comparison that cannot read and the check of a session with no result, have been proved before a sample opens on Paper. Each has a row under [Alarms on strategy samples](halts-and-drills.md#alarms-on-strategy-samples), and the text after that table names the three proofs.
 

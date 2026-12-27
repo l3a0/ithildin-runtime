@@ -593,7 +593,7 @@ time is the scarce resource, so work reaches the owner already reviewed.
   as shadow's are, with a result recorded each session. An order paper sent that the replay did not emit, one it sent while a stop on it stood, and any other difference that no
   [record standing at the send](architecture/06-runtime.md#which-records-explain-an-order-paper-did-not-send) explains, reaches the owner as a found error.
   A check of its own outside the comparison alerts on a paper session with no result and on a plan it cannot read, a comparison that cannot read its inputs
-  alerts and never reads as a match, the operator switches the strategy off on a found error, and all
+  alerts and never reads as a match, the operator switches the strategy off on a found error, or pulls the kill switch where it is not shown on, and all
   three alerts, the found error included, are proved before a sample opens on Paper, under rule 6 of the design doc's
   [A backtest uses nothing it could not have known](design.md#a-backtest-uses-nothing-it-could-not-have-known-and-each-figure-it-quotes-has-one-definition).
 - **Vetoes:** a deploy without a rollback, a strategy with no way to switch it
