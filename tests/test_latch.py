@@ -522,7 +522,8 @@ def test_the_state_reads_each_of_its_three_records(
     if memory:
         latch._pending.append(fired("c" * 32))
     if stored == "present":
-        world.store.put(KEY, b"{}")
+        made = StopBlob("a" * 32, ACCOUNT, None, None, None, PAST, "a firing", None)
+        world.store.put(KEY, encode(made))
     elif stored == "unreadable":
         world.store.refuse(("get", KEY))
     view = account.view(world.report)
@@ -582,7 +583,8 @@ def test_a_firing_stored_whole_by_another_thread_before_the_call_stops_it() -> N
                 added.append(fire_in(world, account))
 
     world.store.before = before
-    halted(world, "is not sent: the loss stop fired", lambda: world.send(account=account))
+    # The journal took this firing, so the halt does not say it has not.
+    halted(world, "is not sent: the loss stop fired$", lambda: world.send(account=account))
     assert added == [""] and not account._shared.latch.held()
     assert stop_kinds(world) == ["stop_fired", "stop_stored"]
     assert world.state() is OrderState.ABANDONED
@@ -950,7 +952,7 @@ def test_a_stop_blob_read_that_raises_any_error_reads_as_unreadable() -> None:
     def read() -> bytes:
         raise error
 
-    assert read_stop(Latched(), read) == (StopState.UNREADABLE, error)
+    assert read_stop(Latched(), read, ACCOUNT) == (StopState.UNREADABLE, error)
 
 
 # Every exit that holds a firing has tried its blob, #638

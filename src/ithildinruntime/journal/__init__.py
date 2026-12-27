@@ -34,7 +34,16 @@ from .entries import __all__ as _entries
 from .lone_legs import lone_legs, planned_orders, session_orders
 from .orders import DOUBTFUL, ENDED, NOT_SENT, OPEN, lost_from
 from .sessions import earlier_in_session
-from .stop import Owed, orphan_firing, owed, read_stop, stop_blob, verdict_firing
+from .stop import (
+    NoFiringHeld,
+    Owed,
+    orphan_firing,
+    owed,
+    read_firing,
+    read_stop,
+    stop_blob,
+    verdict_firing,
+)
 from .switch import CancelledBy, cancelled_by, cancels_done, done_read_at, standing_pulls
 
 __all__ = [
@@ -50,6 +59,7 @@ __all__ = [
     "Dispute",
     "Journal",
     "NOT_SENT",
+    "NoFiringHeld",
     "NumberTaken",
     "OPEN",
     "OutsideFill",
@@ -67,6 +77,7 @@ __all__ = [
     "orphan_firing",
     "owed",
     "planned_orders",
+    "read_firing",
     "read_stop",
     "session_orders",
     "standing_pulls",
