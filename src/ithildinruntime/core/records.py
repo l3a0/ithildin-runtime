@@ -1352,7 +1352,8 @@ class AfterClose(_Record):
     - `read` is the number of the `read` entry that names the read's capture.
     - `settled` names each order of the session's decisions that had ended by
       the read, and `open` each that had not, by client order id, in the order
-      they were planned. On shadow a market-on-close order is open here, since
+      they were planned. An order of a `close` is of the decision that planned
+      it. On shadow a market-on-close order is open here, since
       the simulator fills it only once a decision's prices hold the close.
     """
 

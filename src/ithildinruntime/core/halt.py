@@ -65,7 +65,7 @@ class Outage(Halt):
     alone is worth a second page, and that alarm's reason names the cancel as not sent. The
     send stage's abandons of the orders still to go are tried after that lookup's
     outage too. It fires the loss stop with no reading on the claim's halt of a
-    decision with no plan, since the call that claimed may have read the loss past
+    decision with no `decision` entry, since the call that claimed may have read the loss past
     its stop and died, and the latch holds a firing whose writes fail. That firing
     holds no account under `loss_unread`, since the store that did not answer could
     not take the hold either, and a journal with no `sending` entry fires nothing. A

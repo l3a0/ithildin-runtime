@@ -53,7 +53,7 @@ for it, and keeps the plan's order. Its handler works in this order.
    any order.
 9. An alarm for each lone leg, which halts nothing.
 10. `after_close.json`, naming each order of the session's decisions as settled
-   or still open, and the result.
+   or still open, each order of a close among them, and the result.
 
 It does not sort what it finds, because the sort is deferred until the Live
 step (#306). It does not alarm on an order open past its close, as recover does,
@@ -94,7 +94,7 @@ from ithildinruntime.core import (
     load_sessions,
     stand_by,
 )
-from ithildinruntime.journal import ENDED, View, lone_legs, planned_orders
+from ithildinruntime.journal import ENDED, View, lone_legs, planned_orders, session_orders
 
 from .account import Account, broker_at
 from .account_check import checked_settings
@@ -303,10 +303,9 @@ class CloseStage:
         ):
             # Like a difference of step 7, it holds nothing, since the next recover checks again.
             raise Halt(f"after the close of {day.isoformat()}, {why}")
-        planned = planned_orders(view, day)
-        for scope, reason in lone_legs(view, planned, day):
+        for scope, reason in lone_legs(view, planned_orders(view, day), day):
             self._alarm(LONE_LEG, reason, scope, report)
-        names = [o.client_order_id for _, o in planned]
+        names = [o.client_order_id for o in session_orders(view, day)]
         orders = [view.orders[name] for name in names if name in view.orders]
         closed = AfterClose(
             session=day,

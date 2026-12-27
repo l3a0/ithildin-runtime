@@ -269,10 +269,13 @@ def test_3_the_list_names_every_state_and_every_kind_of_an_order() -> None:
     # A breaker's release moves none, and tests/test_journal_entries.py folds it.
     # A person's confirmation of outside fills moves the book and no order, and
     # tests/test_outside_fill.py folds it.
+    # A close plans orders as a decision does, and moves none, and tests/test_close_entry.py
+    # folds it.
     assert {names.get(act, act) for act in ACTS} == set(KINDS) - {
         "opening",
         "read",
         "decision",
+        "close",
         "pause",
         "takeover",
         "switch_done",
@@ -666,16 +669,12 @@ def test_4_a_verdicts_book_is_the_entry_before_it(number: int, fine: bool) -> No
         refuses(journal, record, f"on the book through entry {number}, not through the entry")
 
 
-@pytest.mark.parametrize(
-    ("number", "fine"), [(-1, False), (0, False), (1, True), (4, True), (5, False), (99, False)]
-)
-def test_4_a_verdicts_close_entry_is_an_earlier_one(number: int, fine: bool) -> None:
+@pytest.mark.parametrize("number", [-1, 0, 1, 3, 4, 5, 99])
+def test_4_a_verdict_on_a_decisions_order_names_no_close(number: int) -> None:
+    """tests/test_close_entry.py holds the other half, a verdict on a close's order."""
     journal, name = at("Intended")
     record = dataclasses.replace(verdict(name, book=4), close_entry=number)
-    if fine:
-        accepts(journal, record)
-    else:
-        refuses(journal, record, f"entry 5 names entry {number}, no entry before it")
+    refuses(journal, record, f"entry 5 is a verdict on {name} that names")
 
 
 def test_4_a_brokers_id_is_one_orders() -> None:
