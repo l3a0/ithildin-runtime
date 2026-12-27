@@ -13,7 +13,9 @@ takes these in this order.
    to a halt reaches paper during a sample, and the release that carries the sample's declared
    end. A sample's record that cannot be read refuses, for the reason `read-failed`, where no
    reason is given, since the hold may be for a sample that has ended. The digest is the one
-   shadow's pin names, which is the newest one shadow deployed. One digest a run.
+   shadow's pin names, which is the newest one shadow deployed. While a sample is open it is
+   the one shadow last finished a session on, since step 3 waits for a session and shadow's pin
+   moves with every merge. One digest a run.
 2. **Paper has not taken it yet.** The run ends with nothing written where paper's pin names
    it with its promotion record, or names a digest shadow deployed after it or at the same
    instant, so paper's pin never moves back. A pin naming it with no promotion record goes on
@@ -55,11 +57,13 @@ takes these in this order.
    in paper's**, and a block or pause read that fails refuses. A pause refuses every digest,
    for the reason `promotion-paused`, until a person resumes promotion.
    This is the last read before the writes, because a block or a pause can land while the run
-   reads. One that lands after this step does not stop the run.
+   reads, and so can a sample's opening, which ends the run as step 1 does. One that lands
+   after this step does not stop the run.
 9. **The promotion record exists**, created only where none exists, holding the counts,
    whether step 3 waited for them, the drilled sessions they leave out, the owner's reason,
    each open sample the release owes a replay, and the commits it carries. A re-run finds
-   its own and goes on where it names the same digest and owes the same replays.
+   its own and goes on where it names the same digest and, where the run owes a replay, the
+   same replays, release replaced and commits. It keeps the first run's reason.
 10. **Paper's pin names the digest.**
 
 No step reads whether paper is stopped. A halt, a hold, a set kill switch, a fired loss stop
@@ -73,8 +77,9 @@ halfway. Each run that reaches the steps reports to the promotion check: a 1 to 
 a refusal a 1 to `Refused` with the reason as its dimension, so the page's first line names it.
 
 A public repository's logs are readable by anyone, so it prints only a pass for each step,
-or one line naming the step that refused and why in words of its own, and never what the
-AWS CLI, boto3, gh or healthchecks.io printed, which can name an account.
+the commits a release taken during a sample carries, or one line naming the step that refused
+and why in words of its own, and never what the AWS CLI, boto3, gh or healthchecks.io printed,
+which can name an account.
 
 Before the first step, two checks end a run that promotes nothing and reports nothing.
 
@@ -107,7 +112,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import NamedTuple
+from typing import NamedTuple, NoReturn
 from zoneinfo import ZoneInfo
 
 import wait_for_checks
@@ -477,24 +482,39 @@ class Promote:
     def newest(self) -> None:
         self.open = self.samples()
         if self.open and not self.reason:
-            held = "; ".join(f"{one.registration or 'a sample'}: {one.why}" for one in self.open)
-            if any(one.unread for one in self.open):
-                raise Refused(
-                    Reason.READ_FAILED,
-                    f"a sample's record on paper could not be read, so it counts as open. {held}",
-                )
-            raise NotYet(
-                f"a registered sample is open on paper, {held}. The release waits for the "
-                "sample's end, or for the owner to dispatch this job with a reason"
+            self._hold(
+                self.open,
+                "The release waits for the sample's end, or for the owner to dispatch this job "
+                "with a reason",
             )
-        self.digest = promotion.shadow_digest(self.shadow)
-        if self.open:
-            print(
-                "pass: a registered sample is open on paper, and the owner gave a reason, so the "
-                "run takes shadow's pin and owes the sample a replay"
-            )
-        else:
+        pinned = promotion.shadow_digest(self.shadow)
+        if not self.open:
+            self.digest = pinned
             print("pass: no registered sample is open on paper, so the run takes shadow's pin")
+            return
+        names = [d.name for d in SHADOW.deployments]
+        self.digest = promotion.newest_digest(self.shadow, names, self.at)
+        print(
+            "pass: a registered sample is open on paper, and the owner gave a reason, so the run "
+            "takes the release shadow last finished a session on and owes the sample a replay"
+        )
+        if pinned != self.digest:
+            print(
+                f"pass: shadow's pin names {pinned}, which has finished no session since, so "
+                "this run leaves out whatever only that release holds"
+            )
+
+    @staticmethod
+    def _hold(found: Sequence[sample.OpenSample], until: str) -> NoReturn:
+        """End the run for these open samples, with a page where one's record is unread."""
+        held = "; ".join(f"{one.registration or 'a sample'}: {one.why}" for one in found)
+        if any(one.unread for one in found):
+            raise Refused(
+                Reason.READ_FAILED,
+                f"a sample's record on paper could not be read, so it counts as open. {held}. "
+                f"{until}",
+            )
+        raise NotYet(f"a registered sample is open on paper, {held}. {until}")
 
     def untaken(self) -> None:
         why = promotion.taken(self.paper, self.shadow, self.digest)
@@ -514,6 +534,9 @@ class Promote:
         self.health = promotion.healthy(
             self.shadow, SHADOW.name, names, self.digest, self.checks, self.at
         )
+        # A run that halted or was lost has no stop, so the counts leave it out. A difference it
+        # stored holds the digest here as it does with no sample open.
+        promotion.differences(self.shadow, names, self.digest)
         if self.health.drilled:
             left_out = promotion.left_out_words(self.health.drilled)
             print(f"pass: the counts leave out {left_out}")
@@ -544,10 +567,12 @@ class Promote:
         if not all(COMMIT_ID.fullmatch(commit) for commit in commits):
             raise Refused(Reason.READ_FAILED, "git listed a commit since paper's release badly")
         print(f"pass: the release carries {len(commits)} commits since paper's, newest first")
-        # Each line starts with its commit and holds no character that could end it, so no
-        # subject can start a workflow command.
+        # GitHub's runner reads `::name::` as a command at the start of a line, and `##[name]`
+        # anywhere in one. So each line starts with its commit, holds no character that could
+        # end it, and has the second form broken.
         for line in lines:
-            print("  " + "".join(c if c.isprintable() else "?" for c in line))
+            shown = "".join(c if c.isprintable() else "?" for c in line)
+            print("  " + shown.replace("##[", "## ["))
         return promotion.ByHand(self.reason, owed, replaced, commits)
 
     def attested(self) -> None:
@@ -668,6 +693,10 @@ class Promote:
         promotion.not_blocked(self.shadow, self.digest, SHADOW.bucket)
         promotion.not_blocked(self.paper, self.digest, PAPER.bucket)
         promotion.not_paused(self.paper)
+        # A sample can open while the run reads too, and the release would move under it.
+        known = {one.registration for one in self.open}
+        if opened := [one for one in self.samples() if one.registration not in known]:
+            self._hold(opened, "It opened, or stopped reading, while the run read")
 
     def outside_session(self) -> None:
         """Wait, writing nothing, where paper's session hours began while the run read."""
@@ -683,7 +712,10 @@ class Promote:
         if not promotion.promotion_record(
             self.paper, self.health, self.commit, self.run_id, self.now(), self.by_hand
         ):
-            print("pass: the promotion record a run before created names this digest")
+            print(
+                "pass: the promotion record a run before created names this digest, and keeps "
+                "that run's reason"
+            )
 
     def pin(self) -> None:
         self.outside_session()

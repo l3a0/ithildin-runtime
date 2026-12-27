@@ -19,9 +19,10 @@ rule 6, "GitHub's tokens reach a role only from one workflow file on `main`", an
    word for word.
 4. A workflow with such a job runs on nothing but `WRITER_TRIGGERS`, and a push there is
    to `main` alone. A workflow `SCHEDULED` names runs on its schedule and a dispatch with no
-   inputs, and nothing else, so a dispatch can name no digest. The promotion script, not
-   the trigger, keeps a dispatch out of paper's session hours. Many events run
-   `main`'s code on a stranger's act, `discussion`, `watch` and `fork` among them, so the
+   input but those `DISPATCH_INPUTS` names, and nothing else, so a dispatch can name no
+   digest. The promotion script, not the trigger, keeps a dispatch out of paper's session
+   hours. Many events run `main`'s code on a stranger's act, `discussion`, `watch` and `fork`
+   among them, so the
    lint lists what is allowed rather than what is not. No workflow at all runs on
    `pull_request_target`, `workflow_run`, `issues` or `issue_comment`.
 5. Every action is pinned to a full commit hash, and every job calls only a workflow in
@@ -73,11 +74,12 @@ MAIN_CONDITIONS = {
     " && github.ref == 'refs/heads/main'"
     " && needs.paper-vm-inputs.outputs.changed == 'true'",
 }
-# The workflows whose job holding a token runs on a schedule or a dispatch with no inputs, and
-# the one condition that keeps it to main. GitHub runs a schedule on the default branch's head,
-# and the condition says so for a reader. A branch's dispatch runs the branch's own copy of the
-# file, which can drop the condition, so what keeps it out is the environment's rule that
-# admits main alone and the role's trust, which names the file on main.
+# The workflows whose job holding a token runs on a schedule or a dispatch with no input but
+# those `DISPATCH_INPUTS` names, and the one condition that keeps it to main. GitHub runs a
+# schedule on the default branch's head, and the condition says so for a reader. A branch's
+# dispatch runs the branch's own copy of the file, which can drop the condition, so what keeps
+# it out is the environment's rule that admits main alone and the role's trust, which names the
+# file on main.
 # 07-deployment.md's environment rule 6 adds the promotion job and the drift check's three
 # jobs to these lists.
 SCHEDULED = {"promote.yml", "drift.yml"}

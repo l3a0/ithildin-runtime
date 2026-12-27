@@ -412,10 +412,13 @@ locals {
       ], [for s in [
         {
           # The records of each registered sample on the account, which the supervisor ends.
-          Sid      = "ReadTheSamplesRecords"
-          Effect   = "Allow"
-          Action   = ["s3:GetObject"]
-          Resource = ["${local.bucket}/accounts/${local.account}/samples/*"]
+          Sid    = "ReadTheSamplesRecords"
+          Effect = "Allow"
+          Action = ["s3:GetObject"]
+          Resource = [
+            "${local.bucket}/accounts/${local.account}/samples/*/ended.json",
+            "${local.bucket}/accounts/${local.account}/samples/*/opened.json",
+          ]
         },
         {
           # A sample's end. The opening's record is a person's to write.

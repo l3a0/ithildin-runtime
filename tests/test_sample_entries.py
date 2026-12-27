@@ -1,7 +1,8 @@
 """A registered sample's opening and its end in the journal, for #910.
 
 The journal reads both kinds one release before #914's command and #915's supervisor write
-them. Neither moves the book, so one that lands while a decision is sending never halts it.
+them. Neither moves the book, so one that lands between the book the recover stage stored and
+the send's own read never halts the decision.
 """
 
 from __future__ import annotations
@@ -63,9 +64,11 @@ def test_an_opening_and_an_end_leave_the_book_as_it_was() -> None:
     before = journal.view()
     first = add(journal, OPENED)
     assert journal.view().open_sample == first
+    between = journal.view()
     second = add(journal, SampleEndedEntry(first, "retired", "the fall reached its limit"))
     after = journal.view()
-    assert after.open_sample is None
+    # A view taken before the end still reads its sample as open.
+    assert after.open_sample is None and between.open_sample == first
     assert list(after.samples) == [first] and list(after.sample_ends) == [second]
     assert (after.live, dict(after.fills), after.unmatched) == (before.live, {}, before.unmatched)
     assert after._positions == before._positions and after._cash == before._cash

@@ -253,6 +253,21 @@ def test_4_a_rollback_during_a_sample_records_the_replay_it_owes(record: str) ->
     assert ("owes it a replay" in out) is (record != "ended")
 
 
+def test_a_move_on_shadow_owes_no_sample_a_replay() -> None:
+    # Only paper holds a sample, so shadow's folder of samples is never listed.
+    class Refusing(Memory):
+        def list(self, prefix: str, after: str | None = None):
+            if "/samples/" in prefix:
+                raise AssertionError(prefix)
+            return super().list(prefix, after)
+
+    store = Refusing()
+    store.blobs.update(stocked().blobs)
+    assert move(store)[0] == ithildin.DONE
+    (change,) = [json.loads(b) for k, b in store.blobs.items() if k.startswith("release/changes/")]
+    assert change["replay_owed"] == []
+
+
 def test_a_rollback_and_its_way_forward_again() -> None:
     store = stocked()
     assert move(store)[0] == ithildin.DONE

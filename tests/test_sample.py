@@ -165,8 +165,8 @@ def test_3_an_opening_alone_is_open_and_one_with_its_end_is_closed(tmp_path: Pat
 @pytest.mark.parametrize(
     ("opened", "ended", "why", "unread"),
     [
-        # The journal's end was written and the record of the opening was lost.
-        (None, ENDED, "its end is stored and its opening is not", False),
+        # The opening is stored first and no role may delete it, so its record was lost.
+        (None, ENDED, "its end is stored and its opening is not", True),
         (b"{", None, "its opening could not be read: it is not one this release reads", True),
         (b"{", ENDED, "its opening could not be read: it is not one this release reads", True),
         (replace(OPENED, format=2), ENDED, "its opening is another sample's", True),
@@ -192,6 +192,8 @@ def test_3_each_half_written_or_unreadable_state_is_open(
     (one,) = sample.open_samples(store, ACCOUNT)
     assert one.registration == NAME and one.unread is unread
     assert one.why.startswith(why), one.why
+    # The promotion job prints this in a public log.
+    assert "assumed-role" not in str(one) and len(one.why) < 90
     assert sample.sample_open(store, ACCOUNT)
 
 
@@ -200,7 +202,9 @@ def test_3_a_key_this_release_does_not_know_is_open(tmp_path: Path, key: str) ->
     store = FolderStore(tmp_path)
     _put(store, f"accounts/paper1/samples/{key}", OPENED)
     (one,) = sample.open_samples(store, ACCOUNT)
-    assert one.unread and one.registration == key.partition("/")[0]
+    # A folder that is no registration's could hold any text, so its name is never kept.
+    assert one.unread and one.registration == ("chan-1" if key.startswith("chan-1/") else "")
+    assert "Chan" not in str(one)
 
 
 @pytest.mark.parametrize("fails", ["list", OPENED_KEY, ENDED_KEY])
@@ -317,6 +321,13 @@ def test_what_is_found_matters_only_while_sample_open_answers_a_constant(
     assert wait_left_off(found, gone, constant) == found
     assert wait_left_off(found, kept, constant) == found
     assert wait_left_off(found, gone, reads) == []
+
+
+def test_the_job_asks_the_function_sample_open_answers_from(monkeypatch) -> None:
+    # The promotion job calls `open_samples`, so a hold left off there would leave this off too.
+    for found in ((), (sample.OpenSample(NAME, "it has opened"),)):
+        monkeypatch.setattr(sample, "open_samples", lambda store, account, found=found: found)
+        assert sample.sample_open(FolderStore(ROOT), ACCOUNT) is bool(found)
 
 
 def test_the_constant_answer_is_seen(tmp_path: Path) -> None:

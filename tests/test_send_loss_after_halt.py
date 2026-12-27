@@ -1178,6 +1178,14 @@ def test_the_syncs_halts_that_prove_nothing_of_the_loss_are_marked(
     assert halted.value.sent is sent
 
 
+def test_a_sample_s_entries_never_let_another_writer_s_through() -> None:
+    """An opening at 2 and an end at 3 pass, and the entry at 4 halts and is the one named."""
+    view = _View((), False)
+    view.persons, view.sample_ends = {2: object()}, {3: object()}
+    with pytest.raises(send._Unproven, match="entries 4 came after the book recover stored"):
+        send._synced(view, 1, 5, None, None)  # type: ignore[arg-type]
+
+
 def test_an_account_that_never_sent_an_order_holds_nothing() -> None:
     """No `sending` entry, so no order of the platform's can have lost: nothing holds or fires.
 

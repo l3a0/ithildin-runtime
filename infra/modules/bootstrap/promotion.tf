@@ -174,10 +174,13 @@ resource "aws_iam_role_policy" "promotion" {
       {
         # Step 1: the records of each registered sample on the environment's account, which say
         # whether one is open and holds every release.
-        Sid      = "ReadTheSamplesRecords"
-        Effect   = "Allow"
-        Action   = ["s3:GetObject"]
-        Resource = ["${local.bucket}/accounts/${local.account}/samples/*"]
+        Sid    = "ReadTheSamplesRecords"
+        Effect = "Allow"
+        Action = ["s3:GetObject"]
+        Resource = [
+          "${local.bucket}/accounts/${local.account}/samples/*/ended.json",
+          "${local.bucket}/accounts/${local.account}/samples/*/opened.json",
+        ]
       },
       {
         # Steps 2, 4, 8 and 9: whether the release was promoted already, the release it

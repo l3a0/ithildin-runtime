@@ -52,6 +52,7 @@ __all__ = [
     "is_end_cause",
     "load_end",
     "load_registration",
+    "load_registrations",
     "parse_end",
     "parse_registration",
     "registration_names",
@@ -141,7 +142,7 @@ def _chance(value: object) -> Decimal | None:
 
 def _share(value: object) -> Decimal | None:
     figure = _figure(value)
-    return figure if figure is not None and 0 <= figure <= 1 else None
+    return figure if figure is not None and 0 <= figure < 1 else None
 
 
 def _unit(value: object) -> str | None:
@@ -168,7 +169,7 @@ _SAYS: dict[Callable[[object], object], str] = {
     _figure: "a number",
     _above: "a number above zero",
     _chance: "a number above 0 and below 1",
-    _share: "a number from 0 to 1",
+    _share: "a number from 0 to below 1",
     _unit: '"trades" or "sessions"',
     _sign: '"negative" or "positive"',
     _comment: "the address of a comment on this repository's issues",
@@ -208,19 +209,28 @@ class Measure:
 
 @dataclass(frozen=True)
 class CountedTerm:
-    """One cost of holding a position the measures count, and the text that states it, if any."""
+    """One cost of holding a position the measures count.
+
+    It states `source`, the published text that gives the cost, or `no_source` with why none is
+    cited.
+    """
 
     term: str = _key(_text)
     source: str | None = _key(_text, optional=True)
+    no_source: str | None = _key(_text, optional=True)
 
 
 @dataclass(frozen=True)
 class LeftOutTerm:
-    """One cost of holding a position the measures leave out, why, and the text that states it."""
+    """One cost of holding a position the measures leave out, and why.
+
+    It states `source` or `no_source`, as `CountedTerm` does.
+    """
 
     term: str = _key(_text)
     why: str = _key(_text)
     source: str | None = _key(_text, optional=True)
+    no_source: str | None = _key(_text, optional=True)
 
 
 @dataclass(frozen=True)
@@ -235,13 +245,18 @@ class HoldingTerms:
 class Passing:
     """The result that counts as the edge holding.
 
-    `level` is the chance that a strategy with no edge passes, which the batch's control
-    fixes when the sample registers, and `power` the chance that one with an edge of
-    `smallest_effect` does, at the sample's lower bounds.
+    A sample passes where `measure` is at or above `at_least`. `level` is the chance that a
+    strategy with no edge does so, as `null` states no edge and `test` works the chance out.
+    The batch's control fixes it when the sample registers, so it is never above the batch's
+    rate. `power` is the chance that a strategy with an edge of `smallest_effect` passes, at
+    the sample's lower bounds.
     """
 
     measure: str = _key(_text)
     at_least: Decimal = _key(_figure)
+    null: str = _key(_text)
+    # One side or two, and the distribution or the simulation, with its runs and its seed.
+    test: str = _key(_text)
     smallest_effect: Decimal = _key(_above)
     level: Decimal = _key(_chance)
     power: Decimal = _key(_chance)
@@ -250,7 +265,11 @@ class Passing:
 
 @dataclass(frozen=True)
 class Batch:
-    """The online false-discovery-rate control every sample of the project is judged under."""
+    """The online false-discovery-rate control every sample of the project is judged under.
+
+    `control` names the procedure with its settings, so anyone can work out each sample's
+    level. The first registration declares it, and `load_registrations` refuses another.
+    """
 
     control: str = _key(_text)
     rate: Decimal = _key(_chance)
@@ -304,10 +323,29 @@ class BreakReading:
 
 
 @dataclass(frozen=True)
+class Reversion:
+    """The evidence that a strategy's spread returns to its mean, written before the test ran.
+
+    `result` holds the test's statistic and what it showed. `half_life_sessions` is how long
+    the spread takes to close half its distance from its mean, over `half_life_window`.
+    """
+
+    test: str = _key(_text)
+    library: str = _key(_text)
+    settings: str = _key(_text)
+    level: Decimal = _key(_chance)
+    window: str = _key(_text)
+    result: str = _key(_text)
+    half_life_sessions: Decimal = _key(_above)
+    half_life_window: str = _key(_text)
+
+
+@dataclass(frozen=True)
 class Specification:
     """What the strategy bets on, when it loses, how it leaves a position and who it trades against.
 
-    It states `longest_hold_sessions`, or `no_longest_hold` with why it sets no bound.
+    It states `longest_hold_sessions`, or `no_longest_hold` with why it sets no bound, and
+    `reversion`, or `no_spread` with why the strategy bets on none.
     """
 
     bets_on: str = _key(_text)
@@ -319,6 +357,8 @@ class Specification:
     break_reading: BreakReading = _key(BreakReading)
     longest_hold_sessions: int | None = _key(_count, optional=True)
     no_longest_hold: str | None = _key(_text, optional=True)
+    reversion: Reversion | None = _key(Reversion, optional=True)
+    no_spread: str | None = _key(_text, optional=True)
 
 
 @dataclass(frozen=True)
@@ -330,17 +370,41 @@ class RefusedDecisions:
 
 
 @dataclass(frozen=True)
-class Prices:
-    """What a change in a price's source or kind does, and how a frozen quote is looked for."""
+class PriceRead:
+    """One price the strategy was fitted on or decides on.
 
+    `kind` says what the price is, such as a last sale or a quote's midpoint, `coverage` which
+    venues it holds, and `delay` how late it arrives.
+    """
+
+    price: str = _key(_text)
+    used_for: str = _key(_text)
+    kind: str = _key(_text)
+    coverage: str = _key(_text)
+    delay: str = _key(_text)
+
+
+@dataclass(frozen=True)
+class Prices:
+    """Each price the strategy reads, and what a change in one does to the sample.
+
+    `mix` names any two kinds the strategy reads as one series, or says there are none.
+    `on_change` is what a change in a price's source or kind does, and `frozen_quote` how a
+    quote that stopped moving is looked for.
+    """
+
+    read: tuple[PriceRead, ...] = _key([PriceRead])
+    mix: str = _key(_text)
     on_change: str = _key(_text)
     frozen_quote: str = _key(_text)
 
 
 @dataclass(frozen=True)
 class GapTest:
-    """The level and the power one gap to the close is read at."""
+    """How one gap to the close is tested, with the level and the power it is read at."""
 
+    null: str = _key(_text)
+    test: str = _key(_text)
     level: Decimal = _key(_chance)
     power: Decimal = _key(_chance)
 
@@ -421,6 +485,25 @@ def load_registration(folder: Path, name: str) -> Registration:
     """Read the registration `name` from its file in `folder`."""
     _named(name)
     return parse_registration(name, _bytes(folder / f"{name}{_FILE}", f"registration {name}"))
+
+
+def load_registrations(folder: Path) -> tuple[Registration, ...]:
+    """Every registration of `folder`, in order of name, all judged under one batch.
+
+    Two that declare different controls halt, because a later one could loosen the control
+    after an earlier sample's result was seen. One that never opened joined no batch.
+    """
+    found = tuple(load_registration(folder, name) for name in registration_names(folder))
+    ends = {one.name: load_end(folder, one) for one in found}
+    batch: dict[Batch, str] = {}
+    for one in found:
+        end = ends[one.name]
+        if end is None or end.cause != NEVER_OPENED:
+            batch.setdefault(one.batch, one.name)
+    if len(batch) > 1:
+        first, second, *_ = batch.values()
+        raise Halt(f"registrations {first} and {second} declare different batches")
+    return found
 
 
 def parse_end(registration: Registration, data: bytes) -> SampleEnd:
@@ -548,18 +631,30 @@ def _contradiction(found: Registration) -> str | None:
         return "names one of its measures twice"
     if found.passing.measure not in names:
         return "has a passing.measure that is none of its measures"
+    if found.passing.level > found.batch.rate:
+        return "has a passing.level above its batch.rate"
+    if found.stops.longest_pause_sessions >= size.longest_sessions:
+        return "has a stops.longest_pause_sessions that is not below its size.longest_sessions"
     terms = [t.term for t in (*found.holding_terms.counted, *found.holding_terms.left_out)]
     if not terms:
         return "holds no holding_terms, counted or left out"
     if len(set(terms)) != len(terms):
         return "names one of its holding_terms twice"
-    if spec.longest_hold_sessions is None and spec.no_longest_hold is None:
-        return (
-            "holds no specification.longest_hold_sessions, and no "
-            "specification.no_longest_hold that says why it sets none"
-        )
-    if spec.longest_hold_sessions is not None and spec.no_longest_hold is not None:
-        return "holds both specification.longest_hold_sessions and specification.no_longest_hold"
+    for at, given, stated, instead in (
+        *(
+            (f"the holding term {shown(t.term)}'s ", t, "source", "no_source")
+            for t in (*found.holding_terms.counted, *found.holding_terms.left_out)
+        ),
+        ("specification.", spec, "longest_hold_sessions", "no_longest_hold"),
+        ("specification.", spec, "reversion", "no_spread"),
+    ):
+        held = [getattr(given, key) is not None for key in (stated, instead)]
+        if not any(held):
+            return f"holds no {at}{stated}, and no {instead} that says why"
+        if all(held):
+            return f"holds both {at}{stated} and {instead}"
+    if not found.prices.read:
+        return "holds no prices.read"
     if spec.break_reading.low >= spec.break_reading.high:
         return "has a specification.break_reading.low that is not below its high"
     return None

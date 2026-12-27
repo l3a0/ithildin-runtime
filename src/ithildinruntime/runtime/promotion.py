@@ -127,6 +127,7 @@ __all__ = [
     "healthy",
     "halted_words",
     "left_out_words",
+    "newest_digest",
     "not_blocked",
     "not_paused",
     "pinned",
@@ -297,6 +298,22 @@ def _is_day(run: str) -> bool:
         return date.fromisoformat(run).isoformat() == run
     except ValueError:
         return False
+
+
+def newest_digest(shadow: BlobStore, deployments: Iterable[str], now: datetime) -> str:
+    """The release of shadow's newest finished run, across every deployment.
+
+    A run by hand during a sample judges this one, since shadow's pin moves with every merge and
+    a release merged since the session has none to be healthy on.
+    """
+    newest: tuple[str, str] | None = None
+    for deployment in deployments:
+        for run, stop in _stopped(shadow, deployment, now).items():
+            if newest is None or run > newest[0]:
+                newest = (run, stop.release)
+    if newest is None:
+        raise NotYet(f"shadow has finished no run since {(now - LOOK_BACK).date()}")
+    return newest[1]
 
 
 def shadow_digest(shadow: BlobStore) -> str:
@@ -511,7 +528,8 @@ def differences(shadow: BlobStore, deployments: Iterable[str], digest: str) -> N
     """Hold `digest` where any comparison shadow stored on it does not match a decision.
 
     The run calls this in place of `healthy` while no registered sample is open on paper, so
-    it waits for no session. It reads every run since shadow's deploy record of the digest,
+    it waits for no session, and after `healthy` while one is, since `healthy` reads only the
+    runs that stopped. It reads every run since shadow's deploy record of the digest,
     whether the run stopped, halted, or ended with no record, so a difference holds the digest
     for as long as shadow keeps it. For each run whose plan names the digest and holds a
     decision:
@@ -766,8 +784,9 @@ def promotion_record(
 ) -> bool:
     """Create the promotion record, or read back an earlier run's. True where it is new.
 
-    One kept from before that owes no replay a run by hand now owes refuses, since the record
-    is never rewritten and the sample's verdict would not wait for that replay.
+    One kept from before refuses where this run owes a replay and the record does not: it names
+    another open sample, another release replaced or other commits. The record is never
+    rewritten, so the sample's verdict would wait for the wrong replay, or for none.
     """
     owed = [dict(one) for one in by_hand.owed] if by_hand else []
     record = {
@@ -811,10 +830,15 @@ def promotion_record(
         for one in (held if isinstance(held, list) else [])
         if isinstance(one, dict)
     }
-    if {one["registration"] for one in owed} - names:
+    same = by_hand is None or (
+        _field(kept, "replaced") == by_hand.replaced
+        and _field(kept, "commits") == list(by_hand.commits)
+    )
+    if owed and ({one["registration"] for one in owed} - names or not same):
         raise Refused(
             Reason.CHECK_FAILED,
-            "the digest's promotion record is from before the open sample and owes it no replay. "
+            "the digest's promotion record is an earlier run's and does not hold the replay this "
+            "one owes the open sample. "
             "Give paper the digest with `ithildin pin set`, which records the replay",
         )
     return False

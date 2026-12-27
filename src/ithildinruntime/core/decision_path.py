@@ -7,7 +7,7 @@ whose path moved with no end declared beside it. `tests/test_registration.py` ru
 `drifted` over the tracked files, so the pull request that changes the path fails until
 it declares the sample's end.
 
-The version is one SHA-256 over three parts.
+The version is one SHA-256 over four parts.
 
 1. **The strategy's settings as read**: its instruments and every section of its file,
    with the type of each value. A comment, blank line or order of keys changes nothing,
@@ -16,11 +16,17 @@ The version is one SHA-256 over three parts.
    gives the strategy's `[alpha] model`, that class's name, and every file of the package
    that file imports, outside `core`.
 3. **The cost model's code**: `cost/model.py`, followed the same way.
+4. **What a cost comes to**: the classes `_COSTED` names in `core/records.py`, whose
+   `CostSchedule.estimate` does the arithmetic. No order depends on it, so a replay of a
+   sample's orders would never show a change, though the sample's measures rest on it.
 
 Code is compared as Python parses it, with comments, docstrings and layout left out, so
-nobody closes a sample by editing a comment. The rest of the platform, `core` included,
-is outside the path. design.md keeps a sample open through such a change once a replay of
-its sessions shows the strategy's orders unchanged, which #918 builds.
+nobody closes a sample by editing a comment. The rest of the platform is outside the path:
+the rest of `core`, the stage that runs the model, and the function in `alpha/models.py` that
+builds it. design.md keeps a sample open through such a change once a replay of its sessions
+shows the strategy's orders unchanged, which #918 builds. A data file a model opens, a module
+it loads by a name worked out as it runs, and the versions of Python and of each library are
+outside too, and no model opens or loads one today.
 
 Two things follow from reading every setting. A smaller size or limit written in the
 strategy's own file closes the sample, where one written in the owner's caps does not, so
@@ -44,7 +50,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from .halt import Halt
-from .registration import REGISTRATIONS, load_end, load_registration, registration_names
+from .registration import REGISTRATIONS, load_end, load_registrations
 from .strategy import STRATEGIES, StrategyConfig, load_strategies
 
 __all__ = ["decision_path_files", "decision_path_version", "drifted"]
@@ -54,6 +60,8 @@ _ROOT = "ithildinruntime"
 _SHARED = f"{_ROOT}.core"
 _MODELS = "alpha/models.py"
 _COST = "cost/model.py"
+_RECORDS = "core/records.py"
+_COSTED = ("CostKind", "CostSide", "CostTerm", "CostSchedule")
 # What this module writes before the parts, so a later form never gives an earlier version.
 _FORM = "decision path 1"
 # Fields of a syntax tree that say where or how a thing was written and not what it does.
@@ -68,7 +76,8 @@ def decision_path_version(strategy: StrategyConfig, package: Path = _PACKAGE) ->
         "instruments": list(strategy.instruments),
         "settings": _settled(strategy.sections),
         "model": model,
-        "code": {name: _code(package, name) for name in files},
+        "code": {name: _node(_parsed(package, name)) for name in files},
+        "costed": _classes(package, _RECORDS, _COSTED),
     }
     text = json.dumps(parts, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
     return hashlib.sha256(text.encode("ascii")).hexdigest()
@@ -91,8 +100,8 @@ def drifted(
 ) -> list[str]:
     """Each registration with no end beside it whose decision path is no longer the one it names."""
     found = []
-    for name in registration_names(registrations):
-        registration = load_registration(registrations, name)
+    for registration in load_registrations(registrations):
+        name = registration.name
         if load_end(registrations, registration) is not None:
             continue
         (strategy,) = load_strategies(strategies, [registration.strategy])
@@ -127,8 +136,12 @@ def _parsed(package: Path, name: str) -> ast.Module:
         raise Halt(f"the decision path's {name} cannot be read: {type(error).__name__}") from None
 
 
-def _code(package: Path, name: str) -> object:
-    return _node(_parsed(package, name))
+def _classes(package: Path, name: str, wanted: tuple[str, ...]) -> object:
+    """The code of these classes of the file `name`, by class."""
+    held = {n.name: _node(n) for n in _parsed(package, name).body if isinstance(n, ast.ClassDef)}
+    if lost := sorted(set(wanted) - set(held)):
+        raise Halt(f"the decision path's {name} holds no class {lost[0]}")
+    return {one: held[one] for one in wanted}
 
 
 def _node(value: object) -> object:

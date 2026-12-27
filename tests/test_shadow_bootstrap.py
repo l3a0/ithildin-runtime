@@ -1564,8 +1564,22 @@ def _papers(doc: dict) -> dict:
 
 
 def _samples_grants() -> list[dict]:
-    sids = ("ReadTheSamplesRecords", "CreateASamplesEnd")
-    return [s for s in _policy("supervisor", PAPER_POLICIES) if s["Sid"] in sids]
+    """The two statements paper's supervisor holds and shadow's does not, written out whole."""
+    samples = "arn:aws:s3:::ithildin-runtime-paper/accounts/paper1/samples/*"
+    return [
+        {
+            "Sid": "ReadTheSamplesRecords",
+            "Effect": "Allow",
+            "Action": ["s3:GetObject"],
+            "Resource": [f"{samples}/ended.json", f"{samples}/opened.json"],
+        },
+        {
+            "Sid": "CreateASamplesEnd",
+            "Effect": "Allow",
+            "Action": ["s3:PutObject"],
+            "Resource": [f"{samples}/ended.json"],
+        },
+    ]
 
 
 @pytest.mark.parametrize("role", sorted(p.stem for p in PAPER_POLICIES.glob("*.json")))

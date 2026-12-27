@@ -119,7 +119,8 @@
       ],
       "Effect": "Allow",
       "Resource": [
-        "arn:aws:s3:::ithildin-runtime-paper/accounts/paper1/samples/*"
+        "arn:aws:s3:::ithildin-runtime-paper/accounts/paper1/samples/*/ended.json",
+        "arn:aws:s3:::ithildin-runtime-paper/accounts/paper1/samples/*/opened.json"
       ],
       "Sid": "ReadTheSamplesRecords"
     },

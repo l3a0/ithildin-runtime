@@ -77,8 +77,9 @@ class SampleEnded:
 class OpenSample:
     """One sample that counts as open, and why.
 
-    `registration` is empty where the listing itself could not be read. `unread` is true
-    where a record or the listing could not be read, so the sample may be closed.
+    `registration` is empty where the listing could not be read, or names a folder that is no
+    registration's. `unread` is true where a record is missing or could not be read, so the
+    sample may have ended.
     """
 
     registration: str
@@ -89,8 +90,8 @@ class OpenSample:
 def open_samples(store: BlobStore, account: str) -> tuple[OpenSample, ...]:
     """Each sample of `account` that counts as open, by its registration's name.
 
-    `why` never holds what a record says, because the promotion job prints it in a public
-    log.
+    Neither field ever holds what a record says, or a folder's name that is no registration's,
+    because the promotion job prints both in a public log.
     """
     prefix = samples_prefix(account)
     try:
@@ -116,11 +117,11 @@ def _open(store: BlobStore, account: str, name: str, keys: list[str]) -> OpenSam
     try:
         first, last = sample_opened_key(account, name), sample_ended_key(account, name)
     except ValueError:
-        return OpenSample(name, "its folder is no registration's name", True)
+        return OpenSample("", "a folder of samples has no registration's name", True)
     if held - {first, last} or not held:
         return OpenSample(name, "its folder holds a key this release does not know", True)
     if first not in held:
-        return OpenSample(name, "its end is stored and its opening is not")
+        return OpenSample(name, "its end is stored and its opening is not", True)
     opened = _record(store, first, SampleOpened)
     if not isinstance(opened, SampleOpened):
         return OpenSample(name, f"its opening could not be read: {opened}", True)

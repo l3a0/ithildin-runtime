@@ -804,11 +804,14 @@ A registered sample is a paper run whose hypothesis is committed in writing befo
 | `opened.json` alone | Open |
 | Both, naming one registration by its SHA-256 | Ended |
 | Either one that cannot be read, or that names another account or registration | Open |
-| `ended.json` alone, or a file of another name | Open |
+| `ended.json` alone, a file of another name, or a folder whose name is no registration's | Open |
+| A listing that fails | Open |
+
+Only `opened.json` alone holds the promotion without a page, because it is what an open sample looks like. Every other state that reads as open pages under `read-failed`.
 
 The order of the writes makes each halfway state read as open.
 
-1. **An opening** writes `opened.json` first and its journal entry second. A command that dies between the two leaves the sample open to the promotion job, and running it again finishes it.
+1. **An opening** writes `opened.json` first and its journal entry second. A command that dies between the two leaves the sample open to the promotion job, and running it again finishes it while the opening can still be journaled. [#914](https://github.com/l3a0/ithildin-runtime/issues/914), which builds the command, also has to give an opening that can no longer be journaled a recorded way to close, because until then it holds every release from paper.
 2. **An end** writes its journal entry first and `ended.json` second, which names the entry. A supervisor that dies between the two leaves the sample open to the promotion job until it finishes the record.
 
 The price is that paper's bucket lets the owner's role rewrite or delete either blob, since its policy refuses that only to the runtime's own roles. The journal's entries stay the record a sample is judged by.

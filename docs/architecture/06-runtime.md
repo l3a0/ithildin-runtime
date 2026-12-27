@@ -1121,7 +1121,7 @@ A run that crashes between a halt and its record judges the request again from t
 
 #### The retiring check
 
-No strategy has a registration yet, which [#41](https://github.com/l3a0/ithildin-runtime/issues/41) builds. So the retiring check runs in the same pass, records in each `MatchRecord` that it measured nothing, and halts nothing.
+No strategy has a registration yet, and [#915](https://github.com/l3a0/ithildin-runtime/issues/915) builds the check that reads one. So the retiring check runs in the same pass, records in each `MatchRecord` that it measured nothing, and halts nothing.
 
 #### When the match cannot run
 

@@ -29,6 +29,7 @@ from ithildinruntime.core import (
     drifted,
     load_end,
     load_registration,
+    load_registrations,
     load_strategies,
     parse_end,
     parse_registration,
@@ -52,14 +53,16 @@ COMPLETE: dict = {
     "measures": [{"name": "net dollars", "definition": "what every trade made, after costs"}],
     "holding_terms": {
         "counted": [{"term": "short borrow", "source": COMMENT}],
-        "left_out": [{"term": "cash interest", "why": "the strategy holds little cash"}],
+        "left_out": [{"term": "cash interest", "why": "the strategy holds little cash",
+                      "no_source": "the broker publishes no rate"}],
     },
     "passing": {
-        "measure": "net dollars", "at_least": Decimal("0"), "smallest_effect": Decimal("12.5"),
+        "measure": "net dollars", "at_least": Decimal("20"), "smallest_effect": Decimal("12.5"),
+        "null": "the same positions on scrambled prices", "test": "one side, 1000 runs, seed 7",
         "level": Decimal("0.05"), "power": Decimal("0.8"),
         "independent_results": "one trade a result, since no two overlap",
     },
-    "batch": {"control": "LORD++", "rate": Decimal("0.05")},
+    "batch": {"control": "LORD++, first wealth 0.05", "rate": Decimal("0.1")},
     "expected_losses": {
         "drawdown": Decimal("300"), "losing_streak": 5,
         "drawn_from": "the backtest's largest", "widened_by": "half again",
@@ -78,12 +81,30 @@ COMPLETE: dict = {
             "name": "half-life in sessions", "low": 2, "high": 30, "readings_tried": 3,
         },
         "longest_hold_sessions": 60,
+        "reversion": {
+            "test": "augmented Dickey-Fuller", "library": "statsmodels 0.14", "settings": "one lag",
+            "level": Decimal("0.05"), "window": "2006 to 2012", "result": "it did not reject",
+            "half_life_sessions": Decimal("7.8"), "half_life_window": "2006 to 2012",
+        },
     },
     "refused_decisions": {"counted_as": "a decision with no trade", "most": 5},
-    "prices": {"on_change": "the sample ends", "frozen_quote": "the same quote twice"},
+    "prices": {
+        "read": [{
+            "price": "the decision's quote", "used_for": "decides on", "kind": "a midpoint",
+            "coverage": "every exchange", "delay": "none",
+        }],
+        "mix": "it was fitted on closes and decides on midpoints",
+        "on_change": "the sample ends", "frozen_quote": "the same quote twice",
+    },
     "gaps_to_close": {
-        "fill": {"level": Decimal("0.05"), "power": Decimal("0.8")},
-        "midpoint": {"level": Decimal("0.05"), "power": Decimal("0.8")},
+        "fill": {
+            "null": "no gap", "test": "two sides, by t", "level": Decimal("0.05"),
+            "power": Decimal("0.8"),
+        },
+        "midpoint": {
+            "null": "no gap", "test": "two sides, by t", "level": Decimal("0.05"),
+            "power": Decimal("0.8"),
+        },
     },
     "accepted_gaps": [{"gap": "paper pays no borrow fee", "accepted": COMMENT}],
 }  # fmt: skip
@@ -143,7 +164,11 @@ def _said(path: tuple) -> str:
     return words.removeprefix(".")
 
 
-OPTIONAL = {("holding_terms", "counted", 0, "source"), ("specification", "longest_hold_sessions")}
+# Each is one of two keys of which the file gives exactly one.
+OPTIONAL = {
+    ("holding_terms", "counted", 0, "source"), ("holding_terms", "left_out", 0, "no_source"),
+    ("specification", "longest_hold_sessions"), ("specification", "reversion"),
+}  # fmt: skip
 REQUIRED = [path for path in _keys(COMPLETE) if path not in OPTIONAL]
 
 
@@ -154,7 +179,7 @@ def test_a_complete_registration_is_read_whole() -> None:
     assert read.passing.smallest_effect == Decimal("12.5")
     assert read.holding_terms.left_out[0].why == "the strategy holds little cash"
     assert read.holding_terms.left_out[0].source is None
-    assert len(REQUIRED) == 72
+    assert len(REQUIRED) == 93
 
 
 @pytest.mark.parametrize("path", REQUIRED, ids=_said)
@@ -180,13 +205,25 @@ def test_a_value_of_the_wrong_kind_is_refused_by_name(path: tuple) -> None:
         (("format",), 2, "has format 2, and this release reads 1"),
         (("opens_on",), date(2026, 12, 6), "opens_on is"),
         (("size", "registered"), 0, "size.registered is 0"),
+        (("stops", "most_overrides"), -1, "stops.most_overrides is -1"),
         (("passing", "level"), 1, "passing.level is 1"),
-        (("replay", "largest_share"), 2, "replay.largest_share is 2"),
+        (("passing", "level"), 0, "passing.level is 0"),
+        (("passing", "level"), Decimal("0.11"), "a passing.level above its batch.rate"),
+        (("passing", "null"), "  ", "passing.null is '  '"),
+        (("replay", "largest_share"), 1, "replay.largest_share is 1"),
+        (("replay", "largest_share"), Decimal("-0.1"), "replay.largest_share is"),
+        (("stops", "longest_pause_sessions"), 250, "a stops.longest_pause_sessions that is not"),
+        (("prices", "read"), [], "holds no prices.read"),
         (("size", "counted_in"), "days", "size.counted_in is 'days'"),
         (("accepted_gaps", 0, "accepted"), "said in chat", "accepted_gaps[1].accepted is"),
+        (
+            ("accepted_gaps", 0, "accepted"), COMMENT.replace("l3a0", "someone"),
+            "accepted_gaps[1].accepted is",
+        ),
         (("size", "least_trades"), 61, "a size.least_trades above its size.most_trades"),
         (("size", "least_sessions"), 251, "a size.least_sessions above its size.longest"),
         (("size", "registered"), 61, "a size.registered outside its own bounds in trades"),
+        (("size", "registered"), 29, "a size.registered outside its own bounds in trades"),
         (("size", "counted_in"), "sessions", "outside its own bounds in sessions"),
         (("measures",), [], "holds no measures"),
         (("measures",), COMPLETE["measures"] * 2, "names one of its measures twice"),
@@ -194,6 +231,11 @@ def test_a_value_of_the_wrong_kind_is_refused_by_name(path: tuple) -> None:
         (("holding_terms",), {"counted": [], "left_out": []}, "holds no holding_terms"),
         (("holding_terms", "left_out", 0, "term"), "short borrow", "holding_terms twice"),
         (("specification", "no_longest_hold"), "it sets none", "holds both specification.longest"),
+        (("specification", "no_spread"), "it bets on one", "holds both specification.reversion"),
+        (
+            ("holding_terms", "counted", 0, "no_source"), "none",
+            "holds both the holding term 'short borrow''s source",
+        ),
         (("specification", "break_reading", "low"), 30, "low that is not below its high"),
     ],
 )  # fmt: skip
@@ -205,13 +247,43 @@ def test_a_registration_that_says_too_much_or_contradicts_itself_is_refused(
     assert said in str(halted.value)
 
 
-def test_a_registration_with_no_bound_on_a_hold_says_why() -> None:
+@pytest.mark.parametrize(
+    ("given", "instead"),
+    [
+        (("specification", "longest_hold_sessions"), "no_longest_hold"),
+        (("specification", "reversion"), "no_spread"),
+        (("holding_terms", "counted", 0, "source"), "no_source"),
+    ],
+    ids=["hold", "spread", "source"],
+)
+def test_a_registration_that_leaves_out_a_term_it_may_says_why(given: tuple, instead: str) -> None:
     document = copy.deepcopy(COMPLETE)
-    del document["specification"]["longest_hold_sessions"]
-    with pytest.raises(Halt, match="and no specification.no_longest_hold that says why"):
+    held, last = _at(document, given)
+    del held[last]
+    with pytest.raises(Halt, match=f"{last}, and no {instead} that says why"):
         parse_registration(NAME, toml(document))
-    document["specification"]["no_longest_hold"] = "the exit rule closes every position"
-    assert parse_registration(NAME, toml(document)).specification.longest_hold_sessions is None
+    held[instead] = "a reason"
+    assert parse_registration(NAME, toml(document)).name == NAME
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("size", "registered"), 30),
+        (("size", "registered"), 60),
+        (("size", "least_trades"), 40),
+        (("passing", "level"), Decimal("0.1")),
+        (("replay", "largest_share"), 0),
+        (("stops", "most_overrides"), 0),
+        (("stops", "longest_pause_sessions"), 249),
+    ],
+)
+def test_a_figure_at_its_bound_is_read(path: tuple, value: object) -> None:
+    held, last = _at(COMPLETE, path)
+    assert parse_registration(NAME, changed(path, value)) != parse_registration(
+        NAME, toml(COMPLETE)
+    )
+    assert held[last] != value
 
 
 @pytest.mark.parametrize("data", [b"", b"format = ", b"\xff", b"x = " + b"[" * 5_000])
@@ -272,6 +344,24 @@ def test_the_folder_holds_registrations_and_their_ends_alone(tmp_path: Path) -> 
         load_registration(folder, "../strategies/chan_bollinger")
 
 
+def test_every_sample_is_judged_under_the_batch_the_first_declared(tmp_path: Path) -> None:
+    folder = _folder(tmp_path)
+    assert load_registrations(tmp_path / "absent") == ()
+    looser = {"control": COMPLETE["batch"]["control"], "rate": Decimal("0.5")}
+    (folder / "example-2.toml").write_bytes(toml({**COMPLETE, "opens_on": date(2026, 12, 8)}))
+    assert [one.name for one in load_registrations(folder)] == [NAME, "example-2"]
+    (folder / "example-2.toml").write_bytes(toml({**COMPLETE, "batch": looser}))
+    with pytest.raises(Halt, match=f"{NAME} and example-2 declare different batches"):
+        load_registrations(folder)
+    # An end alone leaves the sample in the batch. One that never opened joined none.
+    read = load_registration(folder, NAME)
+    (folder / f"{NAME}.end.toml").write_bytes(_end(read, cause="declared"))
+    with pytest.raises(Halt, match="declare different batches"):
+        drifted(folder)
+    (folder / f"{NAME}.end.toml").write_bytes(_end(read))
+    assert [one.name for one in load_registrations(folder)] == [NAME, "example-2"]
+
+
 # The tracked files
 
 
@@ -293,10 +383,13 @@ def changed_after_merge(listed: str) -> list[str]:
 
 def test_a_merged_registration_and_its_end_never_change() -> None:
     # CI builds a merge of the branch into main, whose first parent is main, and a push to
-    # main has the commit before it there. ci.yml fetches that one parent for this.
+    # main has the commit before it there. ci.yml fetches that one parent for this. A run
+    # dispatched on a branch compares its last commit alone.
     in_ci = os.environ.get("GITHUB_ACTIONS")
     base = "HEAD^1" if in_ci else _git("merge-base", "HEAD", "origin/main")
-    folder = str(REGISTRATIONS.relative_to(ROOT))
+    # Written out, so a folder that moves cannot leave this comparing one that never existed.
+    folder = "src/ithildinruntime/registrations"
+    assert ROOT / folder == REGISTRATIONS
     listed = _git("diff", "--name-status", "--no-renames", base, "--", folder)
     assert changed_after_merge(listed) == []
 
@@ -334,8 +427,8 @@ def package(tmp_path: Path) -> Path:
     return copied
 
 
-def version(package: Path) -> str:
-    (strategy,) = load_strategies(package / "strategies", ["chan_bollinger"])
+def version(package: Path, named: str = "chan_bollinger") -> str:
+    (strategy,) = load_strategies(package / "strategies", [named])
     return decision_path_version(strategy, package)
 
 
@@ -409,6 +502,85 @@ def test_2_each_file_of_the_path_changed_alone_changes_the_version(
     assert version(package) != before
 
 
+@pytest.mark.parametrize(
+    ("file", "old", "new"),
+    [
+        ("alpha/bollinger.py", 'leg("dependent"), leg(', 'leg("independent"), leg('),
+        ("alpha/bollinger.py", 'count("hedge_sessions", 3)', 'count("hedge_sessions", 4)'),
+        ("alpha/bollinger.py", "< self._exit < self._entry", "< self._exit <= self._entry"),
+        ("alpha/bollinger.py", "(spreads - 1) * bottom", "(spreads + 1) * bottom"),
+        ("cost/model.py", "t.side == CostSide.BOTH", "t.side != CostSide.BOTH"),
+        ("cost/model.py", "start=1", "start=2"),
+        ("core/records.py", 'SELL = "sell"', 'SELL = "sold"'),
+        ("core/records.py", "side == CostSide.BOTH or qty < 0", "side == CostSide.BOTH or qty > 0"),
+    ],
+)
+def test_2_a_constant_or_an_operator_changed_alone_changes_the_version(
+    package: Path, file: str, old: str, new: str
+) -> None:
+    before = version(package)
+    _edit(package / file, old, new)
+    assert version(package) != before
+
+
+def test_2_the_files_of_each_tracked_strategy_s_path() -> None:
+    # Written out, so a file the version stops reading fails here.
+    bollinger, cost = "alpha/bollinger.py", "cost/model.py"
+    assert decision_path_files(TRADED) == ("BollingerSpread", [bollinger, cost])
+    (rest,) = load_strategies(STRATEGIES, ["drill_rest"])
+    # Its model's file imports the other's.
+    assert decision_path_files(rest)[1] == ["alpha/alternate.py", bollinger, cost]
+
+
+def test_2_a_file_a_tracked_model_imports_changes_its_version(package: Path) -> None:
+    before = version(package, "drill_rest")
+    _edit(
+        package / "alpha" / "bollinger.py", 'count("band_sessions", 2)', 'count("band_sessions", 3)'
+    )
+    assert version(package, "drill_rest") != before
+
+
+@pytest.mark.parametrize("file", ["first.py", "second.py"])
+def test_2_a_file_the_model_reaches_through_another_is_in_the_path(
+    package: Path, file: str
+) -> None:
+    model = next(f for f in decision_path_files(TRADED)[1] if f.startswith("alpha/"))
+    (package / "alpha" / "second.py").write_text("LIMIT = 2\n")
+    (package / "alpha" / "first.py").write_text("from .second import LIMIT\n")
+    with (package / model).open("a") as held:
+        held.write("\nfrom .first import LIMIT\n")
+    assert {"alpha/first.py", "alpha/second.py"} <= set(decision_path_files(TRADED, package)[1])
+    before = version(package)
+    _edit(package / "alpha" / file, "LIMIT", "OTHER")
+    assert version(package) != before
+
+
+def test_2_a_default_argument_and_the_model_s_class_are_in_the_version(package: Path) -> None:
+    cost = package / "cost" / "model.py"
+    cost.write_text(cost.read_text() + "\ndef rounded(places=2):\n    return places\n")
+    before = version(package)
+    _edit(cost, "places=2", "places=3")
+    assert version(package) != before
+    # Two classes of one file, so only the name tells which one the strategy runs.
+    name, _ = decision_path_files(TRADED)
+    models = package / "alpha" / "models.py"
+    model = package / next(f for f in decision_path_files(TRADED)[1] if f.startswith("alpha/"))
+    model.write_text(model.read_text() + f"\nclass Another({name}):\n    pass\n")
+    before = version(package)
+    models.write_text(models.read_text().replace(name, "Another"))
+    assert version(package) != before
+
+
+def test_2_how_a_cost_is_worked_out_is_in_the_version(package: Path) -> None:
+    records = package / "core" / "records.py"
+    before = version(package)
+    _edit(records, "t.fixed + t.per_share", "t.fixed / 2 + t.per_share")
+    assert version(package) != before
+    _edit(records, "class CostSchedule(", "class Costs(")
+    with pytest.raises(Halt, match="core/records.py holds no class CostSchedule"):
+        version(package)
+
+
 def test_2_a_change_outside_the_path_changes_nothing(package: Path) -> None:
     before = version(package)
     (strategy,) = load_strategies(package / "strategies", ["chan_bollinger"])
@@ -416,10 +588,8 @@ def test_2_a_change_outside_the_path_changes_nothing(package: Path) -> None:
     outside = [p for p in package.rglob("*.py") if str(p.relative_to(package)) not in files]
     assert len(outside) > 50
     for path in outside:
-        if path != package / "alpha" / "models.py":
-            path.write_text(path.read_text() + "\nADDED = 1\n")
-    other = package / "strategies" / "drill_rest.toml"
-    other.write_text(other.read_text() + "\n# a comment\n")
+        path.write_text(path.read_text() + "\nADDED = 1\n")
+    _edit(package / "strategies" / "drill_rest.toml", "gross = 2000", "gross = 1999")
     assert version(package) == before
 
 
