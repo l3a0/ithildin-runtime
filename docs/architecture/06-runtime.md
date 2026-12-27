@@ -1135,7 +1135,7 @@ What ends a record is judged by what the ending entry names. A `clear` ends the 
 
 The price of the last row is that a bug which halts only paper's send stage reads as explained. That halt pages by itself. The row covers a send stage that takes over from a lost runner, which halts and can leave no `takeover` entry.
 
-A loss stop cleared between a decision's time and its send makes a false found error. The replay starts from the journal as it stood at the decision's time, so its send stage halts on that stop before it plans, while paper sends its orders.
+A loss stop cleared between a decision's time and its send makes a false found error. The replay starts from the journal as it stood at the decision's time, so its send stage halts on that stop before it plans, while paper sends its orders. The decision's `why` then says that send stage halted with "loss stop stands" on the replay alone, and `ithildin status` names the clear and its time. Such a decision shows nothing about the code, so the next session's comparison is the one that judges it.
 
 #### What paper's comparison pages
 
