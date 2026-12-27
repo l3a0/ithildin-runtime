@@ -8,13 +8,20 @@ before the plan, before the gate and before the broker call. One exactly
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
-from ithildinruntime.core import MATCH_BOUND, MatchRecord, StoreUnavailable, StrategyEnd
+from ithildinruntime.core import (
+    MATCH_BOUND,
+    MatchRecord,
+    StoreUnavailable,
+    StrategyEnd,
+)
+from ithildinruntime.core.storage import STORE_OUTAGE
+from ithildinruntime.execution import matched
 from ithildinruntime.execution.alarms import MATCH_STALE
-from ithildinruntime.execution.matched import MatchAge
+from ithildinruntime.execution.matched import MATCH_AHEAD, PLAN_MARGIN, MatchAge
 from ithildinruntime.runtime import entry
 from tests.support.send_world import CHAN, SendWorld
 from tests.support.sim_world import FULL, GLD, USO, close_of
@@ -53,8 +60,17 @@ def _stale(made: SendWorld) -> list[str]:
 
 @pytest.mark.parametrize(
     ("age", "goes"),
-    [(MATCH_BOUND - STEP, True), (MATCH_BOUND + STEP, False), (None, False)],
-    ids=["inside", "past", "none stored"],
+    [
+        (MATCH_BOUND - PLAN_MARGIN, True),
+        # Fresh now, and not for as long as the plan's orders may take to go.
+        (MATCH_BOUND - PLAN_MARGIN + STEP, False),
+        (MATCH_BOUND + STEP, False),
+        # Stamped ahead of this clock, by as much as two clocks may differ and by more.
+        (-MATCH_AHEAD, True),
+        (-MATCH_AHEAD - STEP, False),
+        (None, False),
+    ],
+    ids=["inside", "inside the margin", "past", "just ahead", "ahead", "none stored"],
 )
 def test_an_order_goes_only_while_the_record_is_fresh(age: timedelta | None, goes: bool) -> None:
     records = Records(None)
@@ -73,18 +89,33 @@ def test_an_order_goes_only_while_the_record_is_fresh(age: timedelta | None, goe
 def test_a_record_goes_stale_between_the_plan_and_the_first_order() -> None:
     records = Records(None)
     made = _world(records)
-    # Fresh by a minute at the plan, and two minutes later no longer.
-    records.ran_at = made.clock.now() - MATCH_BOUND + STEP
+    # Fresh for the margin at the plan, and a minute past it no longer.
+    records.ran_at = made.clock.now() - MATCH_BOUND + PLAN_MARGIN
     planned = made.clock.now()
 
     def before(number: int, op: str, key: str) -> None:
         if op == "create" and key.startswith("journal/") and made.kinds()[-1:] == ["decision"]:
-            made.clock.at = planned + 2 * STEP
+            made.clock.at = planned + PLAN_MARGIN + STEP
 
     made.store.before = before
     outcome = made.outcome(made.send_attempt())
     assert outcome.strategies[0].end is StrategyEnd.PARTLY_SENT
     assert made.submits() == [] and set(made.states().values()) == {"Abandoned"}
+
+
+def test_a_record_that_goes_stale_after_the_gate_stops_the_broker_call(monkeypatch) -> None:
+    records = Records(None)
+    made = _world(records)
+    records.ran_at = made.clock.now() - STEP
+
+    def before(number: int, op: str, key: str) -> None:
+        # The bound shrinks once the gate has answered, so the clock need not pass the cutoff.
+        if op == "create" and key.startswith("journal/") and made.kinds()[-1:] == ["verdict"]:
+            monkeypatch.setattr(matched, "MATCH_BOUND", timedelta(0))
+
+    made.store.before = before
+    made.send_attempt()
+    assert "verdict" in made.kinds() and made.submits() == []
 
 
 class _Clock:
@@ -115,15 +146,44 @@ def test_the_bound_is_met_exactly_and_the_store_is_read_only_past_it() -> None:
     assert age.stale(_tries) is None  # type: ignore[arg-type]
     clock.at += MATCH_BOUND + STEP
     assert age.stale(_tries) is not None and len(paged) == 2  # type: ignore[arg-type]
+    records.ran_at = clock.at + timedelta(hours=1)
+    assert "still to come" in (age.stale(_tries) or "")  # type: ignore[arg-type]
+    assert len(paged) == 3 and "once this machine's clock passes that time" in paged[2].reason
 
 
-@pytest.mark.parametrize("error", [StoreUnavailable("k", "503"), ValueError("no record")])
-def test_a_record_that_cannot_be_read_halts_the_decision(error: Exception) -> None:
+def test_one_stale_record_pages_once_though_the_plan_asks_more_of_it_than_the_order_does() -> None:
+    ran = datetime(2026, 12, 1, 15, 0, tzinfo=close_of(FULL).tzinfo)
+    records, clock, paged = Records(ran), _Clock(ran + MATCH_BOUND - STEP), []
+    age = MatchAge(records, clock, paged.append)  # type: ignore[arg-type]
+    for _ in range(2):
+        assert age.stale(_tries, PLAN_MARGIN) is not None  # type: ignore[arg-type]
+        assert age.stale(_tries) is None  # type: ignore[arg-type]
+    assert len(paged) == 1
+
+
+@pytest.mark.parametrize(
+    ("error", "outage"), [(StoreUnavailable("k", "503"), True), (ValueError("no record"), False)]
+)
+def test_a_record_that_cannot_be_read_halts_the_decision(error: Exception, outage: bool) -> None:
     records = Records(None, error)
     made = _world(records)
     result = made.send_attempt()
     assert result.halt is not None and "match record unreadable" in result.halt.reason
     assert made.submits() == []
+    # A store that did not answer pages as an outage, and a record that is none does not.
+    assert any(a.cause.startswith(STORE_OUTAGE.cause) for a in made.alarms.alarms) is outage
+
+
+def test_the_real_execution_worker_holds_a_strategy_off_on_a_stale_record(
+    every_session, tmp_path
+) -> None:
+    """`SendWorld` builds an `Account` itself, so this goes through `ExecutionWorker`."""
+    from tests.support.trading import trade
+
+    old = MatchRecord(1, "d", "r", 1, 0, 0, "nothing", datetime(2000, 1, 1, tzinfo=UTC))
+    made = trade(every_session, tmp_path, stop=lambda n: n >= 1, matched=lambda day: old)
+    (line,) = made.decided[0].outcome.strategies
+    assert line.end is StrategyEnd.OFF and "the retiring check last ran" in line.reason
 
 
 class _Built(Exception):

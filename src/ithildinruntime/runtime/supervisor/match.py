@@ -89,7 +89,9 @@ strategy on.
 **The retiring check.** `retiring.py` beside this module holds it. It runs after the
 match in the same pass, and its text goes in the same record, so one age says both
 ran. A check that could not run leaves no record, and the match's position is then
-recorded by the next pass that finishes.
+recorded by the next pass that finishes. So a process that dies before that pass
+leaves the next to judge the same requests again, and a mismatch whose halt a
+person cleared in between is raised once more.
 """
 
 from __future__ import annotations

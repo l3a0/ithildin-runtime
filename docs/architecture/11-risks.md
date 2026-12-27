@@ -47,6 +47,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [When a request leaves flight](06-runtime.md#when-a-request-leaves-flight)
 - [When the session's valuation is built](06-runtime.md#when-the-sessions-valuation-is-built)
 - [When the match cannot run](06-runtime.md#when-the-match-cannot-run)
+- [What the retiring check compares](06-runtime.md#what-the-retiring-check-compares)
 - [When execution refuses orders on an old record](06-runtime.md#when-execution-refuses-orders-on-an-old-record)
 - [How the day's loss is measured](06-runtime.md#how-the-days-loss-is-measured)
 - [How a firing is written](06-runtime.md#how-a-firing-is-written)

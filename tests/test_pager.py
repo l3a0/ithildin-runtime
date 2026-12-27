@@ -365,6 +365,9 @@ STEPPED = {
     "supervisor.launch-unread",
     "supervisor.machine-changed",
     "supervisor.outcome-mismatch",
+    "supervisor.registration-lost",
+    "supervisor.retired",
+    "supervisor.retiring-unmeasured",
     "supervisor.run-halt-in-place",
     "supervisor.run-halt-unstored",
     "supervisor.unclean-hold",
@@ -385,6 +388,9 @@ SITE_STEPPED = {
     "supervisor.cancel-unsettled",
     "supervisor.machine-changed",
     "supervisor.outcome-mismatch",
+    "supervisor.registration-lost",
+    "supervisor.retired",
+    "supervisor.retiring-unmeasured",
     "supervisor.unclean-hold",
 }
 

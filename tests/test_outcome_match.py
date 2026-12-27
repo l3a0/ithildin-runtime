@@ -1065,6 +1065,9 @@ def test_monitoring_pages_a_match_record_past_its_bound_and_none_inside_it() -> 
     # A newer record inside the bound clears it.
     _recorded(store, at)
     assert job.late(at + timedelta(minutes=1)) is None
+    # A decision that took five minutes is judged after a record stamped past its own time.
+    _recorded(store, at + timedelta(minutes=5))
+    assert job.late(at) is None
     assert MATCH_BOUND == timedelta(minutes=30) and MATCH_EVERY == timedelta(minutes=5)
 
 

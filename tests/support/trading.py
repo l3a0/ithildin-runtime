@@ -64,6 +64,7 @@ from ithildinruntime.core import (
     to_utc,
 )
 from ithildinruntime.execution.brokers.faults import Faults
+from ithildinruntime.execution.matched import NewestMatch
 from ithildinruntime.portfolio import gross
 from ithildinruntime.runtime.alpha_worker import alpha_handlers, alpha_rows
 from ithildinruntime.runtime.cost_worker import cost_handlers, cost_rows
@@ -267,7 +268,9 @@ def set_up(
     return SetUp(store, storage, records, days, first, handlers, order, table)
 
 
-def execution_worker(made: SetUp, alerts: Alarms, faults: Faults | None = None) -> ExecutionWorker:
+def execution_worker(
+    made: SetUp, alerts: Alarms, faults: Faults | None = None, matched: NewestMatch | None = None
+) -> ExecutionWorker:
     """An execution process over the run's store, as test 1 builds it, with `faults` if any."""
     return ExecutionWorker(
         mode=Mode.BACKTEST,
@@ -286,6 +289,7 @@ def execution_worker(made: SetUp, alerts: Alarms, faults: Faults | None = None) 
         measured=False,
         wait=lambda: None,
         faults=faults,
+        matched=matched,
     )
 
 
@@ -295,10 +299,13 @@ def trade(
     *,
     stop: Callable[[int], bool] = lambda n: False,
     table: Table = TABLE,
+    matched: NewestMatch | None = None,
 ) -> Traded:
     """Run test 1's decisions in order, the planted recover last, and read back what each left.
 
     `table` holds the strategy the run trades, test 1's own unless given.
+
+    `matched` gives the newest match record, whose age the send reads, or `None` for none.
 
     `stop` ends the run before the decision it names by its index, for a test
     that needs only the first few.
@@ -306,7 +313,7 @@ def trade(
     made = set_up(every_session, root, table=table)
     store, storage, days, first = made.store, made.storage, made.days, made.first
     written: list[HardCaps] = []
-    worker = execution_worker(made, Alarms())
+    worker = execution_worker(made, Alarms(), matched=matched)
     order = made.order
     handlers = {**made.handlers, RECOVER_STAGE: worker.recover, SEND_STAGE: worker.send}
     decided: list[Decided] = []

@@ -35,7 +35,7 @@ hold no such firing, stops it as it stops any order.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import NamedTuple
 
 from ithildinruntime.core import (
@@ -153,11 +153,14 @@ class Controls:
                 return Stopping("loss stop stands", True)
         return self.strategy(strategy, tries, clears)
 
-    def strategy(self, strategy: str, tries: Tries, clears: Clears) -> Stopping | None:
+    def strategy(
+        self, strategy: str, tries: Tries, clears: Clears, margin: timedelta = timedelta(0)
+    ) -> Stopping | None:
         """The strategy's own control that stops its orders, or `None` where none stands.
 
         Its off switch, its halts and a stale match record stop the strategy and
-        not the decision. One that cannot be read halts the decision.
+        not the decision. One that cannot be read halts the decision. `margin` is how
+        much longer the match record has to stay fresh.
         """
         account = self._account
         for name, key, folder in (
@@ -172,7 +175,7 @@ class Controls:
         if self._matched is None:
             return None
         try:
-            stale = self._matched.stale(tries)
+            stale = self._matched.stale(tries, margin)
         except Exception as error:
             down = isinstance(error, StoreError)
             return Stopping(f"match record unreadable: {code_of(error)}", True, down)

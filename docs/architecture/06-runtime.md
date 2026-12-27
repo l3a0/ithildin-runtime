@@ -1208,7 +1208,7 @@ A run that crashes between a halt and its record judges the request again from t
 
 #### The retiring check
 
-A strategy that is losing for good has to stop on a rule set in advance, from its sample's first session on. A **registered sample** is a paper run whose size, measures and limits one tracked file, its registration, fixed before it opened, as design.md's [A strategy is judged over a sample, and runs unchanged through it](../design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) says. The retiring check, in `runtime/supervisor/retiring.py`, runs in the same pass as the match, for the newest sample each strategy opened. It goes on past that sample's end while this release runs the strategy, or while the strategy holds a position or has an order out. An account that never opened a sample records that nothing was measured and trades on.
+A strategy that is losing for good has to stop on a rule set in advance, from its sample's first session on. A **registered sample** is a paper run whose size, measures and limits one tracked file, its registration, fixed before it opened, as design.md's [A strategy is judged over a sample, and runs unchanged through it](../design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) says. The retiring check, in `runtime/supervisor/retiring.py`, runs in the same pass as the match, for the newest sample each strategy opened. Where a newer sample is opened before its first session, the check goes on judging the earlier one through the day before that session. It goes on past a sample's end while this release runs the strategy, or while the strategy holds a position or has an order out. An account that never opened a sample records that nothing was measured and trades on.
 
 ##### What the retiring check compares
 
@@ -1220,9 +1220,11 @@ The net result comes from [the one function that works out a strategy's daily re
 2. A session whose mark was refused is marked at its official close instead, once a later session's stored bars hold that close. So one refused quote leaves one session not measured, rather than every session after it.
 3. A record the broker booked on its own, such as interest or a dividend, is left out of the fall. Each `MatchRecord` lists the amounts by kind.
 
+A mark taken at the last decision is not a mark at the close, which is what the registered measure uses. A fill in the closing auction also comes after that mark, so the fall holds the move between the two. The price is that this fall and one measured close to close can differ within a session, so a registration's limit has to allow for that difference. [#916](https://github.com/l3a0/ithildin-runtime/issues/916) sets the first one.
+
 ##### When a session is judged
 
-Each session is judged once, after its read after the close has stored a result, so that day's fills are in. The run's stop waits for it. A session nobody judged, such as one whose supervisor died, is judged at the next start, before any worker is released. The `MatchRecord` keeps the last session judged, so a halt a person cleared does not come back for that session.
+Each session is judged once, after its read after the close has stored a result, so that day's fills are in. The run's stop waits for it. A session nobody judged, such as one whose supervisor died, is judged at the next start, before any worker is released. Several such sessions are judged one at a time, oldest first, each on its own counts and its own fall and with no trade or fill of a later one, so the bound reached first is the one that ends the sample. The `MatchRecord` keeps the last session judged, so a halt a person cleared does not come back for that session.
 
 **Table:** What judging a session leads to
 
@@ -1230,10 +1232,10 @@ Each session is judged once, after its read after the close has stored a result,
 | --- | --- |
 | The fall is below the limit | Records the fall and the sample's counts |
 | The fall reached the limit in any session of the sample | Halts the strategy as `retired`, ends the sample if it is still open, and pages the owner |
-| An input is missing: a mark, the read after the close, a cost term, or a journal that holds an unmatched fill or one in dispute | Records why the session was not measured and pages. The second such session in a row, `RETIRING_MISSES`, halts the strategy as `retiring_unmeasured` |
-| The registration is missing, or is not the file the opening names | Halts the strategy as `registration_lost` at the start that finds it, once in each run while that lasts, and pages |
+| An input is missing: a mark, the read after the close, a cost term, or a journal that holds an unmatched fill or one in dispute nobody has cleared | Records why the session was not measured and pages, and one such session alone halts nothing. The second such session in a row, `RETIRING_MISSES`, halts the strategy as `retiring_unmeasured` |
+| The registration is missing, or is not the file the opening names | Halts the strategy as `registration_lost` at the start that finds it, once in each run while that lasts, and pages. An ended sample of a strategy this release no longer runs, with no position and no order out, halts nothing |
 
-Where the supervisor was off for several sessions, each session it cannot measure counts toward the two. Where it lost its own place too, such as after a rollback, they count as one, because the check cannot tell how many it had already judged.
+Where the supervisor was off for several sessions, each session it cannot measure counts toward the two, and the second one and the last one each raise a halt. Where it lost its own place too, such as after a rollback, they count as one, because the check cannot tell how many it had already judged.
 
 ##### What ends a sample
 
@@ -1253,9 +1255,28 @@ The first of these ends the sample. A `sample_ended` entry in the journal record
 | The broker traded the strategy itself, so the sample has no verdict | `broker_trade` |
 | The owner declared the end in a file beside the registration | The cause that file gives |
 
-The caps are read from the account's caps blob and from every verdict journaled since the opening. So a cap raised and lowered again between two reads still ends the sample. A cut, a limit returned to its opening value and a net cap that follows the account's value keep it open. A person's switch-off ends no sample and counts as no override, and the sessions it covers still count toward the registered size. A session a halt covered does not.
+The caps are read from the account's caps blob and from every verdict journaled since the opening. So a cap raised and lowered again between two reads still ends the sample. A cut, a limit returned to its opening value and a net cap that follows the account's value keep it open.
+
+**Table:** Which sessions count toward the registered size
+
+| What covered the session's decision | Does it count |
+| --- | --- |
+| Nothing | Yes |
+| A person's switch-off, or a person's pull of the kill switch | Yes, so a pause a person starts cannot stretch the sample. It ends no sample and counts as no override |
+| A halt of the whole account, or the loss stop | No, from the first decision after it was raised to the clear that released it |
+| A halt of the strategy, or [an old record](#when-execution-refuses-orders-on-an-old-record) execution refused its orders on | No, unless a person had switched the strategy off as well |
+
+Every session counts toward the longest span. A trade the broker made itself ends the sample only once the owner has confirmed that the trade was the broker's own.
 
 ##### In what order the check writes
+
+Each pass looks for ends in this order, and the first it finds is the sample's cause.
+
+1. What the journal already shows: a verdict whose caps stood above the opening's, then a trade the broker made itself.
+2. Each session still to judge, oldest first: the fall, then the counts.
+3. What stands now: a declared end, the decision path, and the caps.
+
+A pass that finds an order on its way to the broker writes no journal entry for the samples, and the next tick goes on from there. A halt takes no number in the journal, so it is written at once. An order is on its way from its `intent` entry until its `sending` entry, and an entry written between the two would make execution give the order up. An `intent` more than five minutes old holds nothing back, because the process that wrote it has died.
 
 A pass can die between any two writes, so the next pass has to finish the rest without doing anything twice.
 
@@ -1269,19 +1290,32 @@ A pass that dies between the page and the record pages once more. Once a run, th
 
 ##### What releases a retired strategy
 
-Only a newer registration's opening does. `ithildin halt clear` refuses the halt. Once the newer sample's first session has come, the supervisor journals a `clear` of the halt, naming the person who opened that sample. On an account whose caps set `release_needs_blob`, as live's do, that `clear` alone releases nothing, so switching the strategy back on stays the owner's.
+Only a newer registration's opening does. `ithildin halt clear` refuses the halt. Once the newer sample's first session has come, the supervisor journals a `clear` of the halt, naming the person who opened that sample. On an account whose caps set `release_needs_blob`, as live's do, that `clear` alone releases nothing. There the owner runs `ithildin halt clear` after it, which then stores the owner's release, so switching the strategy back on stays the owner's.
 
 ##### What the check leaves undone
 
-1. No halt cancels a working order, until [#306](https://github.com/l3a0/ithildin-runtime/issues/306) builds that.
-2. A retired strategy keeps its position until a person closes it, which [#738](https://github.com/l3a0/ithildin-runtime/issues/738) builds. The check goes on measuring that position.
-3. A release that adds a field to the hard caps cannot read the caps an older opening kept. The check then stops, and says so under [When the match cannot run](#when-the-match-cannot-run).
+1. The rest of what [#919](https://github.com/l3a0/ithildin-runtime/issues/919) lists for a registration: the largest share of decisions scored by replay, the longest total pause and the most overrides. The check reads none of the three.
+2. No halt cancels a working order, until [#306](https://github.com/l3a0/ithildin-runtime/issues/306) builds that.
+3. A retired strategy keeps its position until a person closes it, which [#738](https://github.com/l3a0/ithildin-runtime/issues/738) builds. The check goes on measuring that position.
+4. A release that adds a field to the hard caps cannot read the caps an older opening kept. The check then stops for the whole account, every strategy's included, and says so under [When the match cannot run](#when-the-match-cannot-run).
 
 ##### When execution refuses orders on an old record
 
-The supervisor runs both checks, so a supervisor that died leaves nothing to stop a strategy that is losing. Execution therefore reads the newest `MatchRecord`'s time before the plan, before the gate and before the broker call, in `execution/matched.py`. A record older than thirty minutes, `MATCH_BOUND`, or none in the fourteen days before, refuses each strategy's new orders, and the decision's stored result says why. A record exactly thirty minutes old still passes. A record that cannot be read halts the decision.
+The supervisor runs both checks, so a supervisor that died leaves nothing to stop a strategy that is losing. Execution therefore reads the newest `MatchRecord`'s time before the plan, before the gate and before the broker call, in `execution/matched.py`.
 
-Execution pages once each time the record goes stale. It stores no halt and cancels nothing, so orders go again as soon as the supervisor records a run. A limit on how many times a session that may happen waits, because it has never happened yet. The price is that a dead supervisor also refuses an order that would close a position. A backtest and a replay read no record, because no supervisor runs beside them.
+**Table:** What execution does with the newest record's age
+
+| The newest record | Before the plan | Before the gate and the broker call |
+| --- | --- | --- |
+| At most twenty-five minutes old | Plans | Sends |
+| Over twenty-five and at most thirty minutes old | Refuses each strategy's new orders | Sends |
+| Over thirty minutes old, `MATCH_BOUND`, or none in the fourteen days before | Refuses each strategy's new orders | Refuses the order |
+| Stamped more than a minute ahead of this machine's clock | Refuses each strategy's new orders | Refuses the order |
+| One that cannot be read | Halts the decision | Halts the decision |
+
+The plan asks for five minutes more, `PLAN_MARGIN`, because a pair's second order can go minutes after its first. Without them a record could go stale between the two and leave half a pair. A record stamped ahead says that one of two clocks is wrong, so its age is not known. The decision's stored result says why each order was refused.
+
+Execution pages once for each record that goes stale. It stores no halt and cancels nothing, so orders go again as soon as the supervisor records a run, or, after a record stamped ahead, once this machine's clock passes that stamp. A limit on how many times a session that may happen waits, because it has never happened yet. The price is that a dead supervisor also refuses an order that would close a position. A backtest and a replay read no record, because no supervisor runs beside them.
 
 #### When the match cannot run
 
@@ -2234,7 +2268,7 @@ The run's stop waits for four things, as design.md's [Who stores the stop, and w
 1. Every decision has a result.
 2. In shadow, paper and live, every blob a stored halt of the run names is stored, such as a fired loss stop's blob that S3 refused while the process holding it lives. An execution instance that waited on another's claim on a send, and whose read of the day's loss halted while it held a blob S3 has not stored, such as that firing's, stores a halt of its own beside the send result for this, which the supervisor reads once nothing else keeps the stop out, and at a stall, so the stall's alarm names its blobs. The latch tries `stop.json` on every exit that still holds a firing the journal never took, so the halt that comes with such a firing names it wherever S3 has not stored it. A halt the receive loop drops no longer keeps the stop waiting for its blobs, and its `HALT_DROPPED` alarm's reason names them, with the kill-switch step for `stop.json`, as [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says.
 3. Monitoring has recorded each of the plan's ping-only entries.
-4. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close, monitoring's daily report and its comparison with a replay of the same day each have a result at the session's last decision, a halted one included, as [When the read after the close goes wrong](#when-the-read-after-the-close-goes-wrong) says. The outcome match has also run at or after thirty minutes past the close, as [The outcome match and the retiring check](#the-outcome-match-and-the-retiring-check) says.
+4. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close, monitoring's daily report and its comparison with a replay of the same day each have a result at the session's last decision, a halted one included, as [When the read after the close goes wrong](#when-the-read-after-the-close-goes-wrong) says. The outcome match has also run at or after thirty minutes past the close, and the retiring check has judged the session of each strategy with a sample, as [The outcome match and the retiring check](#the-outcome-match-and-the-retiring-check) says.
 
 So execution serves a pull of the kill switch until the last moment a cancel could land, and the closing auction's fills are reconciled the same evening.
 

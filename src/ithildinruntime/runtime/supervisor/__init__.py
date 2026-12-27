@@ -51,8 +51,9 @@ One start runs in this order.
    monitoring has recorded every ping-only entry, and, outside a backtest,
    every blob a stored halt of the run names is stored, as `marks` says, a halt
    an instance waiting on another's claim stored beside a send result included,
-   the run's end has passed by `STOP_AFTER_CLOSE`, and the outcome match has
-   run at or after `IN_FLIGHT_AFTER_CLOSE` past the close. The run's end is the
+   the run's end has passed by `STOP_AFTER_CLOSE`, the outcome match has
+   run at or after `IN_FLIGHT_AFTER_CLOSE` past the close, and the retiring check
+   has judged the session of each strategy with a sample. The run's end is the
    later of its session's close and its last ping-only entry, so a holiday's
    run ends after its ping and an early close's after the full day's ping. The
    first holds only once execution's read after the close, `execution/close`, a
@@ -77,7 +78,8 @@ One start runs in this order.
 9. A result still missing `STALL_AFTER_CLOSE` past the close, a blob a stored
    halt names that is still not stored or a result that cannot be read that
    long past the close, an outcome match
-   that has not run since `IN_FLIGHT_AFTER_CLOSE` past the close, or a ping-only
+   that has not run since `IN_FLIGHT_AFTER_CLOSE` past the close, a retiring
+   check that has not judged the session, or a ping-only
    entry monitoring has not recorded that long past the entry's own time,
    alarms, naming each against its own time, and the start ends with no stop.
    Where this start's alarms named a strategy held, by its own hold, by a halt
@@ -108,6 +110,7 @@ from ithildinruntime.core import (
     LAUNCH_UNPLANNED,
     MATCH_BOUND,
     REGISTRATIONS,
+    RETIRED_STANDS,
     RUN_RECORD_FORMAT,
     SUPERVISOR_START_FORMAT,
     Alerts,
@@ -140,6 +143,7 @@ from ithildinruntime.core import (
     encode,
     heartbeat_key,
     is_halt_firing,
+    is_retired_firing,
     load_sessions,
     ping_entry_key,
     ping_times,
@@ -517,6 +521,8 @@ class Supervisor:
         held = []
         # Each standing halt's id, as `ithildin halt clear` takes it, so the alarm can name it.
         ids: list[str] = []
+        # A retired strategy's halt, which that command refuses.
+        retired: list[str] = []
         strays: list[str] = []
         test: ReleaseTest | None = None
         unknown = False
@@ -537,7 +543,9 @@ class Supervisor:
             if found is None:
                 continue
             named = f"{strategy}/{found[0].removesuffix('.json')}"
-            if is_halt_firing(named):
+            if is_retired_firing(named) and found[1] is None:
+                retired.append(named)
+            elif is_halt_firing(named):
                 ids.append(named)
             else:
                 # A blob whose name is no firing's id no clear can name, so it is named apart.
@@ -549,21 +557,29 @@ class Supervisor:
             else:
                 held.append(strategy)
         if held:
-            self._raise(
-                HALT_STANDS,
+            words = (
                 f"{self._deployment}: on {today.isoformat()} {', '.join(held)} is still held "
-                f"by a halt no clear has released, so it sends no new order. "
-                f"{who(self._mode)}, with `ithildin halt clear --account {self._account} <id> "
-                f"--reason <why>` for each halt"
-                + (f", the first standing of each strategy being {', '.join(ids)}" if ids else "")
-                + (
+                f"by a halt no clear has released, so it sends no new order"
+            )
+            if ids or not retired:
+                words += (
+                    f". {who(self._mode)}, with `ithildin halt clear --account {self._account} "
+                    "<id> --reason <why>` for each halt"
+                )
+            if ids:
+                words += f", the first standing of each strategy being {', '.join(ids)}"
+            if retired:
+                words += (
+                    f". {', '.join(retired)} says its strategy is retired, which that command "
+                    f"refuses: {RETIRED_STANDS}"
+                )
+            if strays:
+                words += (
                     f". {', '.join(strays)} holds as well, a blob no clear can name. The owner "
                     "reads it, and since the bucket refuses every delete in a halts folder, "
                     "removing it waits on #11"
-                    if strays
-                    else ""
-                ),
-            )
+                )
+            self._raise(HALT_STANDS, words)
         return held
 
     # Starting

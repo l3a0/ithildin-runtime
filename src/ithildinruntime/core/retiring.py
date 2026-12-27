@@ -52,8 +52,10 @@ UNMEASURED = "retiring_unmeasured"
 REGISTRATION_LOST = "registration_lost"
 # What ends a retired strategy's halt, as each command that shows one says.
 RETIRED_STANDS = (
-    "it lost what its registration allows, so no clear ends its halt. Only the opening of a sample "
-    "under a newer registration does, and the supervisor then journals the release"
+    "it lost what its registration allows, so no person's clear ends its halt. Only a sample "
+    "opened under a newer registration does, and the supervisor journals the clear at the start of "
+    "that sample's first session. Where the account asks for the owner's release, the owner runs "
+    "`ithildin halt clear` after that"
 )
 # How the name of a retired strategy's halt starts, as `keys.strategy_halt_key` builds it for the
 # supervisor.

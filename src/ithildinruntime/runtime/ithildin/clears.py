@@ -150,7 +150,9 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
             "release a halt that takes the name later. Run `ithildin halt clear` only for a firing "
             f"that stands. The firings that stand are: {ids}{held}"
         )
-    if is_retired_firing(firing):
+    # Nothing but the supervisor journals the first clear of a retired halt, so once one is there,
+    # what still holds it is the owner's release blob, which this command stores.
+    if is_retired_firing(firing) and firing not in view.clears:
         strategy = firing.partition("/")[0]
         raise Refused(f"{firing} says {strategy} is retired: {RETIRED_STANDS}")
     _capped(tools, account)

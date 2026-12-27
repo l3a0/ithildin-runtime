@@ -282,6 +282,7 @@ from .lease import (
     Taken,
     TakeoverRead,
 )
+from .matched import PLAN_MARGIN
 from .outside_pull import OutsidePulls
 from .patience import Patience, Tries, code_of
 from .shown import shows
@@ -1439,15 +1440,16 @@ class OrderPath:
         return tuple(answers)
 
     def off(self, strategy: str) -> str | None:
-        """Why a strategy is off, by its off switch or its halts, or `None` where neither stands.
+        """Why a strategy is off as a plan is made, or `None` where nothing holds it.
 
-        One that cannot be read halts the decision.
+        Its off switch, its halts and a match record too old for the whole plan
+        each do. One that cannot be read halts the decision.
         """
         self._one_account()
         shared = self._shared
         tries = shared.patience.tries(self._report)
         stopping = shared.controls.strategy(
-            strategy, tries, lambda: tries(shared.journal.view).clears
+            strategy, tries, lambda: tries(shared.journal.view).clears, PLAN_MARGIN
         )
         if stopping is None:
             return None

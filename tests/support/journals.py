@@ -7,7 +7,6 @@ nothing with the table in `journal/orders.py`.
 
 from __future__ import annotations
 
-import hashlib
 import random
 from bisect import bisect_left, bisect_right, insort
 from collections.abc import Iterator, Mapping
@@ -100,7 +99,7 @@ class Memory:
             raise KeyExists(key, "the key already holds a blob")
         self.blobs[key] = data
         insort(self._keys, key)
-        return _md5(data)
+        return tag_of(data)
 
     def get(self, key: str) -> bytes:
         self.gets += 1
@@ -120,30 +119,34 @@ class Memory:
             data = self.blobs[key]
         except KeyError:
             raise BlobMissing(key, "no blob at the key") from None
-        return StoredBlob(BlobRef(key, sha256_of(data)), _md5(data), AT)
+        return StoredBlob(BlobRef(key, sha256_of(data)), tag_of(data), AT)
 
     def replace_if_match(self, key: str, data: bytes, sha256: str, etag: str) -> str:
-        """Rewrite a blob only while it carries `etag`, whose tag is the MD5 of its bytes."""
+        """Rewrite a blob only while it carries `etag`, whose tag comes from its bytes."""
         if key not in self.blobs:
             raise BlobMissing(key, "no blob at the key to rewrite")
-        if _md5(self.blobs[key]) != etag:
+        if tag_of(self.blobs[key]) != etag:
             raise StaleTag(key, "the blob carries another tag")
         self.blobs[key] = data
-        return _md5(data)
+        return tag_of(data)
 
     def delete_if_match(self, key: str, etag: str) -> None:
         """Delete a blob only while it carries `etag`, as the `ithildin` tool's clears do."""
         if key not in self.blobs:
             raise BlobMissing(key, "no blob at the key to delete")
-        if _md5(self.blobs[key]) != etag:
+        if tag_of(self.blobs[key]) != etag:
             raise StaleTag(key, "the blob carries another tag")
         del self.blobs[key]
         self._keys.remove(key)
 
 
-def _md5(data: bytes) -> str:
-    # S3 gives a blob stored in one part the MD5 of its bytes as its tag.
-    return f'"{hashlib.md5(data).hexdigest()}"'
+def tag_of(data: bytes) -> str:
+    """The tag a fake store gives a blob, where the same bytes get the same tag, as in S3.
+
+    S3's own is the MD5 of a blob stored in one part. Nothing here reads a tag as one, and
+    CodeQL fails an MD5 of anything it takes for an account's id, so this is a SHA-256's start.
+    """
+    return f'"{sha256_of(data)[:32]}"'
 
 
 def add(journal: Journal, record: Record, at: datetime = AT) -> int:

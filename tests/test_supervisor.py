@@ -40,6 +40,7 @@ from ithildinruntime.core import (
     BlobRef,
     Clears,
     CodecError,
+    CostSchedule,
     DecisionResult,
     Halt,
     HaltRecord,
@@ -420,6 +421,50 @@ def test_a_result_missing_an_hour_after_the_close_ends_the_run_with_no_stop(
     (alarm,) = world.alarms()
     assert "execution/send at 2026-10-02T19:40Z" in alarm and "an hour after the close" in alarm
     assert "which stores the stop, or the run's halt where one is owed" in alarm
+
+
+@pytest.mark.parametrize("judged", [True, False], ids=["judged late", "never judged"])
+def test_the_stop_waits_for_the_retiring_check_and_the_stall_names_it(
+    world: World, monkeypatch: pytest.MonkeyPatch, judged: bool
+) -> None:
+    """Every result is stored, so the check alone holds the stop back."""
+    world.opened()
+    world.ran()
+    world.results()
+    world.timer.at = CLOSE
+    until = CLOSE + timedelta(minutes=20)
+    owes = property(lambda self: not judged or world.timer.at < until)
+    monkeypatch.setattr("ithildinruntime.runtime.supervisor.match.Match.owes", owes)
+    outcome = world.supervisor().run(TODAY)
+    if judged:
+        assert outcome.code == EXIT_STOPPED and world.timer.at >= until
+        return
+    assert outcome.code == EXIT_STALLED and _stop_of(world) is None
+    (alarm,) = world.alarms()
+    assert "the retiring check has not judged 2026-10-02's session an hour after" in alarm
+
+
+def test_the_check_charges_the_cost_terms_the_supervisor_was_given(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithildinruntime.runtime import supervisor
+
+    seen: list[object] = []
+
+    class _Match(supervisor.Match):
+        def __init__(self, **given: object) -> None:
+            seen.append(given["costs"])
+            super().__init__(**given)  # type: ignore[arg-type]
+
+    def costs(strategy: str) -> CostSchedule:
+        return CostSchedule({})
+
+    monkeypatch.setattr(supervisor, "Match", _Match)
+    world.opened()
+    world.ran()
+    world.results()
+    world.supervisor(costs=costs).run(TODAY)
+    assert seen == [costs]
 
 
 def test_the_stop_waits_for_the_read_after_the_close(world: World) -> None:
@@ -2465,6 +2510,35 @@ def test_a_hold_a_failed_check_left_is_named_at_a_later_clean_start(world: World
         rf"{CHAN}/supervisor-[a-z_]+-[0-9]{{8}}T[0-9]{{6}}Z-1(?![.\w])",
         alarm,
     ), alarm
+
+
+def test_a_retired_halt_is_named_at_a_start_with_no_command_to_clear_it(world: World) -> None:
+    world.opened()
+    world.ran()
+    world.results()
+    key = strategy_halt_key(ACCOUNT, CHAN, "supervisor", "retired", DECIDED[TODAY], 1)
+    world.put(key, b"{}")
+    assert world.supervisor().run(TODAY).code == EXIT_STOPPED
+    (alarm,) = world.alarms()
+    assert f"{CHAN} is still held by a halt no clear has released" in alarm
+    assert f"{CHAN}/supervisor-retired-" in alarm and "newer registration" in alarm
+    assert "for each halt" not in alarm
+
+
+def test_a_retired_halt_the_supervisor_cleared_names_the_owners_command(world: World) -> None:
+    """The caps ask for the owner's release, which that clear does not name."""
+    from ithildinruntime.journal import ClearEntry
+
+    world.opened()
+    world.ran()
+    world.results()
+    key = strategy_halt_key(ACCOUNT, CHAN, "supervisor", "retired", DECIDED[TODAY], 1)
+    world.put(key, b"{}")
+    firing = f"{CHAN}/{key.rsplit('/', 1)[1].removesuffix('.json')}"
+    add(world.journal, ClearEntry(firing, None, "a newer sample opened", BY))
+    assert world.supervisor().run(TODAY).code == EXIT_STOPPED
+    (alarm,) = world.alarms()
+    assert "ithildin halt clear" in alarm and firing in alarm and "is retired" not in alarm
 
 
 def test_a_hold_check_that_fails_mid_session_says_the_workers_run_on(world: World) -> None:

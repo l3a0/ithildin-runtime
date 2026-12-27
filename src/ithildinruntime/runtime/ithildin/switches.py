@@ -43,7 +43,6 @@ from typing import NoReturn
 
 from ithildinruntime.core import (
     NO_CLEAR,
-    RETIRED_STANDS,
     SWITCH_ENTRIES,
     SWITCH_PULLS,
     UNNAMED,
@@ -62,7 +61,6 @@ from ithildinruntime.core import (
     SwitchPull,
     body_bytes,
     cancel_cutoff,
-    is_retired_firing,
     is_switch_name,
     kill_switch_key,
     off_switch_key,
@@ -789,8 +787,8 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
     """Journal `strategy_on` naming the `off.json` it deletes, then delete it on its tag.
 
     It refuses a strategy with an unreleased firing of a strategy halt, naming
-    each, a retired strategy's among them. Nothing records a close still under
-    way yet, so it says it did not check that.
+    each. Nothing records a retired strategy or a close still under way yet, so
+    it says it did not check those two.
     """
     _named(account, strategy, stopping=False)
     by = _caller(tools)
@@ -832,8 +830,8 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
                 "run only deletes"
             )
         say(
-            "not checked: whether the strategy has a close still under way, since nothing records "
-            "one yet"
+            "not checked: whether the strategy is retired under the sample rules, or has a close "
+            "still under way, since nothing records either yet"
         )
         _delete(
             tools.store,
@@ -1350,13 +1348,9 @@ def _no_halt(tools: Tools, account: Account, strategy: str, view: View) -> None:
     named = [f.firing for f in standing if f.firing is not None]
     strays = [str(f.key) for f in standing if f.firing is None]
     said = "; ".join(
-        f"ithildin halt clear --account {account.name} {n} --reason <why>"
-        for n in named
-        if not is_retired_firing(n)
+        f"ithildin halt clear --account {account.name} {n} --reason <why>" for n in named
     )
-    held = f". Clear each first: {said}" if said else ""
-    if any(is_retired_firing(n) for n in named):
-        held += f". {strategy} is retired: {RETIRED_STANDS}"
+    held = f". Clear each first: {said}" if named else ""
     stray = (
         f". {', '.join(strays)} holds as well, a blob no clear can name, which the owner reads"
         if strays

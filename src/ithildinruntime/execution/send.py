@@ -2457,7 +2457,7 @@ def _synced(view: View, recovered: int, seq: int, ref: BlobRef, read: AccountRea
     tool, a contract-suite run's `suite_end`, which a person's release may
     write and which moves no book, a `breaker_release`, which another
     instance's breaker may write and which moves no book either, and a
-    `sample_ended`, which the supervisor is to write and which moves none. A
+    `sample_ended`, which the supervisor writes and which moves none. A
     sample's opening, `sample_opened`, is a person's entry. None of a
     person's kinds moves a book recover stored: a `clear` releases only an
     unmatched entry or a dispute, and recover's book halts while either stands,

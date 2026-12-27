@@ -38,6 +38,7 @@ __all__ = [
     "STALL",
     "STARTS_UNREAD",
     "REGISTRATION_MISSING",
+    "RETIRE_MISSED",
     "RETIRE_REACHED",
     "RETIRE_UNMEASURED",
     "SAMPLE_ENDED",
@@ -211,9 +212,23 @@ MATCH_STOPPED = Kind("supervisor.match-stopped", _SAMPLES, _STOPPED)
 # What the retiring check pages. Each is scoped by strategy too, and the first two name what the
 # strategy holds nowhere, as every page does.
 _RETIRED = "A strategy's retiring result was reached, or its measure could not be computed"
-RETIRE_REACHED = Kind("supervisor.retired", _SAMPLES, _RETIRED, EXPLAIN, Clears.OWNER, _HELD_STEP)
+RETIRE_REACHED = Kind(
+    "supervisor.retired",
+    _SAMPLES,
+    _RETIRED,
+    EXPLAIN,
+    Clears.OWNER,
+    f"{_HELD_STEP}. No command clears this halt before a newer registration's sample starts",
+)
 RETIRE_UNMEASURED = Kind(
     "supervisor.retiring-unmeasured", _SAMPLES, _RETIRED, EXPLAIN, Clears.BY_MODE, _HELD_STEP
+)
+# The first session in a row the check could not measure, which halts nothing.
+RETIRE_MISSED = Kind(
+    "supervisor.retiring-missed",
+    _SAMPLES,
+    "A session's retiring check could not be measured, which alone halts nothing",
+    STATUS,
 )
 REGISTRATION_MISSING = Kind(
     "supervisor.registration-lost",
