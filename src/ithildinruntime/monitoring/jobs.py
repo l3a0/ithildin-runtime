@@ -4,12 +4,14 @@ docs/design.md's `### Faults are expected, and the platform checks itself while
 it runs` asks monitoring to read the age of each such job and page one past its
 bound, because a ping says only that a decision finished. `JobAges` runs each
 job's check at every decision and every ping-only entry, before the ping, and
-pages what it finds. The daily report is the first job, and the outcome match
-with the retiring check the second, as `MatchJob` says.
+pages what it finds. The daily report is the first job, the outcome match
+with the retiring check the second, as `MatchJob` says, and the comparison with
+a replay the third, as `ReplayJob` says.
 
 1. **A job says what it owes at an entry's time.** Its `late` gives `None`
    where nothing is owed or what is owed has run, a `Late` where it has not,
-   and raises `Unread` where it cannot tell.
+   and raises `Unread` where it cannot tell. A job that can owe several at once
+   gives them all in an `Owed`, so one it cannot tell of hides no other.
 2. **Each cause pages once in a run.** The claim's key names the job and what
    it owes, so every later entry of the run that meets the same cause stays
    quiet.
@@ -41,16 +43,43 @@ position moves and at least every `MATCH_EVERY`. A record older than
 `MATCH_BOUND` at the entry's time, none at all, or one that is no record this
 release reads, is late. The retiring check runs in the same pass and the same
 record, so the one job watches both.
+
+The comparison's check runs on shadow and on paper, outside the comparison
+itself, which pages nothing where it never ran. It takes four steps.
+
+1. **Which sessions it checks.** It walks back day by day from the day before
+   the entry's own run, which keys a run by its date, to the newest run in which
+   monitoring stored a result with no halt or a ping-only record, that run
+   included. So each session is checked by the next run in which monitoring
+   works, and a session skipped between two compared ones still alerts. A halt
+   there proves nothing, because the supervisor writes one for every stage of a
+   run it halts. A session's own run never checks it, because the comparison
+   runs after the last decision's entry.
+2. **Where the walk stops.** It goes back `REPLAY_LOOK_BACK` at most, so a new
+   deployment's first run ends its search. It also stops once the store has not
+   answered for `_MOST_UNREAD` plans, each of which has alerted, and a later
+   entry walks again. A plan that was read and holds no plan alerts and stops
+   nothing, since no later entry would read it either.
+3. **What owes a result.** A run whose `plan.json` holds a decision, one with
+   every strategy off included. A day with no plan held no run, and a plan that
+   cannot be read alerts rather than reading as no session.
+4. **What counts as one.** A result at the plan's last decision, with no halt,
+   that lists the comparison once, and a comparison whose bytes match. An
+   absent, empty, halted or unreadable one is late. Its reason quotes no halt
+   and no stored value, since paper's could name an order.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import NamedTuple, Protocol
 
 from ithildinruntime.core import (
     MATCH_BOUND,
+    MONITORING_STAGE,
+    REPLAY_OUTPUT,
+    REPLAY_STAGE,
     REPORT_OUTPUT,
     REPORT_STAGE,
     BlobMissing,
@@ -71,16 +100,34 @@ from ithildinruntime.core import (
     match_prefix,
     output_key,
     page_claim_key,
+    ping_entry_key,
     plan_key,
     result_key,
     run_part,
     sha256_of,
 )
 
-from .alarms import JOB_UNREAD, MATCH_LATE, REPORT_LATE
+from .alarms import JOB_UNREAD, MATCH_LATE, REPLAY_LATE, REPORT_LATE
 from .pages import Pages
 
-__all__ = ["Job", "JobAges", "Late", "MatchJob", "ReportJob", "Unread"]
+__all__ = [
+    "REPLAY_LOOK_BACK",
+    "Job",
+    "JobAges",
+    "Late",
+    "MatchJob",
+    "Owed",
+    "ReplayJob",
+    "ReportJob",
+    "Unread",
+]
+
+# How far back the comparison's check looks for a run in which monitoring worked. No session
+# reaches it while monitoring works, and past it the dead-man check has paged each one.
+REPLAY_LOOK_BACK = timedelta(days=31)
+# The plans the store may leave unanswered at one entry before the walk stops, so a store that
+# answers nothing holds the entry's ping for a few reads rather than for a month of them.
+_MOST_UNREAD = 3
 
 
 class Late(NamedTuple):
@@ -91,12 +138,23 @@ class Late(NamedTuple):
 
 
 class Unread(Exception):
-    """A job that cannot tell whether it ran: the part of its claim's key, and why."""
+    """A job that cannot tell whether it ran: the part of its claim's key, and why.
 
-    def __init__(self, name: str, reason: str) -> None:
+    `unanswered` says the store gave no answer, so a later read may.
+    """
+
+    def __init__(self, name: str, reason: str, *, unanswered: bool = False) -> None:
         super().__init__(reason)
         self.name = name
         self.reason = reason
+        self.unanswered = unanswered
+
+
+class Owed(NamedTuple):
+    """Everything a job owes at once, and everything it cannot tell of."""
+
+    late: tuple[Late, ...]
+    unread: tuple[Unread, ...]
 
 
 class Job(Protocol):
@@ -105,7 +163,7 @@ class Job(Protocol):
     name: str
     kind: Kind
 
-    def late(self, at: datetime) -> Late | None: ...
+    def late(self, at: datetime) -> Late | Owed | None: ...
 
 
 class JobAges:
@@ -120,16 +178,20 @@ class JobAges:
     def check(self, at: datetime) -> None:
         for job in self._jobs:
             try:
-                late = job.late(at)
+                found = job.late(at)
             except Unread as unread:
                 self._unread(job, unread.name, unread.reason, at)
                 continue
             except Exception as error:
                 self._unread(job, "error", f"{type(error).__name__}: {error}", at)
                 continue
-            if late is not None:
+            if not isinstance(found, Owed):
+                found = Owed(() if found is None else (found,), ())
+            for late in found.late:
                 claim = page_claim_key(self._deployment, self._run, f"{job.name}-late-{late.name}")
                 self._pages.page(job.kind(late.reason, scope=f"{job.name}:{late.name}"), claim)
+            for unread in found.unread:
+                self._unread(job, unread.name, unread.reason, at)
 
     def _unread(self, job: Job, name: str, reason: str, at: datetime) -> None:
         alarm = JOB_UNREAD(
@@ -203,32 +265,10 @@ class ReportJob:
 
     def _missing(self, run: str, last: datetime) -> str | None:
         """Why the report at the decision `last` of `run` reads as missing, or `None`."""
-        key = result_key(self._deployment, run, last, REPORT_STAGE)
-        try:
-            found = decode(self._store.get(key), DecisionResult)
-        except BlobMissing:
-            return f"{key} is not stored"
-        except StoreError as error:
-            return f"{key} could not be read: {code_of(error)}"
-        except CodecError as error:
-            return f"{key} is no decision result: {error}"
-        if found.header.decision_at != last:
-            return f"{key} names the decision at {found.header.decision_at.isoformat()}"
-        if found.halt is not None:
-            return f"{key} holds a halt: {found.halt.reason}"
-        want = output_key(self._deployment, run, last, REPORT_STAGE, REPORT_OUTPUT)
-        listed = [ref for ref in found.outputs if ref.key == want]
-        if len(listed) != 1:
-            return f"{key} lists {want} {len(listed)} times, not once"
-        try:
-            data = self._store.get(want)
-        except BlobMissing:
-            return f"{want} is not stored"
-        except StoreError as error:
-            return f"{want} could not be read: {code_of(error)}"
-        if sha256_of(data) != listed[0].sha256:
-            return f"{want} does not hold the bytes {key} lists"
-        return None
+        why = _lacks(self._store, self._deployment, run, last, REPORT_STAGE, REPORT_OUTPUT)
+        if why is None:
+            return None
+        return f"{why.said}: {why.quoted}" if why.quoted else why.said
 
 
 class MatchJob:
@@ -275,3 +315,148 @@ class MatchJob:
             f"{at:%Y-%m-%dT%H:%M}Z, past their bound of {int(MATCH_BOUND.total_seconds() // 60)} "
             f"minutes, having judged through journal entry {record.through}",
         )
+
+
+class ReplayJob:
+    """The comparison with a replay, owed by each session since monitoring last worked."""
+
+    name = "replay"
+    kind = REPLAY_LATE
+
+    def __init__(self, store: BlobStore, *, deployment: str, run: str) -> None:
+        self._store = store
+        self._deployment = deployment
+        self._own = date.fromisoformat(run)
+        # Each earlier day's plan once read, `None` where it holds no run, and what each settled.
+        self._plans: dict[date, Plan | None] = {}
+        self._monitored: dict[date, bool] = {}
+        self._written: set[date] = set()
+
+    def late(self, at: datetime) -> Owed:
+        late: list[Late] = []
+        unread: list[Unread] = []
+        unanswered = 0
+        for back in range(1, REPLAY_LOOK_BACK.days + 1):
+            day = self._own - timedelta(days=back)
+            try:
+                plan = self._plan(day)
+            except Unread as error:
+                unread.append(error)
+                unanswered += error.unanswered
+                if unanswered == _MOST_UNREAD:
+                    break
+                continue
+            if plan is None:
+                continue
+            if (why := self._missing(day, plan)) is not None:
+                late.append(
+                    Late(
+                        day.isoformat(),
+                        f"the session of {day.isoformat()} has no result of its comparison with "
+                        f"its replay at the entry of {at:%Y-%m-%dT%H:%M}Z, in a later run, so "
+                        f"nothing says its orders match: {why}",
+                    )
+                )
+            if self._ran(day, plan):
+                break
+        return Owed(tuple(reversed(late)), tuple(reversed(unread)))
+
+    def _plan(self, day: date) -> Plan | None:
+        """The plan of the run on `day`, or `None` where no run started."""
+        if day in self._plans:
+            return self._plans[day]
+        key = plan_key(self._deployment, day.isoformat())
+        name = f"plan-{day.isoformat()}"
+        try:
+            plan = decode(self._store.get(key), Plan)
+        except BlobMissing:
+            plan = None
+        except StoreError as error:
+            why = f"{key} could not be read: {code_of(error)}"
+            raise Unread(name, why, unanswered=True) from None
+        except CodecError:
+            raise Unread(name, f"{key} is no plan this release reads") from None
+        self._plans[day] = plan
+        return plan
+
+    def _missing(self, day: date, plan: Plan) -> str | None:
+        """Why the session of `day` reads as not compared, or `None` where it is or owes none."""
+        if day in self._written or not plan.decisions:
+            return None
+        run, last = day.isoformat(), max(d.at for d in plan.decisions)
+        why = _lacks(self._store, self._deployment, run, last, REPLAY_STAGE, REPLAY_OUTPUT)
+        if why is None:
+            self._written.add(day)
+            return None
+        return why.said
+
+    def _ran(self, day: date, plan: Plan) -> bool:
+        """Whether monitoring itself stored a result or a ping-only record in the run on `day`.
+
+        A result that holds a halt may be the supervisor's, which writes one for
+        each stage of a run it halts, so it reads as no. So does one that cannot
+        be read. Each such no only makes the walk check more.
+        """
+        if day in self._monitored:
+            return self._monitored[day]
+        run = day.isoformat()
+        try:
+            ran = any(
+                self._holds(result_key(self._deployment, run, d.at, MONITORING_STAGE), halted=False)
+                for d in reversed(plan.decisions)
+            ) or any(
+                self._holds(ping_entry_key(self._deployment, run, ping)) for ping in plan.pings
+            )
+        except StoreError:
+            return False
+        self._monitored[day] = ran
+        return ran
+
+    def _holds(self, key: str, *, halted: bool = True) -> bool:
+        """Whether the store holds a blob at `key`, which `halted` lets be a halt's result."""
+        try:
+            if halted:
+                self._store.head(key)
+                return True
+            return decode(self._store.get(key), DecisionResult).halt is None
+        except (BlobMissing, CodecError):
+            return False
+
+
+class _Lack(NamedTuple):
+    """Why a stage's one output reads as missing, and what the stored value itself said."""
+
+    said: str
+    quoted: str = ""
+
+
+def _lacks(
+    store: BlobStore, deployment: str, run: str, last: datetime, stage: str, output: str
+) -> _Lack | None:
+    """Why `stage`'s `output` at the decision `last` of `run` reads as missing, or `None`."""
+    key = result_key(deployment, run, last, stage)
+    try:
+        found = decode(store.get(key), DecisionResult)
+    except BlobMissing:
+        return _Lack(f"{key} is not stored")
+    except StoreError as error:
+        return _Lack(f"{key} could not be read: {code_of(error)}")
+    except CodecError as error:
+        return _Lack(f"{key} is no decision result", str(error))
+    if found.header.decision_at != last:
+        return _Lack(f"{key} names the decision at {found.header.decision_at.isoformat()}")
+    if found.halt is not None:
+        return _Lack(f"{key} holds a halt", found.halt.reason)
+    want = output_key(deployment, run, last, stage, output)
+    listed = [ref for ref in found.outputs if ref.key == want]
+    if len(listed) != 1:
+        return _Lack(f"{key} lists {want} {len(listed)} times, not once")
+    try:
+        data = store.get(want)
+    except BlobMissing:
+        return _Lack(f"{want} is not stored")
+    except StoreError as error:
+        return _Lack(f"{want} could not be read: {code_of(error)}")
+    if sha256_of(data) != listed[0].sha256:
+        return _Lack(f"{want} does not hold the bytes {key} lists")
+    return None

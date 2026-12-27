@@ -16,17 +16,20 @@ The worker also runs the daily report's row, `REPORT_ROW`, where the table holds
 it, after the read after the close. The report reads the deployment's account's
 journal, which the worker names, and the tracked stress records. In shadow, paper
 and live its stage and its ping-only entries read the age of the report and of
-the outcome match's newest record, through one `JobAges`. A backtest reads
-neither, since its one run spans many sessions and runs no match.
+the outcome match's newest record, and on shadow and paper whether each earlier
+session has its comparison, through one `JobAges`. A backtest reads
+none, since its one run spans many sessions and runs no match.
 
 It runs the comparison with a replay of the same day, `REPLAY_ROW`, where the
 table holds it, after the send stage. Its bound is half of the supervisor's
-`STALL_AFTER_CLOSE`. Only shadow compares: a backtest is its own replay, and
-paper's comparison is #57's. The worker hands that stage a `Replayer`, which
-runs a decision's stages again in a folder under `replay_root`, monitoring's
-own state directory, and reads the account's journal and blobs through the
-worker's store. A worker that names no account or no folder replays nothing,
-so each decision whose send stage read every input is not compared.
+`STALL_AFTER_CLOSE`. Shadow and paper compare, each by its own rules, as
+`monitoring/replay.py` and `monitoring/paper.py` say. A backtest is its own
+replay, and the Live step decides whether live compares. The worker hands that
+stage a `Replayer`, which runs a decision's stages again in a folder under
+`replay_root`, monitoring's own state directory, and reads the account's
+journal and blobs through the worker's store. A worker that names no account or
+no folder replays nothing, so each decision whose send stage read every input
+is not compared.
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ from __future__ import annotations
 import secrets
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 from ithildinruntime.core import (
@@ -55,13 +59,16 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.monitoring import (
     DeadMan,
+    Job,
     JobAges,
     LoadFinding,
     MatchJob,
     MonitoringStage,
     Pages,
+    PaperReplayStage,
     PingOnly,
     Pushes,
+    ReplayJob,
     ReplayStage,
     ReportJob,
     ReportStage,
@@ -152,13 +159,22 @@ class MonitoringWorker:
             if trading
             else None
         )
-        # The jobs whose age monitoring reads at each entry: the daily report and the match.
+        compares = Mode(mode) in (Mode.SHADOW, Mode.PAPER)
+        # The jobs whose age monitoring reads at each entry: the daily report, the match, and
+        # the comparison with a replay where the mode runs one.
+        aged: list[Job] = (
+            [
+                ReportJob(store, deployment=deployment, mode=mode),
+                MatchJob(store, deployment=deployment, run=plan.run),
+            ]
+            if trading
+            else []
+        )
+        if compares:
+            aged.append(ReplayJob(store, deployment=deployment, run=plan.run))
         jobs = (
             JobAges(
-                [
-                    ReportJob(store, deployment=deployment, mode=mode),
-                    MatchJob(store, deployment=deployment, run=plan.run),
-                ],
+                aged,
                 pages=self.pages,
                 deployment=deployment,
                 run=plan.run,
@@ -246,9 +262,9 @@ class MonitoringWorker:
             )
         if REPLAY_STAGE in {stage.name for stage in table.stages}:
             replayed = table.stage(REPLAY_STAGE)
-            compares = Mode(mode) is Mode.SHADOW
             replayer = (
                 Replayer(
+                    mode=mode,
                     source=store,
                     root=replay_root,
                     account=account,
@@ -262,7 +278,13 @@ class MonitoringWorker:
                 if compares and account is not None and replay_root is not None
                 else None
             )
-            self.handlers[REPLAY_STAGE] = ReplayStage(
+            # Paper is judged by its orders, and shadow by its plans, verdicts and halts.
+            made = (
+                partial(PaperReplayStage, ran={d.at: d.strategies for d in plan.decisions})
+                if Mode(mode) is Mode.PAPER
+                else ReplayStage
+            )
+            self.handlers[REPLAY_STAGE] = made(
                 storage,
                 pages=self.pages,
                 stage=replayed.name,

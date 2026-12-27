@@ -37,6 +37,9 @@ doubt falls, by the error that costs it less.
   it is gone, it would explain every difference where shadow stopped, so the
   replay would stay silent until a clear of a later second, while read as
   removed it pages.
+- On paper that replay also asks which orders went out past a pull, and there it
+  reads one in doubt as standing. Read as removed while it stands, it would hide
+  such an order, while read as standing it pages.
 
 `cancels_done` is the one rule for which `switch_done` covers a pull: its own
 version's, or one of a version stored strictly later, since execution journals
@@ -149,7 +152,8 @@ def standing_pulls(
     `persons`. Records of any other kind are passed over. A name with no pull
     standing is left out, so an empty mapping says no pull stands.
     `stand_in_doubt` says whether a pull in doubt, as the module says, reads as
-    standing, as the clear reads it, or as removed, as the replay reads it.
+    standing, as the clear reads it and paper's check of sent orders does, or as
+    removed, as the replay reads it.
     """
     pulls: dict[int, tuple[str, datetime, str, str | None]] = {}
     created = _Cleared()
