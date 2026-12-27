@@ -299,18 +299,29 @@ def _is_day(run: str) -> bool:
         return False
 
 
-def newest_digest(
-    shadow: BlobStore, deployments: Iterable[str], now: datetime
-) -> tuple[str, tuple[str, ...]]:
+@dataclass(frozen=True)
+class Newest:
+    """The release a run by hand judges while a sample is open.
+
+    `session` is the finished session it came from, or None where every run was passed over, and
+    then `digest` is the newest run's. `passed` names each run passed over, and why.
+    """
+
+    digest: str
+    session: str | None
+    passed: tuple[str, ...]
+
+
+def newest_digest(shadow: BlobStore, deployments: Iterable[str], now: datetime) -> Newest:
     """The release of shadow's newest finished session, and each run passed over to find it.
 
     A run by hand during a sample judges this one, since shadow's pin moves with every merge and
     a release merged since the session has none to be healthy on. Two runs are passed over,
     because `healthy` counts neither, so either would keep an earlier healthy release from paper:
-    one with no decision on a day with no full session, such as a market holiday, and a session a
-    drill halted. A run with no decision on a full trading day is never passed over, because its
-    release lost that day's decisions, so `healthy` waits and names the day. Where every run is
-    passed over, the newest one's release stands, and `healthy` says why it waits.
+    a market holiday's, which holds no decision, and a session a drill halted. A run with no
+    decision on a trading day, an early close included, is never passed over, because its release
+    may have lost that day's decisions. Where every run is passed over, the newest one's release
+    stands, and `healthy` says why it waits.
     """
     runs = sorted(
         (
@@ -322,22 +333,23 @@ def newest_digest(
     )
     if not runs:
         raise NotYet(f"shadow has finished no run since {(now - LOOK_BACK).date()}")
+    table = load_sessions()
     passed: list[str] = []
     for run, deployment, release in runs:
         where = f"{deployment}'s session {run}"
         plan = _decoded(shadow, plan_key(deployment, run), Plan, f"{where}'s plan")
-        if plan is not None and not plan.decisions and plan.pings:
-            try:
-                _no_full_session(where, run)
-            except NotYet:
-                return release, tuple(passed)
+        if plan is not None and not plan.decisions:
+            day = date.fromisoformat(run)
+            closed = table.first <= day <= table.last and day not in table.sessions
+            if not (closed and plan.pings):
+                return Newest(release, where, tuple(passed))
             passed.append(f"{where} on {release}, which held no decision")
             continue
         keys = drilled(shadow, release, now).get((deployment, run))
         if keys is None:
-            return release, tuple(passed)
+            return Newest(release, where, tuple(passed))
         passed.append(f"{where} on {release}, which a drill halted, by {' and '.join(keys)}")
-    return runs[0][2], ()
+    return Newest(runs[0][2], None, tuple(passed))
 
 
 def shadow_digest(shadow: BlobStore) -> str:

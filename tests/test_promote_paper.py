@@ -3283,7 +3283,30 @@ def test_with_a_sample_open_a_holiday_s_run_never_keeps_a_fix_from_paper(world: 
     write_holiday(world.shadow, CHRISTMAS, plan_release=LATER, stop_release=LATER)
     names, now = ["shadow"], datetime(2026, 12, 26, 2, tzinfo=UTC)
     said = f"shadow's session 2026-12-25 on {LATER}, which held no decision"
-    assert promotion.newest_digest(world.shadow, names, now) == (DIGEST, (said,))
+    found = promotion.newest_digest(world.shadow, names, now)
+    assert found == promotion.Newest(DIGEST, "shadow's session 2026-12-23", (said,))
+
+
+@pytest.mark.parametrize(
+    ("day", "pinged"), [(date(2026, 11, 27), True), (CHRISTMAS, False)],
+    ids=["early-close", "holiday-with-no-ping"],
+)  # fmt: skip
+def test_with_a_sample_open_a_run_that_may_have_lost_its_day_is_never_passed_over(
+    world: World, day: date, pinged: bool
+) -> None:
+    before = day - timedelta(days=2)
+    at = datetime(before.year, before.month, before.day, 20, 40, tzinfo=UTC)
+    _only_session(world, run=before.isoformat(), at=at)
+    ended, run = at + timedelta(days=2), day.isoformat()
+    plan = Plan(
+        format=1, deployment="shadow", run=run, mode=Mode.SHADOW, release=LATER,
+        decisions=(), pings=(ended,) if pinged else (),
+    )  # fmt: skip
+    _put(world.shadow, plan_key("shadow", run), encode(plan))
+    stop = RunStop(format=1, deployment="shadow", run=run, release=LATER, stopped_at=ended)
+    _put(world.shadow, run_stop_key("shadow", run), encode(stop))
+    found = promotion.newest_digest(world.shadow, ["shadow"], ended + timedelta(hours=6))
+    assert found == promotion.Newest(LATER, f"shadow's session {run}", ())
 
 
 def test_with_a_sample_open_a_release_that_lost_a_day_s_decisions_is_never_passed_over(
@@ -3322,8 +3345,8 @@ def test_where_every_session_was_drilled_the_newest_release_waits(world: World, 
     write_session(world.shadow, run="2026-12-04", at=after, release=OLDER)
     write_drill(world.shadow, session="2026-12-04", digest=OLDER)
     write_drill(world.shadow, at=DRILLED_AT + timedelta(hours=1))
-    names = ["shadow"]
-    assert promotion.newest_digest(world.shadow, names, NOW + timedelta(days=1)) == (OLDER, ())
+    found = promotion.newest_digest(world.shadow, ["shadow"], NOW + timedelta(days=1))
+    assert (found.digest, found.session, len(found.passed)) == (OLDER, None, 2)
 
 
 def test_with_a_sample_open_a_later_run_with_no_plan_refuses(world: World) -> None:
@@ -3339,7 +3362,8 @@ def test_with_a_sample_open_a_later_run_with_no_plan_refuses(world: World) -> No
 def test_a_drill_that_halts_nothing_never_passes_over_its_session(world: World) -> None:
     assert not DRILLS["push-topic"].halts
     write_drill(world.shadow, "push-topic")
-    assert promotion.newest_digest(world.shadow, ["shadow"], NOW) == (DIGEST, ())
+    found = promotion.newest_digest(world.shadow, ["shadow"], NOW)
+    assert found == promotion.Newest(DIGEST, "shadow's session 2026-12-03", ())
 
 
 def test_which_prints_the_release_a_run_by_hand_would_take(
@@ -3352,10 +3376,20 @@ def test_which_prints_the_release_a_run_by_hand_would_take(
     )
     before = set(world.shadow.list("", None))
     assert SCRIPT.main(["--which"], now=lambda: NOW) == 0
-    assert capsys.readouterr().out == f"release {DIGEST}\ncommit {COMMIT}\n"
+    held = f"release {DIGEST}\ncommit {COMMIT}\n"
+    assert capsys.readouterr().out == f"from shadow's session 2026-12-03\n{held}"
     assert SCRIPT.main(["--which"], now=lambda: NOW + timedelta(days=30)) == 1
     assert "no release: shadow has finished no run since" in capsys.readouterr().out
     assert set(world.shadow.list("", None)) == before
+    key = write_drill(world.shadow)
+    assert SCRIPT.main(["--which"], now=lambda: NOW) == 0
+    assert capsys.readouterr().out == (
+        f"passed over shadow's session 2026-12-03 on {DIGEST}, which a drill halted, by {key}\n"
+        f"from no session that counts, so a run would wait\n{held}"
+    )
+    write_session(world.shadow, run="2026-12-04", at=AT + timedelta(days=1), release=LATER)
+    assert SCRIPT.main(["--which"], now=lambda: NOW + timedelta(days=1)) == 1
+    assert "no release: shadow holds no deploy record" in capsys.readouterr().out
 
 
 def test_with_a_sample_open_a_shadow_that_finished_no_session_waits(world: World, capsys) -> None:

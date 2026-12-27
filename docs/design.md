@@ -3759,7 +3759,7 @@ Mark Douglas's book *Trading in the Zone* (Prentice Hall Press, 2000) supplies t
    5. Each holding cost [A fill is measured from the decision](#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control) lists. One the measures count names its source, and one they leave out names its source or why it has none.
    6. How many variants, settings and universes were tried to reach the strategy, or why the count is unknown.
 
-   The reversion result, the half-life, the break reading's range and the losses to expect come from data already read, so each is exploratory and judges nothing.
+   The reversion result, the half-life, the break reading's range, the losses to expect and the retiring rule's false rate come from data already read, so each is exploratory and judges nothing.
 
    No file changes once merged. A changed term takes a new file, and the old one gets an end file beside it that says the sample never opened.
 

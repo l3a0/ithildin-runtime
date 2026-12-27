@@ -102,8 +102,8 @@ the run, `schedule` or `workflow_dispatch`, in `EVENT`, and the owner's reason, 
 `REASON`.
 
 `uv run --locked --extra ithildin python scripts/promote_paper.py --which` prints the release a
-run by hand would take while a sample is open, and the commit it was built from. It reads
-shadow's bucket alone, with the shell's own AWS login, and writes and reports nothing.
+run by hand would take while a sample is open, its session and the commit it was built from. It
+reads shadow's bucket alone, with the shell's own AWS login, and writes and reports nothing.
 """
 
 from __future__ import annotations
@@ -498,13 +498,14 @@ class Promote:
             print("pass: no registered sample is open on paper, so the run takes shadow's pin")
             return
         names = [d.name for d in SHADOW.deployments]
-        self.digest, passed = promotion.newest_digest(self.shadow, names, self.at)
+        newest = promotion.newest_digest(self.shadow, names, self.at)
+        self.digest = newest.digest
         print(
             "pass: a registered sample is open on paper, and the owner gave a reason, so the run "
             f"takes the release shadow last finished a session on, {self.digest}, and owes the "
             "sample a replay"
         )
-        for one in passed:
+        for one in newest.passed:
             print(f"pass: it passes over {one}")
         if pinned != self.digest:
             print(
@@ -867,14 +868,15 @@ def metric_data(reason: Reason | None) -> list[dict]:
 def which(shadow: BlobStore, now: datetime) -> int:
     """Print the release a run by hand would take while a sample is open, and its commit."""
     try:
-        digest, passed = promotion.newest_digest(shadow, [d.name for d in SHADOW.deployments], now)
-        commit = promotion.deploy_commit(shadow, digest)
+        newest = promotion.newest_digest(shadow, [d.name for d in SHADOW.deployments], now)
+        commit = promotion.deploy_commit(shadow, newest.digest)
     except (NotYet, Refused) as error:
         print(f"no release: {error}")
         return 1
-    for one in passed:
+    for one in newest.passed:
         print(f"passed over {one}")
-    print(f"release {digest}\ncommit {commit}")
+    print(f"from {newest.session or 'no session that counts, so a run would wait'}")
+    print(f"release {newest.digest}\ncommit {commit}")
     return 0
 
 

@@ -302,7 +302,8 @@ class ExpectedLosses:
 class Retiring:
     """The fall of the net result from its peak, in dollars, that retires the strategy.
 
-    `false_rate` is how often it would retire a strategy that works.
+    `false_rate` is how often it would retire a strategy that works. It comes from data already
+    read, so it is exploratory.
     """
 
     fall: Decimal = _key(_above)
