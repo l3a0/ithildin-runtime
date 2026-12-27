@@ -242,7 +242,7 @@ never shares the paper account's lease.
    will. A fault changes an order as it enters, or what the account does, and
    none holds randomness. The account's own checks answer a repeated id, a wrong
    type and zero shares, and `reject` gives a fixed rejection. On shadow a drill
-   hands it three faults alone, through the run's faults blob. One is a cancel
+   hands it four faults alone, through the run's faults blob. One is a cancel
    whose confirmation is lost, ending at a UTC time no later than its order's
    cancel cutoff, as
    [Drill the late cancel under a pulled switch](../what-a-person-runs.md#drill-the-late-cancel-under-a-pulled-switch)
@@ -250,6 +250,8 @@ never shares the paper account's lease.
    [Drill the day order's window on shadow](../what-a-person-runs.md#drill-the-day-orders-window-on-shadow)
    says. The third fails every read of the broker's fills until a UTC time, as
    [Drill the sync thread's alarm on shadow](../what-a-person-runs.md#drill-the-sync-threads-alarm-on-shadow)
+   says. The fourth loses one order's request, as
+   [Drill an order given up as lost on shadow](../what-a-person-runs.md#drill-an-order-given-up-as-lost-on-shadow)
    says.
 5. **It is reached as any broker is.** `OrderPath` alone submits to it, in `src/`
    and in the tests, through a relay where a test needs the clock to move first,
