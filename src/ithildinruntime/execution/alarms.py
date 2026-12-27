@@ -281,11 +281,13 @@ CLOSE_LEG_OPEN = Kind(
     STATUS,
     Clears.NOBODY,
     step=(
-        f"{READ_REASON}. {_CLOSE_STEP}. Where the gate refuses the leg on a cap at every decision, "
-        "only the owner raising that cap lets it out. Where a halt of the strategy holds it, clear "
-        "that halt once its cause has ended, as `ithildin halt explain` lists it. Where the broker "
-        "rejects it, tell the owner which journal entry holds the broker's answer. Where "
-        "`ithildin status` says no decision closes what is left, tell the owner that"
+        f"{READ_REASON}. {_CLOSE_STEP}. Then act on the cause it names. For a cap that refuses "
+        "the leg at every decision, only the owner raising that cap lets it out. For a halt of the "
+        "strategy, clear it once its cause has ended. For the kill switch, the close waits for its "
+        "clear. For a loss stop nobody could read, every strategy's orders stopped too, so find "
+        "why the read failed. For a rejection, tell the owner which journal entry holds the "
+        "broker's answer. Where `ithildin status` says no decision closes what is left, tell the "
+        "owner that"
     ),
 )
 LONE_LEG = Kind("execution.lone-leg", _FILL, "A lone leg after the close", STATUS, Clears.BY_MODE)

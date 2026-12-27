@@ -387,7 +387,9 @@ def test_a_second_run_after_a_switch_on_leaves_the_strategy_on() -> None:
     code, out, _ = confirm(store, seq)
     assert code == ithildin.DONE and OFF not in store.blobs
     (made,) = outside(store)
-    assert f"{DRILL} is not off: the switch-off entry {made} names no longer stands" in out
+    said = f"{DRILL} is not off: the switch-off entry {made} names no longer stands"
+    # The trade is not the broker's own, so the line says nothing of a close.
+    assert said in out.splitlines()
 
 
 @pytest.mark.parametrize(
@@ -1632,6 +1634,38 @@ def test_a_rerun_on_an_older_trade_says_what_the_newest_one_left(newest: str) ->
     assert (code, err) == (ithildin.DONE, "")
     assert ("the next decision closes what" in out) is (newest == "broker")
     assert ("Switch it on last with" in out) is (newest == "other")
+
+
+def test_a_rerun_says_a_close_under_another_switch_off_goes_out() -> None:
+    """The first trade's close was declined, and the second trade started one of its own."""
+    store, journal = world()
+    first = kept(journal, fill("x::0", "x-0", 1))
+    assert confirm(store, first, source="broker")[0] == ithildin.DONE
+    argv = ("strategy", "off", "--account", NAME, "--strategy", DRILL, "--reason", "for good")
+    assert run(store, *argv)[0] == ithildin.DONE
+    del store.blobs[off_switch_key(NAME, DRILL)]
+    journal.view()
+    assert confirm(store, kept(journal), source="broker")[0] == ithildin.DONE
+    code, out, _ = confirm(store, first, source="broker")
+    assert code == ithildin.DONE and "the next decision closes what" in out
+    assert "reads that as declined" not in out and "another switch-off" not in out
+    newest = list(journal.view().outside_fills.values())[-1].entry
+    assert f"{DRILL} is off, by entry {newest.off}, for the reason" in out
+    # An unmatched fill leaves the journal with no book, and the close still goes out after it.
+    kept(journal, fill("x::9", "x-9", 1))
+    assert "the next decision closes what" in confirm(store, first, source="broker")[1]
+
+
+def test_a_rerun_of_a_flat_strategy_says_how_to_switch_it_on() -> None:
+    store, journal = world()
+    first = kept(journal, fill("x::0", "x-0", 1))
+    assert confirm(store, first, source="other")[0] == ithildin.DONE
+    journal.view()
+    assert confirm(store, kept(journal, fill("x::1", "x-1", -1)), source="broker")[0] == 0
+    assert not journal.view().book.positions_by_strategy.get(DRILL)
+    code, out, _ = confirm(store, first, source="other")
+    assert code == ithildin.DONE and "Switch it on last with" in out
+    assert "the next decision closes what" not in out
 
 
 def test_a_trade_not_the_brokers_own_says_nothing_of_a_close_already_declined() -> None:

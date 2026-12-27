@@ -489,7 +489,11 @@ def _wait(tools: Tools, account: Account, newest: int) -> str:
 
 
 def _switch_off(tools: Tools, account: Account, view: View, one: OutsideFill, say: Say) -> None:
-    """Say whether the switch-off the entry names is still the one that stands."""
+    """Say whether the switch-off the entry names still stands, and what the next decision does.
+
+    A strategy is closing on its newest entry alone, which a rerun need not
+    name, so whether a close goes out is asked of the strategy and not of `one`.
+    """
     strategy = one.entry.strategy
     named = view.persons[one.entry.off]
     assert isinstance(named, StrategyOffEntry)
@@ -498,18 +502,21 @@ def _switch_off(tools: Tools, account: Account, view: View, one: OutsideFill, sa
         said = ", so no decision closes what is left" if one.entry.source == "broker" else ""
         say(f"{strategy} is not off: the switch-off entry {one.seq} names no longer stands{said}")
         return
-    if (stands.etag, stands.stored_at) == (named.off, named.stored_at):
-        # A strategy is closing on its newest entry alone, which a rerun need not name. A later
-        # switch-off that declined the close would stand in place of the one this entry names.
-        if closing_of(view, strategy) is not None:
-            say(
-                f"{strategy} is off, by entry {one.entry.off}, for the reason {named.reason!r}. "
-                f"Once nothing else stops the account, the next decision closes what {strategy} "
-                "still holds, even where an earlier close was declined, and each later one closes "
-                f"what is left. Leave {strategy} off until it holds nothing, since switching it on "
-                "ends the close. Close nothing by hand at the broker's console"
-            )
-            return
+    standing = (stands.etag, stands.stored_at)
+    closing = closing_of(view, strategy)
+    if closing is not None and closing.left != () and closing.off == standing:
+        by = view.outside_fills[closing.fill].entry.off
+        switch = view.persons[by]
+        assert isinstance(switch, StrategyOffEntry)
+        say(
+            f"{strategy} is off, by entry {by}, for the reason {switch.reason!r}. Once nothing "
+            f"else stops the account, the next decision closes what {strategy} still holds, even "
+            "where an earlier close was declined, and each later one closes what is left. Leave "
+            f"{strategy} off until it holds nothing, since switching it on ends the close. Close "
+            "nothing by hand at the broker's console"
+        )
+        return
+    if standing == (named.off, named.stored_at):
         say(
             f"{strategy} is off, by entry {one.entry.off}, for the reason {named.reason!r}. Switch "
             f"it on last with `ithildin strategy on --account {account.name} --strategy {strategy} "

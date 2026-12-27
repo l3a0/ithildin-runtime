@@ -400,10 +400,80 @@ def test_a_stop_the_gate_cannot_read_ends_a_leg_and_halts_the_decision(place: in
     states = made.states()
     assert states[mine[place]] == "Refused"
     if place == 0:
-        assert states.get(mine[1]) in (None, "Abandoned")
+        assert states[mine[1]] == "Abandoned"
     assert ids(made, 1, OTHER)[0] not in states and len(made.submits()) == before + place
     (page,) = pages(made, OPEN)
     assert "AccessDenied" in page and mine[place] not in page
+
+
+def _both() -> SendWorld:
+    """A close of CHAN's pair, beside a plan of OTHER's that sells its one share."""
+    made = world(targets={OTHER: {GLD: 0, USO: 0}}, **BOTH)
+    made.ready(made.at, {CHAN: HELD, OTHER: {GLD: 0, USO: 1}}, recover=False)
+    return made
+
+
+def _has(made: SendWorld, kind: str, name: str) -> bool:
+    entry = f'"kind":"{kind}"'.encode()
+    return any(entry in blob and name.encode() in blob for blob in made.store.blobs.values())
+
+
+def test_a_store_that_stops_answering_as_a_leg_is_checked_halts_the_decision() -> None:
+    """It is an outage and no end of the leg, so no other leg or strategy's order goes."""
+    made = _both()
+    mine, before = ids(made), len(made.submits())
+
+    def down(number: int, op: str, key: str) -> None:
+        asked = op == "head" and key == off_switch_key(ACCOUNT, CHAN)
+        if asked and _has(made, "intent", mine[0]):
+            raise StoreUnavailable(key, "AccessDenied")
+
+    made.store.before = down
+    assert "strategy off switch unreadable" in reason_of(made.send_stage())
+    assert len(made.submits()) == before and ids(made, 1, OTHER)[0] not in made.states()
+
+
+def test_a_refusal_the_journal_cannot_show_halts_the_decision() -> None:
+    """Which limit refused the leg decides whether more goes, so an unread one stops the rest."""
+    made = _both()
+    mine, before = ids(made), len(made.submits())
+    real, lost = type(made.store).get, []
+
+    def get(key: str) -> bytes:
+        asked = _has(made, "intent", mine[0]) and not _has(made, "verdict", mine[0])
+        if key == loss_stop_key(ACCOUNT) and asked:
+            raise StoreUnavailable(key, "AccessDenied")
+        blob = made.store.blobs.get(key, b"")
+        if b'"kind":"verdict"' in blob and mine[0].encode() in blob:
+            lost.append(key)
+            raise StoreUnavailable(key, "no answer")
+        return real(made.store, key)
+
+    made.store.get = get
+    result = made.send_stage()
+    assert lost and "the journal could not be read" in reason_of(result)
+    assert len(made.submits()) == before and ids(made, 1, OTHER)[0] not in made.states()
+
+
+def test_a_strategy_halt_between_two_legs_holds_the_second_and_pages_why() -> None:
+    made = world()
+    first, second = ids(made)
+    done: list[str] = []
+
+    def on(number: int, op: str, key: str) -> None:
+        if op == "create" and not done and b'"ack"' in made.store.blobs.get(key, b""):
+            done.append(key)
+            body = encode({"why": "a check"})
+            halts = f"{strategy_halts_prefix(ACCOUNT, CHAN)}a-check.json"
+            made.store.create(halts, body, sha256_of(body))
+
+    made.store.after = on
+    assert made.send_stage().halt is None
+    states = made.states()
+    assert states[first] == "Acknowledged" and states[second] == "Abandoned"
+    (page,) = [a for a in made.alarms.alarms if a.cause.startswith(f"{OPEN}:")]
+    assert page.cause.startswith(f"{OPEN}:{CHAN}:strategy-halt:")
+    assert "its USO leg is not sent: strategy off: strategy halt stands" in page.reason
 
 
 @pytest.mark.parametrize("garbled", [False, True])

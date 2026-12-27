@@ -462,11 +462,12 @@ def _off_switch(read: _Reader, account: Account, strategy: str) -> bytes | None 
 
 
 def _strategies(read: _Reader, account: Account, view: View | None, now: datetime) -> None:
-    offs: dict[str, StrategyOffEntry] = {}
-    if view is not None:
-        for entry in view.persons.values():
-            if isinstance(entry, StrategyOffEntry):
-                offs[entry.strategy] = entry
+    # Two switch-offs at once can be journaled in the other order, so each is known by its version.
+    offs = {
+        (entry.strategy, entry.off, entry.stored_at): (seq, entry)
+        for seq, entry in (view.persons if view is not None else {}).items()
+        if isinstance(entry, StrategyOffEntry)
+    }
     for strategy in account.strategies:
         key = off_switch_key(account.name, strategy)
         if isinstance(found := _off_switch(read, account, strategy), _Unread):
@@ -477,12 +478,12 @@ def _strategies(read: _Reader, account: Account, view: View | None, now: datetim
         off = read.head(key, f"strategy {strategy}'s off switch")
         when = _when(off.stored_at, now) if isinstance(off, StoredBlob) else "at a time unread"
         said = f"strategy {strategy}: switched off, stored {when}"
-        entry = offs.get(strategy)
-        if entry is not None and isinstance(off, StoredBlob):
-            if (off.etag, off.stored_at) == (entry.off, entry.stored_at):
-                said += f". The newest strategy_off names it, by {_who(entry.by)}: {entry.reason}"
+        if view is not None and isinstance(off, StoredBlob):
+            if found := offs.get((strategy, off.etag, off.stored_at)):
+                seq, entry = found
+                said += f". Entry {seq} journals it, by {_who(entry.by)}: {entry.reason}"
             else:
-                said += ". The newest strategy_off names another, so no entry says who stored it"
+                said += ". No entry of the journal says who stored it, or why"
         read.say(said)
 
 

@@ -262,7 +262,11 @@ def test_status_shows_what_holds_the_account_with_each_halts_reason_and_age() ->
     put(store, kill_switch_key(NAME), b"")
     put(store, off_switch_key(NAME, "drill_rest"), b"")
     off = store.head(off_switch_key(NAME, "drill_rest"))
-    add(journal, StrategyOffEntry("drill_rest", off.etag, off.stored_at, "a found error", BY))
+    off_at = add(
+        journal, StrategyOffEntry("drill_rest", off.etag, off.stored_at, "a found error", BY)
+    )
+    # Two switch-offs at once can be journaled in the other order from their writes.
+    add(journal, StrategyOffEntry("drill_rest", "older", off.stored_at, "an older one", BY))
     hold(store)
     stopped = StrategyHalt(
         1, NAME, "drill_rest", "unclean_stop", "the supervisor stopped uncleanly", RUN, NOW
@@ -272,14 +276,13 @@ def test_status_shows_what_holds_the_account_with_each_halts_reason_and_age() ->
         f"accounts/{NAME}/strategies/{STRATEGY_HALT.replace('/', '/halts/')}.json",
         encode(stopped),
     )
-    add(journal, read())
-    seq = add(journal, unmatched_record(broker_record("r1", "5000"), read=3))
+    seq = add(journal, unmatched_record(broker_record("r1", "5000"), read=add(journal, read())))
     code, out, _ = run(store, "status")
     assert code == ithildin.DONE
     assert f"{NAME} kill switch: pulled, stored 2026-10-01T19:40:00Z, 61 days 20 minutes ago" in out
     assert lines_of(out, "strategy drill_rest:") == [
         f"{NAME} strategy drill_rest: switched off, stored 2026-10-01T19:40:00Z, 61 days 20 "
-        f"minutes ago. The newest strategy_off names it, by {WHO}: a found error"
+        f"minutes ago. Entry {off_at} journals it, by {WHO}: a found error"
     ]
     halts = lines_of(out, "open halt ")
     assert halts[0] == (
@@ -506,10 +509,9 @@ def test_status_says_how_far_a_close_after_a_brokers_trade_is(case: str) -> None
     lines = run_on(Failing(store.blobs, "no answer", heads=heads), "status")[1]
     said = [line for line in lines if f" close of {DRILL} " in line]
     (switch,) = [line for line in lines if f"strategy {DRILL}: " in line]
-    # The later trade's own `strategy_off` names a version the store never held.
-    another = case in ("switch rewritten", "later trade")
-    assert ("no entry says who stored it" in switch) == another, switch
-    assert ("The newest strategy_off names it" in switch) == (
+    another = case == "switch rewritten"
+    assert ("No entry of the journal says who stored it" in switch) == another, switch
+    assert (" journals it, by " in switch) == (
         not another and case not in ("none", "switch gone", "switch unread")
     ), switch
     if case == "none":
