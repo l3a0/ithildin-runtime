@@ -127,8 +127,9 @@ def test_3_a_read_the_store_refuses_is_open(tmp_path: Path, fails: str) -> None:
     assert one.registration == ("" if fails == "list" else NAME)
 
 
-def test_the_job_asks_the_function_sample_open_answers_from(monkeypatch) -> None:
-    # The promotion job calls `open_samples`, so the two never answer apart.
+def test_sample_open_answers_from_open_samples(monkeypatch) -> None:
+    # The promotion job calls `open_samples`, and #918's replay reads `sample_open`, so the two
+    # never answer apart.
     for found in ((), (sample.OpenSample(NAME, "it has opened"),)):
         monkeypatch.setattr(sample, "open_samples", lambda store, account, found=found: found)
         assert sample.sample_open(FolderStore(ROOT), ACCOUNT) is bool(found)

@@ -128,7 +128,6 @@ def write_session(
     *,
     plan_release: str | None = None,
     earlier: tuple[datetime, ...] = (),
-    pings: tuple[datetime, ...] = (),
     no_decisions: bool = False,
     replay_sha: str | None = None,
     replay_halted: bool = False,
@@ -144,13 +143,13 @@ def write_session(
     and `no_plan` leave the comparison's result, or the plan, unstored.
 
     Its last decision is at `at`, with a data result and the comparison. `earlier` adds
-    decisions before it with no result of their own, and `pings` adds ping-only times.
+    decisions before it with no result of their own.
     """
     decisions = () if no_decisions else (*earlier, at)
     plan = Plan(
         format=1, deployment="shadow", run=run, mode=Mode.SHADOW,
         release=plan_release or release,
-        decisions=tuple(PlanDecision(t, ("chan_bollinger",)) for t in decisions), pings=pings,
+        decisions=tuple(PlanDecision(t, ("chan_bollinger",)) for t in decisions), pings=(),
     )  # fmt: skip
     if not no_plan:
         _put(shadow, plan_key("shadow", run), encode(plan))
@@ -747,6 +746,11 @@ def test_the_workflow_masks_the_account_id() -> None:
     (job,) = _promote_job()["jobs"].values()
     (login,) = [s for s in job["steps"] if "configure-aws-credentials" in s.get("uses", "")]
     assert login["with"]["mask-aws-account-id"] is True
+
+
+def test_the_workflow_reads_no_secret_but_the_role_s_arn() -> None:
+    text = (ROOT / ".github" / "workflows" / "promote.yml").read_text()
+    assert set(re.findall(r"secrets\.(\w+)", text)) == {"AWS_PAPER_PROMOTION_ROLE_ARN"}
 
 
 def test_the_workflow_runs_the_script_on_its_schedule_and_an_input_free_dispatch() -> None:
@@ -2226,7 +2230,7 @@ def test_a_passed_vm_attempt_that_does_not_say_what_its_apply_did_refuses(
     assert "does not say whether its Apply step ran" in capsys.readouterr().out
 
 
-# -- with no registered sample open on paper, for #693 ------------------------------------
+# -- shadow's pin names the release, with a sample open or not, for #693 and #910 -----------
 
 
 def _shadow_ahead(world: World, **session) -> None:
@@ -2353,6 +2357,7 @@ def test_a_sample_whose_record_cannot_be_read_pages_and_holds_no_release(
     assert "10 of 10 steps passed. Paper's pin names" in out
     assert "::error::a registered sample's record on paper could not be read" in out
     assert "keeps its pin" not in out
+    assert ("a sample whose name could not be read" in out) is ("" in owed)
 
 
 def test_a_sample_that_opens_while_the_run_reads_is_owed_the_replay(
@@ -2378,6 +2383,25 @@ def test_a_release_whose_pin_write_failed_goes_on_from_its_own_record(world: Wor
     world.pin_fails = True
     assert world.promote() == 1 and _pin(world) == OLDER
     world.pin_fails = False
+    assert world.promote() == 0 and _pin(world) == DIGEST
+
+
+def test_a_kept_record_that_leaves_out_an_unread_sample_refuses_until_it_reads(
+    world: World, capsys
+) -> None:
+    # The first run stored its record and lost its pin write, and the listing then failed.
+    _paper_on_older(world)
+    plant_sample(world.paper)
+    world.samples_read = True
+    world.pin_fails = True
+    assert world.promote() == 1
+    world.pin_fails = False
+    read = world.paper
+    _unlisted_samples(world)
+    assert world.promote() == 1 and _pin(world) == OLDER
+    assert world.reports[-1] is Reason.CHECK_FAILED
+    assert "does not hold the replay" in capsys.readouterr().out
+    world.paper = read
     assert world.promote() == 0 and _pin(world) == DIGEST
 
 
@@ -2671,11 +2695,15 @@ def test_a_session_on_other_releases_is_not_read(tmp_path: Path) -> None:
 
 
 def test_a_difference_holds_the_digest_however_old(tmp_path: Path) -> None:
-    # The run is 40 days after the deploy, and the rule reads back to the deploy however long ago.
+    # The run is the day after the deploy, with matched sessions since, and the rule reads back
+    # to the deploy however long ago.
     shadow = FolderStore(tmp_path / "old")
     write_deploy(shadow, at="2026-10-01T14:00:00Z")
     write_session(shadow, run="2026-10-02", at=datetime(2026, 10, 2, 20, 40, tzinfo=UTC),
                   end=Compared.DIFFERS)  # fmt: skip
+    for day in (5, 6, 7):
+        at = datetime(2026, 10, day, 20, 40, tzinfo=UTC)
+        write_session(shadow, run=f"2026-10-0{day}", at=at)
     write_session(shadow)
     with pytest.raises(promotion.NotYet, match="session 2026-10-02's comparison"):
         promotion.differences(shadow, ["shadow"], DIGEST)

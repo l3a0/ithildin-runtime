@@ -50,7 +50,8 @@ a bucket. It takes these in this order.
    each registered sample `runtime.sample.open_samples` finds open, which the release owes a
    replay. A re-run finds its own and goes on where it names the same digest and the replays
    this run owes. A sample's record that cannot be read counts as open and holds nothing back.
-   The run then gives paper the release and reports `read-failed` at its end, which pages.
+   The run then gives paper the release and reports `read-failed` at its end, which pages. A
+   kept record that leaves out a replay this run owes, an unread sample's included, refuses.
 10. **Paper's pin names the digest.**
 
 No step reads whether paper is stopped. A halt, a hold, a set kill switch, a fired loss stop

@@ -2047,6 +2047,7 @@ PROMOTION_ROWS = [
     ("9", "s3:ListBucket", PAPER_BUCKET, True),
     ("9", "s3:GetObject", paper(keys.sample_opened_key(PAPER_ACCOUNT, "chan-1")), True),
     ("9", "s3:GetObject", paper(keys.sample_ended_key(PAPER_ACCOUNT, "chan-1")), True),
+    ("none", "s3:GetObject", paper(f"accounts/{PAPER_ACCOUNT}/samples/chan-1/other.json"), False),
     # Step 3: shadow's sessions and each one's comparison with a replay.
     ("3", "s3:ListBucket", BUCKET, True),
     ("3", "s3:GetObject", obj(keys.run_stop_key(DEPLOYMENT, SHADOW_RUN)), True),

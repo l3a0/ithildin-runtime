@@ -1616,9 +1616,9 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
    9. It creates the promotion record, only where none exists.
        1. The record names the digest, its commit, the run and the time.
        2. Its `replay_owed` member names each sample the release owes a replay, and is empty while none is open. The step finds them through `runtime.sample.open_samples`, which reads the samples' records on paper's account, as [The two records of a sample](08-crosscutting-concepts.md#the-two-records-of-a-sample) says.
-       3. A sample's record that cannot be read counts as an open sample. It holds no release back, because the sample's verdict waits on the replay recorded here, and no order depends on the read. The run gives paper the release, names the record it could not read, and then fails and reports `read-failed`, which pages. The price is that only the run that takes the release pages, since a later run finds paper already on it. A sample that had in fact ended may also be recorded as owed a replay it does not need.
+       3. A sample's record that cannot be read counts as an open sample. It holds no release back, because the sample's verdict waits on the replay recorded here, and no order depends on the read. The run gives paper the release, names the record it could not read, and then fails and reports `read-failed`, which pages. The price is that only the run that takes the release pages, since a later run finds paper already on it. A sample that had in fact ended may also be recorded as owed a replay it does not need. Where the samples could not be listed, the record names no sample, and the release owes a replay to every sample that was open when paper took it.
        4. A re-run finds its own record, reads it back, and goes on where it names the same digest and each replay this run owes.
-       5. A record that leaves one of those replays out cannot be rewritten, such as one from before the sample opened, so the step refuses under `check-failed`. [`ithildin pin set`](../what-a-person-runs.md#ithildin-pin-set---environment-e---digest-d---reason-why) then gives paper the digest and records the replay.
+       5. A record that leaves one of those replays out cannot be rewritten, such as one from before the sample opened, so the step refuses under `check-failed`. A re-run that cannot read a sample's record its own earlier record does not name refuses the same way, and goes on once that sample's record reads. [`ithildin pin set`](../what-a-person-runs.md#ithildin-pin-set---environment-e---digest-d---reason-why) then gives paper the digest and records the replay.
        6. A record does not show that paper's pin moved, because step 10 can fail after it. A later run may then take a newer digest, and the earlier record still names a replay owed for a release paper never ran. [#918](https://github.com/l3a0/ithildin-runtime/issues/918) checks what is owed against the pin's own history.
        7. A record written before [PR #924](https://github.com/l3a0/ithildin-runtime/pull/924) also holds what the job counted while it waited for shadow. Nothing reads those members, so the record keeps format 1.
    10. It writes the digest as paper's pin.
@@ -1629,13 +1629,13 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    **What a release owes an open sample.** Paper keeps taking releases while a sample is open, so a fix to the gate or to a halt reaches it like any other merge, and so does the release that carries an end the owner declared early. Three rules follow.
 
-   - Each release owes the open sample a replay of the sample's sessions. The promotion's record names the sample, and the sample's verdict waits for each replay owed. [#918](https://github.com/l3a0/ithildin-runtime/issues/918) builds the replay.
-   - A replay that shows a different order closes the sample, as a change to the decision path does.
+   - Each release owes the open sample a replay of the sample's sessions. The promotion's record names the sample, and the sample's verdict waits for each replay owed. The replay runs overnight on paper's VM once paper has taken the release, and it holds no promotion and no session. [#918](https://github.com/l3a0/ithildin-runtime/issues/918) builds it.
+   - A replay that shows a different order pages the owner. Once paper has traded on that release, the difference closes the sample, as a change to the decision path does. Where the owner rolls paper back before it trades on the release, the sample goes on.
    - A rollback goes by `ithildin pin set` as at any other time, and its change record names the replay it owes in the same way. A sample's record that cannot be read never holds a rollback back.
 
    A fault CI misses can reach paper during a sample. The kill switch and the strategy's off switch stop paper's trading at once, whichever release runs.
 
-   The price is that a long sample can owe a replay for most nights, and that a replay finds a difference only after paper has run the release.
+   The price is that a long sample can owe a replay for most nights, and that paper can trade on a release that changes the strategy's orders before its replay has finished, which ends the sample.
 
 2. **A comparison on shadow that differs holds its digest from paper.** The promotion job waits for no shadow session, and it reads every run of shadow's on the digest since the digest's deploy record, however long ago. So a difference holds the digest for as long as shadow keeps it, until the owner's next merge builds a new one, with a registered sample open on paper or not.
 

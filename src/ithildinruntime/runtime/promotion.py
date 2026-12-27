@@ -92,8 +92,9 @@ class Reason(StrEnum):
     READ_FAILED = "read-failed"
     # An attestation refused, a deploy record missing, naming another digest, or naming no
     # time or no commit, an apply that did not pass, a pin naming no digest, shadow's pin
-    # missing, a promotion
-    # record naming another digest, a record or pin write that failed, or a step that raised.
+    # missing, a shadow session whose plan and stop disagree, a promotion record naming another
+    # digest or leaving out a replay owed, a record or pin write that failed, or a step that
+    # raised.
     CHECK_FAILED = "check-failed"
 
 
