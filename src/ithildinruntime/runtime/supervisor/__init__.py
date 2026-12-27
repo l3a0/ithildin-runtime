@@ -98,7 +98,7 @@ import secrets
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from functools import partial
 from pathlib import Path
 
@@ -106,12 +106,15 @@ from ithildinruntime.core import (
     HEARTBEAT_FORMAT,
     LAUNCH_REFRESH,
     LAUNCH_UNPLANNED,
+    MATCH_BOUND,
+    REGISTRATIONS,
     RUN_RECORD_FORMAT,
     SUPERVISOR_START_FORMAT,
     Alerts,
     BlobHeader,
     BlobStore,
     CodecError,
+    CostSchedule,
     DecisionResult,
     Halt,
     Heartbeat,
@@ -267,6 +270,11 @@ class Outcome:
     line: str
 
 
+def _no_costs(strategy: str) -> CostSchedule:
+    """The terms of a supervisor handed none, so a sample's session reads as not measured."""
+    raise Halt(f"no cost terms of {strategy} were handed to the supervisor")
+
+
 class Supervisor:
     """One deployment's supervisor, for one run."""
 
@@ -295,6 +303,8 @@ class Supervisor:
         launch: Launch | None = None,
         switches: Callable[[], Mapping[str, str]] | None = None,
         switches_every: float = SWITCHES_EVERY,
+        costs: Callable[[str], CostSchedule] = _no_costs,
+        registrations: Path = REGISTRATIONS,
     ) -> None:
         self._mode = Mode(mode)
         if (self._mode is Mode.BACKTEST) != (span is not None):
@@ -337,6 +347,11 @@ class Supervisor:
         # a read and after one that failed. `_seen` is the last read that succeeded, which a
         # flip is told from, and `_switch_fault` the type of the error the last read met.
         self._switches = switches
+        # A strategy's cost terms by its name, and the folder of the release's registrations,
+        # which the retiring check reads. `runtime` hands the terms in, since this package may
+        # not import the cost model.
+        self._costs = costs
+        self._registrations = registrations
         self._switches_every = switches_every
         self._switches_last: float | None = None
         self._positions: tuple[SwitchPosition, ...] | None = None
@@ -435,7 +450,9 @@ class Supervisor:
                 sessions=self._sessions,
                 now=self._timer.now,
                 alarm=self._raise,
-                strategies=[s.name for s in self._table.strategies],
+                strategies=self._table.strategies,
+                costs=self._costs,
+                registrations=self._registrations,
             )
             self._check(record=True)
         # Recorded only once the hold has finished, so a start that died mid-hold, or whose
@@ -737,7 +754,12 @@ class Supervisor:
                 not missing
                 and not owed
                 and not unrecorded
-                and (not self._trading or (now >= end + STOP_AFTER_CLOSE and self._matched(last)))
+                and (
+                    not self._trading
+                    or (
+                        now >= end + STOP_AFTER_CLOSE and self._matched(last) and not self._unjudged
+                    )
+                )
             )
             if ready and self._trading:
                 # A waiting instance's halt may land after its decision's send result, so it is
@@ -758,7 +780,8 @@ class Supervisor:
             unmatched = (
                 close is not None and now >= close + STALL_AFTER_CLOSE and not self._matched(last)
             )
-            if self._trading and (results or pings or unmatched or blobs):
+            unjudged = stalled and self._unjudged
+            if self._trading and (results or pings or unmatched or blobs or unjudged):
                 # A waiting instance's halt is read above only once nothing else keeps the stop
                 # out, so the tick that stalls reads it here, and its alarm names its blobs.
                 # `waits` gives what `owed` gave, less any blob that landed since, and where that
@@ -777,6 +800,11 @@ class Supervisor:
                     parts.append(
                         f"the outcome match of {plan.run} has not run since thirty minutes after "
                         "the close, an hour after it"
+                    )
+                if unjudged and not unmatched:
+                    parts.append(
+                        f"the retiring check has not judged {plan.run}'s session an hour after "
+                        "the close"
                     )
                 parts += [
                     f"monitoring has not recorded {plan.run}'s ping-only entry at "
@@ -835,7 +863,9 @@ class Supervisor:
                     MATCH_STOPPED,
                     f"{self._deployment}: the outcome match and the retiring check could not "
                     f"run: {_said(error)}. The supervisor tries again on each tick. While they "
-                    "cannot, a request lost without a record halts nothing, the run's stop waits, "
+                    "cannot, a request lost without a record halts nothing, a losing strategy is "
+                    f"not retired, execution refuses new orders once their record is "
+                    f"{MATCH_BOUND // timedelta(minutes=1)} minutes old, the run's stop waits, "
                     "and the stall alarms an hour after the close",
                 )
             self._match_fault = fault
@@ -845,6 +875,11 @@ class Supervisor:
     def _matched(self, last: datetime | None) -> bool:
         """Whether a match run finished at or past `last`, or there is no decision to wait on."""
         return last is None or (self._matched_at is not None and self._matched_at >= last)
+
+    @property
+    def _unjudged(self) -> bool:
+        """Whether the retiring check has still to judge today for a strategy with a sample."""
+        return self._match is not None and self._match.owes
 
     def _beat(self, now: datetime) -> None:
         """Store this instance's heartbeat, which monitoring reads to tell that a supervisor runs.

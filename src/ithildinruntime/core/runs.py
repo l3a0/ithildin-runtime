@@ -353,8 +353,9 @@ class MatchRecord(_Record):
       none past it has. A request still in flight holds it below its entry.
     - `checked` is how many requests this run judged, and `unmatched` how many
       of those it found with no outcome, whose strategies it halted.
-    - `retiring` says what the retiring check measured. While no registration
-      exists it measured nothing, and it halts nothing.
+    - `retiring` says where the retiring check left each strategy's newest
+      sample, in the text `core.retiring` writes and reads. An older release's
+      text reads as no place.
     - `ran_at` is when the run finished.
     """
 

@@ -12,9 +12,9 @@ sample reading as open.
 2. `ended.json` is a `SampleEnded`, which the supervisor stores after its
    `sample_ended` entry is in the journal, and which names that entry.
 
-#914 writes the first and #915 the second. `open_samples` below reads both, for the
-promotion job through `runtime.sample` and for `ithildin pin set`, which may not import
-`runtime`.
+#914 writes the first and `runtime.supervisor.retiring` the second. `open_samples` below
+reads both, for the promotion job through `runtime.sample` and for `ithildin pin set`,
+which may not import `runtime`.
 
 A sample is open from the moment its `opened.json` is stored, and closed only by an
 `ended.json` that names the same registration and the journal entry that ended it. Any

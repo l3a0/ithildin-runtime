@@ -9,20 +9,29 @@ marketlake and pandas into this process.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
-from ithildinruntime.core import COST_COMPONENT, Storage, StrategyConfig
+from ithildinruntime.core import COST_COMPONENT, CostSchedule, Storage, StrategyConfig
 from ithildinruntime.cost import CostStage, LinearCostModel
 
 from .loop import Stage, Table
 from .rows import strategy_rows
 
-__all__ = ["cost_handlers", "cost_rows"]
+__all__ = ["cost_handlers", "cost_rows", "stated_costs"]
 
 
 def cost_rows(strategies: Iterable[StrategyConfig]) -> tuple[Stage, ...]:
     """One deterministic row per strategy, each reading data's stage."""
     return strategy_rows(COST_COMPONENT, strategies)
+
+
+def stated_costs(table: Table) -> Callable[[str], CostSchedule]:
+    """The cost terms each strategy of `table` states, by its name, or a halt where it states none.
+
+    The supervisor's retiring check charges them, and may not import the cost
+    model itself. They are the same terms the cost stage charges a decision.
+    """
+    return lambda strategy: LinearCostModel(table.strategy(strategy)).stated()
 
 
 def cost_handlers(

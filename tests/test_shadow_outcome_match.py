@@ -35,8 +35,10 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.journal import DecisionEntry
 from ithildinruntime.runtime.supervisor.deadline import IN_FLIGHT_AFTER_CLOSE
-from ithildinruntime.runtime.supervisor.match import RETIRING, Match
+from ithildinruntime.runtime.supervisor.match import Match
+from ithildinruntime.runtime.supervisor.retiring import NOTHING
 from tests.support import gates
+from tests.support.send_world import no_costs, strategy
 from tests.support.sim_world import ACCOUNT, DEPLOYMENT, FULL, GLD, TABLE, SimWorld, after, close_of
 
 NEXT = after(FULL)
@@ -72,7 +74,7 @@ def _traded() -> tuple[_Targets, int]:
         decided - 1,
         0,
         0,
-        RETIRING,
+        NOTHING,
         ran,
     )
     world.store.put(match_key(DEPLOYMENT, made.run, ran), encode(made))
@@ -91,7 +93,8 @@ def _match(world: _Targets, raised: list[str], today) -> Match:
         sessions=TABLE,
         now=lambda: world.clock.at,
         alarm=lambda kind, reason, scope="": raised.append(reason),
-        strategies=(gates.CHAN,),
+        strategies=(strategy(),),
+        costs=no_costs,
     )
 
 

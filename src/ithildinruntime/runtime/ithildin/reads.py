@@ -56,6 +56,8 @@ from datetime import UTC, datetime, timedelta
 
 from ithildinruntime.core import (
     NO_CLEAR,
+    RETIRED_STANDS,
+    RETIRING_MISSES,
     WAIT_HALT_ID,
     Account,
     BlobMissing,
@@ -73,6 +75,7 @@ from ithildinruntime.core import (
     OrderState,
     ReleaseTest,
     RunHalt,
+    SampleState,
     StopState,
     StoredBlob,
     StoreError,
@@ -87,15 +90,18 @@ from ithildinruntime.core import (
     heartbeat_key,
     heartbeats_prefix,
     is_firing,
+    is_retired_firing,
     journal_entry_key,
     load_prefix,
     loss_stop_key,
+    newest_match,
     off_switch_key,
     open_firings,
     read_body,
     read_heartbeat,
     read_kill_switch,
     read_result_key,
+    read_retiring,
     read_start,
     release_pin_key,
     result_key,
@@ -291,6 +297,7 @@ def status(store: BlobStore, account: Account, now: datetime, say: Say) -> int:
     view = _journal(read, account)
     _switch(read, account, view, now)
     _strategies(read, account, view, now)
+    _samples(read, account, view, now)
     _stop(read, account, view, now)
     _lease(read, account, now)
     _firings(read, account, view, now)
@@ -478,6 +485,72 @@ def _strategies(read: _Reader, account: Account, view: View | None, now: datetim
         if entry is not None:
             said += f". The newest strategy_off names it, by {_who(entry.by)}: {entry.reason}"
         read.say(said)
+
+
+def _samples(read: _Reader, account: Account, view: View | None, now: datetime) -> None:
+    """The newest sample of each strategy, open or ended, with where the retiring check stands.
+
+    The counts and the fall are the newest match record's, so they are as of the
+    last session it judged. An open sample's are `interim`, since nothing is
+    concluded from a sample before its end.
+    """
+    if view is None:
+        read.say("samples: unknown, since the journal could not be read")
+        return
+    if not view.samples:
+        read.say("samples: none was ever opened")
+        return
+    try:
+        record = newest_match(read.store, account.deployment, account.mode, now.date())
+    except (StoreError, CodecError) as error:
+        read.failed("the newest outcome match record, which holds the retiring check,", error)
+        record = None
+    states = {one.opened: one for one in read_retiring(record.retiring)} if record else {}
+    ends = {end.opened: (seq, end) for seq, end in reversed(list(view.sample_ends.items()))}
+    newest = {opened.strategy: (seq, opened) for seq, opened in view.samples.items()}
+    for strategy, (seq, opened) in sorted(newest.items()):
+        said = f"sample {opened.registration} of {strategy}: "
+        if seq in ends:
+            at, end = ends[seq]
+            said += f"ended at entry {at}, cause {end.cause}: {end.reason}"
+        else:
+            said += f"open since session {opened.session}, by entry {seq}, interim"
+        state = states.get(seq)
+        read.say(f"{said}. {'No check of it is recorded' if state is None else _checked(state)}")
+
+
+def _checked(state: SampleState) -> str:
+    """Where the retiring check left one sample: its counts, its bounds and its fall."""
+    if state.judged is None:
+        return "No session of it is judged yet"
+
+    def of(count: int | None, bound: int | None, what: str) -> str:
+        return f"{_known(count)} of at most {_known(bound)} {what}"
+
+    unit = state.counted_in or "trades or sessions"
+    done = state.decided if state.counted_in == "sessions" else state.trades
+    said = (
+        f"Judged through {state.judged}: {of(state.trades, state.most_trades, 'trades')} and "
+        f"{of(state.sessions, state.longest_sessions, 'sessions')}, with "
+        f"{_known(done)} of the {_known(state.registered)} {unit} it registered. "
+    )
+    if state.fall is None:
+        said += "Its net result was never measured"
+    else:
+        said += (
+            f"At {state.measured} its net result stood {state.fall} below its peak, and "
+            f"{_known(state.limit)} retires it"
+        )
+    if state.unmeasured:
+        said += (
+            f". Sessions in a row not measured: {state.unmeasured}, where {RETIRING_MISSES} halt "
+            f"it. The last was not because {state.why}"
+        )
+    return said
+
+
+def _known(value: object) -> str:
+    return "an unknown number" if value is None else str(value)
 
 
 def _stop(read: _Reader, account: Account, view: View | None, now: datetime) -> None:
@@ -1520,6 +1593,9 @@ def _released(
             f"{confirm_step(account.name, firing)}. A clear moves no book, so the next decision "
             "would halt on the difference from the broker"
         )
+        return
+    if why is not None and is_retired_firing(firing):
+        read.say(f"released: no, the strategy is retired: {RETIRED_STANDS}")
         return
     if why is not None:
         read.say(

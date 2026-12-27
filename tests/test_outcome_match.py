@@ -62,11 +62,11 @@ from ithildinruntime.runtime.supervisor.deadline import (
 from ithildinruntime.runtime.supervisor.hold import COMPARE_STEP
 from ithildinruntime.runtime.supervisor.match import (
     MATCH_CAUSE,
-    RETIRING,
     Match,
     in_flight_until,
     window_start,
 )
+from ithildinruntime.runtime.supervisor.retiring import NOTHING
 from tests.support.journals import (
     ACCOUNT,
     AT,
@@ -85,6 +85,7 @@ from tests.support.journals import (
     rejected,
     route,
 )
+from tests.support.send_world import no_costs, strategy
 
 SESSIONS = load_sessions()
 CLOSE = SESSIONS.opened_by(AT).close
@@ -178,12 +179,13 @@ class Case:
             alarm=lambda kind, reason, scope="": self.raised.append(
                 raised(kind, reason, deployment="paper", live=False, within=scope)
             ),
-            strategies=(CHAN, OTHER),
+            strategies=(strategy(CHAN), strategy(OTHER)),
+            costs=no_costs,
         )
 
     def started_at(self, through: int, run: str = RUN) -> None:
         """An earlier run's record, so a match judges what follows `through`."""
-        made = MatchRecord(RUN_RECORD_FORMAT, "paper", run, through, 0, 0, RETIRING, AT)
+        made = MatchRecord(RUN_RECORD_FORMAT, "paper", run, through, 0, 0, NOTHING, AT)
         self.store.create(match_key("paper", run, AT), encode(made), "")
 
     def publish(self, *targets: TargetPortfolio) -> BlobRef:
@@ -586,8 +588,8 @@ def test_an_order_that_ended_and_a_change_with_no_order_each_match(case: Case) -
         2,
         0,
     )
-    # The retiring check measured nothing, since no registration exists.
-    assert record.retiring == RETIRING and RETIRING.startswith("nothing: no strategy")
+    # The retiring check measured nothing, since no sample was ever opened.
+    assert record.retiring == NOTHING and NOTHING.startswith("nothing: no sample")
 
 
 def _cancel_step(strategy: str) -> str:
@@ -1047,7 +1049,7 @@ class _Unlisted(Memory):
 
 
 def _recorded(store: Memory, ran_at: datetime, run: str = TODAY.isoformat()) -> None:
-    made = MatchRecord(RUN_RECORD_FORMAT, "paper", run, 7, 1, 0, RETIRING, ran_at)
+    made = MatchRecord(RUN_RECORD_FORMAT, "paper", run, 7, 1, 0, NOTHING, ran_at)
     store.create(match_key("paper", run, ran_at), encode(made), "")
 
 
@@ -1119,7 +1121,7 @@ def test_a_key_deeper_under_match_is_no_record_the_start_or_monitoring_reads() -
     case = Case()
     case.decide(planned(1, 5), ref=case.publish())
     case.started_at(2)
-    forged = MatchRecord(RUN_RECORD_FORMAT, "paper", RUN, 10**9, 0, 0, RETIRING, AT)
+    forged = MatchRecord(RUN_RECORD_FORMAT, "paper", RUN, 10**9, 0, 0, NOTHING, AT)
     deep = f"{match_prefix('paper', RUN)}zz/execution/x.json"
     case.store.create(deep, encode(forged), "")
     # Two more that a looser match of the name would take: one ending in a record's name, and

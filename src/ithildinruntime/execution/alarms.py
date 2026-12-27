@@ -42,6 +42,7 @@ __all__ = [
     "LONE_LEG",
     "LOSS_FIRED",
     "LOSS_PAST",
+    "MATCH_STALE",
     "MOVED_BY_ANOTHER",
     "NOT_SETTLED",
     "NOTHING_SENT",
@@ -65,6 +66,7 @@ __all__ = [
 _ORDER = "Alarms on the order path"
 _LEASE = "Alarms on leases and takeover"
 _FILL = "Alarms on a fill and a quote"
+_SAMPLES = "Alarms on strategy samples"
 
 IN_DOUBT = Kind(
     "execution.in-doubt",
@@ -118,6 +120,12 @@ LOSS_FIRED = Kind(
 )
 LOSS_PAST = Kind(
     "execution.loss-past", _ORDER, "The day's loss read past its stop", STATUS, Clears.BY_MODE
+)
+# The supervisor's own page says why the match stopped, where it still runs to send one.
+MATCH_STALE = Kind(
+    "execution.match-stale",
+    _SAMPLES,
+    "A retiring check, an outcome match, or the check of orders back to their causes has stopped",
 )
 MOVED_BY_ANOTHER = Kind(
     "execution.moved-by-another",

@@ -1391,7 +1391,8 @@ def test_a_strategy_on_journals_the_version_it_deletes_then_deletes_it() -> None
     assert persons(store)[-1] == StrategyOnEntry(
         CHAN, version.etag, version.stored_at, "checked", BY
     )
-    assert OFF not in store.blobs and "not checked: whether the strategy is retired" in out
+    assert OFF not in store.blobs
+    assert "not checked: whether the strategy has a close still under way" in out
     code, out, _ = run(
         store, "strategy", "on", "--account", NAME, "--strategy", CHAN, "--reason", "again"
     )
@@ -1409,6 +1410,18 @@ def test_a_strategy_on_refuses_while_a_strategy_halt_stands() -> None:
     firing = f"{CHAN}/supervisor-unclean_stop-20261001T194000Z-1"
     assert code == ithildin.REFUSED and OFF in store.blobs and len(persons(store)) == 1
     assert f"ithildin halt clear --account {NAME} {firing} --reason <why>" in err
+
+
+def test_a_strategy_on_refuses_a_retired_strategy_and_names_no_clear_of_its_halt() -> None:
+    store = ready()
+    off(store)
+    put(store, strategy_halt_key(NAME, CHAN, "supervisor", "retired", AT, 1), b"{}")
+    code, _, err = run(
+        store, "strategy", "on", "--account", NAME, "--strategy", CHAN, "--reason", "r"
+    )
+    assert code == ithildin.REFUSED and OFF in store.blobs
+    assert f"{CHAN} is retired" in err and "newer registration" in err
+    assert "halt clear" not in err
 
 
 def test_a_switch_off_that_lands_after_the_ons_read_keeps_the_strategy_off() -> None:

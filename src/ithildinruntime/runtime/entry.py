@@ -171,6 +171,7 @@ from ithildinruntime.core import (
     decode,
     kill_switch_key,
     load_sessions,
+    newest_match,
     plan_key,
     run_part,
     run_stop_key,
@@ -191,7 +192,7 @@ from .alarms import (
     STRATEGY_UNLOADED,
 )
 from .alpha_worker import alpha_handlers
-from .cost_worker import cost_handlers
+from .cost_worker import cost_handlers, stated_costs
 from .data_worker import DataBuckets, data_buckets, data_handler
 from .deployment import (
     deployment_table,
@@ -679,6 +680,12 @@ def run_execution(
                 ended=ended,
                 caller=caller,
                 executions=worker.executions,
+                # A backtest runs no outcome match, so it keeps no record whose age could be read.
+                matched=(
+                    (lambda day: newest_match(worker.store, worker.deployment, worker.mode, day))
+                    if measured
+                    else None
+                ),
             )
         )
         return made[0].handlers
@@ -1350,6 +1357,7 @@ def supervisor_for(
         # in none, and a change of machine there counts as unplanned.
         launch=read_launch(LAUNCH) if place.machine is None else None,
         switches=switches,
+        costs=stated_costs(table),
     )
 
 

@@ -66,6 +66,7 @@ __all__ = [
     "REASON_LIMIT",
     "ROW_OUTCOMES",
     "SOURCES",
+    "SOURCE_BROKER",
     "AbandonedEntry",
     "AckEntry",
     "BreakerReleaseEntry",
@@ -705,8 +706,10 @@ class ClearEntry:
     and release blob changes nothing the test reads, and one naming another
     release blob stands beside the first. It keeps one for a firing it knows
     nothing of, which releases nothing that does not stand, and an unmatched
-    entry or a fill in dispute counts only the clears journaled after it. Only
-    `runtime.ithildin`'s `halt clear` builds one.
+    entry or a fill in dispute counts only the clears journaled after it.
+    `runtime.ithildin`'s `halt clear` builds one, and so does
+    `runtime.supervisor.retiring` for a retired strategy's halt, once a newer
+    registration's sample opens, with that opening's person as `by`.
     """
 
     firing: str
@@ -940,9 +943,9 @@ class SampleOpenedEntry:
 class SampleEndedEntry:
     """The end of the sample opened at entry `opened`, and what ended it.
 
-    The supervisor is to write it, which #915 builds, and this release reads it
-    first. `cause` is one word, such as `retired`, and `reason` says it in a
-    sentence. It moves no order and nothing in the book.
+    `runtime.supervisor.retiring` writes it. `cause` is one word, such as
+    `retired`, and `reason` says it in a sentence. It moves no order and nothing
+    in the book.
     """
 
     opened: int

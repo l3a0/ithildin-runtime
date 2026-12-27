@@ -17,6 +17,10 @@ A hold this process wrote and S3 has not stored stands in the account's halts
 folder as if listed, since `core.Storage.hold_create` holds it until S3 takes
 it, and nothing else would stop the next decision in this process.
 
+The last control is no blob of the strategy's own. `matched.py` beside this
+module gives the age of the record the outcome match and the retiring check
+share, and past its bound every strategy reads as off.
+
 A control that halts the decision is read before the strategy's, so a strategy
 that is off never hides the run's halt. The plan's lease is read here too once
 #11 builds it. The account's lease is not read here: the order path renews it
@@ -50,6 +54,7 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.journal import NoFiringHeld, read_firing
 
+from .matched import MatchAge
 from .patience import Tries, code_of
 
 __all__ = ["Clears", "Controls", "Stopping", "Where"]
@@ -92,15 +97,22 @@ class Controls:
     """The controls of one account, read afresh at each call.
 
     `held` gives the key of each hold this process holds that S3 has not
-    stored, which the account's halts folder reads as listed.
+    stored, which the account's halts folder reads as listed. `matched` reads
+    the age of the newest match record, or is `None` where no supervisor keeps
+    one, as in a backtest and a replay.
     """
 
     def __init__(
-        self, store: BlobStore, account: str, held: Callable[[], Iterable[str]] = tuple
+        self,
+        store: BlobStore,
+        account: str,
+        held: Callable[[], Iterable[str]] = tuple,
+        matched: MatchAge | None = None,
     ) -> None:
         self._store = store
         self._account = account
         self._held = held
+        self._matched = matched
         self._stop_key = loss_stop_key(account)
 
     def stopping(
@@ -142,10 +154,10 @@ class Controls:
         return self.strategy(strategy, tries, clears)
 
     def strategy(self, strategy: str, tries: Tries, clears: Clears) -> Stopping | None:
-        """The strategy's own control that stops its orders, or `None` where neither stands.
+        """The strategy's own control that stops its orders, or `None` where none stands.
 
-        Its off switch and its halts stop the strategy and not the decision. One
-        that cannot be read halts the decision.
+        Its off switch, its halts and a stale match record stop the strategy and
+        not the decision. One that cannot be read halts the decision.
         """
         account = self._account
         for name, key, folder in (
@@ -157,7 +169,14 @@ class Controls:
                 return Stopping(f"{name} unreadable: {read.error}", True, read.down)
             if read.found is not None:
                 return Stopping(f"strategy off: {name} stands{read.found}", False)
-        return None
+        if self._matched is None:
+            return None
+        try:
+            stale = self._matched.stale(tries)
+        except Exception as error:
+            down = isinstance(error, StoreError)
+            return Stopping(f"match record unreadable: {code_of(error)}", True, down)
+        return None if stale is None else Stopping(f"strategy off: {stale}", False)
 
     def _stop(self, tries: Tries) -> _Read:
         """The loss stop's blob, found only where its bytes hold a firing of this account."""

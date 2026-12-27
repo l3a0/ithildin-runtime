@@ -109,6 +109,8 @@ from .release import *  # noqa: F403
 from .release import __all__ as _release
 from .results import *  # noqa: F403
 from .results import __all__ as _results
+from .retiring import *  # noqa: F403
+from .retiring import __all__ as _retiring
 from .runs import *  # noqa: F403
 from .runs import __all__ as _runs
 from .samples import *  # noqa: F403
@@ -287,6 +289,7 @@ __all__ = [
     *_storage,
     *_release,
     *_results,
+    *_retiring,
     *_stress,
     *_valuing,
 ]

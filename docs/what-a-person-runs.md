@@ -191,6 +191,7 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
 
    - whether the kill switch is pulled, and when, and each of its entries by name, with each pull's reason and its stored time and journal entry, or the tool's time marked as not journaled. It ends with 1 where the entries cannot be read, or where the journal says a pull stands under a name the body lacks
    - which strategies are switched off, and the reason the newest `strategy_off` gives
+   - the newest registered sample of each strategy: open since which session, with the word interim, or ended and why. Beside it stand the last session [the retiring check](architecture/06-runtime.md#the-retiring-check) judged, the trades and sessions so far against their bounds, the fall against its limit, and how many sessions in a row it could not measure
    - whether a loss stop has fired, why, and the `ithildin stop clear` that clears it. It leaves out a firing a process holds and could not store, which that process's own halt names. Where `stop.json` holds no firing of the account, the line says so, because execution then holds a close after a broker's trade too
    - who holds the account's lease, and when it expires
    - every open halt, with its reason, its age, why it still holds, and the `ithildin halt explain` that shows it
@@ -435,7 +436,7 @@ These run from the narrowest reach to the widest in the usual case: one halt, on
 
 ###### `ithildin halt clear --account <a> <haltid> --reason <why>`
 
-This records that a person has looked at a halt and why it may be left behind. It never reruns the halted decision, and the next decision runs as usual. It refuses seven things, each with a line naming what it found.
+This records that a person has looked at a halt and why it may be left behind. It never reruns the halted decision, and the next decision runs as usual. It refuses eight things, each with a line naming what it found.
 
 1. A firing that no list of the account's open firings shows, such as a mistyped name or one nothing has raised yet, because a `clear` of a name written early would release the halt that takes the name later.
 2. A halt whose record names a capture that no key holds yet.
@@ -444,6 +445,7 @@ This records that a person has looked at a halt and why it may be left behind. I
 5. The hold after a stop with no clean-shutdown record, until the outcome match's newest record ran at or after the time the hold's blob says it was written, and has judged past every decision made by then and the hold's own `pause` entry, where one names it. The start that wrote the hold runs the match first, so this waits while a request of the stopped run is still in flight, such as an order in doubt, a cancel not settled, a day order whose decision has an acknowledged order and no stored send result, or an order on the close before thirty minutes after the close, or after the next session's close for one the broker still holds working, or while the match cannot run, whose own alarm names why. On shadow, the evening step after marketlake's sweep fills each such order, or the next decision's recover does where the close was still missing at the step's last try. A hold that a hold check that could not finish wrote waits the same way. The line names what the clear waits for and how far the match has judged. [The outcome match and the retiring check](architecture/06-runtime.md#the-outcome-match-and-the-retiring-check) says why.
 6. Any clear while the newest run from yesterday on, in UTC, up to today holds a restart cap record, which names each component, until the next session's start has run, as [Read a component that reached its restart cap](#read-a-component-that-reached-its-restart-cap) says.
 7. The number of an `outside_fill` entry, and the number of a fill one brought into the book, because only the owner's record confirms such an entry. The line names the record it waits on, or says there is nothing to clear, as [How a confirmed fill enters the book](architecture/05-building-blocks.md#how-a-confirmed-fill-enters-the-book) says.
+8. The halt of a strategy its [retiring check](architecture/06-runtime.md#what-releases-a-retired-strategy) stopped, because only the opening of a newer registration's sample ends it.
 
 A firing already released journals nothing, and the line names the `clear` that released it and who wrote it.
 
@@ -464,10 +466,10 @@ A clear brings a held cash record into the book, as the case list in design.md's
 This journals a `strategy_on` naming the version of the off switch it deletes, then deletes it with `If-Match` on that version's tag, so a switch-off that lands after its read keeps the strategy off. A run that finds a `strategy_on` already naming the version only deletes. A delete that gets no answer is settled by reading the off switch: gone means it landed, the same version means the run deletes it again, and a later version means a switch-off landed, which the run refuses to delete. It checks that every release still running reads `strategy_on` before it writes anything, and refuses a strategy the account's `strategies` in `ACCOUNTS` does not name. It refuses three kinds of strategy.
 
 1. A strategy with an unreleased firing of a strategy halt, naming each id. `ithildin halt clear --account <a> <haltid> --reason <why>` releases each firing, which ends its sort.
-2. A strategy retired under design.md's sample rules that has no new registration.
+2. A strategy retired under [the retiring check](architecture/06-runtime.md#what-releases-a-retired-strategy) with no newer registration's sample opened, whose halt the line names with no clear beside it.
 3. A strategy whose close after a broker's trade has an order working or in doubt, as [A fill is measured from the decision](design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control) says.
 
-Only the first is checked today. Nothing records a retired strategy or a close still under way yet, so the command says it did not check those two.
+The first two are checked today. Nothing records a close still under way yet, so the command says it did not check that.
 
 On a live account only the owner may. On shadow and paper the operator may too, through a role the bucket's `off_switch_clearer_arns` names, and shadow has no operator's role until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds it.
 

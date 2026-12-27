@@ -37,6 +37,11 @@ __all__ = [
     "RUN_HALT_UNSTORED",
     "STALL",
     "STARTS_UNREAD",
+    "REGISTRATION_MISSING",
+    "RETIRE_REACHED",
+    "RETIRE_UNMEASURED",
+    "SAMPLE_ENDED",
+    "SAMPLE_RECORDS",
     "START_UNRECORDED",
     "START_UNWRITTEN",
     "STOP_ASKED",
@@ -203,6 +208,27 @@ OUTCOME_MISMATCH = Kind(
 # The match could not run, at a start or once a fault begins on the tick. Monitoring's own alarm
 # on the newest record's age pages under the same row where the supervisor cannot.
 MATCH_STOPPED = Kind("supervisor.match-stopped", _SAMPLES, _STOPPED)
+# What the retiring check pages. Each is scoped by strategy too, and the first two name what the
+# strategy holds nowhere, as every page does.
+_RETIRED = "A strategy's retiring result was reached, or its measure could not be computed"
+RETIRE_REACHED = Kind("supervisor.retired", _SAMPLES, _RETIRED, EXPLAIN, Clears.OWNER, _HELD_STEP)
+RETIRE_UNMEASURED = Kind(
+    "supervisor.retiring-unmeasured", _SAMPLES, _RETIRED, EXPLAIN, Clears.BY_MODE, _HELD_STEP
+)
+REGISTRATION_MISSING = Kind(
+    "supervisor.registration-lost",
+    _SAMPLES,
+    "An invalid stress move, or a lost registration",
+    EXPLAIN,
+    Clears.BY_MODE,
+    _HELD_STEP,
+)
+SAMPLE_ENDED = Kind("supervisor.sample-ended", _SAMPLES, "A strategy's registered sample ended")
+SAMPLE_RECORDS = Kind(
+    "supervisor.sample-records",
+    _SAMPLES,
+    "The journal and the stored records name different open samples",
+)
 
 
 def raised(kind: Kind, reason: str, *, deployment: str, live: bool, within: str = "") -> Alarm:

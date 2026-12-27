@@ -732,6 +732,20 @@ def test_a_strategy_halts_clear_names_its_strategy() -> None:
     assert entries(store) == [ClearEntry(firing, None, "confirmed", BY)]
 
 
+def test_a_retired_strategys_halt_is_refused_and_nothing_is_written() -> None:
+    store = store_with_halt()
+    _held(store, through=2)
+    key = strategy_halt_key(NAME, "chan_bollinger", "supervisor", "retired", WRITTEN, 1)
+    halt = StrategyHalt(1, NAME, "chan_bollinger", "retired", "lost", "2026-11-30", WRITTEN)
+    put(store, key, encode(halt))
+    before = dict(store.blobs)
+    firing = "chan_bollinger/supervisor-retired-20261201T150000Z-1"
+    code, out, err = run(store, "halt", "clear", "--account", NAME, firing, "--reason", "why not")
+    assert code == ithildin.REFUSED and out == ""
+    assert "chan_bollinger is retired" in err and "newer registration" in err
+    assert store.blobs == before
+
+
 def test_a_hold_no_pause_names_clears_once_a_match_has_run_since_it_was_written() -> None:
     store = store_with_halt()
     # A record at exactly the time the hold was written counts.
