@@ -8,12 +8,15 @@ up.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 
 import pytest
 
 from ithildinruntime.core import (
+    Ack,
+    BrokerState,
     DecisionResult,
     Halt,
     Limit,
@@ -32,6 +35,7 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.core.broker_step import CLOSE_RULE
 from ithildinruntime.execution.brokers.faults import Faults, Late, OrderFault
+from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.order_path import OrderPath
 from ithildinruntime.execution.retrying import TRIES
 from ithildinruntime.journal import (
@@ -293,6 +297,35 @@ def test_a_leg_the_broker_rejects_pages_where_its_words_are_and_the_other_goes()
     assert "the broker rejected its GLD leg" in page
     # The entry it names holds that leg's answer, whatever was rejected after it.
     named = made.view().orders[first].entries[-1].seq
+    assert f"journal entry {named} holds the broker's answer" in page and first not in page
+
+
+def test_a_leg_its_lookup_finds_rejected_names_the_entry_and_the_other_goes(monkeypatch) -> None:
+    """The broker's answer was lost, so the leg ended on a lookup with its fault still held."""
+    at = close_of(DAYS[1]) - timedelta(minutes=20)
+    first, second = order_id(CHAN, at, 1), order_id(CHAN, at, 2)
+    made = SendWorld(CLOSES, faults=Faults(orders={first: OrderFault.LOSE_ANSWER}))
+    made.ready(close_of(FULL), {CHAN: HELD})
+    assert made.send_stage().halt is None
+    trade(made)
+    made.ready(at, {CHAN: HELD})
+    made.alarms.alarms.clear()
+    real = SimulatedBroker.lookup
+
+    def lookup(self, broker_order_id: str) -> Ack:
+        found = real(self, broker_order_id)
+        if found.order is None or found.order.client_order_id != first:
+            return found
+        return replace(found, order=replace(found.order, state=BrokerState.REJECTED))
+
+    monkeypatch.setattr(SimulatedBroker, "lookup", lookup)
+    result = made.send_stage()
+    assert result.halt is None, reason_of(result)
+    assert made.states()[first] == "Rejected" and made.states()[second] == "Acknowledged"
+    (page,) = pages(made, OPEN)
+    named = made.view().orders[first].entries[-1].seq
+    # Off the close, this world quotes both at one price, so USO's five are the larger leg.
+    assert "the broker rejected its USO leg" in page
     assert f"journal entry {named} holds the broker's answer" in page and first not in page
 
 

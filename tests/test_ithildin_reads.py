@@ -473,7 +473,7 @@ def test_status_and_explain_show_a_confirmed_fill_in_the_book() -> None:
 
 
 CLOSES = "held", "working", "done", "flat, working", "declined", "no book", "switch gone"
-CLOSES += "switch rewritten", "later trade", "none"
+CLOSES += "switch rewritten", "switch unread", "later trade", "none"
 
 
 @pytest.mark.parametrize("case", CLOSES)
@@ -500,7 +500,9 @@ def test_status_says_how_far_a_close_after_a_brokers_trade_is(case: str) -> None
         switch_off(store, DRILL, NAME, "a switch-off that was never journaled")
     if case == "no book":
         add(journal, unmatched_fill(fill("x::9", "x-9", 1)))
-    said = [line for line in run(store, "status")[1] if f" close of {DRILL} " in line]
+    heads = (off_switch_key(NAME, DRILL),) if case == "switch unread" else ()
+    lines = run_on(Failing(store.blobs, "no answer", heads=heads), "status")[1]
+    said = [line for line in lines if f" close of {DRILL} " in line]
     if case == "none":
         assert said == []
         return
@@ -523,6 +525,8 @@ def test_status_says_how_far_a_close_after_a_brokers_trade_is(case: str) -> None
         "working": f"not done, since it still holds GLD. {may}. Leave the strategy off until "
         "this line says done",
         "flat, working": f"the strategy holds nothing. {may}",
+        "switch unread": "not done, since it still holds GLD, and whether a decision closes that "
+        f"is not known, since the off switch could not be read. {none}",
         "switch gone": changed,
         "switch rewritten": changed,
         "done": f"done, since the strategy holds nothing. {none}",

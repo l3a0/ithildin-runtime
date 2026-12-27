@@ -521,7 +521,7 @@ def _closings(read: _Reader, account: Account, view: View | None) -> None:
         elif isinstance(off := read.head(off_switch_key(account.name, strategy), what), _Unread):
             read.say(
                 f"{said}not done, since it still holds {', '.join(closing.left)}, and whether a "
-                "decision closes them is not known, since the off switch could not be read. "
+                "decision closes that is not known, since the off switch could not be read. "
                 f"{orders}"
             )
         elif off is None or (off.etag, off.stored_at) != closing.off:
