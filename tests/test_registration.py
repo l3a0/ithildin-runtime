@@ -640,18 +640,23 @@ def test_all_a_covered_function_uses_in_its_file_is_covered_or_named_here(
                 if isinstance(n, ast.Attribute)
                 and isinstance(n.value, ast.Name)
                 and n.value.id == "self"
-                and callable(getattr(SessionTable, n.attr, None))
+                and n.attr in vars(SessionTable)
             }
         used |= {n.id for n in ast.walk(node) if isinstance(n, ast.Name)} & set(top)
     assert used - set(named) == outside
     assert {f"SessionTable.{name}" for name in methods} <= set(named)
 
 
-def test_the_shape_of_a_session_does_no_arithmetic() -> None:
-    # It is outside the version, so a method there would work on a fill's session unseen.
-    body = ast.parse((PACKAGE / "core" / "sessions.py").read_text()).body
-    (shape,) = [n for n in body if isinstance(n, ast.ClassDef) and n.name == "Session"]
-    assert {type(n) for n in shape.body} == {ast.AnnAssign}
+@pytest.mark.parametrize(
+    ("file", "name"),
+    [("sessions.py", "Session"), ("records.py", "Fill"), ("records.py", "BrokerRecord")],
+)
+def test_a_shape_outside_the_version_does_no_arithmetic(file: str, name: str) -> None:
+    # A method there could change a price or a session with the version left as it was.
+    body = ast.parse((PACKAGE / "core" / file).read_text()).body
+    (shape,) = [n for n in body if isinstance(n, ast.ClassDef) and n.name == name]
+    fields = shape.body[1:] if ast.get_docstring(shape) else shape.body
+    assert {type(n) for n in fields} == {ast.AnnAssign}
 
 
 def test_2_an_annotated_constant_can_be_covered_by_name(
