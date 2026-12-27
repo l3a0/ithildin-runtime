@@ -174,6 +174,11 @@ class World:
         held.parent.mkdir(parents=True, exist_ok=True)
         held.write_text(text.format(**values) if values else text)
 
+    def answered(self, *shas: str) -> None:
+        """Write a listing of these saved answers, oldest first, and merge it."""
+        self.write(ANSWERS_PATH, recorded.listing(*shas))
+        self.merge()
+
     def listing(self, *entries: str) -> None:
         """Write the list, and merge it."""
         self.write(LIST_PATH, "\n".join(entries))
@@ -200,7 +205,7 @@ class World:
     ) -> step.Loaded:
         self._mirrors += 1
         given: dict[str, object] = dict(
-            by="a made-up person",
+            by="made-up-person",
             lake=self.bucket,
             mirror=self.root / f"mirror-{self._mirrors}",
             store=self.store,

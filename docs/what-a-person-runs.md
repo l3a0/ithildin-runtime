@@ -1161,8 +1161,9 @@ uv run --locked --extra save-answer python -m ithildinruntime.runtime.held_out -
 1. It prints the windows, the listed reads and the stored loads. With a span, it also prints the label a load of that span would get. `--strategy` keeps the label to that strategy's settings.
 2. A label that starts `in-sample` names each earlier load and listed read that shares an instrument and a session with the span, and each setting chosen or checked on one. A result there is never quoted as out-of-sample evidence.
 3. A label that starts `no earlier read is recorded` says only that. A read nobody listed is unknown.
-4. It reads the list as the checkout holds it, so update `main` first.
+4. It reads the list as the checkout holds it, so update `main` first. It refuses an instrument the security master lacks and a strategy with no tracked file, because a mistyped name matches no read.
 5. It refuses a bucket that lacks the newest saved split answer `data/split_answers.csv` lists, because an empty listing of the wrong bucket would read as no loads. A refusal is one line on stderr and a non-zero exit.
+6. Sign out when it is done, with `aws logout --profile <the profile>`, because the sign-in is the account's root user.
 
 #### Add a window
 
@@ -1178,53 +1179,80 @@ A read found later is a new `[[read]]` entry, added the same way. Write a bound 
 A run reaches a window only through `load` in `runtime.held_out_load`, and [#922](https://github.com/l3a0/ithildin-runtime/issues/922) builds the first run that calls it. Before a run:
 
 1. Merge the written test, and every entry the list needs. The step compares both files with the ones GitHub's `main` holds at that moment.
-2. Run from a clean checkout, on a commit pushed to GitHub, with `gh` signed in.
-3. Have a folder that holds a copy of marketlake's lake, with a partition for each instrument and session of the span.
+2. Run from a clean checkout, with `gh` signed in, on a commit of `main` or of an open pull request. The record names that commit, and GitHub can drop one no branch or pull request holds.
+3. Have a folder that holds a copy of marketlake's lake, with a partition for each instrument and session of the span, and an empty folder for the files the step copies from it.
 4. Sign in to marketlake's AWS account as above.
 5. Run the command above, which tries the login and the bucket before a load depends on them.
+6. Name who runs it by GitHub login. That name, and the reason where there is one, stay in the record for good, so neither holds a path, a price or anything private.
 
 A run decides from the first session the step names, the first whose lookback fits the span. It saves what its figures are computed from, with the load's key, because reading the prices again is another load. It reports no figure where the step says a read was refused, because the receive loop turns a refused read into one halted decision and goes on.
 
-A run repeated after a fault names the load it repeats and the reason. It gets a record of its own, and the first one stays.
+A second load by the same strategy, configuration and written test names the earlier one and the reason, whatever its span. It may be a repeat after a fault, or another span of the window, and the reason says which. It gets a record of its own, and the first one stays. Sign out as above once the loads are done.
 
 #### List a load
 
-Add a `[[load]]` entry in the pull request that reports the run, a failed run included. It holds the record's number, its SHA-256 and the time the store gave it, which the command prints, and a link to the pull request. That entry is the second trace of a record only the bucket holds.
+Add a `[[load]]` entry in the pull request that reports the run, a failed run included. It holds the record's number, its SHA-256 and the time the store gave it, which the command prints, and a link to the pull request. That entry is the second trace of a record only the bucket holds. Add its pin to `HELD_OUT_ROWS` in `tests/test_data_files.py` too.
+
+Before the merge, run the command from the branch that holds the entry. It refuses a wrong SHA-256 or number, and prints both times where the entry's differs from the store's. A wrong SHA-256 or number that merges refuses every later load, and entries are never edited, so only the owner can then say what to do.
 
 Commit it after the last repeat, or merge it before the next load. The step refuses a list that differs from `main`'s.
 
 #### When a load is refused
 
-Each refusal below comes before a price is read. All but the last two leave no record.
+Every refusal of a load comes before a price is read. A run already under way can also be refused a read, as the last two rows say. Only the last three rows leave a record, or may.
 
 **Table:** What a refusal asks of a person
 
 | What it says | What to do |
 | --- | --- |
-| No window overlaps the span | Read the prices without the step, or add a window first |
+| No window overlaps the span | Add a window first, or read the prices without the step. A window later added over those dates needs that read as a `[[read]]` entry |
 | Uncommitted changes, or a commit GitHub does not hold | Commit, and push |
 | The list or the written test differs from GitHub's `main` | Merge the change, or merge `main` into the branch |
 | GitHub did not answer | Sign in with `gh auth login`, or wait, and run again |
+| The store did not answer, or no AWS login was found | Sign in to marketlake's account again, and run again. Nothing was recorded |
 | The store is not the place, or holds other bytes than are listed | Check the bucket's name and the login. If both are right, stop and tell the owner |
-| A record is missing, cannot be read, or differs from the list | Put it back, as the next section says |
-| An earlier load is of the same strategy, configuration and written test | Name the load this one repeats, and the reason |
+| A record is missing | Put it back, as the next section says |
+| A record cannot be read, or differs from the list | Change nothing at its key. Stop and tell the owner |
+| An earlier load is of the same strategy, configuration and written test | Name that load, and why this one follows it |
 | The lake lacks a session, or holds bars from another file than the window names | Copy the right lake, or add a window on the new file |
-| The store gave no answer to the record | Run the command above. A record that landed late counts as a load, so the next try names it as the one it repeats |
-| The lake's manifest changed since the load was recorded | The record stays and counts. Leave the folder alone during a run, and repeat the load with the reason |
+| The store gave no answer to the record | Run the command above. A record that landed late counts as a load, so the next try names it, and why |
+| The lake's manifest changed, or a file of the lake is gone or damaged, since the load was recorded | The record stays and counts. Leave the folder alone during a run, and repeat the load with the reason |
+| A read is outside the record, or would open quotes | The run asked for a session, an instrument or a file the record does not name. Report no figure, and fix the run |
 
 #### Put a lost record back
 
-1. Find the record's old version in the bucket, which keeps the versions of a deleted or replaced blob.
-2. Copy it back to its own key, byte for byte, and check its SHA-256 against the load's entry on the list. The copy gets a new time, so the entry keeps the first one.
-3. Where no version survives, or a record with no entry on the list cannot be checked, stop and ask the owner. The step stays refused until the owner rules.
+These steps are for a key that holds nothing. Where the key holds any blob, copy nothing and ask the owner, because that blob can be the record of another load. `<key>` is `ithildin-runtime/held-out/loads/` and the record's six-digit number, ending in `.json`.
 
-Never create anything else at an old number.
+1. List the key's versions, under the same sign-in as above. The newest must be a delete marker, which is what a delete leaves. If a version of the record is the newest, stop and ask the owner.
+
+   ```bash
+   aws s3api list-object-versions --bucket <marketlake's backup bucket> --prefix <key> --query '[Versions[].[VersionId,LastModified,IsLatest],DeleteMarkers[].[VersionId,LastModified,IsLatest]]'
+   ```
+
+2. Download a version, and check that its SHA-256 is the one the load's entry on the list holds. Do this before anything is written. Where another version has a different SHA-256, it is another load's record, so stop and ask the owner.
+
+   ```bash
+   aws s3api get-object --bucket <marketlake's backup bucket> --key <key> --version-id <version> <folder>/load.json
+   ```
+
+   ```bash
+   shasum -a 256 <folder>/load.json
+   ```
+
+3. Where no version has that SHA-256, or the list holds no entry for the load, stop and ask the owner. The step stays refused until the owner rules.
+4. Create the key from the downloaded version. S3 refuses the write if a blob has reached the key since step 1. That refusal means stop and ask the owner.
+
+   ```bash
+   aws s3api put-object --bucket <marketlake's backup bucket> --key <key> --body <folder>/load.json --checksum-algorithm SHA256 --if-none-match '*'
+   ```
+
+The record gets a new time, so the entry keeps the first one, and the command prints both. Never create anything else at an old number.
 
 #### What a held-out window costs
 
 1. The price of a step that holds by convention is that a script reading the lake or a price file itself leaves no record, as most of the listed reads did. [#926](https://github.com/l3a0/ithildin-runtime/issues/926) holds the check on the platform's own reads.
 2. A load that fails after its record is stored counts as a load. That errs toward calling a window spent.
-3. The newest record, deleted before its entry reaches the list, is not missed, and the next load takes its number. Only the bucket's old versions then hold it.
+3. The newest records, deleted before their entries reach the list, are not missed, and the next loads take their numbers. Only the bucket's old versions then hold them.
 4. A load needs a sign-in to marketlake's AWS account as its root user, which reaches the whole account. Sign out once the load is done.
 
 ### Count how often quotes would be refused

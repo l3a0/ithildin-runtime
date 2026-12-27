@@ -15,11 +15,13 @@ from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+import boto3
 import pytest
+from botocore.config import Config
 
-from ithildinruntime.adapters import FolderStore
+from ithildinruntime.adapters import FolderStore, S3Store
 from ithildinruntime.core import BlobStore, Halt, InstrumentId, StoreUnavailable, load_strategies
-from ithildinruntime.data.held_out import load_held_out, overlap, parse_held_out
+from ithildinruntime.data.held_out import Window, load_held_out, overlap, parse_held_out
 from ithildinruntime.data.reference import load_price_kinds
 from ithildinruntime.runtime import held_out
 from ithildinruntime.runtime import held_out_load as step
@@ -145,8 +147,15 @@ def test_two_spans_overlap_on_one_instrument_and_one_session() -> None:
 # The tracked list
 
 
+def the_first_window() -> Window:
+    """The one #922 loads, whatever windows are added below it."""
+    window = load_held_out().windows[0]
+    assert window.name == "gld-uso-2012-2026"
+    return window
+
+
 def test_the_first_window_is_the_owners_and_names_the_two_yahoo_files() -> None:
-    (window,) = load_held_out().windows
+    window = the_first_window()
     assert (window.instruments, window.first, window.last) == (
         (GLD, USO),
         date(2012, 4, 10),
@@ -159,14 +168,14 @@ def test_the_first_window_is_the_owners_and_names_the_two_yahoo_files() -> None:
         assert bars.sha256 in row.read_from
 
 
-def test_each_listed_read_overlaps_the_window_and_each_setting_is_one_a_strategy_writes() -> None:
+def test_each_listed_read_overlaps_a_window_and_each_setting_is_one_a_strategy_writes() -> None:
     listed = load_held_out()
-    (window,) = listed.windows
     names = sorted({s.partition(".")[0] for read in listed.reads for s in read.settings})
     strategies = {s.name: s for s in load_strategies(SRC / "strategies", names)}
     for read in listed.reads:
-        assert overlap(
-            window.instruments, window.first, window.last, read.instruments, read.first, read.last
+        assert any(
+            overlap(w.instruments, w.first, w.last, read.instruments, read.first, read.last)
+            for w in listed.windows
         ), read.describe()
         assert read.where.startswith("https://github.com/l3a0/")
         for setting in read.settings:
@@ -179,15 +188,25 @@ def test_each_listed_read_overlaps_the_window_and_each_setting_is_one_a_strategy
 
 def test_a_label_of_the_window_names_the_settings_its_reads_chose() -> None:
     listed = load_held_out()
-    (window,) = listed.windows
+    window = the_first_window()
     label = step.label_of(
         window.instruments, window.first, window.last, listed, (), "chan_bollinger"
     )
-    assert label.in_sample and len(label.reads) == len(listed.reads)
+    assert label.in_sample and label.reads
     assert {"chan_bollinger.data.lookback", "chan_bollinger.data.spike_multiple"} < set(
         label.settings
     )
-    assert "chan_bollinger.portfolio.gross" in label.settings
+    assert "chan_bollinger.portfolio.gross" in label.settings and label.others == ()
+
+
+def test_a_label_says_another_strategys_settings_came_from_its_reads() -> None:
+    """`drill_rest` holds the lookback and multiple `chan_bollinger`'s reads chose."""
+    window = the_first_window()
+    label = step.label_of(
+        window.instruments, window.first, window.last, load_held_out(), (), "drill_rest"
+    )
+    assert label.settings == () and label.others == ("chan_bollinger",)
+    assert "- settings of chan_bollinger were too, so a value copied from it counts" in str(label)
 
 
 # The command
@@ -213,13 +232,16 @@ class Refusing:
         raise AssertionError(f"the command wrote {key}")
 
 
-def ran(world: World, *argv: str, store: object = None) -> tuple[int, str, str]:
+def ran(
+    world: World, *argv: str, store: object = None, bucket: str = "a-bucket"
+) -> tuple[int, str, str]:
     out, err = io.StringIO(), io.StringIO()
     code = held_out.main(
-        ["--bucket", "a-bucket", *argv],
+        ["--bucket", bucket, *argv],
         store=store or Refusing(world.store),  # type: ignore[arg-type]
         listing=world.checkout / made.LIST_PATH,
         answers=world.checkout / made.ANSWERS_PATH,
+        strategies=world.checkout / step.STRATEGIES,
         out=out,
         err=err,
     )
@@ -267,12 +289,16 @@ def test_the_command_prints_each_load_and_the_label_a_span_would_get(world: Worl
     ) in out
     assert (
         f"sha256 {stored.sha256}, on commit {stored.record.commit}, with the written test "
-        f"{made.WRITTEN}, run by a made-up person\n"
+        f"{made.WRITTEN}, run by made-up-person\n"
     ) in out
+    # The store's own time, which goes on the list, and not the run's word for it.
+    stored_at = world.store.head(stored.key).stored_at
+    assert f"stored at {stored_at.isoformat()}, sha256 " in out
+    assert stored_at != stored.record.run_clock
     label = out.partition("A load of GLD and USO from 2010-04-01 to 2010-06-30: ")[2]
     assert label.startswith("in-sample\n- load 1 by chan")
     assert "- chan.data.lookback was chosen or checked" in label
-    assert "other.data.lookback" not in label
+    assert "other.data.lookback" not in label and "- settings of other were too" in label
     # With no strategy named, the label holds every strategy's settings.
     assert "- other.data.lookback was chosen or checked" in ran(world, *SPAN)[1]
 
@@ -289,6 +315,11 @@ def test_the_command_prints_each_load_and_the_label_a_span_would_get(world: Worl
         ((*SPAN[:3], "2010-04-03", *SPAN[4:]), "no session"),
         ((*SPAN[:3], LAST.isoformat(), "--last", FIRST.isoformat()), "before"),
         (("--lake", "x"), "unrecognized"),
+        (("--instruments", "gld,uso", *SPAN[2:]), "security master holds no 'gld'"),
+        (("--instruments", "GLD ", *SPAN[2:]), "security master holds no 'GLD '"),
+        (("--instruments", "GDL", *SPAN[2:]), "security master holds no 'GDL'"),
+        ((*SPAN, "--strategy", "chann"), "no strategy 'chann' is tracked"),
+        ((*SPAN, "--strategy", "CHAN"), "no strategy 'CHAN' is tracked"),
     ],
 )
 def test_a_wrong_argument_is_one_line_on_stderr(
@@ -321,6 +352,32 @@ def test_a_store_that_does_not_answer_is_refused(world: World) -> None:
     code, out, err = ran(world, store=Down(world.store))
     assert (code, out) == (1, "")
     assert "did not answer" in err and "403 AccessDenied" in err
+
+
+def test_no_line_names_the_bucket(world: World) -> None:
+    """The line is quoted on a public pull request, so S3's own words must not carry the name."""
+    client = boto3.client(
+        "s3",
+        region_name="us-east-1",
+        endpoint_url="http://127.0.0.1:1/a-bucket",
+        aws_access_key_id="made-up",
+        aws_secret_access_key="made-up",
+        config=Config(retries={"total_max_attempts": 1}),
+    )
+    code, out, err = ran(world, store=S3Store(client, "a-bucket"))
+    assert (code, out) == (1, "") and "no answer: EndpointConnectionError" in err
+    assert "a-bucket" not in err
+    # botocore refuses a malformed name before it sends, and quotes it.
+    code, out, err = ran(world, store=S3Store(client, "a-bucket/x"), bucket="a-bucket/x")
+    assert (code, out) == (1, "") and "<bucket>" in err and "a-bucket" not in err
+
+
+def test_a_record_put_back_shows_the_time_the_list_kept(world: World) -> None:
+    stored = world.load().stored
+    world.listing(made.window(), made.listed_load(stored))
+    code, out, _ = ran(world)
+    assert code == 0
+    assert ", where the list says 2026-12-26T12:00:00+00:00, sha256 " in out
 
 
 def test_the_command_runs_as_the_module_and_refuses_with_no_login(tmp_path: Path) -> None:
@@ -426,6 +483,6 @@ def test_no_label_calls_a_result_out_of_sample() -> None:
     label = step.label_of([InstrumentId("SPY")], FIRST, LAST, load_held_out(), ())
     assert str(label) == (
         "no earlier read is recorded\n"
-        "Reads made before the list began, and not on it, are unknown.\n"
+        "A read that is neither stored nor listed is unknown.\n"
         "A count of loads is not a count of runs, because one load can feed many."
     )

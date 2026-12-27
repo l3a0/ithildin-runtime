@@ -15,7 +15,8 @@ a price. How it runs, in order. Every refusal is an exception to the run.
    data/split_answers.csv lists, and every load data/held_out.toml lists, with
    the same bytes. The numbers of its records must run from 1 with no gap, and
    each record must read. A load whose strategy, configuration and written test
-   match a stored one's must name the load it repeats, and why.
+   match a stored one's must name that load, whatever its span, and why it is
+   loaded again.
 3. **The lake.** Its manifest, which holds no price, must list a partition for
    each instrument and session, from the file the window's entry names. So no
    load is spent on the wrong folder.
@@ -26,7 +27,8 @@ a price. How it runs, in order. Every refusal is an exception to the run.
    that hands nothing over.
 5. **The prices.** `Loaded` reads them as `data.LakeSource` does, one decision
    at a time, and refuses a read the record does not cover. It also reads no
-   price from a lake whose manifest is not the recorded one.
+   price from a lake whose manifest is not the recorded one, and no quotes,
+   which the record does not name.
 
 A failure after step 4 leaves the record, so the load still counts. The time of
 a record is the one the store gives it, and the record's own `run_clock` is the
@@ -42,7 +44,6 @@ from __future__ import annotations
 import base64
 import binascii
 import bisect
-import hashlib
 import json
 import re
 import subprocess
@@ -77,6 +78,7 @@ from ithildinruntime.core import (
     load_sessions,
     load_strategies,
     sha256_of,
+    vintage_of,
 )
 from ithildinruntime.data import DataSettings, LakeSource, Mirror, Reading, data_settings
 from ithildinruntime.data.held_out import (
@@ -90,7 +92,7 @@ from ithildinruntime.data.held_out import (
     parse_held_out,
 )
 from ithildinruntime.data.mirror import MANIFEST
-from ithildinruntime.data.reference import PriceKinds
+from ithildinruntime.data.reference import PriceKinds, load_master
 from ithildinruntime.data.split_answers import ANSWERS, Answer, parse_answers
 from ithildinruntime.data.splits import SplitRecord
 
@@ -105,12 +107,15 @@ __all__ = [
     "LoadRecord",
     "Loaded",
     "PREFIX",
+    "STRATEGIES",
     "StoredLoad",
     "check_place",
     "label_of",
     "load",
     "load_key",
     "stored_loads",
+    "tracked_strategies",
+    "unknown_instruments",
 ]
 
 # Beside the saved split answers, in marketlake's backup bucket, until #11 gives the runtime
@@ -120,10 +125,16 @@ FORMAT = 1
 CHECKOUT = Path(__file__).parents[3]
 _LIST = HELD_OUT.relative_to(CHECKOUT)
 _ANSWERS = ANSWERS.relative_to(CHECKOUT)
-_STRATEGIES = Path("src/ithildinruntime/strategies")
+STRATEGIES = Path("src/ithildinruntime/strategies")
 # How many numbers a load tries before it gives up, far past any count of loads made at once.
 _TRIES = 50
 _COMMIT = re.compile(r"[0-9a-f]{40}")
+# A GitHub login, and the longest reason. Both stay in a record nobody can correct, and the
+# command prints `by`, whose output is quoted on a public pull request.
+_LOGIN = re.compile(r"[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}")
+_REASON = 500
+# The largest record read, far past any the step writes.
+_RECORD_BYTES = 65_536
 # How GitHub answers for a path it does not hold, and for a commit it does not.
 _ABSENT = ("404", "422")
 
@@ -148,8 +159,9 @@ class GhMain:
     """GitHub through the `gh` command, under the person's own login.
 
     `runtime.ithildin.release_check` asks GitHub other questions the same way.
-    The import rule draws no arrow from `runtime` to the tool, so each keeps its
-    own few lines of it.
+    The import rule draws no arrow from `runtime` to the tool, and this one also
+    tells an absent file from no answer, so each keeps its own few lines of it.
+    It names the host, because `gh` otherwise follows the person's `GH_HOST`.
     """
 
     def __init__(
@@ -191,7 +203,7 @@ class GhMain:
         """
         try:
             done = self._run(
-                ["gh", "api", f"repos/{self._repository}/{path}"],
+                ["gh", "api", "--hostname", "github.com", f"repos/{self._repository}/{path}"],
                 check=False,
                 capture_output=True,
                 text=True,
@@ -222,11 +234,14 @@ class LoadRecord:
 
     `main` is the commit of `main` the list and the written test were checked
     against, and `commit` the one that ran. `manifest` is the SHA-256 of the
-    whole lake's manifest, which changes when no bar does, so `bars` is one
-    SHA-256 over the key and hash of each partition loaded and tells later which
-    bars they were. `sources` names each instrument's files as the manifest
-    does. `run_clock` is the run's own clock. `id` tells the run's own record
-    from an equal one.
+    whole lake's manifest, which changes when no bar does, so `bars` is
+    `core.vintage_of` the partitions loaded, the form a stress record's vintage
+    takes, and confirms later whether a set of bars is the one loaded. `sources`
+    names each instrument's files as the manifest does. `by` is a GitHub login.
+    `repeats` is an earlier load of the same strategy, configuration and written
+    test, whatever its span, and `reason` says why this one follows it.
+    `run_clock` is the run's own clock. `id` tells the run's own record from an
+    equal one.
     """
 
     format: int
@@ -260,7 +275,7 @@ class StoredLoad(NamedTuple):
 
     def describe(self) -> str:
         record = self.record
-        repeat = "" if record.repeats is None else f", repeating load {record.repeats}"
+        repeat = "" if record.repeats is None else f", loaded again after load {record.repeats}"
         return (
             f"load {record.number} by {record.strategy}, of {_spelled(record.instruments)} "
             f"from {record.first} to {record.last}{repeat}"
@@ -288,6 +303,8 @@ def stored_loads(store: BlobStore, listed: HeldOut) -> tuple[StoredLoad, ...]:
 
 
 def _stored(key: str, number: int, data: bytes) -> StoredLoad:
+    if len(data) > _RECORD_BYTES:
+        raise Halt(f"{key} is no record of a load: it holds {len(data)} bytes")
     try:
         found = json.loads(data)
         written = found.get("format") if isinstance(found, dict) else None
@@ -301,7 +318,40 @@ def _stored(key: str, number: int, data: bytes) -> StoredLoad:
         raise Halt(f"{key} is no record of a load: {error}") from None
     if record.number != number:
         raise Halt(f"{key} holds the record of load {record.number}")
+    if fault := _fault(record):
+        raise Halt(f"{key} is no record of a load: {fault}")
     return StoredLoad(key, sha256_of(data), record)
+
+
+def _fault(record: LoadRecord) -> str | None:
+    """What no load the step makes could hold, or `None`.
+
+    A record another writer left would otherwise match no span, and a spent
+    window would read as one with no earlier read.
+    """
+    if not record.instruments or len(set(record.instruments)) != len(record.instruments):
+        return "it does not name its instruments, each once"
+    if others := unknown_instruments(record.instruments):
+        return f"the security master holds no {others[0]!r}"
+    if record.last < record.first:
+        return "its span ends before it starts"
+    if record.repeats is not None and not 1 <= record.repeats < record.number:
+        return "it repeats a load that is not an earlier one"
+    texts = (record.id, record.strategy, record.by, record.test, record.commit, record.reason or "")
+    if not all(text.isprintable() for text in (*texts, *record.windows)):
+        return "a line of its text cannot be printed"
+    return None
+
+
+def tracked_strategies(folder: Path) -> frozenset[str]:
+    """Each strategy's name as its file spells it, since a disk may open one in another case."""
+    return frozenset(path.stem for path in folder.glob("*.toml"))
+
+
+def unknown_instruments(names: Sequence[InstrumentId]) -> list[InstrumentId]:
+    """Each name the security master does not hold, such as one in lower case."""
+    held = {row.id for row in load_master().rows}
+    return [name for name in names if name not in held]
 
 
 def check_place(store: BlobStore, answers: Sequence[Answer]) -> Answer:
@@ -330,12 +380,15 @@ def check_place(store: BlobStore, answers: Sequence[Answer]) -> Answer:
 class Label:
     """What earlier reads say of a span: each load and listed read that overlaps it.
 
-    `settings` are the strategy's settings chosen or checked on an overlapping read.
+    `settings` are the strategy's settings chosen or checked on an overlapping
+    read, and `others` each other strategy that had one, whose value this one may
+    have copied.
     """
 
     loads: tuple[StoredLoad, ...]
     reads: tuple[ListedRead, ...]
     settings: tuple[str, ...]
+    others: tuple[str, ...]
 
     @property
     def in_sample(self) -> bool:
@@ -346,7 +399,11 @@ class Label:
         lines += [f"- {stored.describe()}" for stored in self.loads]
         lines += [f"- a listed read of {read.describe()}" for read in self.reads]
         lines += [f"- {s} was chosen or checked on one of these reads" for s in self.settings]
-        lines.append("Reads made before the list began, and not on it, are unknown.")
+        lines += [
+            f"- settings of {other} were too, so a value copied from it counts the same"
+            for other in self.others
+        ]
+        lines.append("A read that is neither stored nor listed is unknown.")
         lines.append("A count of loads is not a count of runs, because one load can feed many.")
         return "\n".join(lines)
 
@@ -363,6 +420,7 @@ def label_of(
     span = (instruments, first, last)
     reads = tuple(r for r in listed.reads if overlap(*span, r.instruments, r.first, r.last))
     named = {setting for read in reads for setting in read.settings}
+    owners = {setting.partition(".")[0] for setting in named}
     return Label(
         loads=tuple(
             s for s in loads if overlap(*span, s.record.instruments, s.record.first, s.record.last)
@@ -371,6 +429,7 @@ def label_of(
         settings=tuple(
             sorted(s for s in named if strategy is None or s.partition(".")[0] == strategy)
         ),
+        others=() if strategy is None else tuple(sorted(owners - {strategy})),
     )
 
 
@@ -386,16 +445,25 @@ class Loaded:
 
     It is a `Source` data's stage takes. A read raises where it would reach a
     session or an instrument the record does not name, or a lake whose manifest
-    changed, and so does a decision inside its session, which would read quotes
-    the record does not name either. The receive loop turns any such error into
-    one halted decision and goes on, so `refused` keeps every read that raised,
-    and a run with one in it reports no figure.
+    changed. So does one that would read quotes, which the record does not name:
+    a decision inside its session, or one on raw bars no covered row of the
+    record of splits holds, which data checks against each sealed day's quotes.
+    The receive loop turns any such error into one halted decision and goes on,
+    so `refused` keeps every read that raised, and a run with one in it reports
+    no figure.
     """
 
     def __init__(
-        self, source: LakeSource, stored: StoredLoad, label: Label, days: Sequence[date], back: int
+        self,
+        source: LakeSource,
+        pinned: _Pinned,
+        stored: StoredLoad,
+        label: Label,
+        days: Sequence[date],
+        back: int,
     ) -> None:
         self._source = source
+        self._pinned = pinned
         self._first, self._last, self._back = days[0], days[-1], back
         self._refused: list[tuple[datetime, str]] = []
         table = load_sessions()
@@ -424,7 +492,15 @@ class Loaded:
         """One decision's reading, or a halt where the record does not cover it."""
         try:
             self._check(decision_at)
-            return self._source.read(decision_at, report)
+            self._pinned.asked.clear()
+            reading = self._source.read(decision_at, report)
+            # Data keeps a failed read of a sealed day as a fault, so its error stops here alone.
+            if self._pinned.asked:
+                raise Halt(
+                    f"the decision would read {self._pinned.asked[0]}, and the record of the load "
+                    "names no quotes"
+                )
+            return reading
         except Exception as error:
             why = error.reason if isinstance(error, Halt) else f"{type(error).__name__}: {error}"
             self._refused.append((decision_at, why))
@@ -455,19 +531,24 @@ class Loaded:
 
 
 class _Pinned:
-    """A lake that gives its manifest only while it is the recorded one.
+    """A lake that gives its manifest only while it is the recorded one, and no quotes.
 
     Every read opens the manifest first, so a changed one stops it before a price.
+    `asked` holds each quotes file the newest decision's read was refused.
     """
 
     def __init__(self, lake: Bucket, manifest: str) -> None:
         self._lake = lake
         self._manifest = manifest
+        self.asked: list[str] = []
 
     def list(self, prefix: str) -> Sequence[str]:
         return self._lake.list(prefix)
 
     def read(self, key: str, version: str | None = None) -> BucketObject:
+        if key.startswith("quotes/"):
+            self.asked.append(key)
+            raise Halt(f"the record of the load names no {key}")
         found = self._lake.read(key, version)
         if key == MANIFEST and sha256_of(found.data) != self._manifest:
             raise Halt(f"{MANIFEST} changed since the load was recorded")
@@ -501,12 +582,20 @@ def load(
     """Record one load of `instruments` from `first` to `last`, then hand its prices over.
 
     `strategy` names the tracked strategy that will run, `test` the written test
-    by its path in the repository, and `by` who runs it. `repeats` and `reason`
-    name the earlier load a run repeats after a fault, and why. `mirror` is an
-    empty folder of the caller's, where the lake's files are copied as they are
-    read. `clock` and `timer` are the run's own, as `LakeSource` takes them.
+    by its path in the repository, and `by` the GitHub login of who runs it.
+    `repeats` and `reason` name an earlier load of the same strategy,
+    configuration and written test, over this span or another, and why it is
+    loaded again. `by` and `reason` stay in the record for good, so neither holds
+    a path or anything private. `mirror` is an empty folder of the caller's,
+    where the lake's files are copied as they are read. `clock` and `timer` are
+    the run's own, as `LakeSource` takes them.
+    `github`, `checkout`, `wall`, `kinds` and `splits` are for tests. The record
+    names none of them, so a run passes none.
     """
     asked = _asked(first, last, instruments, by, repeats, reason)
+    # A file an earlier read left there would be read with nothing asked of the lake.
+    if mirror.exists() and any(mirror.iterdir()):
+        raise Halt("the folder for the lake's files is not empty")
     list_bytes = _bytes(checkout, _LIST)
     listed = parse_held_out(list_bytes)
     windows = tuple(
@@ -547,7 +636,7 @@ def load(
         main=main,
         manifest=manifest,
         sources={i: tuple(sorted({b.source for b in bars if b.instrument == i})) for i in asked},
-        bars=_bars_hash(bars),
+        bars=vintage_of((b.instrument, b.day, b.key, b.sha256) for b in bars),
         strategy=config.name,
         config_hash=config.config_hash,
         commit=commit,
@@ -574,7 +663,7 @@ def load(
         splits=splits,
     )
     label = label_of(asked, first, last, listed, before, config.name)
-    return Loaded(source, stored, label, days, settings.lookback)
+    return Loaded(source, pinned, stored, label, days, settings.lookback)
 
 
 def _asked(
@@ -590,17 +679,21 @@ def _asked(
         raise Halt("a load names its instruments, each once")
     if last < first:
         raise Halt(f"the span ends on {last.isoformat()}, before {first.isoformat()}")
-    if not by.strip():
-        raise Halt("a load names who runs it")
+    if _LOGIN.fullmatch(by) is None:
+        raise Halt("a load names who runs it by a GitHub login")
     if (repeats is None) != (reason is None) or (reason is not None and not reason.strip()):
-        raise Halt("a repeat names both the load it repeats and the reason")
+        raise Halt("a second load names both the earlier one and why it is loaded again")
+    if reason is not None and (len(reason) > _REASON or not reason.isprintable()):
+        raise Halt(f"a reason is one line of at most {_REASON} characters")
     return asked
 
 
 def _settings(
     checkout: Path, strategy: str, asked: tuple[InstrumentId, ...], first: date, last: date
 ) -> tuple[StrategyConfig, DataSettings, list[date]]:
-    (config,) = load_strategies(checkout / _STRATEGIES, [strategy])
+    if strategy not in tracked_strategies(checkout / STRATEGIES):
+        raise Halt(f"no strategy {strategy!r} is tracked")
+    (config,) = load_strategies(checkout / STRATEGIES, [strategy])
     settings = replace(data_settings([config]), instruments=asked)
     if others := sorted(set(asked) - set(config.instruments)):
         raise Halt(f"{strategy} does not trade {_spelled(others)}")
@@ -616,7 +709,7 @@ def _settings(
 def _refuse_unnamed_repeat(
     loads: Sequence[StoredLoad], config: StrategyConfig, test_sha256: str, repeats: int | None
 ) -> None:
-    """Halt on a run already loaded that does not say so, and on a repeat of another run."""
+    """Halt on a run already loaded that does not say so, and on one that names another run."""
     same = [
         s.record.number
         for s in loads
@@ -626,12 +719,12 @@ def _refuse_unnamed_repeat(
     if repeats is None and same:
         raise Halt(
             f"load {same[-1]} is of the same strategy, configuration and written test, so this "
-            "one names the load it repeats and why"
+            "one names that load and why it is loaded again"
         )
     if repeats is not None and repeats not in same:
         raise Halt(
             f"no load {repeats} of the same strategy, configuration and written test is stored, "
-            "so this one repeats nothing"
+            "so this one is no second load"
         )
 
 
@@ -648,12 +741,6 @@ def _refuse_other_source(bars: Sequence[ListedBar], windows: Sequence[Window]) -
             )
 
 
-def _bars_hash(bars: Sequence[ListedBar]) -> str:
-    """One SHA-256 over each partition's key and hash, in the order of the keys."""
-    lines = sorted(f"{bar.key} {bar.sha256}\n" for bar in bars)
-    return hashlib.sha256("".join(lines).encode("utf-8")).hexdigest()
-
-
 def _record(
     store: BlobStore, record: LoadRecord, earlier: Callable[[], tuple[StoredLoad, ...]]
 ) -> tuple[StoredLoad, tuple[StoredLoad, ...]]:
@@ -661,13 +748,15 @@ def _record(
 
     A create the store refused as racing another one landed nothing, so it is
     tried again. A create with no answer may have landed, so its number is read
-    back, and only its own bytes there say it did.
+    back, and only its own bytes there say it did. The bytes are first read as
+    every later load will read them, because a record that did not read would
+    refuse each of those and could never be corrected.
     """
     for _ in range(_TRIES):
         before = earlier()
-        numbered = replace(record, number=len(before) + 1)
-        data, key = encode(numbered), load_key(numbered.number)
-        stored = StoredLoad(key, sha256_of(data), numbered)
+        number = len(before) + 1
+        data, key = encode(replace(record, number=number)), load_key(number)
+        stored = _stored(key, number, data)
         try:
             store.create(key, data, stored.sha256)
             return stored, before

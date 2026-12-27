@@ -20,7 +20,7 @@ import hashlib
 import itertools
 import re
 import tomllib
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import ROUND_CEILING, Decimal
@@ -55,6 +55,7 @@ __all__ = [
     "moves",
     "read_records",
     "stress_vintage",
+    "vintage_of",
 ]
 
 # The tracked records, which ship inside the package as the strategies do.
@@ -277,16 +278,27 @@ def stress_vintage(bars: Mapping[InstrumentId, Sequence[Bar]]) -> str:
     and that partition's SHA-256. The bucket's version is left out, so a run on
     the bucket and one on a copy agree.
     """
-    digest = hashlib.sha256()
-    held = [bar for leg in bars for bar in bars[leg]]
-    for bar in sorted(held, key=lambda bar: (bar.instrument, bar.session)):
+    lines = []
+    for bar in (bar for leg in bars for bar in bars[leg]):
         read = _VINTAGE_ID.fullmatch(bar.vintage_id)
         if read is None:
             raise Halt(
                 f"{bar.instrument}'s bar for {bar.session.isoformat()} has a vintage_id "
                 f"{bar.vintage_id!r}, which names no partition and its SHA-256"
             )
-        line = (bar.instrument, bar.session.isoformat(), read["key"], read["sha"])
+        lines.append((bar.instrument, bar.session, read["key"], read["sha"]))
+    return vintage_of(lines)
+
+
+def vintage_of(bars: Iterable[tuple[InstrumentId, date, str, str]]) -> str:
+    """The SHA-256 of bars named by instrument, session, partition key and its SHA-256.
+
+    A stress record's vintage and the record of a held-out load both take this
+    form, so one can be held against the other.
+    """
+    digest = hashlib.sha256()
+    for instrument, session, key, sha256 in sorted(bars, key=lambda bar: bar[:2]):
+        line = (instrument, session.isoformat(), key, sha256)
         digest.update(("\t".join(line) + "\n").encode("utf-8"))
     return digest.hexdigest()
 

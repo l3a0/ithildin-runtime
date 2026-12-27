@@ -117,12 +117,12 @@ where = "https://github.com/l3a0/trading-strategies/commit/3b7700d13f0dedcc7c9ce
 instruments = ["GLD"]
 first = 2006-06-19
 last = 2026-06-16
-made_from = 2026-08-28
+made_from = 2026-08-27
 made_to = 2026-08-28
 computed = "A cointegration test of GLD against GDX over the whole span, now in Entry 1 of l3a0/quantitative-trading's replication log"
 returns = false
 settings = []
-where = "https://github.com/l3a0/trading-strategies/commit/e3a6c0d7d997bc814082476a98fb36331517da0a"
+where = "https://github.com/l3a0/trading-strategies/commit/e0198f41912255c809a9d363ebe08e1a1916166d"
 
 [[read]]
 instruments = ["GLD"]
@@ -229,9 +229,9 @@ first = 2012-04-10
 last = 2026-09-03
 made_from = 2026-11-24
 made_to = 2026-11-24
-computed = "The 20-session z-scores of the pair's spread, and how many sessions the held unit takes to settle. The lookback was chosen after it, as #6 says"
+computed = "The 20-session z-scores of the pair's spread, how many sessions the held unit takes to settle, and which sessions the spike multiple flags. The lookback was chosen after it, as #6 says"
 returns = false
-settings = ["chan_bollinger.data.lookback"]
+settings = ["chan_bollinger.data.lookback", "chan_bollinger.data.spike_multiple"]
 where = "https://github.com/l3a0/ithildin-runtime/issues/41#issuecomment-7122847336"
 
 [[read]]
@@ -262,9 +262,9 @@ first = "unknown"
 last = "unknown"
 made_from = 2026-11-25
 made_to = 2026-11-25
-computed = "How many of 10,354 closes reach the bound past which a one-session step halts a decision. The platform's bound, which no strategy's file sets, was chosen after it"
+computed = "How many of 10,354 closes reach the bound past which a one-session step halts a decision, and how often the spike multiple misses a split planted on a real lookback. The platform's bound, which no strategy's file sets, was chosen after it"
 returns = false
-settings = []
+settings = ["chan_bollinger.data.spike_multiple"]
 where = "https://github.com/l3a0/ithildin-runtime/issues/174"
 
 [[read]]

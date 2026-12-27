@@ -35,10 +35,12 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import NamedTuple
 
+from lake.manifest import BAR_IMPORT_SOURCE_PREFIX
+
 from ithildinruntime.core import Bucket, Halt, InstrumentId, load_sessions
 
 from .mirror import Mirror
-from .reference import SecurityMaster, load_master
+from .reference import load_master
 from .source import _partition_key
 
 __all__ = [
@@ -73,7 +75,7 @@ class Bars:
     @property
     def manifest_source(self) -> str:
         """How marketlake's manifest names the source of a partition imported from the file."""
-        return f"bar-import:sha256:{self.sha256}"
+        return f"{BAR_IMPORT_SOURCE_PREFIX}sha256:{self.sha256}"
 
 
 @dataclass(frozen=True)
@@ -177,7 +179,6 @@ def listed_bars(
     mirror: Path,
     instruments: Sequence[InstrumentId],
     days: Sequence[date],
-    master: SecurityMaster | None = None,
 ) -> tuple[str, tuple[ListedBar, ...]]:
     """The manifest's SHA-256, and what it lists for each instrument and session.
 
@@ -185,7 +186,7 @@ def listed_bars(
     partition. A session the manifest does not list halts, and so does one
     whose file the lake does not hold, which a listing of file names shows.
     """
-    master = master or load_master()
+    master = load_master()
     root = Mirror(bucket, mirror).open()
     try:
         found = []

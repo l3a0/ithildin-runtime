@@ -12,9 +12,10 @@ It reads no price and writes nothing. It reads the list as this checkout holds
 it, which can be older than `main`'s. The records come from marketlake's backup
 bucket, under the AWS login of the person running it, and the command refuses a
 bucket that lacks what the records' place must hold, as
-`runtime.held_out_load.check_place` says, so an empty answer means no load is
-stored. On any refusal it writes one line to stderr, nothing to stdout, and
-exits nonzero. docs/what-a-person-runs.md says when to run it.
+`runtime.held_out_load.check_place` says. So an empty answer means no load is
+stored, unless the newest ones were deleted before the list named them. On any
+refusal it writes one line to stderr, nothing to stdout, and exits nonzero.
+docs/what-a-person-runs.md says when to run it.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ import argparse
 import re
 import sys
 from collections.abc import Sequence
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import NoReturn, TextIO
 
@@ -32,7 +33,16 @@ from ithildinruntime.core import BlobStore, Halt, InstrumentId, StoreError, load
 from ithildinruntime.data.held_out import HELD_OUT, HeldOut, load_held_out
 from ithildinruntime.data.split_answers import ANSWERS, load_answers
 
-from .held_out_load import CHECKOUT, StoredLoad, check_place, label_of, stored_loads
+from .held_out_load import (
+    CHECKOUT,
+    STRATEGIES,
+    StoredLoad,
+    check_place,
+    label_of,
+    stored_loads,
+    tracked_strategies,
+    unknown_instruments,
+)
 from .save_answer import COPY_PREFIX
 
 __all__ = ["main"]
@@ -64,7 +74,8 @@ def report(
     lines += ["", f"Reads listed: {len(listed.reads)}. A read not listed is unknown, not absent."]
     lines += [f"- {read.describe()}" for read in listed.reads]
     lines += ["", f"Loads stored: {len(loads)}"]
-    lines += [_load_line(store, stored) for stored in loads]
+    named = {row.number: row.stored_at for row in listed.loads}
+    lines += [_load_line(store, stored, named.get(stored.record.number)) for stored in loads]
     if span is not None:
         instruments, first, last = span
         label = label_of(instruments, first, last, listed, loads, strategy)
@@ -72,9 +83,12 @@ def report(
     return "\n".join(lines) + "\n"
 
 
-def _load_line(store: BlobStore, stored: StoredLoad) -> str:
+def _load_line(store: BlobStore, stored: StoredLoad, listed_at: datetime | None) -> str:
+    """One load. A record put back gets a new time, so the time on the list stands beside it."""
     record = stored.record
     at = store.head(stored.key).stored_at.isoformat()
+    if listed_at is not None and listed_at.isoformat() != at:
+        at = f"{at}, where the list says {listed_at.isoformat()}"
     return (
         f"- {stored.describe()}, stored at {at}, sha256 {stored.sha256}, on commit "
         f"{record.commit}, with the written test {record.test}, run by {record.by}"
@@ -108,7 +122,9 @@ def _day(text: str) -> date:
         raise argparse.ArgumentTypeError(f"{text!r} is no date") from None
 
 
-def _span(given: argparse.Namespace) -> tuple[tuple[InstrumentId, ...], date, date] | None:
+def _span(
+    given: argparse.Namespace, strategies: Path
+) -> tuple[tuple[InstrumentId, ...], date, date] | None:
     parts = (given.instruments, given.first, given.last)
     if all(part is None for part in parts):
         if given.strategy is not None:
@@ -119,6 +135,11 @@ def _span(given: argparse.Namespace) -> tuple[tuple[InstrumentId, ...], date, da
     names = tuple(InstrumentId(name) for name in given.instruments.split(","))
     if not all(names) or len(set(names)) != len(names):
         raise Halt("--instruments names each instrument once, with a comma between")
+    # A name nothing holds matches no read, so a spent span would print as one nobody read.
+    if others := unknown_instruments(names):
+        raise Halt(f"the security master holds no {others[0]!r}")
+    if given.strategy is not None and given.strategy not in tracked_strategies(strategies):
+        raise Halt(f"no strategy {given.strategy!r} is tracked")
     # Both bounds must be sessions, as a load's must.
     load_sessions().between(given.first, given.last)
     if given.last < given.first:
@@ -132,25 +153,34 @@ def main(
     store: BlobStore | None = None,
     listing: Path = HELD_OUT,
     answers: Path = ANSWERS,
+    strategies: Path = CHECKOUT / STRATEGIES,
     out: TextIO | None = None,
     err: TextIO | None = None,
 ) -> int:
+    given = None
     try:
         given = _arguments(argv)
-        span = _span(given)
+        span = _span(given, strategies)
         listed = load_held_out(listing)
         if store is None:
             clients = AwsClients(_REGION)
             if clients.method() is None:
-                raise Halt("no AWS login was found. Sign in with aws login and run it again")
+                raise Halt(
+                    "no AWS login was found. Sign in with aws login under the profile for "
+                    "marketlake's account, set AWS_PROFILE to it, and run it again"
+                )
             store = S3Store(clients.s3(), given.bucket)
         text = report(store, listed, answers, span, given.strategy)
         print(text, end="", file=out or sys.stdout)
     except Exception as error:
+        bucket = None if given is None else given.bucket
         said = error.reason if isinstance(error, Halt) else f"{type(error).__name__}: {error}"
         if isinstance(error, StoreError):
             said = f"the bucket did not answer for {error.key}: {error.answer}"
         said = said.replace(str(CHECKOUT), "<checkout>").replace(str(Path.home()), "~")
+        # The line may be quoted on a public pull request, which names no bucket.
+        if bucket:
+            said = said.replace(bucket, "<bucket>")
         print(f"held_out: {' '.join(said.split())}", file=err or sys.stderr)
         return 1
     return 0

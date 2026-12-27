@@ -2075,6 +2075,41 @@ The price is seven things.
 6. **A leg the strategy holds and the constraints do not limit counts at the m of the legs they do**, whatever its own record holds. Portfolio construction halts on a held leg its forecast does not name, so no order forms.
 7. **While the risk stage halts on the records, the send stage reads the day's loss after that halt.** It reads each strategy's stop from its own `[risk]` section and the caps blob, and no output of the risk stage, so a loss past the stop still fires it. What stays untested is a decision whose loss cannot be read at all, such as one whose data or recover halted. Such a decision holds the account until a person clears it, under the cause `loss_unread`, on the hold [#309](https://github.com/l3a0/ithildin-runtime/issues/309) built, unless the account has never sent an order, or its caps set `release_needs_blob` to `false` and list `holding_causes` without it.
 
+#### A held-out window is loaded after its record is stored
+
+A load nobody recorded cannot be recovered later. So `runtime.held_out_load` stores each load's record before it reads a price, and hands over prices that record covers and no others. The rule behind it is that [a held-out window is spent once it is loaded](../design.md#a-backtest-is-judged-against-its-position-bias-and-a-significance-test-is-built-where-its-null-holds).
+
+The figure below is a C4 dynamic diagram of one load that nothing refuses.
+
+```mermaid
+sequenceDiagram
+    participant R as The research run
+    participant S as runtime.held_out_load
+    participant G as GitHub
+    participant B as marketlake's<br/>backup bucket
+    participant L as The lake folder
+    R->>S: asks for a span and<br/>names its written test
+    S->>G: checks the list and the<br/>written test against main
+    S->>B: checks it is the right place and reads the stored records
+    S->>L: checks the manifest lists each bar from the right file
+    S->>B: creates the record at the next number
+    B-->>S: confirms it holds the record
+    S-->>R: hands over the reader, with its label
+    loop each decision
+        R->>S: asks for the decision's bars
+        S->>L: checks the manifest is unchanged and reads the bars
+        S-->>R: returns the bars
+    end
+```
+
+The figure leaves out three cases.
+
+1. Any check that fails refuses the load, before a record is stored or a price is read.
+2. Another load can take the number first. The step then reads the records again and tries the next number.
+3. The bucket can give no answer to the record. The step then reads the number back, and hands nothing over unless it finds its own bytes there.
+
+The record names its bars by one SHA-256, `core.vintage_of`, the form a stress record's vintage takes. `LoadRecord` in that module holds each of its fields. [Hold out a window, and load one](../what-a-person-runs.md#hold-out-a-window-and-load-one) holds what a person does before a load and after a refusal, and what it costs.
+
 #### The risk model writes each decision's limits
 
 Portfolio construction sizes a target within the limits, and the gate refuses an order that would go past them. So the limits have to be stored where portfolio construction can read them before it sizes. The risk stage does that. It is one stage for the whole deployment, named `risk`, because it reads the account's book.

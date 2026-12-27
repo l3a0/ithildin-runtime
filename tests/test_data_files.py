@@ -980,8 +980,8 @@ HELD_OUT_ROWS = {
             "30bbc8f8c8938ae6ff6f57363e93759162c71bd0065513e36858a714665fc45a",
         ),
         (
-            "GLD read 2026-08-28, e3a6c0d7d997bc814082476a98fb3633",
-            "41eb43b71fec1f43358e00c922ef8fbee1d3fdad6676624e3832259ca357765b",
+            "GLD read 2026-08-27, e0198f41912255c809a9d363ebe08e1a",
+            "a02510367571807b7e835e45229b0708ec8e84315b2d17da1517dac458d3ae79",
         ),
         (
             "GLD read 2026-08-30, 3656442483142225b3184d4d729e6299",
@@ -1021,7 +1021,7 @@ HELD_OUT_ROWS = {
         ),
         (
             "GLD and USO read 2026-11-24, 41#issuecomment-7122847336",
-            "0631020ebd603860304be869f1295a8b8b939bd77e9aa5a47ef933faff62e36f",
+            "0fbd376487f2039cab9869e617776490b6a85c64e7cf4513d28a6040fd1a755d",
         ),
         (
             "GLD and USO read 2026-11-24, 6#issuecomment-7131560352",
@@ -1033,7 +1033,7 @@ HELD_OUT_ROWS = {
         ),
         (
             "GLD and USO read 2026-11-25, 174",
-            "f5a19527c37207d2f43cf67b5e2870f4df4abd28ec3a677051364f33e4eef737",
+            "faa0a1b2b4c0143547afc02ce50c947a05844bfefdd88481ddf4ac1c42f413af",
         ),
         (
             "GLD and USO read 2026-11-25, 137#issuecomment-7180871898",

@@ -1020,7 +1020,8 @@ def test_every_start_format_past_the_first_names_its_first_reader() -> None:
 # Each stored format, at the value every release from `EARLIEST` on reads, apart from the two that
 # moved since. `SUPERVISOR_START_FORMAT` has its row in `START_READERS`. `HEARTBEAT_FORMAT` moved
 # to 2 in #781, and monitoring reads only a heartbeat of the last minutes, so none from before the
-# session that starts on the pinned release, and skips one it cannot read.
+# session that starts on the pinned release, and skips one it cannot read. No worker reads a record
+# `runtime/held_out_load.py` writes, so a rollback of an account meets none.
 FORMATS = {
     "alpha/stage.py _FORMAT": 1,
     "core/alarms.py ALARM_FORMAT": 1,
@@ -1057,6 +1058,7 @@ FORMATS = {
     "monitoring/stage.py _FORMAT": 1,
     "portfolio/stage.py _FORMAT": 1,
     "risk/stage.py _FORMAT": 1,
+    "runtime/held_out_load.py FORMAT": 1,
     "runtime/ithildin/pauses.py PAUSE_FORMAT": 1,
     "runtime/ithildin/pins.py BLOCK_FORMAT": 1,
     "runtime/ithildin/pins.py CHANGE_FORMAT": 1,

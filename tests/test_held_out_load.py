@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from ithildinruntime.adapters import FolderStore, PipeQueue
+from ithildinruntime.adapters import FolderBucket, FolderStore, PipeQueue
 from ithildinruntime.core import (
     BlobStore,
     Conflict,
@@ -41,12 +41,14 @@ from ithildinruntime.data.mirror import MANIFEST
 from ithildinruntime.runtime import held_out_load as step
 from ithildinruntime.runtime.data_worker import DATA_ROW
 from ithildinruntime.runtime.loop import ReceiveLoop, Table
+from tests import test_splits_read as splits_read
 from tests.support import held_out as made
 from tests.support import lake as lakes
 from tests.support import queues
 from tests.support.held_out import DAYS, FIRST, GLD, LAST, LOOKBACK, USO, WINDOW, World
 from tests.support.stores import StoreSpec
-from tests.test_data_source import Clock, close, unlist
+from tests.test_data_source import Clock, Counting, close, unlist
+from tests.test_splits_read import lake as raw_lake  # noqa: F401
 
 
 @pytest.fixture(scope="module")
@@ -112,7 +114,14 @@ def test_a_load_stores_its_record_and_reads_each_decision_from_the_first_that_fi
     assert world.stored() == (loaded.stored,)
     (chan,) = load_strategies(world.checkout / "src/ithildinruntime/strategies", ["chan"])
     manifest = (world.lake / MANIFEST).read_bytes()
-    assert replace(record, id="", bars="") == step.LoadRecord(
+    entries = {json.loads(line)["partition"]: json.loads(line) for line in manifest.splitlines()}
+    lines = [
+        f"{leg}\t{day}\t{key}\t{entries[key]['sha256']}\n"
+        for leg in ("GLD", "USO")
+        for day in WINDOW
+        for key in (lakes.partition_key(leg, day),)
+    ]
+    assert replace(record, id="") == step.LoadRecord(
         format=1,
         number=1,
         id="",
@@ -126,11 +135,11 @@ def test_a_load_stores_its_record_and_reads_each_decision_from_the_first_that_fi
             "GLD": (f"bar-import:sha256:{made.SHA['GLD']}",),
             "USO": (f"bar-import:sha256:{made.SHA['USO']}",),
         },
-        bars="",
+        bars=sha256_of("".join(lines).encode()),
         strategy="chan",
         config_hash=chan.config_hash,
         commit=made.git(world.checkout, "rev-parse", "HEAD"),
-        by="a made-up person",
+        by="made-up-person",
         test=made.WRITTEN,
         test_sha256=sha256_of(b"# A written test\n"),
         repeats=None,
@@ -153,6 +162,27 @@ def test_a_load_stores_its_record_and_reads_each_decision_from_the_first_that_fi
     assert min(read) == FIRST.isoformat() and max(read) == LAST.isoformat()
     assert loaded.refused == ()
     assert (loaded.instruments, loaded.measured) == ((GLD, USO), False)
+
+
+# The bytes of a record of format 1, written out rather than built.
+FORMAT_1 = (
+    b'{"bars":"%s","by":"made-up-person","commit":"%s","config_hash":"%s","first":"2010-04-01",'
+    b'"format":1,"id":"%s","instruments":["GLD","USO"],"last":"2010-06-30","main":"%s",'
+    b'"manifest":"%s","number":1,"reason":null,"repeats":null,'
+    b'"run_clock":"2026-12-26T12:00:00.000000Z","sources":{"GLD":["bar-import:sha256:%s"],'
+    b'"USO":["bar-import:sha256:%s"]},"strategy":"chan","test":"docs/written-test.md",'
+    b'"test_sha256":"%s","windows":["made-up"]}'
+) % (
+    *(b"a" * 64, b"b" * 40, b"c" * 64, b"d" * 32, b"e" * 40),
+    *(b"f" * 64, b"0" * 64, b"1" * 64, b"2" * 64),
+)
+
+
+def test_a_record_of_format_1_reads_back_as_it_was_stored(folder: World) -> None:
+    """A stored record is never rewritten, so a field added to format 1 would stop its read."""
+    _record(folder, 1, FORMAT_1)
+    (stored,) = folder.stored()
+    assert stored.record.by == "made-up-person" and encode(stored.record) == FORMAT_1
 
 
 def _another_hash(lake: Path) -> None:
@@ -340,7 +370,7 @@ def test_3_a_repeat_names_a_load_of_the_same_run(folder: World) -> None:
     with pytest.raises(Halt, match="no load 1 of the same strategy"):
         folder.load(repeats=1, reason="a fault")
     for repeats, reason in ((1, None), (None, "a fault"), (1, " ")):
-        with pytest.raises(Halt, match="both the load it repeats and the reason"):
+        with pytest.raises(Halt, match="both the earlier one and why"):
             folder.load(repeats=repeats, reason=reason)
     # Another written test, and another configuration, are each another run.
     folder.load()
@@ -401,7 +431,7 @@ def test_4_the_order_holds_past_nine_records(world: World) -> None:
 def test_5_a_second_strategy_on_an_overlapping_span_is_in_sample(world: World) -> None:
     """Item 5: whoever made the first load, one shared instrument and session are enough."""
     middle = WINDOW[30]
-    first = world.load(FIRST, middle, (GLD,), by="somebody else")
+    first = world.load(FIRST, middle, (GLD,), by="somebody-else")
     assert not first.label.in_sample
     assert str(first.label).startswith("no earlier read is recorded\n")
 
@@ -410,7 +440,7 @@ def test_5_a_second_strategy_on_an_overlapping_span_is_in_sample(world: World) -
     said = str(second.label)
     assert said.startswith("in-sample\n- load 1 by chan, of GLD from ")
     for label in (str(first.label), said):
-        assert "Reads made before the list began, and not on it, are unknown." in label
+        assert "A read that is neither stored nor listed is unknown." in label
         assert "A count of loads is not a count of runs" in label
         assert "out-of-sample" not in label
 
@@ -491,11 +521,16 @@ def test_8_a_read_past_the_record_raises_by_each_public_read(folder: World) -> N
         # A decision inside its session would read quotes, which the record does not name.
         with pytest.raises(Halt, match="inside its session"):
             read(close(WINDOW[20]) - timedelta(minutes=20))
+        opened = made.made.TABLE.session(WINDOW[20]).open
+        for inside in (opened, opened + timedelta(microseconds=1)):
+            with pytest.raises(Halt, match="inside its session"):
+                read(inside)
         with pytest.raises(ValueError, match="UTC"):
             read(close(WINDOW[20]).replace(tzinfo=None))
     assert folder.prices_read == []
-    assert len(loaded.refused) == 2 * (len(outside) + 2)
+    assert len(loaded.refused) == 2 * (len(outside) + 4)
     assert loaded.refused[0][0] == outside[0] and "outside" in loaded.refused[0][1]
+    assert loaded.read(opened - timedelta(microseconds=1)).halts == ()
     # Each decision between them is read, and none of its bars is from outside.
     for day in WINDOW[14:31]:
         assert loaded.read(close(day)).halts == ()
@@ -528,6 +563,28 @@ def test_8_a_changed_manifest_refuses_every_later_read(folder: World) -> None:
             read(close(WINDOW[40]))
     assert len(folder.prices_read) == before
     assert [at for at, _ in loaded.refused] == [close(WINDOW[40])] * 2
+
+
+def test_8_a_decision_on_raw_bars_opens_no_sealed_day(
+    raw_lake: Path,  # noqa: F811
+    folder: World,
+    tmp_path: Path,
+) -> None:
+    """Data checks a raw pair no covered row holds against a sealed day's quotes.
+
+    It keeps a failed read there as a fault, so the read would otherwise return.
+    """
+    counting = Counting(FolderBucket(raw_lake))
+    pinned = step._Pinned(counting, sha256_of((raw_lake / MANIFEST).read_bytes()))
+    raw = splits_read.source(raw_lake, tmp_path / "raw", bucket=pinned)
+    days = list(splits_read.WINDOW)
+    given = folder.load()
+    loaded = step.Loaded(raw, pinned, given.stored, given.label, days, len(days))
+    at = close(days[-1])
+    with pytest.raises(Halt, match="would read quotes/ticker=.*names no quotes"):
+        loaded.read(at)
+    assert [when for when, _ in loaded.refused] == [at]
+    assert [key for key in counting.reads if key.startswith("quotes/")] == []
 
 
 def test_8_a_read_the_loop_swallowed_still_shows(folder: World, tmp_path: Path) -> None:
@@ -659,7 +716,7 @@ def _listed_and_rewritten(world: World) -> None:
     world.listing(made.window(), made.listed_load(stored))
     held = world.root / "store" / stored.key
     held.chmod(0o644)
-    held.write_bytes(encode(replace(stored.record, by="somebody else")))
+    held.write_bytes(encode(replace(stored.record, by="somebody-else")))
 
 
 def _record(world: World, number: int, data: bytes) -> None:
@@ -695,6 +752,21 @@ def _short_record(world: World) -> None:
 def _misnumbered(world: World) -> None:
     record = world.load(strategy="other").stored.record
     _record(world, 2, encode(record))
+
+
+def _too_long(world: World) -> None:
+    record = world.load(strategy="other").stored.record
+    _record(world, 2, encode(replace(record, number=2, repeats=1, reason="a" * 65_536)))
+
+
+def _no_source(world: World) -> None:
+    manifest = world.lake / MANIFEST
+    key = f'"{lakes.partition_key("USO", WINDOW[20])}"'
+    lines = manifest.read_text().splitlines(keepends=True)
+    (line,) = [line for line in lines if key in line]
+    entry = json.loads(line)
+    del entry["source"]
+    manifest.write_text("".join(json.dumps(entry) + "\n" if o == line else o for o in lines))
 
 
 def _identical(world: World) -> None:
@@ -737,9 +809,11 @@ REFUSALS = [
     (_unknown_format, "is of format 2, and this checkout reads 1 alone"),
     (_short_record, "is no record of a load"),
     (_misnumbered, "holds the record of load 1"),
-    (_identical, "names the load it repeats and why"),
+    (_too_long, "000002.json is no record of a load: it holds 6"),
+    (_identical, "names that load and why it is loaded again"),
     (_lacks_a_session, "manifest lists no bars/ticker=USO"),
     (_lacks_a_file, "the lake does not hold it"),
+    (_no_source, "source"),
     (_other_source, "was written against bar-import:sha256:0000"),
     (_no_lake, MANIFEST),
 ]
@@ -769,9 +843,14 @@ def test_9_each_refusal_comes_before_any_price_and_any_record(
         (dict(instruments=(GLD, GLD)), "names its instruments"),
         (dict(instruments=(GLD, InstrumentId("SPY"))), "chan does not trade SPY"),
         (dict(strategy="nobody"), "nobody"),
+        (dict(strategy="CHAN"), "no strategy 'CHAN' is tracked"),
         (dict(test="docs/nothing.md"), "docs/nothing.md cannot be read"),
         (dict(test="../outside.md"), "not a file of the repository"),
         (dict(by=" "), "names who runs it"),
+        (dict(by="A Person <a@example.com>"), "names who runs it"),
+        (dict(by="somebody\n"), "names who runs it"),
+        (dict(repeats=1, reason="a fault\n- load 2"), "one line of at most 500"),
+        (dict(repeats=1, reason="a" * 501), "one line of at most 500"),
     ],
 )
 def test_9_a_span_or_a_name_that_is_wrong_is_refused(
@@ -783,10 +862,100 @@ def test_9_a_span_or_a_name_that_is_wrong_is_refused(
     assert folder.prices_read == [] and folder.keys() == []
 
 
+@pytest.mark.parametrize(
+    ("changed", "why"),
+    [
+        (dict(instruments=()), "each once"),
+        (dict(instruments=(GLD, GLD)), "each once"),
+        (dict(instruments=(InstrumentId("gld"),)), "holds no 'gld'"),
+        (dict(first=LAST, last=FIRST), "ends before it starts"),
+        (dict(repeats=-7, reason="x"), "repeats a load that is not an earlier one"),
+        (dict(repeats=2, reason="x"), "repeats a load that is not an earlier one"),
+        (dict(by="x\n- load 2 by chan"), "cannot be printed"),
+        (dict(windows=("a\x1b[2J",)), "cannot be printed"),
+    ],
+)
+def test_9_a_record_no_load_could_make_is_refused(
+    folder: World, changed: dict[str, object], why: str
+) -> None:
+    """Another writer's record that matches no span would make a spent window read as unread."""
+    record = folder.load(strategy="other").stored.record
+    _record(folder, 2, encode(replace(record, number=2, **changed)))  # type: ignore[arg-type]
+    with pytest.raises(Halt, match=f"000002.json is no record of a load: .*{why}"):
+        folder.stored()
+
+
+def test_the_newest_window_over_a_session_names_the_file_its_bars_come_from(
+    folder: World,
+) -> None:
+    """A window written again on a corrected file takes that file's bars, and not the old one's."""
+    old = {ticker: "0" * 64 for ticker in made.SHA}
+    folder.listing(made.window(sha=old), made.window("again", supersedes="made-up"))
+    assert folder.load().stored.record.windows == ("made-up", "again")
+    folder.listing(made.window(), made.window("again", supersedes="made-up", sha=old))
+    with pytest.raises(Halt, match="was written against bar-import:sha256:0000"):
+        folder.load(strategy="other")
+
+
+def test_the_newest_saved_answer_is_the_one_that_proves_the_place(folder: World) -> None:
+    folder.answered(sha256_of(made.ANSWER), sha256_of(b"newer"))
+    with pytest.raises(Halt, match="not the place the records of loads are kept"):
+        folder.load()
+
+
 def test_a_span_that_starts_before_the_window_is_loaded_with_a_record(folder: World) -> None:
     """The span need not be the window, and a session no window covers may be of any source."""
-    loaded = folder.load(day_before(FIRST), LAST)
-    assert loaded.stored.record.first == day_before(FIRST)
+    outside = f'"{lakes.partition_key("GLD", day_before(FIRST))}"'
+    manifest = folder.lake / MANIFEST
+    lines = manifest.read_text().splitlines(keepends=True)
+    changed = [
+        line.replace(made.SHA["GLD"], "1" * 64) if outside in line else line for line in lines
+    ]
+    assert changed != lines
+    manifest.write_text("".join(changed))
+    record = folder.load(day_before(FIRST), LAST).stored.record
+    assert record.first == day_before(FIRST) and len(record.sources["GLD"]) == 2
+
+
+def test_a_load_whose_record_would_not_read_back_stores_none(folder: World) -> None:
+    """Such a record would refuse every later load, and nobody could correct it."""
+    name = "docs/a\u00a0test.md"
+    folder.write(name, "# A written test\n")
+    made.git(folder.checkout, "config", "core.quotePath", "false")
+    folder.merge()
+    with pytest.raises(Halt, match="000001.json is no record of a load: .*cannot be printed"):
+        folder.load(test=name)
+    assert folder.keys() == [] and folder.prices_read == []
+
+
+def test_a_folder_that_already_holds_files_is_refused(folder: World, tmp_path: Path) -> None:
+    """A sealed day copied there earlier would be read with nothing asked of the lake."""
+    (tmp_path / "used" / "quotes").mkdir(parents=True)
+    with pytest.raises(Halt, match="is not empty"):
+        folder.load(mirror=tmp_path / "used")
+    assert folder.keys() == []
+
+
+def test_the_steps_own_clock_and_github_are_asked_where_a_run_passes_none(
+    folder: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = datetime.now(UTC)
+    record = folder.load(wall=None, timer=queues.SystemTimer()).stored.record
+    assert before <= record.run_clock <= datetime.now(UTC)
+    asked: list[bool] = []
+
+    class Silent(step.GhMain):
+        def __init__(self) -> None:
+            def no_gh(*argv: object, **options: object) -> subprocess.CompletedProcess:
+                asked.append(True)
+                raise FileNotFoundError
+
+            super().__init__(run=no_gh)
+
+    monkeypatch.setattr(step, "GhMain", Silent)
+    with pytest.raises(Halt, match="gh"):
+        folder.load(github=None, strategy="other")
+    assert asked and len(folder.keys()) == 1
 
 
 # What the step asks GitHub
@@ -821,6 +990,8 @@ def test_gh_tells_an_absent_commit_or_file_from_no_answer() -> None:
     held = Gh(0, json.dumps({"sha": SHA}))
     assert step.GhMain("o/r", held).holds(SHA)
     assert held.asked[0][-1] == f"repos/o/r/commits/{SHA}"
+    assert held.asked[0][:4] == ["gh", "api", "--hostname", "github.com"]
+    assert not step.GhMain("o/r", held).holds("b" * 40)
     assert not step.GhMain("o/r", Gh(1, json.dumps({"status": absent["holds"]}))).holds(SHA)
     content = {"encoding": "base64", "content": "aGVs\nbG8=\n"}
     file = Gh(0, json.dumps(content))
