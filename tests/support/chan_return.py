@@ -1,7 +1,8 @@
 """Chan's return on a spread, as the replication's pins were computed.
 
 It is profit over the gross dollars held, and it is not the platform's one
-function for either figure, which #57 item 2 holds. Acceptance test 1 and the
+function for either figure. `core/results.py` holds the Sharpe ratio's, and #57
+item 2 the growth rate's, which is not built. Acceptance test 1 and the
 alpha model's own pins both call it, so they compute Chan's figures one way.
 
 - Each row's return is the profit on the shares held after the row before,
