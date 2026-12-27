@@ -219,7 +219,7 @@ The entities live in eight stores, one of them kept by marketlake, and each keep
 2. [Run records](#run-records) hold `SNAPSHOT`, `ACCOUNT_FILE`, `SIGNAL`, `DECISION_RESULT` and `OUTPUT_FILE`.
 3. [The security master](#the-security-master) holds `INSTRUMENT`.
 4. [The journal](#the-journal) holds `JOURNAL_ENTRY`.
-5. [Daily reports](#daily-reports) hold `RUN` and `REPORT`, and beside them each session's comparison with a replay of the same day, which paper's promotion reads.
+5. [Daily reports](#daily-reports) hold `RUN` and `REPORT`, and beside them each session's comparison with a replay of the same day, on shadow and on paper. Paper's promotion reads shadow's.
 6. [The simulated broker's account](#the-simulated-brokers-account) holds the simulator's orders and positions.
 7. [Account controls](#account-controls), the account's own blobs, hold `LEASE`, `OVERRIDE`, `RELEASE_BLOB`, `HALT_FILE`, the kill switch, the strategies' off switches, a fired loss stop and the hard caps.
 8. [Split records and saved broker statements](#split-records-and-saved-broker-statements) are recorded facts. Split records are a tracked file, and the place for saved broker statements is not yet written.
@@ -300,7 +300,7 @@ Before live, the live journal, every override, every release, every halt and eve
 
 Daily reports hold `RUN` and `REPORT`. A `REPORT` is the daily report monitoring's stage `monitoring/report` writes once a session, at its last decision, under `runs/<deployment>/<run>/<decision>/monitoring/report/`. A report of each decision is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s and deferred. A report is computed from what the read after the close stored, the account's journal and the inputs the session's stages stored, so losing one costs nothing but the peak and the journal entry it carries to the next report, which that report rebuilds from the account's opening. The run writes it to S3 for the owner to read, not as a record.
 
-A comparison with a replay of the same day is the file `replay.json` that monitoring's stage `monitoring/replay` writes once a session, at its last decision, under `runs/<deployment>/<run>/<decision>/monitoring/replay/`. Paper's promotion job reads it, through the run's `plan.json`, which names that decision, and uses it only where the stage's result at that decision lists it by its SHA-256, so a file a halted attempt left counts for nothing. It is computed from the results the run stored, so losing one from a finished session holds that session's digest from paper.
+A comparison with a replay of the same day is the file `replay.json` that monitoring's stage `monitoring/replay` writes once a session, at its last decision, under `runs/<deployment>/<run>/<decision>/monitoring/replay/`, on shadow and on paper. Paper's promotion job reads shadow's, through the run's `plan.json`, which names that decision, and uses it only where the stage's result at that decision lists it by its SHA-256, so a file a halted attempt left counts for nothing. It is computed from the results the run stored, so losing one of a finished session of shadow's holds that session's digest from paper. Losing one of paper's makes monitoring page at the next session's first decision, and that session never reads as a match.
 
 #### The simulated broker's account
 

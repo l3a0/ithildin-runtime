@@ -2,8 +2,8 @@
 
 `stage.py` holds the stage, `cut.py` its alert on a cut target, `report.py` the
 daily report's stage, `replay.py` the comparison of each session's orders with a
-replay of the same day, `jobs.py` the alarm on a job that runs apart from a
-decision and has not run, `pages.py` the
+replay of the same day, `paper.py` paper's rules for that comparison, `jobs.py`
+the alarm on a job that runs apart from a decision and has not run, `pages.py` the
 claim in front of every page, `ping.py` the dead-man ping, `entries.py` its
 step at each ping-only entry, `watch.py` the timer that watches the clock, the
 supervisor's heartbeat and load between decisions, and takes each ping-only
@@ -25,6 +25,8 @@ from .load import *  # noqa: F403
 from .load import __all__ as _load
 from .pages import *  # noqa: F403
 from .pages import __all__ as _pages
+from .paper import *  # noqa: F403
+from .paper import __all__ as _paper
 from .ping import *  # noqa: F403
 from .ping import __all__ as _ping
 from .replay import *  # noqa: F403
@@ -43,6 +45,7 @@ __all__ = [
     *_jobs,
     *_load,
     *_pages,
+    *_paper,
     *_ping,
     *_replay,
     *_report,

@@ -573,8 +573,8 @@ locals {
       {
         # The owner's caps, and the owner's blobs under releases/: what a clear names, and what
         # confirms an outside fill. Reading the journal's book needs them wherever one stands,
-        # so without them the daily report's figures go missing. On shadow the replay of each
-        # decision copies them into its own folder too. Monitoring writes none of them.
+        # so without them the daily report's figures go missing. The replay of each decision
+        # copies them into its own folder too. Monitoring writes none of them.
         Sid    = "ReadTheCapsAndReleases"
         Effect = "Allow"
         Action = ["s3:GetObject"]

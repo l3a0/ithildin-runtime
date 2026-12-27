@@ -514,14 +514,15 @@ def test_9_the_workers_storage_counts_into_its_store_breaker(case: Case) -> None
     assert worker.breakers.store.open
 
 
-def test_9_a_replays_worker_builds_no_breakers(case: Case) -> None:
+@pytest.mark.parametrize("mode", [Mode.SHADOW, Mode.PAPER])
+def test_9_a_replays_worker_builds_no_breakers(case: Case, mode: Mode) -> None:
     """A replay hands in stored answers, so its worker builds no breaker and counts nothing."""
     from ithildinruntime.execution.breaker import _Counted
     from ithildinruntime.runtime.execution_worker import StoredAnswers, StoredBrokers
 
     stored = StoredBrokers(StoredAnswers(ACCOUNT, (), ()), HistoryClock(readings=None))
-    worker = case.worker(Mode.SHADOW, brokers=stored)
-    assert worker.breakers is None
+    worker = case.worker(mode, brokers=stored)
+    assert worker.breakers is None and worker.budget is None
     assert worker.storage._count is None  # type: ignore[attr-defined]
     # Nor does a breaker reach its account's store calls, its stages' broker or its switch's.
     assert worker.account._held().breakers is None
@@ -529,8 +530,10 @@ def test_9_a_replays_worker_builds_no_breakers(case: Case) -> None:
     assert not isinstance(worker.switch._brokers, _Counted)
 
 
+@pytest.mark.parametrize("mode", [Mode.SHADOW, Mode.PAPER])
 def test_659_the_worker_hands_its_account_the_login_its_pulls_name_and_a_replay_none(
     case: Case,
+    mode: Mode,
 ) -> None:
     """Only a worker given STS's caller pulls the kill switch, and a replay pulls nothing."""
     from ithildinruntime.runtime.execution_worker import StoredAnswers, StoredBrokers
@@ -541,7 +544,7 @@ def test_659_the_worker_hands_its_account_the_login_its_pulls_name_and_a_replay_
     assert case.worker(Mode.PAPER, caller=caller).account._held().pulls is not None
     assert case.worker(Mode.PAPER).account._held().pulls is None
     stored = StoredBrokers(StoredAnswers(ACCOUNT, (), ()), HistoryClock(readings=None))
-    replay = case.worker(Mode.SHADOW, brokers=stored, caller=caller)
+    replay = case.worker(mode, brokers=stored, caller=caller)
     assert replay.account._held().pulls is None
 
 
