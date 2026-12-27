@@ -379,15 +379,20 @@ def test_status_shows_an_ended_sample_with_its_cause_and_never_as_interim() -> N
     assert "interim" not in line
 
 
-def test_explain_of_a_retired_halt_names_no_clear() -> None:
-    store, _ = base()
+def test_explain_of_a_retired_halt_names_the_clear_only_after_the_supervisors() -> None:
+    store, journal = base()
     key = strategy_halt_key(NAME, "drill_rest", "supervisor", "retired", STORED, 1)
     halt = StrategyHalt(1, NAME, "drill_rest", "retired", "lost", "2026-09-30", STORED)
     put(store, key, encode(halt))
     firing = "drill_rest/supervisor-retired-20261001T194000Z-1"
     _, out, _ = run(store, "halt", "explain", "--account", NAME, firing)
     (said,) = [line for line in out if "released: " in line]
-    assert "newer registration" in said and "halt clear" not in said
+    assert "newer registration" in said and firing not in said
+    # The caps ask for the owner's release, which the supervisor's clear does not name.
+    add(journal, ClearEntry(firing, None, "a newer sample opened", BY))
+    _, out, _ = run(store, "halt", "explain", "--account", NAME, firing)
+    (said,) = [line for line in out if "released: " in line]
+    assert f"ithildin halt clear --account {NAME} {firing}" in said and "retired:" not in said
 
 
 def test_status_names_the_leases_holder_and_when_it_expires() -> None:

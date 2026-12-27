@@ -1594,7 +1594,8 @@ def _released(
             "would halt on the difference from the broker"
         )
         return
-    if why is not None and is_retired_firing(firing):
+    # `halt clear` takes it only once the supervisor's own clear is in the journal.
+    if why is not None and is_retired_firing(firing) and firing not in view.clears:
         read.say(f"released: no, the strategy is retired: {RETIRED_STANDS}")
         return
     if why is not None:
