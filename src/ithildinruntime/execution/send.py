@@ -1080,6 +1080,11 @@ class SendStage:
         if state is OrderState.REFUSED:
             limit = path.refused_on(name)
             return f"refused-{limit}", f"the gate refuses its {instrument} leg on {limit}"
+        if state is OrderState.REJECTED:
+            return f"{state}", (
+                f"the broker rejected its {instrument} leg, and journal entry "
+                f"{view.orders[name].entries[-1].seq} holds the broker's answer"
+            )
         if failed is not None:
             said = failed.reason.replace(f"the order {name}", "the leg").replace(name, "the leg")
             held_back = state is None or state in (*NOT_SENT, OrderState.ABANDONED)
@@ -1089,11 +1094,6 @@ class SendStage:
             if stopping is None or stopping.declined:
                 return None, ""
             return "strategy-halt", f"its {instrument} leg is not sent: {stopping.reason}"
-        if state is OrderState.REJECTED:
-            return f"{state}", (
-                f"the broker rejected its {instrument} leg, and journal entry "
-                f"{view.orders[name].entries[-1].seq} holds the broker's words"
-            )
         return f"{state}", f"its {instrument} leg is {state}"
 
     def _leg_open(

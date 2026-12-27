@@ -1151,6 +1151,8 @@ The price of the last row is that a bug which halts only paper's send stage read
 
 A loss stop cleared between a decision's time and its send makes a false found error. The replay starts from the journal as it stood at the decision's time, so its send stage halts on that stop before it plans, while paper sends its orders. The decision's `why` then says that send stage halted with "loss stop stands" on the replay alone, and `ithildin status` names the clear and its time. Such a decision shows nothing about the code, so the next session's comparison is the one that judges it.
 
+A halt of one strategy makes a false found error too, where it stands as that strategy's close after a broker's trade would be planned. Paper then plans no close, and the journal holds no entry that says why. The replay reads no halt of a strategy, so it emits the close. The page that a leg of the close stays open names that halt. Where the halt comes after the close is planned, each leg ends `abandoned`, which explains it.
+
 #### What paper's comparison pages
 
 Five pages go out, each once a session.

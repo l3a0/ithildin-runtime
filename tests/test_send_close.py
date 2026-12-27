@@ -291,9 +291,9 @@ def test_a_leg_the_broker_rejects_pages_where_its_words_are_and_the_other_goes()
     assert made.states()[first] == "Rejected" and made.states()[second] == "Acknowledged"
     (page,) = pages(made, OPEN)
     assert "the broker rejected its GLD leg" in page
-    # The entry it names holds that leg's words, whatever was rejected after it.
+    # The entry it names holds that leg's answer, whatever was rejected after it.
     named = made.view().orders[first].entries[-1].seq
-    assert f"journal entry {named} holds the broker's words" in page and first not in page
+    assert f"journal entry {named} holds the broker's answer" in page and first not in page
 
 
 def test_two_strategies_close_at_one_decision_each_under_its_own_entry() -> None:
