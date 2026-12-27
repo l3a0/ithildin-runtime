@@ -6,6 +6,7 @@ beside each figure they give.
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from dataclasses import replace
@@ -57,6 +58,7 @@ from tests.support.queues import Folder, SystemTimer, running
 from tests.support.queues import storage as folder_storage
 from tests.support.quotes import NONE_READ
 from tests.support.splits import NO_SPLITS
+from tests.support.trading import STRATEGY as test_1
 from tests.test_data_source import Timer
 from tests.test_storage_contract import Alarms
 
@@ -511,15 +513,71 @@ def test_the_tracked_files_hold_chans_band() -> None:
     assert "chan_bollinger" in tracked()
 
 
-def test_chans_replication_charges_nothing_in_any_term() -> None:
+def tracked_chan() -> CostSchedule:
     (chan,) = load_strategies(STRATEGIES, ["chan_bollinger"])
-    made = LinearCostModel(chan).schedule(SNAPSHOT)
-    for instrument in (GLD, USO):
-        for term in made.terms[instrument]:
-            assert (term.fixed, term.per_share, term.per_dollar) == (0, 0, 0)
-        for kind in (None, *CostKind):
-            for qty in ("100", "-100"):
-                assert made.estimate(instrument, d(qty), d("75.50"), kind) == 0
+    return LinearCostModel(chan).stated()
+
+
+# 1,000 shares at 50 dollars, so 50,000 dollars. Both legs pay the same fees.
+# - Bought: the audit trail's 1,000 × 0.000031 = 0.031.
+# - Sold: that, and the SEC's 50,000 × 0.0000206 = 1.03, and FINRA's
+#   1,000 × 0.000195 = 0.195, which come to 1.256.
+# - The gap, either side: GLD's 50,000 × 0.000025 = 1.25, and USO's
+#   50,000 × 0.00016 = 8.
+@pytest.mark.parametrize(
+    ("instrument", "qty", "charge", "gap"),
+    [
+        (GLD, "1000", "0.031", "1.25"),
+        (GLD, "-1000", "1.256", "1.25"),
+        (USO, "1000", "0.031", "8"),
+        (USO, "-1000", "1.256", "8"),
+    ],
+)
+def test_chans_tracked_terms_cost_what_a_hand_calculation_gives(
+    instrument, qty, charge, gap
+) -> None:
+    made = tracked_chan()
+    assert made.estimate(instrument, d(qty), d("50"), CostKind.CHARGE) == d(charge)
+    assert made.estimate(instrument, d(qty), d("50"), CostKind.GAP) == d(gap)
+    assert made.estimate(instrument, d(qty), d("50")) == d(charge) + d(gap)
+
+
+def test_each_of_chans_tracked_terms_alone() -> None:
+    """Each figure by what it charges, so two wrong ones cannot cancel in a sum."""
+    for instrument, gap in ((GLD, "0.000025"), (USO, "0.00016")):
+        assert [
+            (t.kind, t.side, t.fixed, t.per_share, t.per_dollar)
+            for t in tracked_chan().terms[instrument]
+        ] == [
+            (CostKind.CHARGE, CostSide.BOTH, 0, 0, 0),
+            (CostKind.CHARGE, CostSide.SELL, 0, 0, d("0.0000206")),
+            (CostKind.CHARGE, CostSide.SELL, 0, d("0.000195"), 0),
+            (CostKind.CHARGE, CostSide.BOTH, 0, d("0.000031"), 0),
+            (CostKind.GAP, CostSide.BOTH, 0, 0, d(gap)),
+        ]
+
+
+def test_each_of_chans_tracked_terms_names_a_source_and_the_day_it_was_read() -> None:
+    for terms in tracked_chan().terms.values():
+        for term in terms:
+            assert not term.source.startswith("placeholder")
+            if term.kind is CostKind.CHARGE:
+                assert re.search(r"https://\S+, read 2026-\d\d-\d\d$", term.source)
+            else:
+                assert term.source.startswith("Assumed: ")
+                assert "No fill has measured it" in term.source
+
+
+def test_test_1_reads_the_tracked_file_with_only_its_costs_zeroed() -> None:
+    (chan,) = load_strategies(STRATEGIES, ["chan_bollinger"])
+    assert test_1.instruments == chan.instruments
+    kept = {k: v for k, v in chan.sections.items() if k != "cost"}
+    assert {k: v for k, v in test_1.sections.items() if k != "cost"} == kept
+    zeroed, tracked = (LinearCostModel(s).stated() for s in (test_1, chan))
+    for instrument, terms in tracked.terms.items():
+        assert zeroed.terms[instrument] == tuple(
+            replace(t, fixed=d("0"), per_share=d("0"), per_dollar=d("0")) for t in terms
+        )
 
 
 # The stage

@@ -75,6 +75,10 @@ class LinearCostModel:
 
     def schedule(self, snapshot: Snapshot) -> CostSchedule:
         """The strategy's terms. It reads no price: `estimate` takes the caller's."""
+        return self.stated()
+
+    def stated(self) -> CostSchedule:
+        """The terms the strategy's file states, for a caller that holds no snapshot."""
         strategy = self._strategy
         try:
             section = strategy.section(SECTION)

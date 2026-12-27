@@ -99,14 +99,21 @@ from ithildinruntime.data.sealed import is_listed, partition_key, read_sealed
 
 __all__ = [
     "AGES",
+    "CHECKOUT",
     "CUTOFF",
     "DECISION",
     "SEND",
     "SPREADS",
     "Measurement",
+    "Parser",
+    "check_held",
     "main",
     "measure",
+    "one_line",
     "placed",
+    "quote_reason",
+    "read_reason",
+    "session_day",
 ]
 
 # The steps #133 wrote before the first run, which a test pins.
@@ -291,7 +298,7 @@ def measure(
                     f"no row of quote_kinds.csv covers {day}, so give --normal-status for a "
                     "stand-in"
                 )
-            _check(held, root, day, instruments, master)
+            check_held(held, root, day, instruments, master)
             when = at[day]
             reads = {
                 age: read_sealed(
@@ -356,7 +363,7 @@ def _at(when: ScheduleTime) -> str:
     return label(when) if isinstance(when, BeforeClose) else f"{label(when)} in New York"
 
 
-def _check(
+def check_held(
     held: Mirror,
     root: LakeRoot,
     day: date,
@@ -743,17 +750,17 @@ def _read_faults(m: Measurement) -> list[str]:
 # The command
 
 
-class _Parser(argparse.ArgumentParser):
+class Parser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
         raise Halt(message)
 
 
 def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
-    parser = _Parser(prog="quote_refusals", allow_abbrev=False)
+    parser = Parser(prog="quote_refusals", allow_abbrev=False)
     parser.add_argument("--lake", required=True, type=Path)
     parser.add_argument("--instruments", required=True, nargs="+")
-    parser.add_argument("--from", dest="first", required=True, type=_day)
-    parser.add_argument("--through", required=True, type=_day)
+    parser.add_argument("--from", dest="first", required=True, type=session_day)
+    parser.add_argument("--through", required=True, type=session_day)
     # `extend` keeps every time when the option is given more than once.
     parser.add_argument("--decision", nargs="+", type=_time, action="extend")
     parser.add_argument("--normal-status")
@@ -776,7 +783,7 @@ def _time(text: str) -> ScheduleTime:
     raise argparse.ArgumentTypeError(f"{text!r} is no time, which is HH:MM or close-N")
 
 
-def _day(text: str) -> date:
+def session_day(text: str) -> date:
     if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", text):
         raise argparse.ArgumentTypeError(f"{text!r} is no date")
     try:
@@ -793,7 +800,7 @@ def main(
     out: TextIO | None = None,
     err: TextIO | None = None,
 ) -> int:
-    hidden: dict[Path, str] = {_CHECKOUT: "<checkout>"}
+    hidden: dict[Path, str] = {CHECKOUT: "<checkout>"}
     try:
         given = _arguments(argv)
         lake = given.lake.absolute()
@@ -823,16 +830,16 @@ def main(
         print(render_all(measured), end="", file=out or sys.stdout)
     except Exception as error:
         said = error.reason if isinstance(error, Halt) else f"{type(error).__name__}: {error}"
-        print(f"quote_refusals: {_one_line(said, hidden)}", file=err or sys.stderr)
+        print(f"quote_refusals: {one_line(said, hidden)}", file=err or sys.stderr)
         return 1
     return 0
 
 
-_CHECKOUT = Path(__file__).parents[3]
+CHECKOUT = Path(__file__).parents[3]
 _ABSOLUTE = re.compile(r"(?<![\w.>/])/[^\s'\":,]+")
 
 
-def _one_line(said: str, hidden: Mapping[Path, str]) -> str:
+def one_line(said: str, hidden: Mapping[Path, str]) -> str:
     """The reason on one line, with each folder the command knows replaced by a word for it."""
     for path in sorted(hidden, key=lambda p: len(str(p)), reverse=True):
         if len(str(path)) > 1:

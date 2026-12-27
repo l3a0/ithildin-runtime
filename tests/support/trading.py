@@ -16,6 +16,7 @@ live order reaches. It is the replication's own assumption, named in each fill's
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
@@ -47,6 +48,7 @@ from ithildinruntime.core import (
     Snapshot,
     StageKind,
     Storage,
+    StrategyConfig,
     TargetPortfolio,
     caps_key,
     decode_output,
@@ -91,8 +93,19 @@ MOVE = gates.d("0.347")
 AFTER = date(2012, 4, 10)
 NAME = "chan_bollinger"
 
-# The tracked strategy file as every environment reads it, with its G and its limits.
-STRATEGY = parse_strategy(NAME, (STRATEGIES / f"{NAME}.toml").read_bytes())
+
+def free_of_cost(data: bytes) -> bytes:
+    """A strategy file's bytes with every figure of its cost terms written as zero.
+
+    Only a cost term holds these three keys, which
+    `test_test_1_reads_the_tracked_file_with_only_its_costs_zeroed` checks.
+    """
+    return re.sub(rb"(?m)^(fixed|per_share|per_dollar) = .*$", rb"\1 = 0", data)
+
+
+# The tracked strategy file, with its G and its limits, and with every cost at zero, because the
+# replication charges none. `tests/test_replication_costs.py` runs the file as it is tracked.
+STRATEGY = parse_strategy(NAME, free_of_cost((STRATEGIES / f"{NAME}.toml").read_bytes()))
 G = gross(STRATEGY)
 
 # One made-up stress record each half year from 2006-06-20, since a record serves a decision at
@@ -157,19 +170,24 @@ def caps_on(day: date) -> HardCaps:
     )
 
 
-TABLE = Table(
-    stages=(
-        DATA_ROW,
-        *alpha_rows([STRATEGY]),
-        *cost_rows([STRATEGY]),
-        RECOVER_ROW,
-        RISK_ROW,
-        portfolio_row([STRATEGY]),
-        SEND_ROW,
-        CLOSE_ROW,
-    ),
-    strategies=(STRATEGY,),
-)
+def table_of(strategy: StrategyConfig) -> Table:
+    """The stage table test 1's handlers are built over, for this one strategy."""
+    return Table(
+        stages=(
+            DATA_ROW,
+            *alpha_rows([strategy]),
+            *cost_rows([strategy]),
+            RECOVER_ROW,
+            RISK_ROW,
+            portfolio_row([strategy]),
+            SEND_ROW,
+            CLOSE_ROW,
+        ),
+        strategies=(strategy,),
+    )
+
+
+TABLE = table_of(STRATEGY)
 
 
 @dataclass
@@ -269,14 +287,20 @@ def execution_worker(made: SetUp, alerts: Alarms, faults: Faults | None = None) 
 
 
 def trade(
-    every_session: Snapshot, root: Path, *, stop: Callable[[int], bool] = lambda n: False
+    every_session: Snapshot,
+    root: Path,
+    *,
+    stop: Callable[[int], bool] = lambda n: False,
+    table: Table = TABLE,
 ) -> Traded:
     """Run test 1's decisions in order, the planted recover last, and read back what each left.
+
+    `table` holds the strategy the run trades, test 1's own unless given.
 
     `stop` ends the run before the decision it names by its index, for a test
     that needs only the first few.
     """
-    made = set_up(every_session, root)
+    made = set_up(every_session, root, table=table)
     store, storage, days, first = made.store, made.storage, made.days, made.first
     written: list[HardCaps] = []
     worker = execution_worker(made, Alarms())
@@ -289,7 +313,7 @@ def trade(
             break
         held = cut(every_session, n, LOOKBACK)
         _caps(store, caps_on(days[n]), written)
-        _data(storage, held)
+        _data(storage, held, table=table)
         for name in order:
             result = _run(storage, handlers[name], name, held.decision_at)
             assert result.halt is None, (days[n], name, result.halt.reason)
@@ -299,7 +323,7 @@ def trade(
         # The planted recover, the first of its session, which settles the last orders.
         at = to_utc(AFTER, BeforeClose(20))
         held = replace(cut(every_session, len(days) - 1, LOOKBACK), decision_at=at)
-        _data(storage, held)
+        _data(storage, held, table=table)
         result = _run(storage, worker.recover, RECOVER_STAGE, at)
         assert result.halt is None, result.halt.reason
         books[AFTER] = _book(storage, at)
@@ -399,7 +423,9 @@ __all__ = [
     "SetUp",
     "Traded",
     "execution_worker",
+    "free_of_cost",
     "set_up",
     "stage_order",
+    "table_of",
     "trade",
 ]

@@ -304,6 +304,26 @@ PINNED = (
 )
 
 
+def test_the_runs_orders_are_pinned(traded) -> None:
+    """Every order, for `tests/test_replication_costs.py` to find again at the tracked costs."""
+    assert orders_of(traded) == ORDERS
+
+
+def orders_of(traded: Traded) -> tuple[int, str]:
+    """How many orders a run planned, and a digest of each one's terms and of its fill."""
+    view = Journal(traded.store, ACCOUNT).view()
+    planned = [
+        (d.decision_at.isoformat(), o.client_order_id, o.strategy, o.instrument, str(o.qty), o.type)
+        for _, d in sorted(view.decisions.items())
+        for o in d.orders
+    ]
+    filled = sorted((f.client_order_id, str(f.qty), str(f.price)) for f in view.fills.values())
+    return len(planned), _digest(json.dumps([planned, filled]).encode())
+
+
+ORDERS = (2444, "fa23b8f0ef7312b4206c32cc85bf68e5d615b69f3994fe629c9869319f2aa8d0")
+
+
 def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 

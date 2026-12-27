@@ -170,13 +170,14 @@ changes none of them.
 
    The sketch, also from the blog post, shows why the divisor matters. Look
    for the days one divisor's dot crosses +1 and the other's does not.
-4. The replication charges no transaction cost, so this strategy's
-   configuration, `chan_bollinger.toml`, writes every cost term as zero, and
-   test 1 runs the cost model on that file. A strategy's file is the same in
-   every environment, so paper estimates a cost of zero too until the strategy
-   it runs has terms above zero. Terms above zero are written before any
-   strategy weighs a cost against what a trade would earn, and before live.
-   Where they go is not settled, because test 1 pins this file at zero.
+4. The replication charges no transaction cost, and this strategy's
+   configuration, `chan_bollinger.toml`, holds the real ones, as
+   [Where the figures come from](05-building-blocks.md#where-the-figures-come-from)
+   says. So test 1 reads that file with every figure of its cost terms set to
+   zero and nothing else changed. A second run over the same sessions reads the
+   file as it stands and sends the same orders, because no stage weighs a cost
+   yet. A strategy's file is the same in every environment, so paper estimates
+   the real terms.
 5. The replication drops its first 20 rows, although the regression can be
    fitted on the 20th, 2006-05-23. Without that row's spread, 2006-06-20, the
    19th row it keeps, has no z-score there. A decision on that session would
@@ -273,8 +274,8 @@ legs, and any other halts. Nothing asks which environment or time it is, so test
 The bid or the ask would need the side of the trade, which is what the model is
 deciding, and [design.md's register](../design.md#considered-and-rejected) says
 why the last sale is no mark. The price of the midpoint is that no order fills at
-it. This strategy's cost terms are written zeros, so no estimate carries the gap
-from the midpoint to a fill.
+it. This strategy's cost terms carry an assumed gap from the midpoint to a fill,
+half the quoted spread, and no decision reads it.
 
 [A decision that reads two kinds of price says
 so](../design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control),
