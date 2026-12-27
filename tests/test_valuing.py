@@ -544,7 +544,7 @@ def test_5_a_verdict_that_contradicts_itself_is_refused(name: str) -> None:
 def test_5_a_verdict_that_agrees_with_itself_builds() -> None:
     for changes in (
         {},
-        # A close after a broker's trade goes out past a fired stop, once #117 reads its entry.
+        # A close after a broker's trade goes out past a fired stop.
         {"adding": False, "loss": PAST_STOP},
         ON_NET,
         {"adding": False, "past": (GROSS, NET), "worst_loss": d(0)},

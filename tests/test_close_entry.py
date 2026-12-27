@@ -64,7 +64,6 @@ from ithildinruntime.journal import (
     View,
     lone_legs,
     planned_orders,
-    record_of,
     session_orders,
 )
 from ithildinruntime.monitoring.replay import (
@@ -186,8 +185,6 @@ def test_a_close_of_the_strategy_a_brokers_trade_stopped_is_stored_and_read() ->
     view = accepts(journal, record)
     seq = view.through.seq
     assert dict(view.closes) == {seq: record} and dict(before.closes) == {}
-    assert view.close_entry(seq).seq == seq and record_of(view.close_entry(seq)) == record
-    assert view.close_entry(started_by) is None and before.close_entry(seq) is None
     assert view.planned(seq) == LEGS and view.planned_at(seq) == NEXT
     assert view.close_orders(NEXT) == LEGS == view.orders_at(NEXT)
     assert view.decision_orders(NEXT) == ()
@@ -440,18 +437,20 @@ def _brought(world: World, seq: int, *states: str) -> tuple[str, ...]:
     return tuple(made.client_order_id for made in world.orders)
 
 
-def test_the_gate_is_handed_the_close_and_refuses_its_order_until_it_reads_one() -> None:
+def test_the_gate_is_handed_the_close_and_its_order_goes_out() -> None:
     world, seq = _world()
-    assert world.send() is OrderState.REFUSED
+    assert world.send() is OrderState.ACKNOWLEDGED
     (made,) = [r for r in world.entries() if isinstance(r, VerdictEntry)]
-    assert made.close_entry == seq and made.verdict.limit is Limit.CLOSE_ENTRY
-    assert world.submits == 0
+    assert made.close_entry == seq and not made.verdict.adding
+    assert world.submits == 1 and world.rebuilt() == 1
 
 
 def test_the_gate_asked_about_a_whole_plan_is_handed_the_close_too() -> None:
+    """The second leg buys what the strategy does not hold, so its close does not cover it."""
     world, _ = _world()
-    (asked,) = world.path().ask([made.client_order_id for made in world.orders])
-    assert not asked.verdict.approved and asked.verdict.limit is Limit.CLOSE_ENTRY
+    first, second = world.path().ask([made.client_order_id for made in world.orders])
+    assert first.verdict.approved
+    assert not second.verdict.approved and second.verdict.limit is Limit.CLOSE_ENTRY
 
 
 def test_the_gate_is_handed_no_close_on_a_decisions_order() -> None:

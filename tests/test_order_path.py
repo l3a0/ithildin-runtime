@@ -41,6 +41,7 @@ from ithildinruntime.core import (
     account_halts_prefix,
     account_lease_key,
     caps_key,
+    encode,
     journal_entry_key,
     kill_switch_key,
     loss_stop_key,
@@ -50,6 +51,7 @@ from ithildinruntime.core import (
     sha256_of,
     strategy_halts_prefix,
 )
+from ithildinruntime.execution.latch import StopBlob
 from ithildinruntime.execution.lease import MARGIN, PERIOD
 from ithildinruntime.journal import (
     RAW_LIMIT,
@@ -1654,6 +1656,11 @@ def test_7_an_answer_that_loses_every_number_is_kept() -> None:
     assert world.state() is OrderState.ACKNOWLEDGED and world.submits == 1
 
 
+# What each control's blob holds. The loss stop's holds a firing, since one that holds none reads
+# as unreadable, which tests/test_close_past_stop.py covers.
+HOLDS = {
+    "loss stop": encode(StopBlob("a" * 32, ACCOUNT, None, None, None, None, "a firing", None)),
+}
 CONTROLS = {
     "kill switch": (kill_switch_key(ACCOUNT), True),
     "account halt": (account_halts_prefix(ACCOUNT) + "execution-cancel-1-1.json", True),
@@ -1681,7 +1688,8 @@ def test_7_a_control_set_before_each_call_stops_the_order_until_its_last_read(
     ]
     assert len(reads) == 2, reads
     world = World()
-    world.store.before = lambda n, op, k: world.store.put(key, b"{}") if n == at else None
+    held = HOLDS.get(name, b"{}")
+    world.store.before = lambda n, op, k: world.store.put(key, held) if n == at else None
     if at > reads[-1]:
         assert world.send() is OrderState.ACKNOWLEDGED
         return
@@ -2013,7 +2021,7 @@ def test_7_a_control_set_while_a_later_read_waits_stops_the_order(name: str, at:
 
     def before(number: int, op: str, k: str) -> None:
         if number == at:
-            world.store.put(key, b"{}")
+            world.store.put(key, HOLDS.get(name, b"{}"))
             down(number, op, k)
 
     world.store.before = before

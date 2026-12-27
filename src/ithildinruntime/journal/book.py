@@ -267,11 +267,10 @@ class _Shared:
         self.ended: _Kept[str, OrderRecord] = _Kept()
         self.decisions: _Kept[int, DecisionEntry] = _Kept()
         self.decided: _Kept[datetime, int] = _Kept()
-        # Each `close` entry by its number, that number by its decision's time and the strategy it
-        # closes, and the entry as it is stored, which the gate is handed whole.
+        # Each `close` entry by its number, and that number by its decision's time and the strategy
+        # it closes.
         self.closes: _Kept[int, CloseEntry] = _Kept()
         self.closed: _Kept[tuple[datetime, str], int] = _Kept()
-        self.close_entries: _Kept[int, JournalEntry] = _Kept()
         self.reads: _Kept[int, ReadEntry] = _Kept()
         self.fills: _Kept[str, Fill] = _Kept()
         # Each `outside_fill` entry, by its number. Its fills are in `fills` too, so one id can
@@ -408,13 +407,6 @@ class View:
     def closes(self) -> Mapping[int, CloseEntry]:
         """Each `close` entry, by its number."""
         return _Upto(self._shared.closes, self.through.seq)
-
-    def close_entry(self, seq: int) -> JournalEntry | None:
-        """The `close` entry numbered `seq` as the journal stores it, or `None` for any other.
-
-        The gate is handed it with each order it plans.
-        """
-        return _Upto(self._shared.close_entries, self.through.seq).get(seq)
 
     def close_at(self, at: datetime, strategy: str) -> int | None:
         """The number of the `close` of `strategy` at the decision of `at`, or `None`."""
@@ -1061,7 +1053,7 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
         case DecisionEntry():
             _decision(step, record)
         case CloseEntry():
-            _close(step, record, entry)
+            _close(step, record)
         case SuiteEntry():
             _suite(step, record)
         case SuiteEndEntry():
@@ -1300,7 +1292,7 @@ def _close_said(seq: int | None) -> str:
     return "no close" if seq is None else f"the close at entry {seq}"
 
 
-def _close(step: Step, record: CloseEntry, entry: JournalEntry) -> None:
+def _close(step: Step, record: CloseEntry) -> None:
     """What one decision closes of one strategy after the broker's own trade.
 
     Each check is here from the first release that reads a close, because one
@@ -1351,7 +1343,6 @@ def _close(step: Step, record: CloseEntry, entry: JournalEntry) -> None:
         )
     step.add(view._shared.closes, seq, record)
     step.add(view._shared.closed, (at, strategy), seq)
-    step.add(view._shared.close_entries, seq, entry)
 
 
 def _suite(step: Step, record: SuiteEntry) -> None:

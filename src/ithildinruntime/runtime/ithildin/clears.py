@@ -565,7 +565,10 @@ def _delete(store: BlobStore, key: str, tag: str, say: Say, what: str) -> None:
         say(f"{what} at {key} is gone already")
         return
     except StaleTag:
-        say(f"{key} now holds a later firing's blob, which stays")
+        say(
+            f"{key} now holds another blob than that firing's, which stays and still stops new "
+            "orders. Run the command again, which names the entry to clear"
+        )
         return
     except StoreError as error:
         if error.answer.startswith("403"):
