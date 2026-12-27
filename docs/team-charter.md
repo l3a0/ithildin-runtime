@@ -891,9 +891,10 @@ running, each placed where it is cheapest (AoS L6250, L6377).
   [A fill is measured from the decision](design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control).
   The design doc's
   [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it)
-  adds a running match of requests to outcomes and of orders back to their
-  causes, and a retiring check, each with its own halt, and monitoring pages
-  when the last run of any of them passes its bound. Monitoring's own alarm reads the last completed run, halted or not, of the check
+  adds a running match of requests to outcomes and a retiring check, each with
+  its own halt, and monitoring pages when the last run of either passes its
+  bound. Each reading of the journal checks orders back to their causes, and
+  halts where one has none. Monitoring's own alarm reads the last completed run, halted or not, of the check
   of fills behind the alert on a lone leg.
 - **Incidents** follow a runbook: halt, page the owner, preserve the journal,
   write a review naming the cause and the rule that prevents it. A review

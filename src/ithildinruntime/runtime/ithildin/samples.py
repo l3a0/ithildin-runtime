@@ -21,8 +21,9 @@ command's own checks are what stand between a merged file and a counted run.
    `sample_opened` second, which is the opening. A second run finds the first write and
    finishes it, or finds both and reports the opening as done. The entry is built on the view
    that was checked, so another writer's entry sends the account's checks round again. The
-   account's stops are read last, after every download, and paper's pin is read again between
-   the writes, since a promotion that listed the samples before the first would owe no replay.
+   journal and the account's stops are read last, after every download. Paper's pin is read
+   again between the writes, since a promotion that listed the samples before the first owes no
+   replay. That leaves the moment between the job's listing and its write of the pin.
 5. **An opening is journaled before its session's run starts, or never.** A command that stopped
    between the two writes and was not run again in time leaves `opened.json` alone, which
    holds nothing back and has each release owe a replay of a sample that never opened.
@@ -227,7 +228,10 @@ def sample_open(
                 else _decision_path(answers, release, registration)
             ),
         )
-        # Last, so no stop that lands while the files download goes unread.
+        # Last, and on a fresh view, so nothing that lands while the files download goes unread.
+        view = _view(journal)
+        if _reported(view, name, say):
+            return
         _account(answers, tools, account, view, registration, name)
     if answers.refused:
         raise Refused(
@@ -252,12 +256,12 @@ def sample_open(
     # The downloads take time, and a record stored past the start could only be withdrawn.
     _in_time(tools, account, registration)
     _write(tools, account, registration, by, say)
-    with _halfway(name):
+    with _halfway(_half(name)):
         if _pin(tools.store) != found.digest:
             raise Refused("paper's pin moved while this command ran")
     for turn in range(_VIEWS):
         if turn:
-            with _halfway(name):
+            with _halfway(_half(name)):
                 view = _view(journal)
             if _reported(view, name, say):
                 return
@@ -268,7 +272,9 @@ def sample_open(
                     f"another writer's entry came first, and {again.refused} of the answers above "
                     f"now refuse. {_half(name)}"
                 )
-        with _halfway(name):
+        with _halfway(
+            f"The record of the opening stands without its entry, and {_withdraw(name)} closes it"
+        ):
             _in_time(tools, account, registration)
         try:
             ack, _ = journal.record(view, entry, tools.now())
@@ -407,12 +413,12 @@ def _withdraw(name: str) -> str:
 
 
 @contextmanager
-def _halfway(name: str) -> Iterator[None]:
-    """Adds what the first write leaves to a refusal that comes after it."""
+def _halfway(left: str) -> Iterator[None]:
+    """Adds `left`, what the first write leaves, to a refusal that comes after it."""
     try:
         yield
     except (Refused, Unreachable) as error:
-        raise type(error)(f"{error}. {_half(name)}") from None
+        raise type(error)(f"{error}. {left}") from None
 
 
 def _read(store: BlobStore, key: str) -> bytes | None:

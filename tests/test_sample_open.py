@@ -521,6 +521,10 @@ ALONE: dict[str, tuple[Callable[[World], object], tuple[str, ...]]] = {
         lambda w: _ended_sample(w, "a" * 64),
         ("entry 2 opened the sample other-1, and main holds no registration of that name",),
     ),
+    "a sample main holds with other bytes": (
+        lambda w: (_other_registered(w), _ended_sample(w, "a" * 64)),
+        ("entry 2 opened the sample other-1, and main holds no registration of that name",),
+    ),
     "another sample's record": (
         _others_record, ("--registration other-1 --reason <why>` closes it",),
     ),
@@ -1053,8 +1057,8 @@ def test_4_no_opening_is_journaled_once_its_session_starts(world: World, monkeyp
     code, _, err = world.open()
     assert code == ithildin.REFUSED and world.opened() == []
     assert "the run of 2026-12-29 has started or was due to" in err
-    # The record stands with no entry, so the line says what closes it.
-    assert OPENED_KEY in world.paper.blobs
+    # The record stands with no entry and no run can finish it, so the line says what closes it.
+    assert OPENED_KEY in world.paper.blobs and "which finishes it" not in err
     assert "`ithildin sample withdraw --registration chan-1 --reason <why>`" in err
 
 
@@ -1076,13 +1080,49 @@ def test_4_a_stop_pulled_while_the_files_download_refuses(world: World, monkeypa
     real = Hub.tree
 
     def pulls(self: Hub, ref: str, into: Path) -> Path:
-        put(world.paper, kill_switch_key(PAPER), b"{}")
+        # The drill's commit is the last that is fetched.
+        if ref == DRILLED:
+            put(world.paper, kill_switch_key(PAPER), b"{}")
         return real(self, ref, into)
 
     monkeypatch.setattr(Hub, "tree", pulls)
     code, out, _ = world.open()
     assert code == ithildin.REFUSED and OPENED_KEY not in world.paper.blobs
     assert ["the kill switch: it is pulled" in line for line in refusals(out)] == [True]
+
+
+def test_4_an_entry_written_while_the_files_download_is_seen_before_any_write(
+    world: World, monkeypatch
+) -> None:
+    real, sha = Hub.tree, _other_registered(world)
+
+    def writes(self: Hub, ref: str, into: Path) -> Path:
+        if ref == DRILLED:
+            add(world.journal("e" * 32), _entry("other-1", sha), NOW)
+        return real(self, ref, into)
+
+    monkeypatch.setattr(Hub, "tree", writes)
+    code, out, _ = world.open()
+    assert code == ithildin.REFUSED and OPENED_KEY not in world.paper.blobs
+    (line,) = refusals(out)
+    assert "entry 2 opened the sample other-1, which has not ended" in line
+
+
+def test_4_a_journal_that_stops_answering_after_the_record_says_what_is_left(
+    world: World, monkeypatch
+) -> None:
+    _races(world, monkeypatch, journals.read())
+    real = samples._view
+
+    def view(journal: Journal):
+        if OPENED_KEY in world.paper.blobs:
+            raise Unreachable("the journal could not be read")
+        return real(journal)
+
+    monkeypatch.setattr(samples, "_view", view)
+    code, _, err = world.open()
+    assert code == ithildin.UNREACHABLE and world.opened() == []
+    assert "the journal could not be read. The record of the opening may stand" in err
 
 
 def test_4_a_release_that_reached_paper_during_the_run_stops_the_opening(

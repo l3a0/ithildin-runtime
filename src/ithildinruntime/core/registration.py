@@ -72,11 +72,12 @@ NEVER_OPENED = "never_opened"
 # the words `gap` has to hold, with what it is. No paper sample opens until the owner has
 # accepted the first list. The second list refuses no opening. A sample that opens with one of
 # its gaps neither linked nor closed cannot be cited for the Live step, as
-# docs/team-charter.md's `### 5. Release` says. It holds rule 4's three gaps and rule 6's of
-# design.md's `### A backtest names what it could not have traded, and each model states how it
-# fails`, which #46 lists too, and the owner's ruling on a reading outside its range, which is
-# asked for at the same moment. A forward split the step check passes is left out, because
-# only a measurement of Schwab's restatement settles it, and no acceptance does.
+# docs/team-charter.md's `### 5. Release` says. It holds the gaps rules 4 and 6 of design.md's
+# `### A backtest names what it could not have traded, and each model states how it fails` name,
+# but for two, and the owner's ruling on a reading outside its range, which is asked for at the
+# same moment. A split of 1 percent or less is left out, because the owner accepted it for
+# every sample. A forward split the step check passes is left out, because only a measurement
+# of Schwab's restatement settles it, and no acceptance does.
 # `tests/test_registration.py` pins both lists.
 PAPER_GAPS: Mapping[str, str] = MappingProxyType(
     {"frozen quote": "a quote that stopped updating can read as a current one"}

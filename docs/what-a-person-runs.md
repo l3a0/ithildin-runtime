@@ -644,7 +644,7 @@ It refuses unless all of these hold.
 
 1. The registration is on `main`, with no declared end, and the release paper's pin names holds the same bytes.
 2. The checkout that runs the command holds the release's own rules. Otherwise it names the commit to run from.
-3. The session the registration names is the next one, the session before it has closed, and it is before 09:00 New York time on the day it names, when the host's timer starts its run.
+3. The session the registration names is the next one, the session before it has closed, and its run has not started. The run is due at 09:00 New York time on the day it names, when the host's timer starts it, and the command refuses from then on.
 4. Paper's account runs the strategy in that release, and the strategy is switched on.
 5. The kill switch is clear, the loss stop has not fired, and no halt holds the account or the strategy, other than one that retired it under an earlier registration.
 6. The strategy holds no position and has no working order, and no other sample is open on the account.
@@ -2504,7 +2504,7 @@ A VM reads the push topic and the dead-man address once, at its first boot, beca
    5. Write the new check's own ping address, `https://hc-ping.com/<uuid>`, with `read -rs address`, then `printf '%s' "$address" | aws ssm put-parameter --name /ithildin/<e>/heartbeat/dead_man --type SecureString --overwrite --value file:///dev/stdin`, then `unset address`.
    6. Send the check a failure through the parameter, as sub-step 8 of step 5 of shadow's setup does, and expect `OK HTTP 200`, the check down, and the page on the new topic and in the inbox and on no other topic. No VM pings the check yet, so a failure is safe now, and a failure to a running check would leave it down and silent.
    7. Pause the check, with its manual resume left off, so the new VM's first ping resumes it.
-5. **Show the new address works**, by steps 1 to 4 of [Drill the push topic](#drill-the-push-topic), with `<e>`'s names, which need no VM. Expect each push on the new topic and on no other, the old one included, then unsubscribe the phone from the old topic. On paper, record the drill again with [`ithildin drill record`](#record-a-drill), because a `push-topic` record from before the new address shows nothing about it, and `ithildin sample open` cannot see that the address changed.
+5. **Show the new address works**, by steps 1 to 4 of [Drill the push topic](#drill-the-push-topic), with `<e>`'s names, which need no VM. Expect each push on the new topic and on no other, the old one included, then unsubscribe the phone from the old topic. On paper, then run that drill's step 5, which asks who can read the address, and record the drill as [Record a drill](#record-a-drill) says, because a `push-topic` record from before the new address shows nothing about it, and `ithildin sample open` cannot see that the address changed.
 
 ##### List what the compromise wrote, and remove what it wrote ahead
 
@@ -5250,7 +5250,7 @@ An opening is journaled before 09:00 New York time on the day it names, or never
    uv run --locked --extra ithildin ithildin sample withdraw --registration <name> --reason "<why>"
    ```
 
-3. **The opening was journaled, and paper then did not trade that session.** The sample is open, and the session counts as one with no decision. Withdraw nothing.
+3. **The opening was journaled, and paper then did not trade that session.** The sample is open. What stopped the session decides how it counts, as the table on what pauses a sample says in [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it). Withdraw nothing.
 
 ### Read the broker's clock offsets on paper
 

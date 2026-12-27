@@ -219,7 +219,10 @@ OPENING_ALARMS: tuple[OpeningAlarm, ...] = (
         waits_on=915,
     ),
     OpeningAlarm("An invalid stress move, or a lost registration", waits_on=915),
-    OpeningAlarm("An adding order the gate passed has no finite positive worst loss journaled"),
+    OpeningAlarm(
+        "An adding order the gate passed has no finite positive worst loss journaled",
+        tests_alone="tests/test_journal_initial_risk.py",
+    ),
     OpeningAlarm("The daily report's last run is past its bound"),
     OpeningAlarm("A decision is not compared with the replay"),
     OpeningAlarm("A decision differs from its replay"),
