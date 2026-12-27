@@ -128,6 +128,22 @@ A batch of tests needs a control on the share of its passes that are false. An o
 2. The batch rate each needs for a first level of 5, 10 and 20 percent is worked out the same way, or stated as none below 100 percent.
 3. The second test's level is shown after a first pass and after a first failure, at a batch rate of 30 percent.
 
+### Rules added in review, 2026-12-27
+
+The first review round found four gaps and four errors in the rules above. The rules above stand as they were committed, and this section says what changes. The additions were committed before this repository's code computed their figures. They were not written blind, because a reviewer had already worked out the first, the second and the fourth in code of its own.
+
+1. **The drift a sample keeps.** The measure reads what the strategy earned, so a sample keeps whatever its legs' drift paid to the direction the positions lean. The bar comes from changes with that drift taken out. Rule 2's runs are repeated with each leg's average change of 2006 to 2012 added back, and again with its sign reversed. The figure is how often each passes the bar, in every size of rule 3 and in the one-time test below.
+2. **Whether a sample reaches its lower bound on trades.** The bound is the average count for the length, so many samples close fewer positions than that. The figures are the share of rule 3's runs, at the backtest's edge, that close at least the bound's count within the length, and the share that do so and pass.
+3. **The size of the one-time test.** [#922](https://github.com/l3a0/ithildin-runtime/issues/922) tests the strategy once on later years, over the 3,563 sessions from 2012-07-03 to 2026-09-03, at a level of 5 percent. That count comes from the exchange's calendar, and no price of those years is read. Its bar, its rate with no edge and its power at the backtest's edge and at half of it are worked out as in rules 2 and 3. No retiring limit applies, because a test on past data stops for nothing.
+4. **How the profit was spread.** The hit rate stands beside the share of the total result that the five best positions made, and the longest run of sessions below an earlier high.
+
+These corrections apply to the text above.
+
+1. **The link tests known.** Three earlier runs are known, not one. quantitative-trading's [Entry 21](https://github.com/l3a0/quantitative-trading/blob/19aadbeb9730bf34f724af5688669b6bc208d136/docs/replication-log.md#entry-21-price-spread-log-price-spread-and-ratio-chans-algorithmic-trading) ran the test of rule 7 with each leg in turn on the left, and its [Entry 29](https://github.com/l3a0/quantitative-trading/blob/19aadbeb9730bf34f724af5688669b6bc208d136/docs/replication-log.md#entry-29-gld-gdx-and-uso-around-july-2008-chans-algorithmic-trading) ran another kind. Entry 21 had already published the answer to rule 7's own form, −1.5150. So rule 7 repeats a known result, and it was not written blind to it.
+2. **The p-value of rule 2 is not quoted.** Chan picked these settings after trying others, and nobody knows how many. design.md lets a pick with an unknown count of tries [quote no p-value](design.md#a-backtest-is-judged-against-its-position-bias-and-a-significance-test-is-built-where-its-null-holds). The function that works one out stays, because rule 2's three checks run it.
+3. **The later years have been read by others.** Rule 8 calls them years not read, and this entry reads none of them. [`held_out.toml`](../src/ithildinruntime/data/held_out.toml) lists the reads that are known. One worked out this pair's z-scores over all of them on 2026-11-24, and a break reading counts those same z-scores. Another set G, the gross each position is sized to.
+4. **The two windows moved together.** Rule 4 calls each setting moved alone, yet its first two neighbours move the hedge's window and the band's window as one. So they cannot say which window matters.
+
 ### What these figures cannot hold
 
 1. **The costs are of late 2026 and January 2027**, charged on every year from 2006. The largest part is the gap from the midpoint to the fill. It is assumed from quotes, and no fill has measured it.
