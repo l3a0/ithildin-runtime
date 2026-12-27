@@ -17,6 +17,11 @@ Two outcomes are kept apart.
 2. **A refusal** says a limit worked, and is a `Verdict` naming it. The one
    state read as a refusal is a stop that could not be read.
 
+One order passes two checks that refuse any other: a leg of the close after a
+broker's own trade goes out past a loss stop that fired and past a day's loss
+over its stop. `_covered` says which orders those are, and every other check
+reads them as it reads any order.
+
 A figure is compared exactly and rounded only to be recorded. The worst loss
 rounds up, because a loss recorded smaller than it is would understate it, and
 every other figure rounds half to even.
@@ -47,6 +52,7 @@ from ithildinruntime.core import (
     OrderIntent,
     OrderType,
     PastLimit,
+    PlannedClose,
     Session,
     Snapshot,
     StopState,
@@ -224,6 +230,8 @@ def _read(
     caps = hold_to_record(constraints, inputs.caps, records, inputs.stress_of)
     limits = tighten(constraints, caps, valuation)
     _state(inputs.stop)
+    if inputs.close_entry is not None and not isinstance(inputs.close_entry, PlannedClose):
+        raise Halt(f"the close that plans the order is {inputs.close_entry!r}, not a planned close")
     session, prior = _window(snapshot, now)
     cutoff = to_utc(session.day, BeforeClose(limits.moc_cutoff))
     require_current(caps, valuation, snapshot.decision_at)
@@ -530,11 +538,13 @@ def _refusals(
     snapshot: Snapshot,
 ) -> Iterator[_Figure]:
     """Every refusal of one order, in the order that fixes which limit is named."""
-    if inputs.stop is not StopState.ABSENT:
-        yield _Figure(Limit.STOP)
-    # #117 reads a close entry. Until it does, any close entry refuses its order.
-    if inputs.close_entry is not None:
+    covered = _covered(intent, inputs.close_entry, adding)
+    # It comes ahead of the stop, so an order its close does not cover is refused as that,
+    # and never as one a fired stop held.
+    if inputs.close_entry is not None and not covered:
         yield _Figure(Limit.CLOSE_ENTRY)
+    if inputs.stop is StopState.UNREADABLE or (inputs.stop is StopState.FIRED and not covered):
+        yield _Figure(Limit.STOP)
     if intent.instrument in book.in_doubt:
         yield _Figure(Limit.IN_DOUBT)
     if not intent.strategy:
@@ -556,7 +566,7 @@ def _refusals(
         yield from (f for f in past if f.limit is Limit.MAX_NET)
     else:
         yield from _widened_net(intent, book, read, _net(reached, read))
-    if read.reading.past:
+    if read.reading.past and not covered:
         yield _Figure(Limit.LOSS_STOP, read.loss, limits.loss_stop)
     if adding and _split_ahead(intent.instrument, snapshot, read.session):
         yield _Figure(Limit.SPLIT)
@@ -564,6 +574,24 @@ def _refusals(
         left = Decimal((read.session.close - now) // timedelta(microseconds=1))
         minutes = quotient("the minutes to the close", left, Decimal(_MINUTE), _VALUE)
         yield _Figure(Limit.MOC_CUTOFF, minutes, Decimal(limits.moc_cutoff))
+
+
+def _covered(intent: OrderIntent, close: PlannedClose | None, adding: bool) -> bool:
+    """Whether the close that plans an order lets it out past a fired loss stop.
+
+    Three things have to be true: the order is of the strategy the close is of,
+    it is one of the close's own orders in every field, and it only reduces, as
+    `core.classify` reads it. So it takes neither its strategy's leg nor the
+    account's position past flat, however many of the open orders fill, and a
+    close that would add to the account, because another strategy holds the
+    other side, is not covered.
+    """
+    return (
+        close is not None
+        and not adding
+        and intent.strategy == close.strategy
+        and intent in close.orders
+    )
 
 
 def _split_ahead(instrument: InstrumentId, snapshot: Snapshot, session: Session) -> bool:

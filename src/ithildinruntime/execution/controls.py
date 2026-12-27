@@ -21,6 +21,11 @@ A control that halts the decision is read before the strategy's, so a strategy
 that is off never hides the run's halt. The plan's lease is read here too once
 #11 builds it. The account's lease is not read here: the order path renews it
 right after these, which proves its tag.
+
+One order goes out past a loss stop that fired: a leg of the close after a
+broker's own trade, which the gate let through. For it a blob that holds a
+firing of the account stops nothing, and one that cannot be read, or whose bytes
+hold no such firing, stops it as it stops any order.
 """
 
 from __future__ import annotations
@@ -43,6 +48,7 @@ from ithildinruntime.core import (
     run_halt_key,
     strategy_halts_prefix,
 )
+from ithildinruntime.journal import NoFiringHeld, read_firing
 
 from .patience import Tries, code_of
 
@@ -95,15 +101,24 @@ class Controls:
         self._store = store
         self._account = account
         self._held = held
+        self._stop_key = loss_stop_key(account)
 
     def stopping(
-        self, where: Where, tries: Tries, *, with_stop: bool, clears: Clears
+        self,
+        where: Where,
+        tries: Tries,
+        *,
+        with_stop: bool,
+        clears: Clears,
+        closing: bool = False,
     ) -> Stopping | None:
         """The first control that stops an order, or `None` where every one read as absent.
 
         `with_stop` reads the loss stop too. The check ahead of the gate leaves
         it out, because the gate is handed the stop's state and names it.
-        `clears` gives the journal's clears for the release test.
+        `clears` gives the journal's clears for the release test. `closing` says
+        the order is a leg of a close the gate let past a fired stop, so a stop
+        that reads as fired is passed over, and the strategy's own are still read.
         """
         account, (strategy, deployment, run, at) = self._account, where
         halting: list[tuple[str, str, bool]] = [
@@ -112,14 +127,18 @@ class Controls:
             ("run halt", run_halt_key(deployment, run), False),
             ("this decision's send result", result_key(deployment, run, at, SEND_STAGE), False),
         ]
-        if with_stop:
-            halting.append(("loss stop", loss_stop_key(account), False))
         for name, key, folder in halting:
             read = self._read(key, folder, tries, clears, held=name == "account halt")
             if read.error is not None:
                 return Stopping(f"{name} unreadable: {read.error}", True, read.down)
             if read.found is not None:
                 return Stopping(f"{name} stands{read.found}", True)
+        if with_stop:
+            read = self._stop(tries)
+            if read.error is not None:
+                return Stopping(f"loss stop unreadable: {read.error}", True, read.down)
+            if read.found is not None and not closing:
+                return Stopping("loss stop stands", True)
         return self.strategy(strategy, tries, clears)
 
     def strategy(self, strategy: str, tries: Tries, clears: Clears) -> Stopping | None:
@@ -139,6 +158,20 @@ class Controls:
             if read.found is not None:
                 return Stopping(f"strategy off: {name} stands{read.found}", False)
         return None
+
+    def _stop(self, tries: Tries) -> _Read:
+        """The loss stop's blob, found only where its bytes hold a firing of this account."""
+        try:
+            read_firing(lambda: tries(lambda: self._store.get(self._stop_key)), self._account)
+        except BlobMissing:
+            return _Read(None, None)
+        except NoFiringHeld as none:
+            return _Read(None, str(none))
+        except StoreError as error:
+            return _Read(None, code_of(error), True)
+        except Exception as error:
+            return _Read(None, code_of(error))
+        return _Read("", None)
 
     def _read(
         self, key: str, folder: bool, tries: Tries, clears: Clears, held: bool = False

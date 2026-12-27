@@ -41,6 +41,7 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.journal import (
     Journal,
+    NoFiringHeld,
     NumberTaken,
     Owed,
     Record,
@@ -159,25 +160,36 @@ class Latch:
 
     # The state
 
-    def state(self, view: View, tries: Tries) -> tuple[StopState, str]:
+    def state(self, view: View, tries: Tries) -> tuple[StopState, str | NoFiringHeld]:
         """The stop's state, from memory, the journal and the blob, with an error's code.
 
         A blob that cannot be read reads as unreadable whatever else is found,
-        because an unreadable stop holds the close too.
+        because an unreadable stop holds the close after a broker's trade too. So
+        does one whose bytes hold no firing of this account, whose `NoFiringHeld`
+        comes back in the code's place, so `said` can say how to clear it.
         """
-        # journal.stop.read_stop decides the state, and `ithildin status` reads it the same way.
-        state, error = read_stop(view.stop, lambda: tries(lambda: self._store.get(self._key)))
+        # journal.stop.read_stop decides the state, and `ithildin status` asks it too. It says a
+        # blob that holds no firing as fired, with what the blob holds, because a clear ends it.
+        state, error = read_stop(
+            view.stop, lambda: tries(lambda: self._store.get(self._key)), self._account
+        )
         if error is not None:
-            return state, code_of(error)
+            return state, error if isinstance(error, NoFiringHeld) else code_of(error)
         with self._lock:
             held = bool(self._pending)
         return (StopState.FIRED if held else state), ""
 
-    def said(self, view: View, state: StopState, error: str) -> str:
-        """A stop that stands, in words: what fired it, its reading, and what clears it."""
-        if state is StopState.UNREADABLE:
-            return f"loss stop unreadable: {error}"
+    def said(self, view: View, state: StopState, error: str | NoFiringHeld) -> str:
+        """A stop that stands, in words: what fired it, its reading, and what clears it.
+
+        A blob the store did not give says only its error, since no clear ends
+        that. One whose bytes hold no firing of the account says so first, and
+        then what a fired stop says, since the clear is what ends it.
+        """
         latch, held = view.stop, self.held()
+        if state is StopState.UNREADABLE and not isinstance(error, NoFiringHeld):
+            return f"loss stop unreadable: {error}"
+        unread = f"loss stop unreadable: {error}. " if state is StopState.UNREADABLE else ""
         if latch.standing is not None:
             entry = latch.standing.entry
             what = f"entry {latch.standing.seq} fired it{_on(entry.reading, entry.reason)}"
@@ -200,8 +212,8 @@ class Latch:
         # stands, and otherwise the command journals one and names it.
         fired = latch.standing.seq if latch.standing is not None else "<entry>"
         return (
-            f"loss stop stands: {what}. `ithildin stop clear --account {self._account} --fired "
-            f"{fired} --reason <why>` clears it"
+            f"{unread}loss stop stands: {what}. `ithildin stop clear --account {self._account} "
+            f"--fired {fired} --reason <why>` clears it"
         )
 
     # Completing

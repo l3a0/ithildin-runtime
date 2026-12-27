@@ -85,7 +85,7 @@ package.
 | The risk model `LimitRisk`, the `[risk]` section of a strategy's file, and the risk stage, which writes each decision's `Constraints`, with the steps `core` gives every model's stage | [#115](https://github.com/l3a0/ithildin-runtime/issues/115) |
 | The form of each strategy's data section, and data's settings built from it | [#110](https://github.com/l3a0/ithildin-runtime/issues/110) |
 | The stress move's calculation, `Verdict.stress_move`, the command that prints a record, the records' file and reader, and the hold of the caps to them by the gate, the risk model and portfolio construction | [#116](https://github.com/l3a0/ithildin-runtime/issues/116) |
-| The gate's reading of a close after a broker's trade | [#117](https://github.com/l3a0/ithildin-runtime/issues/117) |
+| The gate's reading of a close after a broker's trade, and the order path that sends one past a fired loss stop | [#117](https://github.com/l3a0/ithildin-runtime/issues/117) |
 | The flat and linear cost model, `CostSchedule` and `CostTerm`, the form of each strategy's cost section | [#8](https://github.com/l3a0/ithildin-runtime/issues/8) |
 | `chan_bollinger`'s cost terms, and the command that works out a strategy's gap terms from recorded quotes, `runtime.quoted_spread` | [#912](https://github.com/l3a0/ithildin-runtime/issues/912) |
 | Equal-risk-weight portfolio construction and its stage, the `[portfolio]` section of a strategy's file, `Sizing`, the record of how a target was sized, `share_step` in the hard caps, and a stage's reads of a file of several entries and of an input's configuration hashes | [#9](https://github.com/l3a0/ithildin-runtime/issues/9) |
