@@ -13,7 +13,7 @@ says.
 2. The third checks `LATER` against `SLOWEST`, `LATEST_SETUP`, pyproject.toml
    and ci.yml. It checks the arithmetic, and each figure names the run that
    measured it, so no test sees a run grow past its figure.
-3. The fourth reads the two fixtures' source, so it sees only what is written in
+3. The fourth reads the long fixtures' source, so it sees only what is written in
    their own bodies and parameters, and a new fixture that takes minutes is
    added to `LONG` by hand.
 4. The fifth and sixth ask pytest which tests use a long fixture, by collecting
@@ -50,6 +50,7 @@ CI = ROOT / ".github" / "workflows" / "ci.yml"
 LONG = {
     "tests/support/replication.py": ("replicated", "read_or_build"),
     "tests/test_replication.py": ("traded", "trade"),
+    "tests/test_replication_costs.py": ("traded_at_cost", "trade"),
 }
 # The fixtures a test may ask for with `getfixturevalue`, which each take seconds.
 AT_RUN_TIME = {"emulator", "every_session"}
@@ -84,6 +85,8 @@ LATEST_SETUP = {
     # replication's run built, in run 46342192155, where pytest reported 654.70. The
     # job passes `-v`, so each run's log shows when each test ended. In run
     # 46408755603 the fourth test asked 287.6 seconds in, with the run restored.
+    # `tests/test_replication_costs.py` then asks for `traded_at_cost` as the job's last
+    # test, once every test those steps timed has ended, so the same figure bounds it.
     "replication": 12 * 60,
 }
 
@@ -236,7 +239,7 @@ def pytest_collection_finish(session):
     for item in session.items:
         defs = getattr(item, "_fixtureinfo", None)
         defs = defs.name2fixturedefs if defs else {}
-        names = ("replicated", "traded")
+        names = ("replicated", "traded", "traded_at_cost")
         if [n for n in names if defs.get(n) and defs[n][-1].func.__name__ == n]:
             marks = sorted({m.name for m in item.iter_markers()})
             groups = sorted(
@@ -253,7 +256,7 @@ def users(folder: Path, scratch: Path) -> dict[str, tuple[set[str], set[str]]]:
     """Each test pytest collects under `folder` that uses a long fixture, with its jobs and groups.
 
     pytest collects with no `-m`, and the probe reports each test whose fixtures,
-    followed through every fixture they take, include `replicated` or `traded` as
+    followed through every fixture they take, include one that `LONG` names as
     the fixture of that name, with every mark the test carries. Each job's `-m`
     expression from `tests/test_suite_split.py` then says which jobs run it. A
     collection error anywhere under `folder` fails it.
@@ -492,6 +495,7 @@ def test_the_bounded_jobs_are_every_job_that_selects_a_test_using_a_long_fixture
     assert {i.split("::")[0] for i in found} >= {
         "tests/test_alpha_replication.py",
         "tests/test_replication.py",
+        "tests/test_replication_costs.py",
     }, found
     assert set().union(*(jobs for jobs, _ in found.values())) == set(LATEST_SETUP), found
     outside = outside_the_group(found)

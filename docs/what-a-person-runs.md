@@ -1,6 +1,6 @@
 # What a person runs
 
-This page is for the owner and the operator. It is reference and how-to: the one command line tool, its commands, how a person goes from an alarm to the command that answers it, the steps the owner takes once per account, the command that measures a stress move, and the one that counts how often recorded quotes would be refused. The reasoning behind each rule sits in [the architecture](architecture/00-README.md) and [design.md](design.md), and each drill's steps sit in [halts-and-drills.md](halts-and-drills.md).
+This page is for the owner and the operator. It is reference and how-to: the one command line tool, its commands, how a person goes from an alarm to the command that answers it, the steps the owner takes once per account, the command that measures a stress move, the one that counts how often recorded quotes would be refused, and the one that works out a strategy's gap terms from them. The reasoning behind each rule sits in [the architecture](architecture/00-README.md) and [design.md](design.md), and each drill's steps sit in [halts-and-drills.md](halts-and-drills.md).
 
 ## Contents
 
@@ -13,6 +13,7 @@ This page is for the owner and the operator. It is reference and how-to: the one
   - [Write a row of the record of splits](#write-a-row-of-the-record-of-splits)
   - [Hold out a window, and load one](#hold-out-a-window-and-load-one)
   - [Count how often quotes would be refused](#count-how-often-quotes-would-be-refused)
+  - [Work out a strategy's gap terms](#work-out-a-strategys-gap-terms)
   - [Measure the capture lag](#measure-the-capture-lag)
   - [Store the sealed rows of a session](#store-the-sealed-rows-of-a-session)
   - [The processes a VM runs](#the-processes-a-vm-runs)
@@ -1332,6 +1333,33 @@ In the sessions read, at each time run, a limit at or above the narrowest step i
 4. **What the quotes read hold** counts, over each quote read at the widest age, stamps later than their capture, sides whose size is zero or missing, and the status and realtime flag of each, which the row of `data/quote_kinds.csv` states.
 5. **Ages at the decision** gives the least, median and most age of each instrument's quote and of its capture at the decision's time.
 6. **Faults of the read** lists each fault of the sealed read, by session and by the ages it fell at.
+
+### Work out a strategy's gap terms
+
+A gap term in a strategy's `[cost]` section says what an order pays between the quote's midpoint and its fill. `chan_bollinger`'s orders fill in the closing auction and no such fill has been recorded, so half the quoted spread at close−20 stands in for it. This command works the stand-in out from recorded quotes, so anyone holding the same copy of the lake gets the same figures. It serves only a strategy that decides at close−20 and sends every order to the closing auction, and it refuses one whose `[execution]` section holds anything but `order = "market_on_close"`. It does not check the time the strategy decides at, so whoever runs it does.
+
+#### When to run it
+
+Run it before a strategy's first registered sample opens, and never to change a term while one is open, because a changed term closes the sample. Run it again once fills in a closing auction exist, to compare the stand-in with them.
+
+#### Run the command
+
+It reads the folder [Count how often quotes would be refused](#count-how-often-quotes-would-be-refused) reads, so it needs no credential, and it writes nothing but what it prints.
+
+```bash
+uv run python -m ithildinruntime.runtime.quoted_spread --lake <folder> --strategy <name> --from <YYYY-MM-DD> --through <YYYY-MM-DD>
+```
+
+1. It reads each session once at close−20, under the maximum age and widest spread the strategy's own file writes, so a run over 30 sessions takes under half a minute.
+2. A session it cannot read sealed, or a file whose bytes differ from the manifest, stops the run with one line on stderr.
+
+#### Read what it prints
+
+Every figure is exploratory, and none is a price.
+
+1. **The first line** counts the sessions read and those refused, by reason. A refused session counts for no instrument, because no order follows a refused decision.
+2. **The first table** gives each instrument's mean of half the spread as a share of the midpoint, its standard error, and the term to write, which is the mean rounded up to two significant digits so that it never understates.
+3. **The second table** gives what buying and selling the strategy's gross dollars of one leg costs under every term its file already holds, fees and gap together, as a mean that is not rounded up. Write the new gap terms in the file first, then run the command again to read it.
 
 ### Measure the capture lag
 
