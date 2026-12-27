@@ -42,7 +42,7 @@ locals {
   promotion_reasons = {
     "blocked"          = "a rollback blocked the release in one of the two buckets"
     "promotion-paused" = "a person paused promotion to ${local.environment}, and the pause stands until ithildin promotion resume lifts it"
-    "read-failed"      = "a read of a bucket, GitHub or healthchecks.io failed"
+    "read-failed"      = "a read of a bucket or GitHub failed, or paper took the release and the record of a registered sample could not be read, which holds no release back"
     "check-failed"     = "the release's attestation, its deploy record or its apply failed a check, paper's pin naming no digest, shadow's pin missing or naming no digest, paper's promotion record of the digest naming another digest, or shadow's deploy record of the digest or of the pinned one missing, naming another digest or naming no time, the promotion record or pin could not be written, or the job's own code raised"
   }
   promotion_pages = merge(
@@ -135,24 +135,22 @@ resource "aws_iam_role_policy" "promotion" {
         Resource = [local.source_bucket]
       },
       {
-        # Steps 1 and 3: the source's finished sessions, the release each ran, its plan, its
-        # halts, every decision's results and the comparison with a replay. The broker's
-        # pages under runs/ match none of these.
+        # Step 3: the source's sessions, the release each ran, its plan, the comparison with a
+        # replay and that comparison's result. The broker's pages under runs/ match none of these.
         Sid    = "ReadTheSourcesSessions"
         Effect = "Allow"
         Action = ["s3:GetObject"]
         Resource = [
           "${local.source_runs}/*/stop.json",
-          "${local.source_runs}/*/halt.json",
           "${local.source_runs}/*/plan.json",
-          "${local.source_runs}/*/result.json",
+          "${local.source_runs}/*/monitoring/replay/result.json",
           "${local.source_runs}/*/monitoring/replay/replay.json",
         ]
       },
       {
-        # Step 1: the source's pin, which names the digest the job judges while no registered
-        # sample is open. Steps 2, 4 and 8: the source's deploy record, which names the
-        # commit the attestation is checked against, and its block records.
+        # Step 1: the source's pin, which names the digest the job judges. Steps 2, 4 and 8:
+        # the source's deploy record, which names the commit the attestation is checked
+        # against, and its block records.
         Sid    = "ReadTheSourcesPinAndDeployAndBlockRecords"
         Effect = "Allow"
         Action = ["s3:GetObject"]
@@ -163,17 +161,19 @@ resource "aws_iam_role_policy" "promotion" {
         ]
       },
       {
-        # Step 3: the source's drill records, which name the sessions a drill halted, so
-        # none of them counts toward a release's health. A drill marked as halting later
-        # needs no change here.
-        Sid      = "ReadTheSourcesDrillRecords"
-        Effect   = "Allow"
-        Action   = ["s3:GetObject"]
-        Resource = ["${local.source_bucket}/drills/*"]
+        # Step 9: the records of each registered sample on the environment's account, which say
+        # whether one is open, so the promotion record names the replay the release owes it.
+        Sid    = "ReadTheSamplesRecords"
+        Effect = "Allow"
+        Action = ["s3:GetObject"]
+        Resource = [
+          "${local.bucket}/accounts/${local.account}/samples/*/ended.json",
+          "${local.bucket}/accounts/${local.account}/samples/*/opened.json",
+        ]
       },
       {
-        # Steps 2, 8 and 9: whether the release was promoted already, its block
-        # records, and the promotion record a re-run reads back.
+        # Steps 2, 8 and 9: whether the release was promoted already, its block records, and
+        # the promotion record a re-run reads back.
         Sid    = "ReadThePinAndThePromotionAndBlockRecords"
         Effect = "Allow"
         Action = ["s3:GetObject"]

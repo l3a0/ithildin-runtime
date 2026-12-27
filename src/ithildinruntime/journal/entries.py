@@ -22,7 +22,7 @@ import json
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from types import MappingProxyType
 
 from ithildinruntime.core import (
@@ -46,9 +46,11 @@ from ithildinruntime.core import (
     decode,
     encode,
     is_broker_id,
+    is_end_cause,
     is_firing,
     is_halt_firing,
     is_name,
+    is_registration_name,
     is_sha256,
     is_switch_name,
     shows_instrument,
@@ -91,6 +93,8 @@ __all__ = [
     "RejectedEntry",
     "RowCancelAnswerEntry",
     "RowCancelEntry",
+    "SampleEndedEntry",
+    "SampleOpenedEntry",
     "SendingEntry",
     "StopClearedEntry",
     "StopFiredEntry",
@@ -903,6 +907,50 @@ class BreakerReleaseEntry:
 
 
 @dataclass(frozen=True)
+class SampleOpenedEntry:
+    """A registered sample opened, from which the strategy's paper run starts to count.
+
+    `ithildin sample open` is to write it, which #914 builds, and this release
+    reads it first. It moves no order and nothing in the book.
+
+    - `registration` names the registration, and `registration_sha256` is the
+      SHA-256 of its file's bytes in the release that opened it.
+    - `strategy` is the strategy the registration names, and `decision_path`
+      the version of its decision path at the opening, which covers the
+      strategy's own size and limits.
+    - `session` is the first session the sample counts.
+    - `caps` is the canonical bytes of the parsed `HardCaps`, the owner's
+      limits and stress move in force, and `caps_sha256` the SHA-256 of the
+      blob they were parsed from, as a `verdict` keeps both. The fold never
+      decodes them.
+    - `by` is the ARN AWS's STS gave for the login that opened it.
+    """
+
+    registration: str
+    registration_sha256: str
+    strategy: str
+    decision_path: str
+    session: date
+    caps: bytes
+    caps_sha256: str
+    by: str
+
+
+@dataclass(frozen=True)
+class SampleEndedEntry:
+    """The end of the sample opened at entry `opened`, and what ended it.
+
+    The supervisor is to write it, which #915 builds, and this release reads it
+    first. `cause` is one word, such as `retired`, and `reason` says it in a
+    sentence. It moves no order and nothing in the book.
+    """
+
+    opened: int
+    cause: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class SuiteEntry:
     """A contract-suite run the owner started by hand, and the orders it plans, in order.
 
@@ -992,6 +1040,8 @@ Record = (
     | SuiteEntry
     | SuiteEndEntry
     | BreakerReleaseEntry
+    | SampleOpenedEntry
+    | SampleEndedEntry
 )
 
 KINDS: Mapping[str, type] = MappingProxyType(
@@ -1039,6 +1089,8 @@ KINDS: Mapping[str, type] = MappingProxyType(
         "breaker_release": BreakerReleaseEntry,
         "outside_fill": OutsideFillEntry,
         "close": CloseEntry,
+        "sample_opened": SampleOpenedEntry,
+        "sample_ended": SampleEndedEntry,
     }
 )
 # The kinds only a person writes that move no book recover stored, and the one list of them. The
@@ -1054,6 +1106,7 @@ PERSON_KINDS: tuple[type, ...] = (
     StrategyOnEntry,
     SwitchPullNamedEntry,
     SwitchClearNamedEntry,
+    SampleOpenedEntry,
 )
 _NAMES: Mapping[type, str] = MappingProxyType({kind: name for name, kind in KINDS.items()})
 
@@ -1307,6 +1360,27 @@ def _past_bounds(record: Record) -> Iterator[str]:
                 yield "it gives no reason"
             elif len(record.reason) > REASON_LIMIT:
                 yield f"its reason has {len(record.reason)} characters, more than {REASON_LIMIT}"
+        case SampleOpenedEntry():
+            if not is_registration_name(record.registration):
+                yield "it names no registration"
+            if not is_sha256(record.registration_sha256):
+                yield "its registration's SHA-256 is none"
+            if not is_name(record.strategy) or record.strategy == SUITE:
+                yield "it names no strategy whose sample opens"
+            if not is_sha256(record.decision_path):
+                yield "its decision path's version is no SHA-256"
+            if not record.caps or not is_sha256(record.caps_sha256):
+                yield "the caps are empty, or their SHA-256 is none"
+            yield from _caller(record.by)
+        case SampleEndedEntry():
+            if record.opened < 1:
+                yield f"it names entry {record.opened}, which no journal holds"
+            if not is_end_cause(record.cause):
+                yield "its cause is not one word in lower case"
+            if not record.reason:
+                yield "it gives no reason"
+            elif len(record.reason) > REASON_LIMIT:
+                yield f"its reason has {len(record.reason)} characters, more than {REASON_LIMIT}"
         case TakeoverEntry():
             yield from _blobs(record.orders)
             if not record.tag:
@@ -1327,6 +1401,10 @@ def _person(reason: str, by: str) -> Iterator[str]:
         yield "it gives no reason"
     elif len(reason) > REASON_LIMIT:
         yield f"its reason has {len(reason)} characters, more than {REASON_LIMIT}"
+    yield from _caller(by)
+
+
+def _caller(by: str) -> Iterator[str]:
     if _ARN.fullmatch(by) is None:
         yield "it names no caller's ARN"
 

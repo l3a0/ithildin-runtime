@@ -123,6 +123,9 @@ ROWS = [
     ),
     (core.caps_key("paper1"), "accounts/paper1/caps.json"),
     (core.override_key("paper1", SHA), f"accounts/paper1/overrides/{SHA}.json"),
+    (core.samples_prefix("paper1"), "accounts/paper1/samples/"),
+    (core.sample_opened_key("paper1", "chan-1"), "accounts/paper1/samples/chan-1/opened.json"),
+    (core.sample_ended_key("paper1", "chan-1"), "accounts/paper1/samples/chan-1/ended.json"),
     (core.release_key("paper1", SHA), f"accounts/paper1/releases/{SHA}.json"),
     (
         core.ping_entry_key("paper", RUN, AT),

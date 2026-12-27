@@ -84,6 +84,8 @@ from .entries import (
     RejectedEntry,
     RowCancelAnswerEntry,
     RowCancelEntry,
+    SampleEndedEntry,
+    SampleOpenedEntry,
     SendingEntry,
     StopClearedEntry,
     StopFiredEntry,
@@ -319,6 +321,11 @@ class _Shared:
         # The writer of each `breaker_release` entry, by its number, so a breaker whose record
         # failed tells its own entry from another instance's of the same count.
         self.breaker_writers: _Kept[int, str] = _Kept()
+        # Each `sample_opened` and `sample_ended` entry by its number, a second end of one sample
+        # included, and the number of each sample's first end by its opening's number.
+        self.samples: _Kept[int, SampleOpenedEntry] = _Kept()
+        self.sample_ends: _Kept[int, SampleEndedEntry] = _Kept()
+        self.samples_ended: _Kept[int, int] = _Kept()
 
 
 @dataclass(frozen=True, eq=False)
@@ -365,6 +372,9 @@ class View:
       `suite_ends` the number of each run's first `suite_end` by the run's.
     - `breaker_releases` holds each `breaker_release` entry by its number, a
       second entry of one key included.
+    - `samples` holds each `sample_opened` entry by its number, and `sample_ends`
+      each `sample_ended`. `open_sample` is the number of the opening no end has
+      followed, or `None`.
 
     A suite run's orders, fills and cash stay out of `book`, which recover
     stores and every strategy's stage reads, and `account_book` adds them.
@@ -461,6 +471,29 @@ class View:
         """The writer of each `breaker_release` entry, by its number."""
         return _Upto(self._shared.breaker_writers, self.through.seq)
 
+    @property
+    def samples(self) -> Mapping[int, SampleOpenedEntry]:
+        """Each `sample_opened` entry, by its number."""
+        return _Upto(self._shared.samples, self.through.seq)
+
+    @property
+    def sample_ends(self) -> Mapping[int, SampleEndedEntry]:
+        """Each `sample_ended` entry, by its number, a second end of one sample included.
+
+        Each one is here, so the send's check for another writer can let every
+        one through, since none moves a book.
+        """
+        return _Upto(self._shared.sample_ends, self.through.seq)
+
+    @property
+    def open_sample(self) -> int | None:
+        """The number of the `sample_opened` entry whose sample no end has followed, or `None`.
+
+        The fold refuses an opening while one is open, so at most one is.
+        """
+        ended = _Upto(self._shared.samples_ended, self.through.seq)
+        return next((seq for seq in self.samples if seq not in ended), None)
+
     def planned_at(self, seq: int) -> datetime:
         """The time of the plan entry `seq` is: a decision's, a close's or a suite run's start.
 
@@ -555,8 +588,8 @@ class View:
         """Each entry a person wrote through the `ithildin` tool, by its number.
 
         Those are `clear`, `stop_cleared`, `switch_pull`, `switch_clear`,
-        `strategy_off`, `strategy_on`, `switch_pull_named` and
-        `switch_clear_named`. None moves a book recover stored, so an
+        `strategy_off`, `strategy_on`, `switch_pull_named`,
+        `switch_clear_named` and `sample_opened`. None moves a book recover stored, so an
         `outside_fill`, which a person writes and which moves it, is not here.
         """
         return _Upto(self._shared.persons, self.through.seq)
@@ -1214,6 +1247,10 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             # own number.
             step.add(view._shared.breakers, seq, record)
             step.add(view._shared.breaker_writers, seq, step.writer)
+        case SampleOpenedEntry():
+            _sample_opened(step, record)
+        case SampleEndedEntry():
+            _sample_ended(step, record)
         case HoldEntry():
             # It moves no order. The blob in the account's halts folder is what holds, and a
             # second entry of one firing is kept by its first number and changes nothing.
@@ -1384,6 +1421,37 @@ def _suite_end(step: Step, record: SuiteEndEntry) -> None:
         raise Halt(f"entry {step.seq} ends entry {record.run}, which is no suite run before it")
     if record.run not in view.suite_ends:
         step.add(view._shared.suite_ends, record.run, step.seq)
+
+
+def _sample_opened(step: Step, record: SampleOpenedEntry) -> None:
+    """A sample's opening, which moves no order or the book. One is open at a time.
+
+    A registration opens one sample, so a second opening under its name halts. The writer
+    works both out from the view its entry lands on, as `ithildin sample open` is to.
+    """
+    view = step.view
+    if (standing := view.open_sample) is not None:
+        raise Halt(f"entry {step.seq} opens a sample while the one at entry {standing} is open")
+    for seq, earlier in view.samples.items():
+        if earlier.registration == record.registration:
+            raise Halt(
+                f"entry {step.seq} opens the registration {record.registration}, whose sample "
+                f"opened at entry {seq}"
+            )
+    step.add(view._shared.samples, step.seq, record)
+
+
+def _sample_ended(step: Step, record: SampleEndedEntry) -> None:
+    """A sample's end, which moves no order or the book. The first of each counts.
+
+    A second end, such as two supervisors could write, is kept and changes nothing.
+    """
+    view = step.view
+    if record.opened not in view.samples:
+        raise Halt(f"entry {step.seq} ends entry {record.opened}, which opened no sample before it")
+    step.add(view._shared.sample_ends, step.seq, record)
+    if record.opened not in _Upto(view._shared.samples_ended, view.through.seq):
+        step.add(view._shared.samples_ended, record.opened, step.seq)
 
 
 def _intent(step: Step, record: IntentEntry) -> None:

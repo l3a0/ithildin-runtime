@@ -27,9 +27,8 @@
       "Effect": "Allow",
       "Resource": [
         "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/stop.json",
-        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/halt.json",
         "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/plan.json",
-        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/result.json",
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/monitoring/replay/result.json",
         "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/monitoring/replay/replay.json"
       ],
       "Sid": "ReadTheSourcesSessions"
@@ -52,9 +51,10 @@
       ],
       "Effect": "Allow",
       "Resource": [
-        "arn:aws:s3:::ithildin-runtime-shadow/drills/*"
+        "arn:aws:s3:::ithildin-runtime-paper/accounts/paper1/samples/*/ended.json",
+        "arn:aws:s3:::ithildin-runtime-paper/accounts/paper1/samples/*/opened.json"
       ],
-      "Sid": "ReadTheSourcesDrillRecords"
+      "Sid": "ReadTheSamplesRecords"
     },
     {
       "Action": [
