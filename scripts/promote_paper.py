@@ -15,8 +15,8 @@ takes these in this order.
    reason is given, since the hold may be for a sample that has ended. The digest is the one
    shadow's pin names, which is the newest one shadow deployed. While a sample is open it is
    the one shadow last finished a session on, since step 3 waits for a session and shadow's pin
-   moves with every merge. A run with no decision and a session a drill halted are passed over.
-   One digest a run.
+   moves with every merge. A market holiday's run and a session a drill halted are passed over,
+   and the job names each. One digest a run.
 2. **Paper has not taken it yet.** The run ends with nothing written where paper's pin names
    it with its promotion record, or names a digest shadow deployed after it or at the same
    instant, so paper's pin never moves back. A pin naming it with no promotion record goes on
@@ -100,6 +100,10 @@ Usage: `uv run --locked python scripts/promote_paper.py <owner/repo>`, from a ch
 `COMMIT`, healthchecks.io's read-only key in `HEALTHCHECKS_READ_KEY`, the event that started
 the run, `schedule` or `workflow_dispatch`, in `EVENT`, and the owner's reason, or nothing, in
 `REASON`.
+
+`uv run --locked --extra ithildin python scripts/promote_paper.py --which` prints the release a
+run by hand would take while a sample is open, and the commit it was built from. It reads
+shadow's bucket alone, with the shell's own AWS login, and writes and reports nothing.
 """
 
 from __future__ import annotations
@@ -494,16 +498,18 @@ class Promote:
             print("pass: no registered sample is open on paper, so the run takes shadow's pin")
             return
         names = [d.name for d in SHADOW.deployments]
-        self.digest = promotion.newest_digest(self.shadow, names, self.at)
+        self.digest, passed = promotion.newest_digest(self.shadow, names, self.at)
         print(
             "pass: a registered sample is open on paper, and the owner gave a reason, so the run "
             f"takes the release shadow last finished a session on, {self.digest}, and owes the "
             "sample a replay"
         )
+        for one in passed:
+            print(f"pass: it passes over {one}")
         if pinned != self.digest:
             print(
-                f"pass: shadow's pin names {pinned}, which has finished no session since, so "
-                "this run leaves out whatever only that release holds"
+                f"pass: shadow's pin names {pinned}, which this run does not take, so it leaves "
+                "out whatever only that release holds"
             )
 
     @staticmethod
@@ -858,7 +864,25 @@ def metric_data(reason: Reason | None) -> list[dict]:
     return data
 
 
+def which(shadow: BlobStore, now: datetime) -> int:
+    """Print the release a run by hand would take while a sample is open, and its commit."""
+    try:
+        digest, passed = promotion.newest_digest(shadow, [d.name for d in SHADOW.deployments], now)
+        commit = promotion.deploy_commit(shadow, digest)
+    except (NotYet, Refused) as error:
+        print(f"no release: {error}")
+        return 1
+    for one in passed:
+        print(f"passed over {one}")
+    print(f"release {digest}\ncommit {commit}")
+    return 0
+
+
 def main(argv: list[str], now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> int:
+    if argv == ["--which"]:
+        from ithildinruntime.adapters.s3 import S3Store
+
+        return which(S3Store(_client("s3"), SHADOW.bucket), now())
     if len(argv) != 1:
         print("::error::Usage: promote_paper.py <owner/repo>")
         return 1

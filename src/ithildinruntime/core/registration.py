@@ -214,22 +214,21 @@ class Measure:
 
 @dataclass(frozen=True)
 class CountedTerm:
-    """One cost of holding a position the measures count.
+    """One cost of holding a position the measures count, and the published text that gives it.
 
-    It states `source`, the published text that gives the cost, or `no_source` with why none is
-    cited.
+    A cost with no such text is unknown, so it is left out and never counted.
     """
 
     term: str = _key(_text)
-    source: str | None = _key(_text, optional=True)
-    no_source: str | None = _key(_text, optional=True)
+    source: str = _key(_text)
 
 
 @dataclass(frozen=True)
 class LeftOutTerm:
     """One cost of holding a position the measures leave out, and why.
 
-    It states `source` or `no_source`, as `CountedTerm` does.
+    It states `source`, the published text that gives the cost, or `no_source` with why there is
+    none.
     """
 
     term: str = _key(_text)
@@ -288,7 +287,10 @@ class Batch:
 
 @dataclass(frozen=True)
 class ExpectedLosses:
-    """The drawdown in dollars and the losing streak to expect, and the rule that widened them."""
+    """The drawdown in dollars and the losing streak to expect, and the rule that widened them.
+
+    Both come from data already read, so they are exploratory and judge nothing.
+    """
 
     drawdown: Decimal = _key(_above)
     losing_streak: int = _key(_count)
@@ -325,9 +327,16 @@ class ReplayShare:
 
 @dataclass(frozen=True)
 class BreakReading:
-    """One reading, named in advance, that would show the strategy's idea stopped working."""
+    """One reading, named in advance, that would show the strategy's idea stopped working.
+
+    `definition` says how it is worked out, and `range_from` what the range was built on, with
+    each break period left out and the dated market event that names it. The range comes from
+    data already read, so it is exploratory.
+    """
 
     name: str = _key(_text)
+    definition: str = _key(_text)
+    range_from: str = _key(_text)
     low: Decimal = _key(_figure)
     high: Decimal = _key(_figure)
     readings_tried: int = _key(_count)
@@ -339,9 +348,10 @@ class Reversion:
 
     `written_first` says where the test, its library, settings, level and window were written
     down before it ran. `tests_run` counts every such test run on the spread, since each is a
-    try. `result` holds the statistic and what it showed. `half_life_sessions` is how long the
-    spread takes to close half its distance from its mean, over `half_life_window`, and
-    `no_half_life` says why the fit gives none.
+    try, or `no_tests_count` says why the count is unknown. `result` holds the statistic and
+    what it showed. `half_life_sessions` is how long the spread takes to close half its distance
+    from its mean, over `half_life_window`, and `no_half_life` says why the fit gives none. The
+    result and the half-life come from data already read, so they are exploratory.
     """
 
     null: str = _key(_text)
@@ -353,11 +363,12 @@ class Reversion:
     # Which recorded prices the test read.
     vintage: str = _key(_text)
     written_first: str = _key(_text)
-    tests_run: int = _key(_count)
     result: str = _key(_text)
     half_life_window: str = _key(_text)
     half_life_sessions: Decimal | None = _key(_above, optional=True)
     no_half_life: str | None = _key(_text, optional=True)
+    tests_run: int | None = _key(_count, optional=True)
+    no_tests_count: str | None = _key(_text, optional=True)
 
 
 @dataclass(frozen=True)
@@ -366,7 +377,8 @@ class Specification:
 
     It states `longest_hold_sessions`, or `no_longest_hold` with why it sets no bound, and
     `reversion`, or `no_spread` with why the strategy bets on none. `why_it_holds` includes what
-    forces a spread back, or that nothing does. `skips` lists the skips the strategy may answer
+    forces a spread back, or that nothing does, and `trades_against` why the other side accepts
+    the price. `skips` lists the skips the strategy may answer
     a decision with, or says there are none. `variants_tried` counts every variant, setting and
     universe tried to reach the strategy, or `no_count` says why the count is unknown.
     """
@@ -673,13 +685,19 @@ def _contradiction(found: Registration) -> str | None:
     for at, given, stated, instead in (
         *(
             (f"the holding term {shown(t.term)}'s ", t, "source", "no_source")
-            for t in (*found.holding_terms.counted, *found.holding_terms.left_out)
+            for t in found.holding_terms.left_out
         ),
         ("specification.", spec, "longest_hold_sessions", "no_longest_hold"),
         ("specification.", spec, "reversion", "no_spread"),
         ("specification.", spec, "variants_tried", "no_count"),
         *(
-            [("specification.reversion.", spec.reversion, "half_life_sessions", "no_half_life")]
+            [
+                ("specification.reversion.", spec.reversion, *pair)
+                for pair in (
+                    ("half_life_sessions", "no_half_life"),
+                    ("tests_run", "no_tests_count"),
+                )
+            ]
             if spec.reversion
             else []
         ),

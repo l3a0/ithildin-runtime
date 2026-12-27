@@ -84,9 +84,12 @@ COMPLETE: dict = {
     "specification": {
         "bets_on": "the spread returns to its mean", "why_it_holds": "one driver moves both",
         "loses_when": "the spread trends", "sign_then": "negative",
-        "exits": "the spread crosses its mean", "trades_against": "hedgers", "skips": "none",
+        "exits": "the spread crosses its mean",
+        "trades_against": "hedgers, who pay to shed risk", "skips": "none",
         "break_reading": {
-            "name": "half-life in sessions", "low": 2, "high": 30, "readings_tried": 3,
+            "name": "half-life in sessions", "definition": "a fit over 250 sessions",
+            "range_from": "2006 to 2012, without the fall of 2008",
+            "low": 2, "high": 30, "readings_tried": 3,
         },
         "longest_hold_sessions": 60, "variants_tried": 12,
         "reversion": {
@@ -176,11 +179,10 @@ def _said(path: tuple) -> str:
 
 # Each is one of two keys of which the file gives exactly one.
 OPTIONAL = {
-    ("holding_terms", "counted", 0, "source"), ("holding_terms", "left_out", 0, "no_source"),
-    ("holding_terms", "counted", 1, "source"), ("holding_terms", "counted", 2, "source"),
-    ("holding_terms", "left_out", 1, "source"),
+    ("holding_terms", "left_out", 0, "no_source"), ("holding_terms", "left_out", 1, "source"),
     ("specification", "longest_hold_sessions"), ("specification", "reversion"),
     ("specification", "variants_tried"), ("specification", "reversion", "half_life_sessions"),
+    ("specification", "reversion", "tests_run"),
 }  # fmt: skip
 REQUIRED = [path for path in _keys(COMPLETE) if path not in OPTIONAL]
 
@@ -192,7 +194,7 @@ def test_a_complete_registration_is_read_whole() -> None:
     assert read.passing.smallest_effect == Decimal("12.5")
     assert read.holding_terms.left_out[0].why == "the strategy holds little cash"
     assert read.holding_terms.left_out[0].source is None
-    assert len(REQUIRED) == 102
+    assert len(REQUIRED) == 106
 
 
 @pytest.mark.parametrize("path", REQUIRED, ids=_said)
@@ -243,10 +245,6 @@ def test_a_value_of_the_wrong_kind_is_refused_by_name(path: tuple) -> None:
         (("passing", "measure"), "Sharpe ratio", "a passing.measure that is none of its measures"),
         (("holding_terms",), {"counted": [], "left_out": []}, "holds no holding_terms"),
         (("holding_terms", "left_out", 0, "term"), "borrow fee", "holding_terms twice"),
-        (
-            ("holding_terms", "left_out", 0, "term"), "margin interest",
-            "names no holding term 'debit balance', counted or left out",
-        ),
         (("specification", "reversion", "level"), 0, "specification.reversion.level is 0"),
         (("specification", "reversion", "level"), 1, "specification.reversion.level is 1"),
         (("specification", "reversion", "half_life_sessions"), 0, "half_life_sessions is 0"),
@@ -259,8 +257,8 @@ def test_a_value_of_the_wrong_kind_is_refused_by_name(path: tuple) -> None:
         (("specification", "no_longest_hold"), "it sets none", "holds both specification.longest"),
         (("specification", "no_spread"), "it bets on one", "holds both specification.reversion"),
         (
-            ("holding_terms", "counted", 0, "no_source"), "none",
-            "holds both the holding term 'borrow fee''s source",
+            ("holding_terms", "left_out", 1, "no_source"), "none",
+            "holds both the holding term 'short proceeds''s source",
         ),
         (("specification", "break_reading", "low"), 30, "low that is not below its high"),
     ],
@@ -274,16 +272,30 @@ def test_a_registration_that_says_too_much_or_contradicts_itself_is_refused(
 
 
 @pytest.mark.parametrize(
+    "term",
+    ["borrow availability", "borrow fee", "short proceeds", "debit balance", "distributions"],
+)
+def test_a_registration_that_names_no_word_of_a_holding_cost_is_refused(term: str) -> None:
+    document = copy.deepcopy(COMPLETE)
+    for listed in document["holding_terms"].values():
+        for one in listed:
+            if one["term"] == term:
+                one["term"] = "another cost"
+    with pytest.raises(Halt, match=f"names no holding term '{term}', counted or left out"):
+        parse_registration(NAME, toml(document))
+
+
+@pytest.mark.parametrize(
     ("given", "instead"),
     [
         (("specification", "longest_hold_sessions"), "no_longest_hold"),
         (("specification", "reversion"), "no_spread"),
-        (("holding_terms", "counted", 0, "source"), "no_source"),
+        (("specification", "reversion", "tests_run"), "no_tests_count"),
         (("holding_terms", "left_out", 1, "source"), "no_source"),
         (("specification", "variants_tried"), "no_count"),
         (("specification", "reversion", "half_life_sessions"), "no_half_life"),
     ],
-    ids=["hold", "spread", "counted-source", "left-out-source", "count", "half-life"],
+    ids=["hold", "spread", "tests-count", "left-out-source", "count", "half-life"],
 )
 def test_a_registration_that_leaves_out_a_term_it_may_says_why(given: tuple, instead: str) -> None:
     document = copy.deepcopy(COMPLETE)

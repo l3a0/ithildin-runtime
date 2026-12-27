@@ -3754,10 +3754,12 @@ Mark Douglas's book *Trading in the Zone* (Prentice Hall Press, 2000) supplies t
 
    1. The null hypothesis and the test behind the passing result and behind each gap to the close.
    2. The false-discovery-rate batch the sample belongs to, and how the batch's control gives the sample's level. The level cannot exceed the batch's rate, which is needed and is not enough, so the owner checks the arithmetic at the merge. Two registrations that name different batches are refused.
-   3. The test that the strategy's spread reverts, with its null hypothesis, library, settings, window, vintage, result and how many such tests ran, and the half-life or why the fit gives none, or why the strategy trades no spread.
+   3. The test that the strategy's spread reverts, with its null hypothesis, library, settings, window, vintage, result and how many such tests ran or why that count is unknown, and the half-life or why the fit gives none, or why the strategy trades no spread.
    4. Each price the strategy reads, with what it is used for, its kind, its coverage and its delay.
-   5. Each holding cost [A fill is measured from the decision](#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control) lists, counted or left out, with its source or why it has none.
+   5. Each holding cost [A fill is measured from the decision](#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control) lists. One the measures count names its source, and one they leave out names its source or why it has none.
    6. How many variants, settings and universes were tried to reach the strategy, or why the count is unknown.
+
+   The reversion result, the half-life, the break reading's range and the losses to expect come from data already read, so each is exploratory and judges nothing.
 
    No file changes once merged. A changed term takes a new file, and the old one gets an end file beside it that says the sample never opened.
 

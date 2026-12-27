@@ -3271,28 +3271,91 @@ def test_with_a_sample_open_a_later_merge_never_keeps_a_fix_from_paper(
     assert _pin(world) == OLDER and world.reports == [None]
     record = json.loads(world.paper.get(promotion_record_key(OLDER)))
     assert record["waited_for_shadow"] is True and record["sessions"] == {"shadow": [RUN]}
-    assert f"shadow's pin names {DIGEST}, which has finished no session" in capsys.readouterr().out
+    assert f"shadow's pin names {DIGEST}, which this run does not take" in capsys.readouterr().out
 
 
-def test_with_a_sample_open_a_holiday_s_run_never_keeps_a_fix_from_paper(
+LATER = "sha256:" + "7" * 64
+
+
+def test_with_a_sample_open_a_holiday_s_run_never_keeps_a_fix_from_paper(world: World) -> None:
+    # A later release ran only the market holiday after the healthy session.
+    _only_session(world, run="2026-12-23", at=datetime(2026, 12, 23, 20, 40, tzinfo=UTC))
+    write_holiday(world.shadow, CHRISTMAS, plan_release=LATER, stop_release=LATER)
+    names, now = ["shadow"], datetime(2026, 12, 26, 2, tzinfo=UTC)
+    said = f"shadow's session 2026-12-25 on {LATER}, which held no decision"
+    assert promotion.newest_digest(world.shadow, names, now) == (DIGEST, (said,))
+
+
+def test_with_a_sample_open_a_release_that_lost_a_day_s_decisions_is_never_passed_over(
     world: World, capsys
 ) -> None:
-    # Shadow was healthy on DIGEST, and a later release ran only the market holiday after it.
-    later = "sha256:" + "7" * 64
-    pings = (AT + timedelta(days=1),)
-    write_holiday(world.shadow, date(2026, 12, 4), pings, plan_release=later, stop_release=later)
-    write_shadow_pin(world.shadow, later)
+    # 2026-12-04 was a full trading day, so its plan with no decision is that release's fault.
+    write_holiday(
+        world.shadow, date(2026, 12, 4), (AT + timedelta(days=1),),
+        plan_release=LATER, stop_release=LATER,
+    )  # fmt: skip
+    assert world.promote() == 0
+    assert _pin(world) is None and world.reports == [None]
+    out = capsys.readouterr().out
+    assert "step 3 of 10 waits" in out and "session 2026-12-04's plan holds no decision" in out
+
+
+def test_with_a_sample_open_a_drilled_session_never_keeps_a_fix_from_paper(
+    world: World, capsys
+) -> None:
+    after = AT + timedelta(days=1)
+    write_session(world.shadow, run="2026-12-04", at=after, release=OLDER)
+    key = write_drill(world.shadow, session="2026-12-04", digest=OLDER)
+    write_shadow_pin(world.shadow, OLDER)
     assert world.promote() == 0
     assert _pin(world) == DIGEST and world.reports == [None]
-    assert f"last finished a session on, {DIGEST}" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f"last finished a session on, {DIGEST}" in out
+    assert (
+        f"passes over shadow's session 2026-12-04 on {OLDER}, which a drill halted, by {key}" in out
+    )
+    assert f"shadow's pin names {OLDER}, which this run does not take" in out
 
 
-def test_with_a_sample_open_a_drilled_session_never_keeps_a_fix_from_paper(world: World) -> None:
+def test_where_every_session_was_drilled_the_newest_release_waits(world: World, capsys) -> None:
     after = AT + timedelta(days=1)
     write_session(world.shadow, run="2026-12-04", at=after, release=OLDER)
     write_drill(world.shadow, session="2026-12-04", digest=OLDER)
-    assert world.promote() == 0
-    assert _pin(world) == DIGEST and world.reports == [None]
+    write_drill(world.shadow, at=DRILLED_AT + timedelta(hours=1))
+    names = ["shadow"]
+    assert promotion.newest_digest(world.shadow, names, NOW + timedelta(days=1)) == (OLDER, ())
+
+
+def test_with_a_sample_open_a_later_run_with_no_plan_refuses(world: World) -> None:
+    stop = RunStop(
+        format=1, deployment="shadow", run="2026-12-04", release=LATER,
+        stopped_at=AT + timedelta(days=1),
+    )  # fmt: skip
+    _put(world.shadow, run_stop_key("shadow", "2026-12-04"), encode(stop))
+    assert world.promote() == 1
+    assert world.reports == [Reason.READ_FAILED] and _pin(world) is None
+
+
+def test_a_drill_that_halts_nothing_never_passes_over_its_session(world: World) -> None:
+    assert not DRILLS["push-topic"].halts
+    write_drill(world.shadow, "push-topic")
+    assert promotion.newest_digest(world.shadow, ["shadow"], NOW) == (DIGEST, ())
+
+
+def test_which_prints_the_release_a_run_by_hand_would_take(
+    world: World, monkeypatch, capsys
+) -> None:
+    monkeypatch.setattr(SCRIPT, "_client", lambda name: name)
+    monkeypatch.setattr(
+        "ithildinruntime.adapters.s3.S3Store",
+        lambda client, bucket: {SCRIPT.SHADOW.bucket: world.shadow}[bucket],
+    )
+    before = set(world.shadow.list("", None))
+    assert SCRIPT.main(["--which"], now=lambda: NOW) == 0
+    assert capsys.readouterr().out == f"release {DIGEST}\ncommit {COMMIT}\n"
+    assert SCRIPT.main(["--which"], now=lambda: NOW + timedelta(days=30)) == 1
+    assert "no release: shadow has finished no run since" in capsys.readouterr().out
+    assert set(world.shadow.list("", None)) == before
 
 
 def test_with_a_sample_open_a_shadow_that_finished_no_session_waits(world: World, capsys) -> None:
