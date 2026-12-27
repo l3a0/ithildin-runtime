@@ -168,13 +168,17 @@ REPLAY_UNCOMPARED = Kind(
 )
 # Paper's own rows, since a found error on paper names a strategy to switch off, which a session
 # holding the operator's role does. The code switches nothing off, by the owner's ruling on #908.
+# The kill switch entry a found error's pull stands under, as the runbook names it too.
+DIFFERS_ENTRY = "replay-differs"
 PAPER_DIFFERS = Kind(
     "monitoring.paper-differs",
     _SAMPLES,
     "A paper session's comparison with its replay found an error",
     step=(
-        "Switch off each strategy this alarm's reason names, with `ithildin strategy off`, "
-        "before the next session's first decision"
+        "Read this alarm's reason now, and switch off each strategy it names with `ithildin "
+        "strategy off`. An order it lists as open can still fill at the close. Cancel one that "
+        f"should not with {pull_step('<account>', DIFFERS_ENTRY)}, before the cancel cutoff, ten "
+        "minutes before the close"
     ),
 )
 PAPER_UNCOMPARED = Kind(

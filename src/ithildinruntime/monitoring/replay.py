@@ -212,12 +212,12 @@ _CLOCK = re.compile(r"clock-(ith-.+)-([0-9]+)\.json")
 # Each file of a send stage's result that holds an answer from the broker: its sync's capture,
 # a lookup, or a read of the clock.
 _ANSWER = re.compile(rf"broker-read-[0-9]+\.json|{_LOOKUP.pattern}|{_CLOCK.pattern}")
-# The words a difference adds where shadow's send stage stopped before the broker answered it.
 # What a reason says where a decision was not compared, which paper's page tells apart by them.
 CLOCK_UNLISTED = "the send result lists no read of the broker's clock"
 NO_ANSWER = "stored no answer at this decision to the broker's calls"
 UNNAMED = "monitoring worker names no account"
 FOLDER = "the replay's folder"
+# The words a difference adds where shadow's send stage stopped before the broker answered it.
 UNANSWERED = "and shadow's send stage stored no answer from the broker at this decision"
 # What a halt's words hold that differs between shadow and its replay, which `_plain` sets
 # aside: the alarm's fate, which only shadow sends, each time read, and a quote's age.

@@ -1086,7 +1086,7 @@ Paper's comparison, in `monitoring/paper.py`, asks one question of each decision
 1. **An order paper sent** has a `sending` entry in the journal, and no `abandoned` entry by the end of the decision's send stage. A gate's pass is not enough, because an order can pass the gate and never leave.
 2. **An order the replay emitted** is one the replay planned and its gate passed.
 3. **The end of the send stage** is the time the store gives the stage's result, plus two seconds. The store gives a time in whole seconds, so one second covers what it cuts off. The other is `CLOCK_BOUND`, by which the VM's clock may differ from the store's.
-4. **An order at a time the plan does not list** is judged at the session's last decision, since no other decision would judge it.
+4. **An order journaled that day under a time the plan does not list** is judged at the session's last decision, since no other decision would judge it.
 
 **Table:** How each paper decision ends
 
@@ -1111,7 +1111,7 @@ Beside an input that is missing, these four things leave a decision `not compare
 3. An order's read of the broker's clock failed or was not stored.
 4. An order was given up after its `sending` entry and before that read, because another check stopped it.
 
-The replay reads no blob of a hold or a pull, and of the switch-offs it reads only those the `decision` entry names. So it can send an order one of those should have stopped, just as a faulty send would. The order path reads each of them before it journals an order as `sending`, and again after. So the comparison reads the journal: an order whose `sending` entry comes after a standing entry of one of those is a found error. A close after a broker's trade goes out while its strategy is off, and [#117](https://github.com/l3a0/ithildin-runtime/issues/117) lets one past a fired loss stop, so neither counts against a close.
+The replay reads no blob of a hold or a pull, and of the switch-offs it reads only those the `decision` entry names. So it can send an order one of those should have stopped, just as a faulty send would. It reads a loss stop from its journal copy, so it misses one fired after the decision's time. The order path reads each of them before it journals an order as `sending`, and again after. So the comparison reads the journal: an order whose `sending` entry comes after a standing entry of one of those is a found error. A close after a broker's trade goes out while its strategy is off, and [#117](https://github.com/l3a0/ithildin-runtime/issues/117) lets one past a fired loss stop, so neither counts against a close.
 
 A decision that `differs` is a found error. A bug that halts paper before its send stage reads as a match here, since neither side holds an order. That halt pages by itself, and `replay.json` counts the decisions replayed, so a reader can tell a session that matched from one that never traded.
 
@@ -1131,11 +1131,11 @@ A record explains a missing order only where it stood when paper's send stage en
 
 The last two rows leave out a refused order because a refusal leaves both records itself: an `abandoned` for the refused order's partners, and the stage's halt. Without the exception, a gate that wrongly refuses on paper would explain itself. A gate handed a loss stop is right to refuse, even where the journal holds no standing one. The store may not have let anybody read the stop, or a clear may be journaled whose delete the store refused. So the halt explains that order.
 
-What ends a record is judged by what the ending entry names. A `clear` ends the hold it names, even where recover journaled that hold late. A `strategy_on` ends the switch-off it names and each one stored before it, because a second switch-off writes over the first.
+What ends a record is judged by what the ending entry names. A `clear` ends the hold it names, even where recover journaled that hold late. A `strategy_on` ends the switch-off it names and each one stored before it, because a second switch-off writes over the first. Where two pulls and a clear share one stored second, nobody can say whether the second pull still stood. It then explains no missing order, and an order sent past it is a found error, so either way it pages. The price is a false page in one rare case. Where both pulls carry one name, the clear ends both, yet each order after it reads as sent past a pull until a pull and a clear in a later second.
 
 The price of the last row is that a bug which halts only paper's send stage reads as explained. That halt pages by itself. The row covers a send stage that takes over from a lost runner, which halts and can leave no `takeover` entry.
 
-A loss stop cleared between a decision's time and its send makes a false found error. The replay starts from the journal as it stood at the decision's time, so its gate refuses the order that paper's gate passed.
+A loss stop cleared between a decision's time and its send makes a false found error. The replay starts from the journal as it stood at the decision's time, so its send stage halts on that stop before it plans, while paper sends its orders.
 
 #### What paper's comparison pages
 
@@ -1155,7 +1155,7 @@ A page the push channel refuses is tried again only while its own run lasts. The
 
 A comparison that never ran pages nothing itself, so monitoring checks for its result from outside, on shadow and on paper, at each decision and each ping-only entry, in `monitoring/jobs.py`.
 
-1. **Which sessions it checks.** It walks back day by day to the newest earlier run in which monitoring stored a result with no halt or a ping-only record, that run included. A halt there proves nothing, because the supervisor writes one as the result of every stage a halted run left without one. So the next run in which monitoring works checks each session, and a session skipped between two compared ones still pages. The walk goes back 31 days at most. It also stops once the store has not answered for three plans, and the next entry walks again. A plan that was read and holds no plan pages and stops nothing.
+1. **Which sessions it checks.** It walks back day by day to the newest earlier run in which monitoring stored a result with no halt or a ping-only record, that run included. A halt there proves nothing, because the supervisor writes one as the result of every stage a halted run left without one. So the next run in which monitoring works checks each session, and a session skipped between two compared ones still pages. The walk goes back 31 days at most. It also stops once the store has not answered for three plans, and the next entry walks again. A plan the store leaves unanswered for a whole run pages as unread. The next run walks no further back than that run, so the plan's session never pages as missing. A plan that was read and holds no plan pages and stops nothing.
 2. **What owes a result.** Each run whose `plan.json` holds a decision owes one. A session with every strategy off stores a result that matches with no orders, so it raises nothing. A day with no plan held no run.
 3. **What reads as missing.** A result that is absent, empty, halted or unreadable, or whose file is gone or holds other bytes.
 4. **How it pages.** Once in a run for each session that owes a result, and once for each plan that cannot be read, which never reads as no session. Neither halts monitoring's stage.

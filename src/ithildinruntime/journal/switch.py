@@ -37,6 +37,9 @@ doubt falls, by the error that costs it less.
   it is gone, it would explain every difference where shadow stopped, so the
   replay would stay silent until a clear of a later second, while read as
   removed it pages.
+- On paper that replay also asks which orders went out past a pull, and there it
+  reads one in doubt as standing. Read as removed while it stands, it would hide
+  such an order, while read as standing it pages.
 
 `cancels_done` is the one rule for which `switch_done` covers a pull: its own
 version's, or one of a version stored strictly later, since execution journals

@@ -12,8 +12,8 @@ of its `decision` entry and of each `close` entry it journaled.
    the end of the decision's send stage. That end is the time the store gives
    the send result, plus two seconds: one because the store gives whole
    seconds, and `CLOCK_BOUND`, by which the VM's clock may differ from the
-   store's. The session's last decision also takes any order of that day
-   stamped with a time the plan does not list.
+   store's. The session's last decision also takes any order journaled that
+   day under a time the plan does not list.
 2. **An order the replay emitted** is one it planned and its gate passed.
 3. **A found error** is any of five things, and the decision then `differs`.
    1. Paper sent an order the replay did not emit, whatever record stands.
@@ -21,7 +21,9 @@ of its `decision` entry and of each `close` entry it journaled.
    3. Paper sent an order while a hold, a kill switch pull, a fired loss stop
       or its strategy's switch-off stood in the journal. The replay reads no
       blob of the first two, nor a switch-off the decision did not name, so it
-      can repeat that fault and match.
+      can repeat that fault and match. A loss stop fired after the decision's
+      time is missing from its journal copy too. A `close` may go out past a
+      switch-off or a fired loss stop, so neither counts against one.
    4. The replay emitted an order paper did not send, and no record below
       explains that order.
    5. A stage halted on the replay alone.
@@ -95,10 +97,6 @@ from ithildinruntime.journal import (
     StopFiredEntry,
     StrategyOffEntry,
     StrategyOnEntry,
-    SwitchClearEntry,
-    SwitchClearNamedEntry,
-    SwitchPullEntry,
-    SwitchPullNamedEntry,
     TakeoverEntry,
     abandonment,
     standing_pulls,
@@ -144,19 +142,6 @@ _BESIDE = ". Beside that, "
 _NAMED = re.compile(r"(?:^|; )order (ith-\S+) ")
 # Each blob a reason names, whose key holds no quantity. A read of the clock's key names an order.
 _BLOB = re.compile(r"\b(?:runs|journal|accounts)/[^\s:,]+")
-# The records that say whether a hold, a pull, a fired stop or a strategy's switch-off stands.
-_CONTROLS = (
-    HoldEntry,
-    ClearEntry,
-    StopFiredEntry,
-    StopClearedEntry,
-    StrategyOffEntry,
-    StrategyOnEntry,
-    SwitchPullEntry,
-    SwitchPullNamedEntry,
-    SwitchClearEntry,
-    SwitchClearNamedEntry,
-)
 _ID = re.compile(r"ith-[A-Za-z0-9_.-]+-[0-9]{8}T[0-9]{6}Z-[0-9]+")
 
 
@@ -295,7 +280,7 @@ class _PaperComparing(_Comparing):
 
         A `sending` counts whenever it was journaled, so an order sent after its
         send stage ended is judged too. The session's last decision also takes
-        each order of that day stamped with a time the plan does not list. No
+        each order journaled that day under a time the plan does not list. No
         stage makes one, and no other decision would judge it.
         """
         listed = self._stage.decisions
@@ -306,11 +291,11 @@ class _PaperComparing(_Comparing):
             if e.built_at <= ended and (done := abandonment(r)) is not None
         }
         found = []
-        for _, record in entries:
+        for entry, record in entries:
             if not isinstance(record, SendingEntry) or record.client_order_id in gone:
                 continue
             strategy, decided, _ = read_order_id(record.client_order_id)
-            stray = last and decided.date() == at.date() and decided not in listed
+            stray = last and entry.built_at.date() == at.date() and decided not in listed
             if strategy != SUITE and (decided == at or stray):
                 found.append(record.client_order_id)
         return tuple(dict.fromkeys(found))
@@ -337,13 +322,16 @@ def _wrong(
     return None
 
 
-def _controls(entries: Iterable[tuple[int, Record]]) -> _Controls:
+def _controls(entries: Iterable[tuple[int, Record]], *, doubted: bool) -> _Controls:
     """The controls that stand once `entries` are journaled, each entry under its number.
 
     What ends one is judged by what it names, never by where its entry sits.
     The hold of a blob found with no entry is journaled after the `clear` that
     released it. A second switch-off writes over the first, so the switch-on
-    names the second alone, and it ends each one stored no later.
+    names the second alone, and it ends each one stored no later. `doubted` says
+    whether a pull the store's whole seconds leave in doubt reads as standing.
+    Each caller takes the reading that pages, so a missing order is explained by
+    none and a sent one is an error past it.
     """
     read = list(entries)
     cleared = {record.firing for _, record in read if isinstance(record, ClearEntry)}
@@ -364,7 +352,7 @@ def _controls(entries: Iterable[tuple[int, Record]]) -> _Controls:
             case StrategyOffEntry():
                 if record.strategy not in on or record.stored_at > on[record.strategy]:
                     off[record.strategy] = seq
-    for seqs in standing_pulls(read, stand_in_doubt=False).values():
+    for seqs in standing_pulls(read, stand_in_doubt=doubted).values():
         account |= dict.fromkeys(seqs, "the kill switch pulled")
     return _Controls(account, stops, off)
 
@@ -376,7 +364,7 @@ def _standing(entries: _Entries, at: datetime, ended: datetime, through: int) ->
     was journaled from the decision on.
     """
     read = [(entry.seq, record) for entry, record in entries if entry.built_at <= ended]
-    controls = _controls(read)
+    controls = _controls(read, doubted=False)
     held = {**controls.account, **controls.stops}
     gone: set[str] = set()
     for seq, record in read:
@@ -410,11 +398,10 @@ def _past(entries: _Entries, sent: Iterable[str], closes: Iterable[CloseEntry]) 
     off, and #117 lets one past a fired stop, so neither counts against it.
     """
     closing = {one.client_order_id for close in closes for one in close.orders}
-    controls = [(entry.seq, r) for entry, r in entries if isinstance(r, _CONTROLS)]
     sending = {r.client_order_id: entry.seq for entry, r in entries if isinstance(r, SendingEntry)}
     found = {}
     for name in sent:
-        stood = _controls((seq, r) for seq, r in controls if seq < sending[name])
+        stood = _controls(((e.seq, r) for e, r in entries if e.seq < sending[name]), doubted=True)
         over = dict(stood.account)
         strategy = read_order_id(name)[0]
         if name not in closing:

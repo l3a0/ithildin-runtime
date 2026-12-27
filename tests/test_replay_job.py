@@ -298,6 +298,16 @@ def test_8_a_run_the_supervisor_halted_does_not_count_as_monitoring_having_worke
     assert late(world) == ["2026-11-24", "2026-11-25"]
 
 
+def test_8_a_monitoring_result_that_is_no_result_does_not_count_as_having_worked(
+    world: World,
+) -> None:
+    Session(world, TUESDAY).monitored()
+    garbled = Session(world, WEDNESDAY)
+    put(world, result_key(DEPLOYMENT, garbled.run, garbled.last, MONITORING_STAGE), b"no result")
+    check(world, FRIDAY)
+    assert late(world) == ["2026-11-24", "2026-11-25"]
+
+
 def test_8_a_result_at_an_early_decision_counts_as_monitoring_having_worked(world: World) -> None:
     Session(world, TUESDAY).monitored()
     wednesday = Session(world, WEDNESDAY, plan=False)

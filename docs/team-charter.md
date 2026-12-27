@@ -590,7 +590,7 @@ time is the scarce resource, so work reaches the owner already reviewed.
   record, as the design doc's [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it)
   says, once the runbook's checks pass.
   Has each paper session's orders, apart from a person's override, compared with a replay of that session,
-  as shadow's are, with a result recorded each session. An order paper sent that the replay did not emit, and any other difference that no
+  as shadow's are, with a result recorded each session. An order paper sent that the replay did not emit, one it sent while a stop on it stood, and any other difference that no
   [record standing at the send](architecture/06-runtime.md#which-records-explain-an-order-paper-did-not-send) explains, reaches the owner as a found error.
   A check of its own outside the comparison alerts on a paper session with no result and on a plan it cannot read, a comparison that cannot read its inputs
   alerts and never reads as a match, the operator switches the strategy off on a found error, and all

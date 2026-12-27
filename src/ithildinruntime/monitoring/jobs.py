@@ -122,11 +122,11 @@ __all__ = [
     "Unread",
 ]
 
-# How far back the comparison's check looks for a run in which monitoring stored something. No
-# session reaches it while monitoring works, and past it the dead-man check has paged each one.
+# How far back the comparison's check looks for a run in which monitoring worked. No session
+# reaches it while monitoring works, and past it the dead-man check has paged each one.
 REPLAY_LOOK_BACK = timedelta(days=31)
-# The plans one entry may fail to read before the walk stops, so a store that answers nothing
-# holds the entry's ping for a few reads rather than for a month of them.
+# The plans the store may leave unanswered at one entry before the walk stops, so a store that
+# answers nothing holds the entry's ping for a few reads rather than for a month of them.
 _MOST_UNREAD = 3
 
 
@@ -318,7 +318,7 @@ class MatchJob:
 
 
 class ReplayJob:
-    """The comparison with a replay, owed by each session since monitoring last stored anything."""
+    """The comparison with a replay, owed by each session since monitoring last worked."""
 
     name = "replay"
     kind = REPLAY_LATE

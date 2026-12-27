@@ -1309,7 +1309,8 @@ def _resting(view: View, strategy: str, mode: Mode) -> str:
     cancels = (
         "the kill switch cancels what rests, since shadow's simulated broker has no console"
         if mode is Mode.SHADOW
-        else "the kill switch or the broker's console cancels what rests"
+        else "the kill switch cancels what rests. A cancel at the broker's console alone leaves "
+        "the account halted until a kill switch pull settles it"
     )
     return (
         f"the journal holds these open orders of {strategy}: {where}. No sort runs yet, since "
