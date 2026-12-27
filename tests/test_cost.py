@@ -522,15 +522,15 @@ def tracked_chan() -> CostSchedule:
 # - Bought: the audit trail's 1,000 × 0.000031 = 0.031.
 # - Sold: that, and the SEC's 50,000 × 0.0000206 = 1.03, and FINRA's
 #   1,000 × 0.000195 = 0.195, which come to 1.256.
-# - The gap, either side: GLD's 50,000 × 0.000025 = 1.25, and USO's
-#   50,000 × 0.00016 = 8.
+# - The gap, either side: GLD's 50,000 × 0.000026 = 1.3, and USO's
+#   50,000 × 0.00014 = 7.
 @pytest.mark.parametrize(
     ("instrument", "qty", "charge", "gap"),
     [
-        (GLD, "1000", "0.031", "1.25"),
-        (GLD, "-1000", "1.256", "1.25"),
-        (USO, "1000", "0.031", "8"),
-        (USO, "-1000", "1.256", "8"),
+        (GLD, "1000", "0.031", "1.3"),
+        (GLD, "-1000", "1.256", "1.3"),
+        (USO, "1000", "0.031", "7"),
+        (USO, "-1000", "1.256", "7"),
     ],
 )
 def test_chans_tracked_terms_cost_what_a_hand_calculation_gives(
@@ -547,7 +547,7 @@ def test_each_of_chans_tracked_terms_alone() -> None:
 
     Each source names its fee and its figure, so a term never cites another's text.
     """
-    for instrument, gap in ((GLD, "0.000025"), (USO, "0.00016")):
+    for instrument, gap in ((GLD, "0.000026"), (USO, "0.00014")):
         terms = tracked_chan().terms[instrument]
         assert [(t.kind, t.side, t.fixed, t.per_share, t.per_dollar) for t in terms] == [
             (CostKind.CHARGE, CostSide.BOTH, 0, 0, 0),

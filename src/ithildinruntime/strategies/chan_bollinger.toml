@@ -102,8 +102,8 @@ kind = "gap"
 side = "both"
 fixed = 0
 per_share = 0
-per_dollar = 0.000025
-source = "Assumed, exploratory: mean half of the quoted spread at close-20, over 20 of the 26 sessions from 2026-11-02 to 2026-12-08 in marketlake's recorded quotes, by runtime.quoted_spread on 2026-12-26. No fill has measured it"
+per_dollar = 0.000026
+source = "Assumed, exploratory: mean half of the quoted spread at close-20, over 32 of the 38 sessions from 2026-11-02 to 2026-12-24 in marketlake's recorded quotes, by runtime.quoted_spread on 2026-12-26. No fill has measured it"
 
 [[cost.USO]]
 kind = "charge"
@@ -142,8 +142,8 @@ kind = "gap"
 side = "both"
 fixed = 0
 per_share = 0
-per_dollar = 0.00016
-source = "Assumed, exploratory: mean half of the quoted spread at close-20, over 20 of the 26 sessions from 2026-11-02 to 2026-12-08 in marketlake's recorded quotes, by runtime.quoted_spread on 2026-12-26. No fill has measured it"
+per_dollar = 0.00014
+source = "Assumed, exploratory: mean half of the quoted spread at close-20, over 32 of the 38 sessions from 2026-11-02 to 2026-12-24 in marketlake's recorded quotes, by runtime.quoted_spread on 2026-12-26. No fill has measured it"
 
 # Each window counts sessions, and each threshold counts standard deviations
 # of the spread from its own mean. `alpha/bollinger.py` holds the form.

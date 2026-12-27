@@ -101,9 +101,9 @@ def test_each_sessions_half_spread_is_the_hand_calculations(lake: Path, tmp_path
 # A round trip of one leg pays the SEC's 0.0000206, twice the gap, and per share FINRA's 0.000195
 # and twice the audit trail's 0.000031, so 0.000257 over the price.
 # - GLD: 0.00000257 at 100 twice and 0.000001285 at 200 average 0.00000214, and
-#   0.0000206 + 0.00005 + 0.00000214 = 0.00007274, which is 0.72 on 9,936 dollars.
+#   0.0000206 + 0.000052 + 0.00000214 = 0.00007474, which is 0.74 on 9,936 dollars.
 # - USO: 0.00000514 at 50 twice and 0.00001028 at 25 average 0.00000685, and
-#   0.0000206 + 0.00032 + 0.00000685 = 0.00034745, which is 3.45.
+#   0.0000206 + 0.00028 + 0.00000685 = 0.00030745, which is 3.05.
 PRINTED = """\
 ## Half the quoted spread of chan_bollinger, {first} to {last}, exploratory
 
@@ -125,8 +125,8 @@ strategies/chan_bollinger.toml holds, averaged over the counted sessions, explor
 
 | Instrument | Share of the dollars | Dollars |
 | --- | --- | --- |
-| GLD | 0.0000727 | 0.72 |
-| USO | 0.0003475 | 3.45 |
+| GLD | 0.0000747 | 0.74 |
+| USO | 0.0003075 | 3.05 |
 
 A pair of these legs costs between the two, however its gross is split.
 """
@@ -158,8 +158,8 @@ def test_a_session_that_lacks_one_legs_quote_is_refused(
 
 def test_a_round_trip_charges_the_buy_and_the_sale() -> None:
     schedule = LinearCostModel(CHAN).stated()
-    # 5,000 dollars at 50 is 100 shares: 0.0031 and 0.80 bought, and 0.1256 and 0.80 sold.
-    assert qs.round_trip(schedule, USO, d("5000"), d("50")) == d("1.7287") / 5000
+    # 5,000 dollars at 50 is 100 shares: 0.0031 and 0.70 bought, and 0.1256 and 0.70 sold.
+    assert qs.round_trip(schedule, USO, d("5000"), d("50")) == d("1.5287") / 5000
 
 
 @pytest.mark.parametrize(
