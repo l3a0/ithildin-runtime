@@ -7,7 +7,7 @@ Each entry has two parts. Its rules come first and are committed before any figu
 ## Contents
 
 - [Entry 1: what a first sample of chan_bollinger could show](#entry-1-what-a-first-sample-of-chan_bollinger-could-show)
-  - [What the board chooses, and where each answer is](#what-the-board-chooses-and-where-each-answer-is)
+  - [What has to be chosen, and where each answer is](#what-has-to-be-chosen-and-where-each-answer-is)
   - [What was known when the rules were written](#what-was-known-when-the-rules-were-written)
   - [The data](#the-data)
   - [Rule 1: the measure and the pass rule](#rule-1-the-measure-and-the-pass-rule)
@@ -31,9 +31,9 @@ Each entry has two parts. Its rules come first and are committed before any figu
 
 **Every figure in this entry is exploratory.** The rule comes from Ernest Chan's *Algorithmic Trading* (Wiley, 2013), Example 3.2. He chose it and its 20-session lookback on these same years, so the strategy's result here is flattered by that choice. The pair is hand-picked too. The settings are in [`chan_bollinger.toml`](../src/ithildinruntime/strategies/chan_bollinger.toml).
 
-### What the board chooses, and where each answer is
+### What has to be chosen, and where each answer is
 
-A sample is a stretch of paper trading whose length and pass mark are written down before it opens. A strategy with a real edge can still have a bad two years, and one with none can have a good two. So each choice below trades years of paper against how often the sample is wrong.
+A sample is a stretch of paper trading whose length and pass mark are written down before it opens. A strategy with a real edge can still have a bad two years, and one with none can have a good two. So each choice below trades years of paper against how often the sample is wrong. The board rules on the first and the fourth, and the owner on the fifth, as [#41](https://github.com/l3a0/ithildin-runtime/issues/41) lists them. The registration, [#917](https://github.com/l3a0/ithildin-runtime/issues/917), writes the second and the third.
 
 1. **How long the sample runs, and its level.** The level is how often a strategy with no edge may pass. [What each length of sample can find](#what-each-length-of-sample-can-find) gives how often a real edge passes, which is the sample's power, at each length and level.
 2. **How many trades it needs.** [Whether a sample trades enough](#whether-a-sample-trades-enough) shows how often a sample closes too few positions to get a verdict.
@@ -59,8 +59,8 @@ Every figure reads the daily closes of GLD and USO from 2006-04-26 to 2012-04-09
 
 1. **The files** are `gld.csv` and `uso.csv` at quantitative-trading's commit `19aadbe`. `tests/support/lake.py` pins each by its SHA-256, and `figures.json` repeats both.
 2. **They can carry later corrections.** Their prices are adjusted for splits and distributions, and Chan saved them on 2012-04-10. So a price of 2006 can hold a correction made up to that day.
-3. **The source does not say whether a close is the closing auction's price**, which is the price an order at the close would get.
-4. **No session was halted or flagged.** The platform's checks for a wrong price, at the tracked lookback of 60 sessions and multiple of 10, pass every bar of both funds. A smaller error than they catch passes here as a real move.
+3. **The source does not say whether a close is the closing auction's price**, which is the price an order at the close would get. The platform reads both files as official closes, consolidated across venues. That is [a ruling](../src/ithildinruntime/data/price_kinds.csv) and not the source's own word.
+4. **No session was halted or flagged.** The platform's checks for a wrong price, at the tracked lookback of 60 sessions and multiple of 10, pass every bar of both funds. A smaller error than they catch passes here as a real move. The multiple of 10 was itself [set after these moves were seen](design.md#what-the-spike-multiple-is-measured-against).
 
 ### Rule 1: the measure and the pass rule
 
@@ -164,7 +164,7 @@ A batch of tests needs a control on the share of its passes that are false. An o
 
 ### Rules added in review, 2026-12-27
 
-The first review round found four gaps and four errors in the rules above. The rules above stand as they were committed, and this section says what changes. The additions were committed before this repository's code computed their figures. They were not written blind, because a reviewer had already worked out the first, the second and the fourth in code of its own.
+The first review round found four gaps and four errors in the rules above. The rules above stand as they were committed, and this section says what changes. The additions were committed before this repository's code computed their figures. They were not written blind, because a reviewer had already worked out the first, the second and the fourth in code of its own. Their commit reached GitHub in one push with the figures, so only the commits show the order.
 
 1. **The drift a sample keeps.** The measure reads what the strategy earned, so a sample keeps whatever its legs' drift paid to the direction the positions lean. The bar comes from changes with that drift taken out. Rule 2's runs are repeated with each leg's average change of 2006 to 2012 added back, and again with its sign reversed. The figure is how often each passes the bar, in every size of rule 3 and in the one-time test below.
 2. **Whether a sample reaches its lower bound on trades.** The bound is the average count for the length, so many samples close fewer positions than that. The figures are the share of rule 3's runs, at the backtest's edge, that close at least the bound's count within the length, and the share that do so and pass.
@@ -177,10 +177,11 @@ These corrections apply to the text above.
 2. **The p-value of rule 2 is not quoted.** Chan picked these settings after trying others, and nobody knows how many. design.md lets a pick with an unknown count of tries [quote no p-value](design.md#a-backtest-is-judged-against-its-position-bias-and-a-significance-test-is-built-where-its-null-holds). The function that works one out stays, because rule 2's three checks run it.
 3. **The later years have been read by others.** Rule 8 calls them years not read, and this entry reads none of them. [`held_out.toml`](../src/ithildinruntime/data/held_out.toml) lists the reads that are known. One worked out this pair's z-scores over all of them on 2026-11-24, and a break reading counts those same z-scores. Another set G, the gross each position is sized to.
 4. **The two windows moved together.** Rule 4 calls each setting moved alone, yet its first two neighbours move the hedge's window and the band's window as one. So they cannot say which window matters.
+5. **More lengths are shown.** Rule 5 names spans of 1 and 5 years, and rule 6 lengths of 1, 2, 3 and 5. The tables for rules 5, 6 and 9 also show the lengths of [#41](https://github.com/l3a0/ithildin-runtime/issues/41)'s choices, up to 6.7 years. This was decided after the figures were seen, and no bar or limit rests on it.
 
 ### What these figures cannot hold
 
-1. **The costs are of late 2026 and January 2027**, charged on every year from 2006. The largest and least certain part is the gap from the midpoint to the fill. Opening and closing $9,936 of the pair in equal legs costs about $1.87, of which about $1.65 is that gap and $0.22 is fees. It is assumed from quotes, and no fill has measured it.
+1. **The costs are of late 2026 and January 2027**, charged on every year from 2006. The largest and least certain part is the gap from the midpoint to the fill. Opening and closing $9,936 of the pair in equal legs costs about $1.87, of which about $1.65 is that gap and $0.22 is fees. It is assumed from quotes, and no fill has measured it. In all, the cost is about 0.035 percent of G for each of the 77 positions, or 0.024 percent counting only the sessions on which a position opens, reverses or closes. The rest is the daily resizing of a held position.
 2. **Holding overnight is not charged.** Five things are unknown, not zero: whether either fund can be borrowed, the fee for borrowing it, what the short proceeds earn, the interest on a debit balance, and what a distribution costs.
 3. **Each trade fills at the close its signal read**, a price no live order reaches. The late run bounds that from one side only.
 4. **Shares are cut to a billionth**, as in the replication, where paper trades whole ones.
@@ -206,6 +207,8 @@ The checks of rules 2 and 7 on cases whose answer is known all passed. `tests/te
 **Moving both windows by five sessions removes the edge.** At 15 sessions the Sharpe ratio is −0.20, and at 25 it is 0.07. [design.md](design.md#a-search-is-written-down-before-it-runs-and-a-setting-is-chosen-with-its-neighbours) asks for a setting that sits among good neighbours, because a lone peak is more likely an accident of the sample. Chan calls 20 near-optimal with the benefit of hindsight.
 
 The interval above and every power figure below take 20 as given, so each reads better than the evidence is. Neither window was moved alone. The entry and the exit are not like this. Each moves the ratio by less than 0.2.
+
+On 36 of its decisions the run at 25 sessions needed more than the 60 sessions the platform reads, so the platform would have halted there. The figure gives it up to 250.
 
 **Table:** The Sharpe ratio after cost of the strategy and of each run beside it
 
@@ -359,7 +362,7 @@ Two choices avoid that loss, and each has a price. A lower bound lets more sampl
 
 #### Under the two worse assumptions
 
-The bars and the retiring limit are the ones above. Trading one session late changes little. At five times the cost, two years at 20 percent finds the run's own edge 67 percent of the time, against 72 percent at the tracked costs.
+The bars are the ones above, and the retiring limit is [the one below](#the-retiring-limit). Trading one session late changes little. At five times the cost, two years at 20 percent finds the run's own edge 67 percent of the time, against 72 percent at the tracked costs.
 
 **Table:** How often each run passes the same bar under the two worse assumptions
 
@@ -385,9 +388,9 @@ The bars and the retiring limit are the ones above. Trading one session late cha
 
 [#922](https://github.com/l3a0/ithildin-runtime/issues/922) runs the strategy once on 2012 to 2026, about 14.1 years, at a level of 5 percent. Its bar is a Sharpe ratio of 0.40.
 
-1. **With the backtest's edge**, it passes 98.6 percent of the time.
-2. **With half of it**, it passes 60.3 percent of the time. So a real edge half the backtest's size fails about 4 times in 10.
-3. **With no edge**, it passes 4.8 percent of the time. If the drift of 2006 to 2012 comes back that is 0.9 percent, and 17.4 percent if it reverses.
+1. **With the backtest's edge**, it passes 99 percent of the time.
+2. **With half of it**, it passes 60 percent of the time. So a real edge half the backtest's size fails about 4 times in 10.
+3. **With no edge**, it passes 5 percent of the time. If the drift of 2006 to 2012 comes back that is 1 percent, and 17 percent if it reverses.
 
 #### The retiring limit
 
@@ -489,8 +492,10 @@ The batch is every sample the platform ever judges. Its rate is the share of its
 **The level the board picks for this sample therefore sets the batch rate it has to accept.** For example, a first level of 20 percent under LOND asks for a batch rate of 40 percent, which allows 4 false passes in every 10.
 
 1. **LOND**, by [Javanmard and Montanari (2015)](https://arxiv.org/abs/1502.06197), gives about half the batch rate to the first test with the sequence its authors chose.
-2. **LORD++**, by [Ramdas and others (2017)](https://arxiv.org/abs/1710.00499), cannot give a first level of even 5 percent with its published sequence at any batch rate below 100 percent. With half the weight on the first test, 20 percent needs a batch rate of 80 percent.
-3. **SAFFRON**, by [Ramdas and others (2018)](https://arxiv.org/abs/1802.09098), cannot give a first level of 20 percent under either sequence.
+2. **LORD++**, by [Ramdas and others (2017)](https://arxiv.org/abs/1710.00499), gives the first test less. With its published sequence, no batch rate below 100 percent gives a first level of even 5 percent. With half the weight on the first test, 20 percent needs a batch rate of 80 percent.
+3. **SAFFRON**, by [Ramdas and others (2018)](https://arxiv.org/abs/1802.09098), gives no first level of 20 percent below a batch rate of 100 percent under either sequence.
+
+**The last two rest on a setting.** LORD++ and SAFFRON start with part of the level they are allowed to spend, and hold the rest back until the first pass. Rule 10 starts each with half. Starting with all of it would halve every batch rate they need for a first level, and leave nothing held back.
 
 **Each guarantee has a condition.** All three are proven where the p-values are independent. Two samples of strategies that trade the same market may not be. LOND has a published form for tests that depend on each other in any way, which divides each test's share by 1 + 1/2 + … + 1/n for the n-th test. The first test's level is the same in that form.
 

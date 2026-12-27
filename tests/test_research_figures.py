@@ -79,6 +79,8 @@ def sentences() -> list[str]:
         f"earned {said(b['a_year'], 1)} of G a year",
         f"a yearly spread of {said(b['spread_a_year'], 1)}",
         f"costs came to {said(b['cost_a_year'], 2)} of G a year",
+        f"about {said(b['cost_a_position'], 3)} of G for each of the {b['positions']} positions",
+        f"or {said(b['cost_a_position_turning'], 3)} counting only",
         f"accounts for about {b['cost_a_year'] / b['spread_a_year']:.2f} of the difference",
         f"deepest fall was {said(b['deepest_fall'])} of G",
         f"{b['won']} of {b['positions']} made money",
@@ -106,11 +108,11 @@ def sentences() -> list[str]:
         f"finds the run's own edge {said(dear_two[2, 0.2])} of the time",
         f"about {once['sessions'] / 252:.1f} years, at a level of {said(once['level'])}. "
         f"Its bar is a Sharpe ratio of {ratio(once['bar'])}.",
-        f"With the backtest's edge**, it passes {said(once['full'], 1)} of the time",
-        f"With half of it**, it passes {said(once['half'], 1)} of the time",
-        f"With no edge**, it passes {said(once['passes']['blocks of 15'], 1)} of the time",
-        f"comes back that is {said(once['passes']['drift kept'], 1)}, and "
-        f"{said(once['passes']['drift reversed'], 1)} if it reverses",
+        f"With the backtest's edge**, it passes {said(once['full'])} of the time",
+        f"With half of it**, it passes {said(once['half'])} of the time",
+        f"With no edge**, it passes {said(once['passes']['blocks of 15'])} of the time",
+        f"comes back that is {said(once['passes']['drift kept'])}, and "
+        f"{said(once['passes']['drift reversed'])} if it reverses",
         f"asks for a batch rate of {said(lond['needs']['0.2'])}, which",
         f"over the {once['sessions']:,} sessions from 2012-07-03 to 2026-09-03",
         f"{said(dear['cost_a_year'] - b['cost_a_year'], 2)} more than the tracked ones",
@@ -194,7 +196,7 @@ def test_the_assumed_gaps_the_log_quotes_are_the_tracked_ones() -> None:
     assert "0.0026 percent for GLD and 0.014 percent for USO" in LOG.read_text(encoding="utf-8")
 
 
-def test_the_round_trip_the_log_quotes_is_the_tracked_terms() -> None:
+def test_the_gap_in_the_round_trip_is_the_tracked_terms() -> None:
     """Half of $9,936 in each leg, opened at the midpoint and closed at the same one."""
     text = LOG.read_text(encoding="utf-8")
     terms = runs.LinearCostModel(runs.STRATEGY).stated().terms

@@ -17,7 +17,96 @@
    "noise": 916006,
    "interval": 916008
   },
-  "runs": 10000
+  "runs": 10000,
+  "settings": {
+   "gross": "9936",
+   "lookback": 60,
+   "alpha": {
+    "model": "bollinger_spread",
+    "dependent": "USO",
+    "independent": "GLD",
+    "hedge_sessions": "20",
+    "band_sessions": "20",
+    "entry": "1",
+    "exit": "0"
+   },
+   "cost": {
+    "GLD": [
+     {
+      "kind": "charge",
+      "side": "both",
+      "fixed": "0",
+      "per_share": "0",
+      "per_dollar": "0"
+     },
+     {
+      "kind": "charge",
+      "side": "sell",
+      "fixed": "0",
+      "per_share": "0",
+      "per_dollar": "0.0000206"
+     },
+     {
+      "kind": "charge",
+      "side": "sell",
+      "fixed": "0",
+      "per_share": "0.000195",
+      "per_dollar": "0"
+     },
+     {
+      "kind": "charge",
+      "side": "both",
+      "fixed": "0",
+      "per_share": "0.000031",
+      "per_dollar": "0"
+     },
+     {
+      "kind": "gap",
+      "side": "both",
+      "fixed": "0",
+      "per_share": "0",
+      "per_dollar": "0.000026"
+     }
+    ],
+    "USO": [
+     {
+      "kind": "charge",
+      "side": "both",
+      "fixed": "0",
+      "per_share": "0",
+      "per_dollar": "0"
+     },
+     {
+      "kind": "charge",
+      "side": "sell",
+      "fixed": "0",
+      "per_share": "0",
+      "per_dollar": "0.0000206"
+     },
+     {
+      "kind": "charge",
+      "side": "sell",
+      "fixed": "0",
+      "per_share": "0.000195",
+      "per_dollar": "0"
+     },
+     {
+      "kind": "charge",
+      "side": "both",
+      "fixed": "0",
+      "per_share": "0.000031",
+      "per_dollar": "0"
+     },
+     {
+      "kind": "gap",
+      "side": "both",
+      "fixed": "0",
+      "per_share": "0",
+      "per_dollar": "0.00014"
+     }
+    ]
+   }
+  }
  },
  "backtest": {
   "edge": 0.946282335837959,
@@ -30,6 +119,8 @@
   "before_cost": 0.9709443718455135,
   "a_year": 0.17948066535205118,
   "cost_a_year": 0.004691618351017561,
+  "cost_a_position": 0.0003532495573508893,
+  "cost_a_position_turning": 0.0002382093076369622,
   "spread_a_year": 0.18966925467663534,
   "deepest_fall": 0.23046124709302662,
   "positions": 77,

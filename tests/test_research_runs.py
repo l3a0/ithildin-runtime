@@ -1,8 +1,9 @@
 """The runs `research/chan_bollinger` reads, held to the platform's own, for #916.
 
-The research asks the platform's alpha model for each decision, over a snapshot of the closes
-and with no store. So the tracked settings have to give the forecasts the alpha stage stored,
-and `tests/test_replication.py` holds the shares it asks for to portfolio construction's.
+The research asks the platform's alpha model for each decision and its sizing for each target,
+over a snapshot of the closes and with no store. So the tracked settings have to give the
+forecasts the alpha stage stored, and `tests/test_replication.py` holds the shares it asks for
+to the ones portfolio construction stored.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from decimal import Decimal
 from pathlib import Path
 from statistics import median
 
+import numpy as np
 import pytest
 from research.chan_bollinger import runs
 from research.chan_bollinger.runs import FIRST_DECISION, GLD, STEP, STRATEGY, USO, G
@@ -46,9 +48,8 @@ def test_the_decisions_are_the_ones_the_alpha_stage_stored(decisions, replicated
     for made, (day, forecast, signals) in zip(decisions, replicated, strict=True):
         stored = {s.name: s.value for s in signals}
         assert (made.session, made.unit) == (day, forecast.direction)
-        assert made.hedge == stored["hedge_ratio"], day
         assert made.z == stored["z_score"], day
-        assert forecast.basket.legs == {USO: 1, GLD: -made.hedge}, day
+        assert made.forecast.basket == forecast.basket, day
 
 
 def test_each_neighbour_changes_the_settings_it_names() -> None:
@@ -118,7 +119,7 @@ def test_each_target_is_one_basket_scaled_to_g(closes, decisions) -> None:
             continue
         assert abs(worth - G) < STEP * sum(closes[made.session].values())
         assert shares[USO] * made.unit > 0
-        assert abs(shares[GLD] / shares[USO] + made.hedge) < Decimal("1e-8")
+        assert abs(shares[GLD] / shares[USO] - made.forecast.basket.legs[GLD]) < Decimal("1e-8")
 
 
 def test_at_no_cost_the_run_is_the_replication(closes, decisions, schedule) -> None:
@@ -183,7 +184,7 @@ def _drop(text: str, day: str) -> str:
 @pytest.mark.parametrize(
     ("change", "says"),
     [
-        (lambda t: t + "2012-04-10,1,1,1,1,1\n", "2012-04-10, not the in-sample window"),
+        (lambda t: t + "2012-04-10,1,1,1,1,1\n", "2012-04-10 is not in the in-sample window"),
         (lambda t: _drop(t, "2006-04-26"), "2006-04-26 has no close of both legs"),
         (lambda t: t + "2012-04-09,1,1,1,1,1\n", "GLD has two closes on 2012-04-09"),
         (lambda t: _drop(t, "2012-04-09") + "2012-04-09,0,1,1,1,1\n", "GLD closed at 0 on"),
@@ -199,6 +200,31 @@ def test_a_file_that_is_not_the_windows_closes_is_refused(vintages, tmp_path, ch
         (tmp_path / name).write_text(made, encoding="utf-8")
     with pytest.raises(ValueError, match=says):
         runs.read_closes(tmp_path)
+
+
+def test_a_session_missing_from_both_files_is_refused(vintages, tmp_path) -> None:
+    for name in ("gld.csv", "uso.csv"):
+        text = (vintages / name).read_text(encoding="utf-8")
+        (tmp_path / name).write_text(_drop(text, "2009-06-01"), encoding="utf-8")
+    with pytest.raises(ValueError, match="2009-06-01 is a session with no close"):
+        runs.read_closes(tmp_path)
+
+
+def test_a_session_with_no_target_keeps_what_it_held(closes, schedule) -> None:
+    days = [day for day in closes if day >= FIRST_DECISION]
+    asked = {days[0]: {GLD: Decimal(10), USO: ZERO}}
+    made = runs.trade(closes, asked, runs.dearer(schedule, 0))
+    price = np.array([float(closes[day][GLD]) for day in days])
+    assert made.before == pytest.approx(np.diff(price, prepend=price[0]) * 10, abs=1e-6)
+
+
+def test_which_runs_read_more_sessions_than_the_platform(closes, decisions) -> None:
+    """The log's words: the platform would have halted on 36 decisions of the 25-session run."""
+    assert {d.lookback for d in decisions} == {STRATEGY.sections["data"]["lookback"]} == {60}
+    longer = {}
+    for name, settings in runs.NEIGHBOURS.items():
+        longer[name] = sum(d.lookback > 60 for d in runs.decide(closes, settings))
+    assert {k: v for k, v in longer.items() if v} == {"windows of 25 sessions": 36}
 
 
 def test_how_long_the_positions_lasted(closes, decisions) -> None:

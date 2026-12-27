@@ -1,10 +1,10 @@
 """`chan_bollinger` traded over its in-sample closes, and each variant rule 4 asks for.
 
 No rule of the strategy is written here a second time. Each decision is the platform's own
-`BollingerSpread` run on a snapshot of the closes, and each result is `core.strategy_result`'s
-at the cost model's schedule. Two steps are this module's own, because the platform's need a
-store: scaling a basket to G, which `tests/test_replication.py` holds to portfolio
-construction's targets, and filling at the close.
+`BollingerSpread` run on a snapshot of the closes, each target is portfolio construction's
+`size` with every limit out of reach, and each result is `core.strategy_result`'s at the cost
+model's schedule. One step is this module's own: filling each target at the close it was
+decided on, which takes a broker on the platform.
 """
 
 from __future__ import annotations
@@ -13,10 +13,11 @@ import csv
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
-from decimal import ROUND_HALF_DOWN, Decimal
+from decimal import Decimal
 from pathlib import Path
 
 import numpy as np
+from tests.support import gates
 from tests.support.spreads import bar, snapshot
 
 from ithildinruntime.alpha import BollingerSpread
@@ -25,6 +26,7 @@ from ithildinruntime.core import (
     CostSchedule,
     Fill,
     FillBasis,
+    Forecast,
     Halt,
     InstrumentId,
     StrategyResult,
@@ -33,6 +35,7 @@ from ithildinruntime.core import (
     strategy_result,
 )
 from ithildinruntime.cost import LinearCostModel
+from ithildinruntime.portfolio import size
 from ithildinruntime.portfolio.sizing import gross
 
 GLD, USO = InstrumentId("GLD"), InstrumentId("USO")
@@ -71,12 +74,17 @@ NEIGHBOURS = {
 
 @dataclass(frozen=True)
 class Decision:
-    """One forecast: the unit held after a session's close, its hedge and the z-score, as stored."""
+    """One session's forecast, the z-score behind it and the most bars it was let read."""
 
     session: date
-    unit: int
-    hedge: Decimal
+    forecast: Forecast
     z: Decimal
+    lookback: int = LOOKBACKS[0]
+
+    @property
+    def unit(self) -> int:
+        """1 to hold the spread long after the session's close, -1 short and 0 flat."""
+        return self.forecast.direction
 
 
 @dataclass(frozen=True)
@@ -121,8 +129,10 @@ def read_closes(folder: Path) -> Closes:
                     raise ValueError(f"{leg} has two closes on {day}")
                 found[day][leg] = close
     days = sorted(found)
-    if days != [s.day for s in load_sessions().between(FIRST, LAST)]:
-        raise ValueError(f"the closes run from {days[0]} to {days[-1]}, not the in-sample window")
+    window = {s.day for s in load_sessions().between(FIRST, LAST)}
+    if apart := sorted(window.symmetric_difference(days)):
+        what = "a session with no close" if apart[0] in window else "not in the in-sample window"
+        raise ValueError(f"{apart[0]} is {what}")
     if short := [day for day in days if len(found[day]) != len(LEGS)]:
         raise ValueError(f"{short[0]} has no close of both legs")
     return {day: found[day] for day in days}
@@ -155,9 +165,9 @@ def decide(closes: Closes, settings: Settings = Settings()) -> list[Decision]:  
                 found = alpha.forecast(snapshot(gold[window], oil[window]))
             except Halt:
                 continue
-            signals = {signal.name: signal.value for signal in found.signals}
-            unit = found.forecasts[0].direction
-            made.append(Decision(day, unit, signals["hedge_ratio"], signals["z_score"]))
+            (forecast,) = found.forecasts
+            (z,) = (signal.value for signal in found.signals if signal.name == "z_score")
+            made.append(Decision(day, forecast, z, lookback))
             break
         else:
             # Early on, too few sessions have passed for the settings to decide.
@@ -167,15 +177,25 @@ def decide(closes: Closes, settings: Settings = Settings()) -> list[Decision]:  
 
 
 def targets(closes: Closes, decisions: Iterable[Decision]) -> dict[date, dict]:
-    """The shares each decision asks for: one basket scaled to G, as sizing scales it."""
-    asked = {}
+    """The shares portfolio construction asks for at each decision, no limit near enough to cut."""
+    asked, days = {}, list(closes)
+    limits = gates.constraints(strategy=STRATEGY.name)
     for made in decisions:
-        basket = {USO: Decimal(1), GLD: -made.hedge}
-        dollars = sum(abs(q) * closes[made.session][i] for i, q in basket.items())
-        asked[made.session] = {
-            i: (made.unit * q * G / dollars).quantize(STEP, ROUND_HALF_DOWN)
-            for i, q in basket.items()
-        }
+        before = days[days.index(made.session) - 1]
+        gold, oil = ([bar(i, day, closes[day][i]) for day in (before, made.session)] for i in LEGS)
+        caps = gates.caps(share_step=STEP, stress_through=before)
+        target, _ = size(
+            STRATEGY,
+            (STRATEGY.name,),
+            made.forecast,
+            snapshot(gold, oil),
+            gates.book(),
+            limits,
+            caps,
+            gates.valuation(session=before),
+            gates.fitting(limits, caps),
+        )
+        asked[made.session] = dict(target.shares)
     return asked
 
 

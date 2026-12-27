@@ -70,9 +70,9 @@ dev = [
     # unless it passes `-n`.
     "pytest-xdist==3.9.0",
     "ruff>=0.8",
-    # What `research/` works its figures out with, so none of them reaches a trading
-    # host. statsmodels is exact because docs/research-log.md names the version its
-    # link test ran on, and the other two are what that version already needs.
+    # What `research/` works its figures out with. scipy and statsmodels reach no trading
+    # host, and numpy is already there through alpaca-py. statsmodels is exact because
+    # docs/research-log.md names the version its link test ran on.
     "numpy>=2",
     "scipy>=1.15",
     "statsmodels==0.15.0",

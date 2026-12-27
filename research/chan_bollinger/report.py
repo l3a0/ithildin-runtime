@@ -15,7 +15,17 @@ from tests.support.lake import COMMIT, VINTAGES
 from ithildinruntime.core import sharpe_ratio
 from research.chan_bollinger import discovery, gaps, link, luck, reading, sample
 from research.chan_bollinger.luck import Pieces, added, cut, join, measure, no_edge
-from research.chan_bollinger.runs import GLD, LEGS, USO, Closes, G, Run, Runs, trade_all
+from research.chan_bollinger.runs import (
+    GLD,
+    LEGS,
+    STRATEGY,
+    USO,
+    Closes,
+    G,
+    Run,
+    Runs,
+    trade_all,
+)
 
 # One seed for each simulation. A bar and the rate that passes it draw from different ones.
 SEEDS = {
@@ -80,6 +90,7 @@ def work_out(closes: Closes) -> dict[str, Any]:
             "last": max(closes).isoformat(),
             "seeds": SEEDS,
             "runs": sample.RUNS,
+            "settings": _settings(),
         },
         "backtest": backtest,
         "no_edge": _no_edge(base, pieces, sizes),
@@ -101,6 +112,20 @@ def work_out(closes: Closes) -> dict[str, Any]:
     }
 
 
+def _settings() -> dict[str, Any]:
+    """What the figures read of the strategy's file: its size, its lookback, its rule, its costs."""
+    sections = STRATEGY.sections
+    return {
+        "gross": str(G),
+        "lookback": sections["data"]["lookback"],
+        "alpha": {k: str(v) for k, v in sections["alpha"].items()},
+        "cost": {
+            leg: [{k: str(v) for k, v in term.items() if k != "source"} for term in terms]
+            for leg, terms in sections["cost"].items()
+        },
+    }
+
+
 def _edge(run: Run) -> float:
     return sharpe_ratio([d.net for d in run.result.days], G).ratio
 
@@ -116,6 +141,8 @@ def _backtest(runs: Runs, pieces: Pieces) -> dict[str, Any]:
     joined = join(pieces, sample.RUNS, SEEDS["interval"], sessions=len(base.sessions))
     low, high = np.quantile(measure(joined.results), (0.05, 0.95))
     won = np.array([float(p.net) for p in base.result.positions])
+    units = np.array([d.unit for d in runs.decisions])
+    turned = np.diff(units, prepend=0) != 0
     return {
         "edge": found.ratio,
         "standard_error": found.standard_error,
@@ -124,6 +151,8 @@ def _backtest(runs: Runs, pieces: Pieces) -> dict[str, Any]:
         "before_cost": sharpe_ratio([d.before_cost for d in base.result.days], G).ratio,
         "a_year": _a_year(base),
         "cost_a_year": float(base.cost.sum() / len(base.net) * luck.YEAR / GROSS),
+        "cost_a_position": float(base.cost.sum() / len(won) / GROSS),
+        "cost_a_position_turning": float(base.cost[turned].sum() / len(won) / GROSS),
         "spread_a_year": float(base.net.std(ddof=1) * np.sqrt(luck.YEAR) / GROSS),
         "deepest_fall": max(float(d.fall) for d in base.result.days) / GROSS,
         "positions": len(won),

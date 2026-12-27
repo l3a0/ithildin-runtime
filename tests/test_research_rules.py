@@ -86,7 +86,7 @@ def test_the_range_reads_only_sessions_before_the_first_break() -> None:
     add(after + timedelta(days=1), [4, 7, 2], sign)
     days += [reading.BREAKS[1][0]]
     scores += [scores[-1]]
-    decisions = [Decision(d, 0, Decimal(0), z) for d, z in zip(days, scores, strict=True)]
+    decisions = [Decision(d, None, z) for d, z in zip(days, scores, strict=True)]
     net = np.arange(len(days), dtype=float)
     found = reading.read(decisions, SimpleNamespace(sessions=tuple(days), net=net))
     assert (found.high, found.largest, found.built_from) == (5, 4, 7)
@@ -96,6 +96,9 @@ def test_the_range_reads_only_sessions_before_the_first_break() -> None:
     outside = [k + 1 for k in (14, 15, 16, 17, 27, 28)]
     assert found.days_after_outside == 6
     assert found.after_outside == pytest.approx(np.mean(outside))
+    # The first two sessions carry no count, so the first result that follows one is on day 3.
+    inside = [k for k in range(3, len(days)) if k not in outside]
+    assert found.after_inside == pytest.approx(np.mean(inside))
 
 
 def test_the_smallest_gap_is_found_as_often_as_wanted() -> None:
@@ -148,6 +151,8 @@ def test_each_controls_levels_by_hand() -> None:
     assert discovery.saffron(0.4, half, [(0.3, False)]) == pytest.approx(0.05)
     assert discovery.saffron(0.4, half, [PASS]) == pytest.approx(0.05 + 0.05)
     assert discovery.saffron(0.4, half, [PASS, PASS]) == pytest.approx(0.05 + 0.05 + 0.1)
+    # Three passes at a rate of 1 would give 0.125 + 0.125 + 0.25 + 0.25, past the threshold.
+    assert discovery.saffron(1.0, half, [PASS, PASS, PASS]) == 0.5
 
 
 def test_the_rate_a_first_level_needs() -> None:

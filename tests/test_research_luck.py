@@ -7,6 +7,7 @@ own positions and changes in the first check.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -219,6 +220,24 @@ def test_the_pieces_together_have_exactly_the_edge_asked_for() -> None:
         assert luck.measure(gained) == pytest.approx(edge, abs=1e-9)
 
 
+def test_the_edge_counts_only_from_the_first_opening() -> None:
+    pieces = luck.cut(made_up())
+    later = replace(
+        pieces,
+        results=np.r_[0.0, pieces.results],
+        held=np.r_[0.0, pieces.held],
+        starts=pieces.starts + 1,
+    )
+    assert luck.added(later, 0.5) == pytest.approx(luck.added(pieces, 0.5))
+
+
+def test_a_window_that_ends_flat_is_refused() -> None:
+    run = made_up()
+    run.result.positions[-1].closed = DAYS[7]
+    with pytest.raises(ValueError, match="does not end inside its last position"):
+        luck.cut(run)
+
+
 def test_a_joined_run_is_whole_pieces_end_to_end() -> None:
     pieces = luck.cut(made_up())
     whole = {4: (NET[:4], 2), 2: (NET[4:6], 1)}
@@ -265,18 +284,19 @@ def test_the_least_trades_are_the_average_count_rounded_down() -> None:
 def test_the_limit_widens_by_what_the_twenty_minutes_can_add() -> None:
     """A run that never falls at a close, so the whole fall is what an earlier mark adds.
 
-    The same draws are made here without the code under test, from another seed.
+    One session in ten is held, and only those can be marked early. The same draws are made
+    here without the code under test, from another seed.
     """
-    runs_made, sessions = 4_000, 50
-    spread = 100.0
-    results = np.tile([2 * spread, 0.0], (runs_made, sessions // 2))
-    joined = SimpleNamespace(results=results, held=np.ones_like(results))
-    sd = results.std() * np.sqrt(40 / 390)
+    runs_made, sessions = 4_000, 100
+    held = np.tile(np.r_[1.0, np.zeros(9)], (runs_made, sessions // 10))
+    results = np.tile(np.r_[200.0, np.zeros(19)], (runs_made, sessions // 20))
+    # Half the held sessions gain 200 and half gain nothing, a spread of 100.
+    sd = 100 * np.sqrt(40 / 390)
     rng = np.random.default_rng(15)
-    totals = results.cumsum(axis=1) - rng.normal(0, sd, results.shape)
+    totals = results.cumsum(axis=1) - rng.normal(0, sd, results.shape) * held
     peak = np.maximum(np.maximum.accumulate(totals, axis=1), 0)
     wanted = np.quantile((peak - totals).max(axis=1), 0.95)
-    found = sample.widening(joined, 0.0, 16, 1_000.0)
+    found = sample.widening(SimpleNamespace(results=results, held=held), 0.0, 16, 1_000.0)
     assert found == pytest.approx(wanted / 1_000, abs=0.012)
     assert found == round(found, 2)
 
@@ -291,6 +311,8 @@ def test_the_smallest_effect_counts_the_runs_the_limit_retires() -> None:
     assert sample.power(sample.with_edge(joined, gain), 0.5, 10.0) >= 0.5
     less = luck.added(pieces, limited - 0.01)
     assert sample.power(sample.with_edge(joined, less), 0.5, 10.0) < 0.5
+    # At a limit of 4 nearly every run is retired, whatever the edge.
+    assert sample.smallest_effect(pieces, joined, 0.5, 4.0, 0.5) is None
 
 
 def test_a_run_counts_only_the_positions_closed_inside_it() -> None:
