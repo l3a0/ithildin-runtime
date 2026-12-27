@@ -148,7 +148,7 @@ class PositionResult:
     fill has a fill still to come. The fills show nothing of an order sent and not
     filled, so a reader that holds the journal takes a position's bounds from
     `journal/initial_risk.py`. The module docstring's section of the docs says how
-    the two differ, and which positions count.
+    the two differ.
     """
 
     opened: date
@@ -180,10 +180,10 @@ class StrategyResult(NamedTuple):
     - `booked` is the cash the broker's own records moved on the account, by
       their kind and a debit below zero, without the owner's own deposits and
       withdrawals. Such a record names no order and no strategy, so it is part of
-      no result. A fee a `charge` term covers is in the results already, so adding
-      it counts it twice. Any other fee, and all interest and dividends, are in no
-      result, so a strategy that is short or borrows can lose more than `net` and
-      `fall` show.
+      no result. The results hold each `charge` term's estimate of a fee, so adding
+      the booked fee as well counts that estimate twice. A fee above it or that no
+      term covers, and all interest and dividends, are in no result, so a strategy
+      that is short or borrows can lose more than `net` and `fall` show.
     """
 
     days: tuple[DayResult, ...]
@@ -229,7 +229,7 @@ def strategy_result(
     left out here. A round trip left out whole changes no shares, so nothing here
     shows that. `schedule` comes from the cost model, which refuses a negative term
     and one that covers sales alone. `records` are the broker's own over the same
-    span, by the date the broker gave each.
+    span, by the UTC day of each one's `at`.
 
     It halts, naming the input, on each of these.
 
@@ -327,8 +327,9 @@ def sharpe_ratio(results: Sequence[Decimal | float], gross: Decimal) -> Sharpe:
     2. A strategy that holds a position in few of the sessions, whose error runs small.
     3. Good days that follow good days, because the yearly scale is right only for
        days that do not depend on each other.
-    4. The interest rate of zero, for a strategy that borrows or that holds a position
-       with the account's own cash.
+    4. The interest, borrow fees and dividends no result holds, and the interest rate
+       of zero, for a strategy that borrows, is short, or holds a position with the
+       account's own cash.
 
     So a claim of significance takes a null built in blocks. `gross` stands for every
     session, so a reader whose strategy's size changed scales each result first.

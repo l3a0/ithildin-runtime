@@ -2314,7 +2314,7 @@ classDiagram
 
 `total` adds up every `net` so far, and `fall` is how far `total` stands below the highest it has been, counting the zero it started from. A position's `net` is its `before_cost` less its `cost`, and `came_to` says whether it won, lost or came out even. While a position is open, `closed` and `came_to` are `None`.
 
-A session in which the strategy holds nothing and trades nothing has a result of zero. The function sees no decisions, so such a session gives the same zero when its decision did not run. The reader has to know which sessions those are. A search leaves them missing, as [A result counts its positions](../design.md#a-result-counts-its-positions-and-keeps-every-trials-returns-a-spread-earns-only-from-its-legs-a-fitted-value-is-tested-where-its-answer-is-known-and-a-model-is-never-scored-on-what-it-trained-on) asks, and a sample follows its registration.
+A session in which the strategy holds nothing and trades nothing has a result of zero. The function sees no decisions, so such a session gives the same zero when its decision did not run. The reader has to know which sessions those are. A search, for one, leaves them missing, as [A result counts its positions](../design.md#a-result-counts-its-positions-and-keeps-every-trials-returns-a-spread-earns-only-from-its-legs-a-fitted-value-is-tested-where-its-answer-is-known-and-a-model-is-never-scored-on-what-it-trained-on) asks.
 
 **Which price marks a session.** The caller picks it. A sample's registered measure marks at each session's official close, because past data holds only that price. The retiring check marks at the session's last decision, the only marks stored by the time it runs. The two differ within a day and agree over a whole position, because a closed position is worth the cash its fills moved.
 
@@ -2338,13 +2338,13 @@ An order is one trade however many fills it takes, so a term's `fixed` part is c
 These bounds serve fills with no journal beside them. A reader that holds the journal takes a position's bounds from [the journal's own calculation](#a-positions-initial-risk-comes-from-the-journal-alone) instead. The journal also holds each order sent and not filled, which no list of fills shows, so the two can differ.
 
 - The journal keeps a position open while an order is still working or in doubt. Say one decision sells all of one instrument and buys another, and the sale fills first. The fills then show two positions, and the journal one.
-- The journal opens a position when its first order is sent, so an opening order that never fills gives a position there and none here. A position counts only once it gets a fill. So a reader leaves that one out of any count of positions, and reports such attempts beside the count.
+- The journal opens a position when its first order is sent, so an opening order that never fills gives a position there and none here.
 
-Two series are compared only by one count of the two. Both counts agree on all 77 positions of [the backtest that reproduces a replicated strategy](10-quality.md).
+On [the backtest that reproduces a replicated strategy](10-quality.md), the journal and the fills give the same 77 positions.
 
 **What the broker booked by itself.** A broker's fee, interest or dividend record names no order and no strategy, so it is part of no result. `booked` holds the account's total of each kind over the span, without the owner's own deposits and withdrawals. A record counts on its date in UTC, so one dated on the weekend between two spans is in neither. Two things follow.
 
-1. A fee that a `charge` term covers is already in the results, so adding it again counts it twice. A fee no term covers is a cost the results lack.
+1. The results hold each `charge` term's estimate of a fee, so adding the booked fee as well counts that estimate twice. Whatever the broker booked above the estimate, or for a fee no term covers, is a cost the results lack.
 2. The results hold no interest, borrow fee or dividend. A strategy that is short or borrows can lose more than its result and its fall show.
 
 **What halts it.** A held instrument with no mark, fills that do not come to the book's shares, and a trade with no cost term each halt, naming what is missing. So does a fill or a broker's record it cannot use, such as one outside the span or one listed twice. A session with no mark halts every later span that holds it too, until the caller has a mark for it.
@@ -2362,7 +2362,7 @@ Before a caller reads a result, it must check for the first two. It must also ch
 1. The error assumes that repeat fades from day to day at one rate, so it misses a dependence that lasts longer.
 2. The error runs small for a strategy that holds a position in few of its sessions.
 3. Scaling to a year is right only where days do not depend on each other, so good days that follow good days raise the ratio.
-4. An interest rate of zero flatters a strategy that borrows, until its financing cost is in its results, and one that holds a position with the account's own cash.
+4. The results hold no interest, borrow fee or dividend, and the interest rate is zero. That flatters a strategy that borrows or is short, and one that holds a position with the account's own cash.
 
 So a claim of significance still needs a null built in blocks, as [A result is read against the luck that could have produced it](../design.md#a-result-is-read-against-the-luck-that-could-have-produced-it) asks. The stated gross covers every session, so a reader whose strategy changed size must scale each session's result first.
 
