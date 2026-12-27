@@ -835,7 +835,7 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
         if retired:
             say(
                 f"{strategy} still sends no order: {', '.join(retired)} retired it, and only a "
-                "newer registration's opening ends that"
+                "newer registration's opening ends that. Not checked: whether main holds one"
             )
         say(
             "not checked: whether the strategy has a close still under way, since nothing records "

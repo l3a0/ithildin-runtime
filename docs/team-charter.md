@@ -369,9 +369,9 @@ time is the scarce resource, so work reaches the owner already reviewed.
   each client order id, under the design doc's faults and monitoring rules (BM L4252,
   BM L3354).
   Writes each order's recorded outcome, the match of requests to outcomes and
-  the check of orders back to their causes,
+  the check of orders back to their causes, which each reading of the journal makes,
   under the design doc's rules for judging a strategy, with
-  [#33](https://github.com/l3a0/ithildin-runtime/issues/33) holding the mechanism.
+  [#33](https://github.com/l3a0/ithildin-runtime/issues/33) holding the halt of a match gone stale.
   Gives the simulated broker one fill rule by order type, keeps every fill traceable
   to what calibrating the cost model needs, from the first order, and tests each side
   of an order, under the design doc's

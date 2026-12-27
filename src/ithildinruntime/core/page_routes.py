@@ -5,21 +5,27 @@ drill for each route is enough until that route changes. `ithildin sample open` 
 whether it has changed, between the commit the drill's release was built from and the commit
 of the release the sample opens on.
 
-A route is three things, and only those three are compared.
+A route is four things, and only those four are compared.
 
 1. **The code that pushes its page**, by the name of each class, function and constant, in
    files that hold much else. Code is compared as Python parses it, as
    `core.decision_path` does, so a comment changes nothing.
-2. **The text of the unit that runs that code.** Shadow's committed unit stands for paper's,
-   which `runtime/units.py` renders and `tests/test_host_units.py` holds to the same text.
-3. **The permission statements** the page writes or posts under. Shadow's at the drill is
-   compared with paper's at the opening, each with its environment's name taken out,
+2. **The host's files that carry it**: the unit that runs that code, the unit that writes the
+   push address, and the settings of the journal the forwarder reads. Shadow's committed files
+   stand for paper's, which `tests/test_host_units.py` holds to the same text.
+3. **The host's code that writes the push address** for each process, by name.
+4. **The permission statements** the page writes or posts under, and every statement of the same
+   policy that refuses something, since one of those outranks a grant. Shadow's at the drill
+   are compared with paper's at the opening, each with its environment's name taken out,
    because the drill used shadow's and the sample's pages use paper's.
 
 `tests/test_page_routes.py` follows the code from where each route starts, so code that sends a
 page and moves outside its route's list fails there. An alarm that needs a permission of its
 own to read its data, or that pushes another way, is a route of its own and joins `PAGE_ROUTES`.
-The comparison reads the repository, and not the files on a VM, which #505 records.
+
+What it cannot see is left out on purpose or for want of a record: the image's `Dockerfile`
+and its packages, the VM's firewall, the policies of the bucket and of the store of
+parameters, and the files on a VM that differ from the repository's, which #505 records.
 """
 
 from __future__ import annotations
@@ -37,7 +43,7 @@ from .halt import Halt
 __all__ = ["PAGE_ROUTES", "PageRoute", "page_route_changes"]
 
 _PACKAGE = "src/ithildinruntime"
-_UNITS = "host/shadow/systemd"
+_HOST = "host/shadow"
 _POLICIES = "infra/modules/bootstrap/tests/policies"
 
 # How each route's process builds its pager, titles the page and posts it.
@@ -71,6 +77,20 @@ _LIMITS = (
     "PAGE_AGAIN_LATER",
 )
 _ALARM = ("ALARM_FORMAT", "Alarm", "Kind", "_PREFIX", "_one_line")
+# How the host writes each process the address it pushes to, in this file of the repository.
+_PROVISION = "host/ithildin_provision.py"
+_ADDRESS = (
+    "Aws.parameters",
+    "INSIDE",
+    "OWN",
+    "RUN",
+    "_address",
+    "settings_of",
+    "toml",
+    "write_file",
+    "write_settings",
+)
+_SETTINGS_UNIT = "systemd/ithildin-settings.service"
 
 
 @dataclass(frozen=True)
@@ -80,7 +100,8 @@ class PageRoute:
     says: str
     # Each file under the package, and the parts of it that push the page.
     code: Mapping[str, tuple[str, ...]]
-    unit: str
+    # The host's files, under `_HOST`, the unit that runs the code first.
+    files: tuple[str, ...]
     # Each policy file of a role, and the statement of it, by its `Sid`.
     statements: tuple[tuple[str, str], ...]
     # The short names, in `core.DRILLS`, of the drills whose push takes this route.
@@ -128,7 +149,7 @@ PAGE_ROUTES: Mapping[str, PageRoute] = MappingProxyType(
                     "runtime/supervisor/deadline.py": _LIMITS,
                 }
             ),
-            unit="ithildin-monitoring@.service",
+            files=("systemd/ithildin-monitoring@.service", _SETTINGS_UNIT),
             statements=(
                 ("monitoring", "CreateItsStagesBlobsAndPages"),
                 ("vm", "ReadThePingAndPushAddresses"),
@@ -170,7 +191,11 @@ PAGE_ROUTES: Mapping[str, PageRoute] = MappingProxyType(
                     "runtime/supervisor/deadline.py": _LIMITS,
                 }
             ),
-            unit="ithildin-forwarder.service",
+            files=(
+                "systemd/ithildin-forwarder.service",
+                _SETTINGS_UNIT,
+                "journald.conf.d/ithildin.conf",
+            ),
             statements=(("vm", "ReadThePingAndPushAddresses"),),
             drills=("switch-cancel-late", "claim-wait-long"),
         ),
@@ -194,9 +219,13 @@ def _parts(route: PageRoute, root: Path, environment: str) -> dict[str, str | No
     for file, names in route.code.items():
         for name in names:
             parts[f"{name} in {file}"] = _code(root / _PACKAGE, file, name)
-    parts[route.unit] = _read(root / _UNITS / route.unit)
+    for file in route.files:
+        parts[file] = _read(root / _HOST / file)
+    for name in _ADDRESS:
+        parts[f"{name} in {_PROVISION}"] = _code(root, _PROVISION, name)
     for policy, sid in route.statements:
         parts[f"the permission {sid} of {policy}"] = _statement(root, policy, sid, environment)
+        parts[f"what {policy} is refused"] = _refusals(root, policy, environment)
     return parts
 
 
@@ -214,17 +243,31 @@ def _read(path: Path) -> str | None:
         return None
 
 
-def _statement(root: Path, policy: str, sid: str, environment: str) -> str | None:
-    """The one statement `sid` of a role's policy, with the environment's name taken out."""
+def _statements(root: Path, policy: str, environment: str) -> list[dict] | None:
     text = _read(root / _POLICIES / environment / f"{policy}.json")
     try:
         body = json.loads(text) if text is not None else None
     except ValueError:
         body = None
-    statements = body.get("Statement") if isinstance(body, dict) else None
-    if not isinstance(statements, list):
+    held = body.get("Statement") if isinstance(body, dict) else None
+    if not isinstance(held, list) or not all(isinstance(one, dict) for one in held):
         return None
-    found = [one for one in statements if isinstance(one, dict) and one.get("Sid") == sid]
-    if len(found) != 1:
+    return held
+
+
+def _statement(root: Path, policy: str, sid: str, environment: str) -> str | None:
+    """The one statement `sid` of a role's policy, with the environment's name taken out."""
+    found = [one for one in _statements(root, policy, environment) or () if one.get("Sid") == sid]
+    return _neutral(found[0], environment) if len(found) == 1 else None
+
+
+def _refusals(root: Path, policy: str, environment: str) -> str | None:
+    """Every statement of a role's policy that is no plain grant, in the policy's order."""
+    held = _statements(root, policy, environment)
+    if held is None:
         return None
-    return re.sub(rf"\b{environment}\b", "<environment>", json.dumps(found[0], sort_keys=True))
+    return _neutral([one for one in held if one.get("Effect") != "Allow"], environment)
+
+
+def _neutral(value: object, environment: str) -> str:
+    return re.sub(rf"\b{environment}\b", "<environment>", json.dumps(value, sort_keys=True))

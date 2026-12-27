@@ -70,10 +70,14 @@ NEVER_OPENED = "never_opened"
 
 # The gaps docs/design.md leaves open that a registration's `accepted_gaps` can name, each by
 # the words `gap` has to hold, with what it is. No paper sample opens until the owner has
-# accepted the first list. The second list refuses no opening, and a sample that opens with one
-# of its gaps left out can never be cited for the Live step, as docs/team-charter.md's
-# `### 5. Release` says. The owner's ruling on a reading outside its range is asked for at the
-# same moment, so it is named the same way.
+# accepted the first list. The second list refuses no opening. A sample that opens with one of
+# its gaps neither linked nor closed cannot be cited for the Live step, as
+# docs/team-charter.md's `### 5. Release` says. It holds rule 4's three gaps and rule 6's of
+# design.md's `### A backtest names what it could not have traded, and each model states how it
+# fails`, which #46 lists too, and the owner's ruling on a reading outside its range, which is
+# asked for at the same moment. A forward split the step check passes is left out, because
+# only a measurement of Schwab's restatement settles it, and no acceptance does.
+# `tests/test_registration.py` pins both lists.
 PAPER_GAPS: Mapping[str, str] = MappingProxyType(
     {"frozen quote": "a quote that stopped updating can read as a current one"}
 )
@@ -88,6 +92,9 @@ LIVE_GAPS: Mapping[str, str] = MappingProxyType(
         "low price buys more": (
             "a price read low can buy more shares, bounded only by the cap that reads no price"
         ),
+        "split error reads as a move": (
+            "an error of any size in a split's record passes as a real move"
+        ),
         "false split hides a move": (
             "a false split record on an instrument not held can hide a move"
         ),
@@ -95,7 +102,8 @@ LIVE_GAPS: Mapping[str, str] = MappingProxyType(
             "a wrong split ratio in history can hide a move from the stress move"
         ),
         "small reverse split": (
-            "a reverse split the step check passes and Schwab does not restate reads as a move"
+            "a reverse split the step check passes and Schwab does not restate reads as a move, "
+            "until a measurement of one is pinned"
         ),
         "split in a covered span": (
             "a split inside a span the file's covered rows say holds none reads as a move"

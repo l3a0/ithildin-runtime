@@ -140,6 +140,7 @@ Two credentials keep duties apart only if a different principal holds each. So a
 | Clear an account's lease | The owner or the operator | The owner |
 | Write an override | The owner or the operator | The owner |
 | Change the hard caps | The owner | The owner |
+| Open a registered sample the owner merged, or withdraw an opening that never reached the journal | The owner or the operator, on paper alone | Nobody |
 | Return a tightened limit to its value at the sample's opening | Not decided | The owner |
 | Use the switch that stops restarts and scaling | The operator | The owner |
 | Confirm a fill the platform did not send, as the broker's own trade or another's | The owner | The owner |
@@ -160,7 +161,7 @@ The tool runs on a laptop from a checkout of this repository, under the person's
 
    The tool reaches each account through the AWS profile named for its environment, `ithildin-<environment>`, so `shadow1` through `ithildin-shadow` and `paper1` through `ithildin-paper`. Each assumes its account's role from `ithildin-owner`, and step 2 of [Reach the shadow account](#reach-the-shadow-account) and of [Reach the paper account](#reach-the-paper-account) adds it. The tool assumes that role afresh, under a session policy that allows only reading, writing, deleting and listing the account's own bucket, `ithildin-runtime-<environment>`, and denies every `ssm:`, `kms:` and `sts:` action, so a fault in the tool cannot read the broker key, write a parameter or reach IAM. `ithildin restart off` and `ithildin restart on` are the exception. They assume the role under a policy that allows only reading and writing the environment's restart switches, under `/ithildin/<environment>/restart/`, and denies every other action and every other parameter. `ithildin dashboard` assumes the role under a narrower policy, which allows only getting and listing the bucket and denies every other action outright, because the page stays open for hours. It also refuses getting the account and settings pages that execution's recover and close stages store under each run, and the send stage's reads of the broker, since the dashboard reads none of them. The settings pages hold the account's whitelist of withdrawal addresses. `RefuseTheBrokersPages`, in the bootstrap module's `roles.tf`, lists these keys. An explicit deny wins over any allow, so not even a bucket policy can grant that session a write. `ithildin alarm explain` assumes the role under a policy that allows only `logs:FilterLogEvents` on the account's host log group, `/ithildin/<environment>/host`, and denies every other action, so its session cannot reach the bucket or any other log group. The profile itself keeps the whole role, because OpenTofu and the AWS CLI use it too, so the session policy does not guard against other code running in the tool's process. A profile that names no role, or no `source_profile` to assume it from, cannot be narrowed, so the command ends for that account in one line that names this step. A profile the laptop lacks ends the command for that account in one line that names it, and `ithildin status`, `ithildin halt explain` or `ithildin alarm explain` with no `--account` still prints every other account. The named profile wins over keys a runbook step exported into the shell, so a tab holding one account's keys still reaches each account with its own role.
 2. Run a command as `uv run --locked --extra ithildin ithildin <command>`, such as `uv run --locked --extra ithildin ithildin stop clear --account shadow1 --fired <entry> --reason "<why>"`. The `ithildin` extra adds what botocore needs to read a login made with `aws login`.
-3. Read the one line each step prints. Each entry a person's command journals, `clear`, `stop_cleared`, `switch_pull_named`, `switch_clear_named`, `strategy_off`, `strategy_on` and `outside_fill`, names the caller's ARN, which AWS's STS gives, as `by`, and the reason the person gave. The `stop_fired` and `stop_stored` it writes to complete a firing carry no `by`, as the latch's do not.
+3. Read the one line each step prints. Each entry a person's command journals, `clear`, `stop_cleared`, `switch_pull_named`, `switch_clear_named`, `strategy_off`, `strategy_on`, `outside_fill` and `sample_opened`, names the caller's ARN, which AWS's STS gives, as `by`, and all but `sample_opened` the reason the person gave. The `stop_fired` and `stop_stored` it writes to complete a firing carry no `by`, as the latch's do not.
 
 Before a command journals the entry it is named for, the tool asks GitHub, through `gh`, whether every release still running, and the pin the next session takes, reads that entry's kind. It refuses while one does not, because the journal halts on a kind its release does not read, and it says which release and which commit. It takes each release's commit from the record that let the digest run in the account's own bucket: shadow's deploy record under `release/deploys/`, or paper's promotion record under `release/promotions/`, whose commit the promotion job copied from shadow's deploy record. It reads the deploy record first, as the VM's start check does, and never reads another environment's bucket. A release with neither record, or whose record is not a JSON object or names another digest, no digest or no commit, refuses every command the check runs for. The line names the key of the record it found wrong, or both keys where neither is stored, and says to tell the owner. Only a hand write or a hand delete leaves any of these, so tell the owner, and write no record by hand, because the VM's start check would also accept one. A pin, or a supervisor start of a run from yesterday on that stored no clean stop, that names no digest refuses every clear that would write, and the line names its key. Only a hand write leaves either, so tell the owner rather than rewrite the record. A start's refusal ends once that run stops cleanly or is older than yesterday. A pin's ends on shadow once the next deploy pins a digest. On paper a promotion refuses such a pin, as the `check-failed` row under [When the promotion job refuses or waits](#when-the-promotion-job-refuses-or-waits) says. A GitHub it cannot reach refuses too, as [Each blob names what made it](design.md#rule-5-each-blob-names-what-made-it) asks of every writer. The two commands that stop trading, `switch pull` and `strategy off`, write their blob once STS has opened the account's session, and before they ask STS who the caller is, GitHub or the journal anything, because the blob is what stops trading. Where the session does not open, the stop writes nothing, and its line says this run wrote no stop. The session's own line names its cure, and where the login has expired or is missing, the switch written by hand needs the same sign-in, so the line adds a step only on an account with a broker: the broker's own console. Where any of them refuses or does not answer, the stop stands unjournaled, and the line says so and why. Where the journal's append itself gets no answer, the tool reads the journal once. An entry the read shows is journaled. Where the read shows none, or fails, the line says whether the stop is journaled is not known, because the append can still land. A stop's own write that gets no answer is settled the same way: the tool reads the blob, and where its stored checksum is the one of this run's body, whose random value no other run shares, the write is this run's, and the run goes on and journals it. Otherwise, since a version it finds may be one from before this run that a release may already hold, it never says the stop is in force. It says the stop may not be, and names `ithildin status`, where a version stands or a create with no answer may still land, and that it is not where none stands. Running either again once that is fixed writes and journals a stop of its own, and the version it replaces stays unjournaled.
 
@@ -471,7 +472,7 @@ This journals a `strategy_on` naming the version of the off switch it deletes, t
 
 Only the first is checked today. Nothing records a close still under way yet, so the command says it did not check that.
 
-A strategy that its registration's retiring check retired can be switched on and still sends no order, because its halt stands until a newer registration's sample opens. `ithildin sample open` needs the strategy switched on, so refusing here would leave neither command possible. The command names that halt.
+A strategy that its registration's retiring check retired can be switched on and still sends no order, because its halt stands until a newer registration's sample opens. `ithildin sample open` needs the strategy switched on, so refusing here would leave neither command possible. The command names that halt, and says it did not check whether `main` holds a newer registration.
 
 On a live account only the owner may. On shadow and paper the operator may too, through a role the bucket's `off_switch_clearer_arns` names, and shadow has no operator's role until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds it.
 
@@ -643,22 +644,23 @@ It refuses unless all of these hold.
 
 1. The registration is on `main`, with no declared end, and the release paper's pin names holds the same bytes.
 2. The checkout that runs the command holds the release's own rules. Otherwise it names the commit to run from.
-3. The session the registration names is the next one, the session before it has closed, and no supervisor has started its run.
+3. The session the registration names is the next one, the session before it has closed, and it is before 09:00 New York time on the day it names, when the host's timer starts its run.
 4. Paper's account runs the strategy in that release, and the strategy is switched on.
 5. The kill switch is clear, the loss stop has not fired, and no halt holds the account or the strategy, other than one that retired it under an earlier registration.
 6. The strategy holds no position and has no working order, and no other sample is open on the account.
 7. The release's decision path is the version the registration names, and none of the strategy's cost terms is a placeholder.
 8. Every alarm the sample needs is built, and each route to the phone has a passing drill, as [What a sample's opening asks of the drills](halts-and-drills.md#what-a-samples-opening-asks-of-the-drills) says.
 9. The registration links the owner's acceptance of each gap an opening needs one for, which `PAPER_GAPS` in `core/registration.py` lists.
-10. Every release still running reads `sample_opened`, and `main` calls no registration `never_opened` that the journal opened.
+10. Every release still running reads `sample_opened`.
+11. `main` holds the registration of every sample the journal opened, byte for byte, and calls none of them `never_opened`.
 
 It also says whether a pass could be cited for the Live step, by each acceptance in `LIVE_GAPS` the registration does not link. That refuses nothing.
 
-Then it writes two records, `opened.json` and the journal's `sample_opened`, in that order. Run again, it finishes an opening that stopped between them, or says which entry already opened the sample.
+Then it writes two records, `opened.json` and the journal's `sample_opened`, in that order. It reads paper's pin again between them, and stops where a promotion moved it. Run again, it finishes an opening that stopped between them, or says which entry already opened the sample. It opens no sample whose `ended.json` is stored.
 
 ###### `ithildin sample withdraw --registration <name> --reason <why>`
 
-This closes an opening that stopped after `opened.json` and was not finished before its session started. Until it runs, each release paper takes owes that sample a replay. It refuses while the journal holds the opening, and until the session the registration names has closed. It stores a withdrawal at `ended.json`, create-only, and run again it says when the sample was withdrawn.
+This closes an opening that stopped after `opened.json` and was not finished before its session started. Until it runs, each release paper takes owes that sample a replay. It refuses while the journal holds the opening, and until the session the registration names has closed. It stores a withdrawal at `ended.json`, create-only, and run again it says when the sample was withdrawn. That registration can open no more.
 
 #### What a command outside the stop group asks of a person
 
@@ -2282,7 +2284,9 @@ The bucket's policy refuses every principal a rewrite or a delete of `opened.jso
    aws s3api get-bucket-policy --profile ithildin-paper --region us-east-1 --bucket ithildin-runtime-paper --query Policy --output text | grep -o 'accounts/\*/samples/\*' | wc -l
    ```
 
-3. **Apply shadow's bucket** the same way from a tab holding shadow's keys, on `infra/shadow/bucket`, with `-var-file=$HOME/.config/ithildin-runtime/shadow-bucket.tfvars` on the plan, without which it removes all of paper's promotion reads. Expect the same two additions and nothing else. No sample runs on shadow, and the module is one for every environment.
+   Then end paper's keys.
+
+3. **Apply shadow's bucket** the same way from a tab holding shadow's keys, on `infra/shadow/bucket`, with `-var-file=$HOME/.config/ithildin-runtime/shadow-bucket.tfvars` on the plan, without which it removes all of paper's promotion reads. Expect the same two additions and nothing else. No sample runs on shadow, and the module is one for every environment. Then end shadow's keys.
 4. **Run the drift check** with `gh workflow run drift.yml --repo l3a0/ithildin-runtime`, and expect `pass: compared` for paper and for shadow in its summary.
 
 Test's bucket takes the same policy from the merge's own `tofu apply (test)` job.
@@ -2500,7 +2504,7 @@ A VM reads the push topic and the dead-man address once, at its first boot, beca
    5. Write the new check's own ping address, `https://hc-ping.com/<uuid>`, with `read -rs address`, then `printf '%s' "$address" | aws ssm put-parameter --name /ithildin/<e>/heartbeat/dead_man --type SecureString --overwrite --value file:///dev/stdin`, then `unset address`.
    6. Send the check a failure through the parameter, as sub-step 8 of step 5 of shadow's setup does, and expect `OK HTTP 200`, the check down, and the page on the new topic and in the inbox and on no other topic. No VM pings the check yet, so a failure is safe now, and a failure to a running check would leave it down and silent.
    7. Pause the check, with its manual resume left off, so the new VM's first ping resumes it.
-5. **Show the new address works**, by steps 1 to 4 of [Drill the push topic](#drill-the-push-topic), with `<e>`'s names, which need no VM. Expect each push on the new topic and on no other, the old one included, then unsubscribe the phone from the old topic.
+5. **Show the new address works**, by steps 1 to 4 of [Drill the push topic](#drill-the-push-topic), with `<e>`'s names, which need no VM. Expect each push on the new topic and on no other, the old one included, then unsubscribe the phone from the old topic. On paper, record the drill again with [`ithildin drill record`](#record-a-drill), because a `push-topic` record from before the new address shows nothing about it, and `ithildin sample open` cannot see that the address changed.
 
 ##### List what the compromise wrote, and remove what it wrote ahead
 
@@ -5214,26 +5218,30 @@ Two things no command checks. Each is done once, and its result goes as a dated 
 
 #### Open it
 
-1. **Merge the registration** as the owner, on a day that leaves a night for the promotion job before the session it names. The session is the next one after the night paper takes the release holding it.
-2. **Check it on any day** before then, from a checkout of the commit the command names, signed in as [How to run the tool](#how-to-run-the-tool) says. The command reads shadow's bucket too, so both profiles must answer.
+1. **Check the comments the registration links**, before the merge. Each has to be on [#46](https://github.com/l3a0/ithildin-runtime/issues/46), written by the owner for this strategy and sample, dated before the day the sample opens, and not edited since. The command reads that a link is there and not what it says.
+2. **Merge the registration** as the owner, on a day that leaves a night for the promotion job before the session it names. The session is the next one after the night paper takes the release holding it.
+3. **Check it on any day** before then, from a checkout of the commit the command names, signed in as [How to run the tool](#how-to-run-the-tool) says. The command reads shadow's bucket too, so both profiles must answer.
 
    ```bash
    uv run --locked --extra ithildin ithildin sample open --registration <name> --check
    ```
 
    Each `refuses:` line names what is left. A line that a route changed names the drills that show it, and one passing run on shadow is enough.
-3. **Open it** after the session before has closed and before 09:00 New York time on the day it names, when the supervisor starts that session's run:
+4. **Open it** after the session before has closed and before 09:00 New York time on the day it names, when the host's timer starts that session's run. The promotion job gives paper a new release between 23:00 and 12:45 UTC. An opening made before that night's promotion was checked against the release it replaces, so open after it where the morning allows:
 
    ```bash
    uv run --locked --extra ithildin ithildin sample open --registration <name>
    ```
 
    Expect a last line naming the journal entry that opens the sample and the first session it counts.
-4. **Where it stopped partway**, run the same command again before that session starts. It finishes the opening or says it is done.
+5. **Where it stopped partway**, run the same command again before 09:00. It finishes the opening or says it is done.
+6. **Save what each cost was read from**, on the same day. Save the page behind each source the registration names, for a term counted or left out, with its date and outside the repository, because the vendor's page can change. The same pages are saved again when the sample ends.
+
+Nothing asks these questions again once the sample is open. A route that changes during the sample asks for no drill, so its next page is the first to show it.
 
 #### When the session was missed
 
-An opening is journaled before its session starts, or never.
+An opening is journaled before 09:00 New York time on the day it names, or never.
 
 1. **Nothing was written.** Nothing was spent. The owner merges a new registration naming a later session, and an end file for the old one whose cause is `never_opened`.
 2. **`opened.json` alone was written.** Do the same, and once the missed session has closed run:

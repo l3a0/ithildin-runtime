@@ -144,6 +144,12 @@ class GitHub(Protocol):
         ...
 
 
+# The most bytes of an archive of this repository, packed and unpacked. On 2026-12-27 one was
+# 4.9 MB packed.
+_PACKED = 50_000_000
+_UNPACKED = 500_000_000
+
+
 class GhCli:
     """GitHub through the `gh` command, under the person's own login."""
 
@@ -199,13 +205,16 @@ class GhCli:
         """Download and unpack GitHub's archive of the repository, whose one folder it returns.
 
         The files are read and never run. `tarfile`'s `data` filter refuses a member that
-        would land outside `into`.
+        would land outside `into`, and an archive past either bound is refused before any
+        file of it is written.
         """
         if ref != "main" and _COMMIT.fullmatch(ref) is None:
             raise Refused(f"{ref!r} is neither main nor a commit")
+        # A tag can share the branch's short name.
+        asked = "refs/heads/main" if ref == "main" else ref
         try:
             done = self._run(
-                ["gh", "api", f"repos/{self._repository}/tarball/{ref}"],
+                ["gh", "api", f"repos/{self._repository}/tarball/{asked}"],
                 check=False,
                 capture_output=True,
             )
@@ -214,7 +223,14 @@ class GhCli:
         if done.returncode != 0:
             raise Unreachable(f"GitHub gave no archive of the repository at {ref}")
         try:
+            if len(done.stdout) > _PACKED:
+                raise ValueError("the archive is larger than its bound")
             with tarfile.open(fileobj=io.BytesIO(done.stdout), mode="r:gz") as archive:
+                size = 0
+                for member in archive:
+                    size += member.size
+                    if size > _UNPACKED:
+                        raise ValueError("the archive's files are larger than their bound")
                 archive.extractall(into, filter="data")
             (folder,) = into.iterdir()
         except (tarfile.TarError, OSError, EOFError, ValueError) as error:

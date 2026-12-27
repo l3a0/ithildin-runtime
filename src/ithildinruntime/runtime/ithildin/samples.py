@@ -20,8 +20,10 @@ command's own checks are what stand between a merged file and a counted run.
    promotion job that each release from then on owes the sample a replay, and the journal's
    `sample_opened` second, which is the opening. A second run finds the first write and
    finishes it, or finds both and reports the opening as done. The entry is built on the view
-   that was checked, so another writer's entry sends the account's checks round again.
-5. **An opening is journaled before its session starts, or never.** A command that stopped
+   that was checked, so another writer's entry sends the account's checks round again. The
+   account's stops are read last, after every download, and paper's pin is read again between
+   the writes, since a promotion that listed the samples before the first would owe no replay.
+5. **An opening is journaled before its session's run starts, or never.** A command that stopped
    between the two writes and was not run again in time leaves `opened.json` alone, which
    holds nothing back and has each release owe a replay of a sample that never opened.
    `sample withdraw` closes it with a `SampleNeverOpened`, once that session has closed.
@@ -38,8 +40,10 @@ from __future__ import annotations
 import ast
 import tempfile
 from collections.abc import Callable, Iterator, Mapping
-from datetime import UTC, datetime
+from contextlib import contextmanager
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 from ithildinruntime.core import (
     ACCOUNTS,
@@ -55,6 +59,7 @@ from ithildinruntime.core import (
     BlobStore,
     CodecError,
     DrillRecord,
+    ExchangeTime,
     Halt,
     KeyExists,
     PageRoute,
@@ -86,6 +91,7 @@ from ithildinruntime.core import (
     sample_opened_key,
     sha256_of,
     starts_prefix,
+    to_utc,
 )
 from ithildinruntime.journal import NumberTaken, SampleOpenedEntry, View, read_stop
 
@@ -106,7 +112,22 @@ _RULES = (
     "runtime/ithildin/samples.py",
 )
 _PLACEHOLDER = "placeholder"
+_ASSUMED = "assumed"
 _TOPIC = "push-topic"
+# When the host's timer starts a session's run, which `runtime/deployment.py` calls
+# `SESSION_TIMER`. The tool may not import it, so `tests/test_sample_open.py` holds them equal.
+_RUN_STARTS = ExchangeTime(time(9, 0))
+# How long the owner's word that a push on paper's topic arrived counts, as
+# docs/halts-and-drills.md's `### How a drill counts toward a gate` says.
+_CONFIRMED_FOR = timedelta(days=31)
+
+
+class _Release(NamedTuple):
+    """The release paper's pin names, the commit it was built from and the files at it."""
+
+    digest: str
+    commit: str
+    root: Path
 
 
 class _Files:
@@ -179,14 +200,13 @@ def sample_open(
     with tempfile.TemporaryDirectory() as folder:
         files = _Files(tools.github, Path(folder))
         found = answers.ask("the release paper takes next", lambda: _release(tools.store, files))
-        release = None if found is None else found[1]
+        release = None if found is None else found.root
         registration = _registration(answers, files, found, name, view)
         if registration is not None:
             _session(answers, tools, account, registration)
             if release is not None:
                 _strategy_in(answers, release, account, registration)
             _gaps(answers, registration)
-        _account(answers, tools, account, view, registration, name)
         answers.ask(
             "whether every running release reads the opening",
             lambda: check(tools.store, account, ["sample_opened"], tools.github, tools.now()),
@@ -207,12 +227,14 @@ def sample_open(
                 else _decision_path(answers, release, registration)
             ),
         )
+        # Last, so no stop that lands while the files download goes unread.
+        _account(answers, tools, account, view, registration, name)
     if answers.refused:
         raise Refused(
             f"{answers.refused} of the answers above refuse the opening of {name}"
             + (". Nothing was written" if not checking else "")
         )
-    if registration is None or caps is None or path is None:
+    if found is None or registration is None or caps is None or path is None:
         raise Refused("an answer the opening needs is missing, which is a fault of this command")
     if checking:
         say(f"{name} could open now on {account.name}. --check wrote nothing")
@@ -227,10 +249,16 @@ def sample_open(
         by,
     )
     _bounds(entry)
+    # The downloads take time, and a record stored past the start could only be withdrawn.
+    _in_time(tools, account, registration)
     _write(tools, account, registration, by, say)
+    with _halfway(name):
+        if _pin(tools.store) != found.digest:
+            raise Refused("paper's pin moved while this command ran")
     for turn in range(_VIEWS):
         if turn:
-            view = _view(journal)
+            with _halfway(name):
+                view = _view(journal)
             if _reported(view, name, say):
                 return
             again = _Answers(say)
@@ -240,7 +268,8 @@ def sample_open(
                     f"another writer's entry came first, and {again.refused} of the answers above "
                     f"now refuse. {_half(name)}"
                 )
-        _in_time(tools, account, registration)
+        with _halfway(name):
+            _in_time(tools, account, registration)
         try:
             ack, _ = journal.record(view, entry, tools.now())
         except NumberTaken:
@@ -365,9 +394,25 @@ def _half(name: str) -> str:
     """What a run that stopped between the two writes leaves, and what a person does next."""
     return (
         f"The record of the opening may stand without its entry. Run `ithildin sample open "
-        f"--registration {name}` again before the session starts, which finishes it, or once that "
-        f"session has closed, `ithildin sample withdraw --registration {name} --reason <why>`"
+        f"--registration {name}` again before that session's run starts, which finishes it, or "
+        f"{_withdraw(name)}"
     )
+
+
+def _withdraw(name: str) -> str:
+    return (
+        "once the session it was to open on has closed, "
+        f"`ithildin sample withdraw --registration {name} --reason <why>`"
+    )
+
+
+@contextmanager
+def _halfway(name: str) -> Iterator[None]:
+    """Adds what the first write leaves to a refusal that comes after it."""
+    try:
+        yield
+    except (Refused, Unreachable) as error:
+        raise type(error)(f"{error}. {_half(name)}") from None
 
 
 def _read(store: BlobStore, key: str) -> bytes | None:
@@ -394,12 +439,17 @@ def _opened(store: BlobStore, account: Account, name: str) -> SampleOpened | Non
     return found
 
 
-def _release(store: BlobStore, files: _Files) -> tuple[str, Path]:
-    """The commit of the release paper's pin names, and the files at it."""
+def _pin(store: BlobStore) -> str:
     digest = _json(store, release_pin_key(), "paper's pin").get("digest")
     if not is_digest(digest):
         raise Refused(f"{release_pin_key()} names no digest")
-    commit = commit_of(store, str(digest), "paper's pin")
+    return str(digest)
+
+
+def _release(store: BlobStore, files: _Files) -> _Release:
+    """The release paper's pin names, whose rules have to be this checkout's."""
+    digest = _pin(store)
+    commit = commit_of(store, digest, "paper's pin")
     root = files.at(commit)
     other = [one for one in _RULES if not _same(_HERE / one, root / _PACKAGE / one)]
     if other:
@@ -407,7 +457,7 @@ def _release(store: BlobStore, files: _Files) -> tuple[str, Path]:
             f"this checkout's {', '.join(other)} is not the release's, so its answers could be "
             f"another release's. Run the command from a checkout of commit {commit}"
         )
-    return commit, root
+    return _Release(digest, commit, root)
 
 
 def _same(one: Path, other: Path) -> bool:
@@ -420,7 +470,7 @@ def _same(one: Path, other: Path) -> bool:
 def _registration(
     answers: _Answers,
     files: _Files,
-    release: tuple[str, Path] | None,
+    release: _Release | None,
     name: str,
     view: View,
 ) -> Registration | None:
@@ -431,6 +481,14 @@ def _registration(
 
     def main() -> Registration:
         every = load_registrations(folder)
+        merged = {(one.name, one.sha256) for one in every}
+        for seq, one in view.samples.items():
+            if (one.registration, one.registration_sha256) not in merged:
+                answers.refuses(
+                    f"entry {seq} opened the sample {one.registration}, and main holds no "
+                    "registration of that name with the bytes it opened on. A sample left out of "
+                    "the batch that way loosens every later level"
+                )
         for one in every:
             end = load_end(folder, one)
             if end is None or end.cause != NEVER_OPENED:
@@ -452,13 +510,13 @@ def _registration(
     if found is None:
         return None
     if release is not None:
-        path = release[1] / _PACKAGE / "registrations" / f"{name}.toml"
+        path = release.root / _PACKAGE / "registrations" / f"{name}.toml"
         if _same(folder / f"{name}.toml", path):
             answers.holds(f"{name} is on main and in paper's release, byte for byte")
         else:
             answers.refuses(
-                f"paper's release, at commit {release[0][:12]}, holds no copy of {name} equal to "
-                "main's. Wait for the release that holds it to reach paper"
+                f"paper's release, at commit {release.commit[:12]}, holds no copy of {name} equal "
+                "to main's. Wait for the release that holds it to reach paper"
             )
     return found
 
@@ -475,18 +533,19 @@ def _in_time(tools: Tools, account: Account, registration: Registration) -> None
     """Refuse unless the registered session is the next to open and nothing of it has started.
 
     The session before has to have closed, because the strategy could still trade in it. The
-    supervisor starts a run before its session opens and reads the journal then, so a stored
-    start of that run is a session already under way.
+    host's timer starts a run before its session opens, and its supervisor reads the journal
+    before it stores its start. So the timer's own time ends the window, whether or not a start
+    is stored, and a start stored before that time ends it too.
     """
     table, now = load_sessions(), tools.now()
     day = registration.opens_on
     prior = table.opened_by(now)
     following = table.after(prior.day)
     late = (
-        f"the session of {day} has started, so {registration.name} can open no more. No session "
-        "counted. The owner merges a new registration with a new date"
+        f"the run of {day} has started or was due to, so {registration.name} can open no more. No "
+        "session counted. The owner merges a new registration with a new date"
     )
-    if day <= prior.day:
+    if day <= prior.day or now >= to_utc(day, _RUN_STARTS, table):
         raise Refused(late)
     if day != following.day:
         raise Refused(f"it opens on {day}, and the next session is {following.day}")
@@ -555,7 +614,7 @@ def _account(
 
     def switch() -> None:
         if read_kill_switch(store, account.name) is not None:
-            raise Refused("it is pulled")
+            raise Refused("it is pulled. `ithildin switch clear` ends a pull")
         answers.holds("the kill switch is clear")
 
     def stop() -> None:
@@ -564,7 +623,7 @@ def _account(
         )
         if state is not StopState.ABSENT:
             why = "" if error is None else f" ({type(error).__name__})"
-            raise Refused(f"it reads as {state.value}{why}")
+            raise Refused(f"it reads as {state.value}{why}. `ithildin stop clear` clears a firing")
         answers.holds("the loss stop has not fired")
 
     def halts() -> None:
@@ -585,9 +644,16 @@ def _account(
             if one.unread or one.registration != name
         ]
         for one in others:
+            begun = one.registration and not one.unread and _held(view, one.registration) is None
             answers.refuses(
                 f"the sample {one.registration or 'whose name could not be read'} counts as open: "
                 f"{one.why}"
+                + (
+                    f". The journal holds no opening of it, so {_withdraw(one.registration)} "
+                    "closes it"
+                    if begun
+                    else ""
+                )
             )
         standing = view.open_sample
         if standing is not None:
@@ -595,11 +661,21 @@ def _account(
                 f"entry {standing} opened the sample {view.samples[standing].registration}, which "
                 "has not ended"
             )
+        ended = sample_ended_key(account.name, name)
+        if _read(store, ended) is not None:
+            raise Refused(
+                f"{ended} is stored, so {name} was closed and can open no more. The owner merges "
+                "a new registration with a new date"
+            )
         mine = _opened(store, account, name)
         if mine is not None and registration is not None:
             if mine.registration_sha256 != registration.sha256:
                 raise Refused(f"an opening of {name} was begun from another file than main's")
-            answers.note(f"an opening of {name} was begun at {mine.at:%Y-%m-%dT%H:%M}Z")
+            answers.note(
+                f"an opening of {name} was begun at {mine.at:%Y-%m-%dT%H:%M}Z and has no entry. "
+                f"This command finishes it before that session's run starts, or {_withdraw(name)} "
+                "closes it"
+            )
         if not others and standing is None:
             answers.holds(f"no other sample is open on {account.name}")
 
@@ -618,7 +694,7 @@ def _account(
         except BlobMissing:
             answers.holds(f"{strategy} is switched on")
             return
-        raise Refused(f"{strategy} is switched off, by {key}")
+        raise Refused(f"{strategy} is switched off, by {key}. `ithildin strategy on` ends that")
 
     def flat() -> None:
         working = [i for i, one in view.live.items() if one.intent.strategy == strategy]
@@ -672,34 +748,42 @@ def _decision_path(answers: _Answers, release: Path, registration: Registration)
             f"{', '.join([*absent, *standing])}"
         )
     answers.holds(f"no cost term of {registration.strategy} is a placeholder")
+    for one in strategy.instruments:
+        if any(_source(term).startswith(_ASSUMED) for term in costs[one]):
+            answers.note(f"a cost term of {one} is assumed, and no fill has measured it")
     return version
 
 
+def _source(term: Mapping[str, object]) -> str:
+    return str(term.get("source", _PLACEHOLDER)).strip().casefold()
+
+
 def _stands_in(term: Mapping[str, object]) -> bool:
-    return str(term.get("source", _PLACEHOLDER)).strip().casefold().startswith(_PLACEHOLDER)
+    return _source(term).startswith(_PLACEHOLDER)
 
 
 def _gaps(answers: _Answers, registration: Registration) -> None:
-    accepted = {one.gap for one in registration.accepted_gaps}
+    accepted = {one.gap: one.accepted for one in registration.accepted_gaps}
     for gap, why in PAPER_GAPS.items():
         if gap in accepted:
-            answers.holds(f"the owner accepted the gap {gap!r}")
+            answers.holds(f"the registration links {accepted[gap]} for the gap {gap!r}")
         else:
             answers.refuses(f"the registration links no acceptance of the gap {gap!r}, that {why}")
-    for gap in sorted(accepted - set(PAPER_GAPS) - set(LIVE_GAPS)):
+    for gap in sorted(set(accepted) - set(PAPER_GAPS) - set(LIVE_GAPS)):
         answers.note(
             f"the accepted gap {gap!r} is on no list this release holds, so nothing reads it"
         )
     left = [(gap, why) for gap, why in LIVE_GAPS.items() if gap not in accepted]
     for gap, why in left:
         answers.note(
-            f"a pass could not be cited for the Live step: no acceptance of {gap!r} is linked. "
-            f"{why[0].upper()}{why[1:]}"
+            f"a pass could not be cited for the Live step unless this gap was closed: no "
+            f"acceptance of {gap!r} is linked. {why[0].upper()}{why[1:]}"
         )
     if not left:
         answers.note(
-            "every acceptance the Live step asks for before an opening is linked, so a pass could "
-            "be cited for it once the charter's other conditions hold"
+            "a comment is linked for every gap the Live step asks about before an opening, so a "
+            "pass could be cited for it once the charter's other conditions hold and each comment "
+            "is the owner's, on #46, for this strategy and sample, and older than the opening day"
         )
 
 
@@ -758,6 +842,11 @@ def _address(answers: _Answers, tools: Tools, account: Account) -> None:
     record = _passed(
         tools.store, account, (_TOPIC,), tools.now(), says, f"Run the drill {_TOPIC} on paper"
     )
+    if tools.now() - record.at > _CONFIRMED_FOR:
+        raise Refused(
+            f"the drill {record.drill} of {record.session} is older than {_CONFIRMED_FOR.days} "
+            f"days. Run the drill {_TOPIC} on paper"
+        )
     answers.holds(f"the drill {record.drill} of {record.session} shows {says}")
 
 

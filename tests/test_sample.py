@@ -69,7 +69,8 @@ def test_a_withdrawn_opening_is_closed_and_one_of_another_file_is_not(tmp_path: 
     _put(store, OPENED_KEY, OPENED)
     _put(store, ENDED_KEY, WITHDRAWN)
     assert sample.open_samples(store, ACCOUNT) == ()
-    for n, change in enumerate(({"registration": "chan-9"}, {"account": "p"}, {"format": 9})):
+    sha = {"registration_sha256": "b" * 64}
+    for n, change in enumerate(({"registration": "chan-9"}, {"account": "p"}, {"format": 9}, sha)):
         other = FolderStore(tmp_path / str(n))
         _put(other, OPENED_KEY, OPENED)
         _put(other, ENDED_KEY, replace(WITHDRAWN, **change))

@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from ithildinruntime.core import DRILLS, PAGE_ROUTES, page_route_changes
+from ithildinruntime.core import DRILLS, PAGE_ROUTES, page_route_changes, page_routes
 from ithildinruntime.runtime import units
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,12 +65,20 @@ APART = {
 }  # fmt: skip
 
 
+# What writes a process the address it pushes to, on the host, that is no part of the route.
+HOST_APART = {
+    "Aws", "INSTANCE", "Failed", "LAUNCH", "Machine", "NO_SETTINGS", "executions", "launch_word",
+    "say",
+}  # fmt: skip
+
+
 @cache
 def _module(file: str) -> tuple[Mapping[str, ast.AST], Mapping[str, tuple[str, str]]]:
     """What a file defines by name, and where each name it imports from the package lives."""
     defined: dict[str, ast.AST] = {}
     imported: dict[str, tuple[str, str]] = {}
-    for node in ast.parse((PACKAGE / file).read_text(encoding="utf-8")).body:
+    tree = ast.parse((PACKAGE / file).read_text(encoding="utf-8"))
+    for node in tree.body:
         if isinstance(node, ast.ClassDef | ast.FunctionDef):
             defined[node.name] = node
         elif isinstance(node, ast.TypeAlias):
@@ -120,11 +128,15 @@ def _reached(starts: Iterable[tuple[str, str]]) -> Iterator[tuple[str, str]]:
         yield file, name
         defined, imported = _module(file)
         for node in ast.walk(defined[name]):
+            # An import inside a function would name code this walk does not follow.
+            assert not isinstance(node, ast.Import | ast.ImportFrom), (file, name)
             if not isinstance(node, ast.Name):
                 continue
             if node.id in defined:
                 todo.append((file, node.id))
-            elif node.id in imported and (at := _found(*imported[node.id])) is not None:
+            elif node.id in imported:
+                at = _found(*imported[node.id])
+                assert at is not None, f"{file} imports {node.id}, and no file defines it"
                 todo.append(at)
 
 
@@ -152,7 +164,47 @@ def test_a_route_names_drills_that_push_and_a_unit_of_the_release(route: str) ->
     for drill in made.drills:
         assert DRILLS[drill].push
     # Paper runs the release's unit, which tests/test_host_units.py holds to shadow's text.
-    assert f"systemd/{made.unit}" in units.release_files()
+    assert made.files[0] in units.release_files()
+
+
+def test_each_route_lists_its_files_and_permissions() -> None:
+    settings = "systemd/ithildin-settings.service"
+    assert {name: (one.files, one.statements) for name, one in PAGE_ROUTES.items()} == {
+        "monitoring": (
+            ("systemd/ithildin-monitoring@.service", settings),
+            (("monitoring", "CreateItsStagesBlobsAndPages"), ("vm", "ReadThePingAndPushAddresses")),
+        ),
+        "forwarder": (
+            (
+                "systemd/ithildin-forwarder.service",
+                settings,
+                "journald.conf.d/ithildin.conf",
+            ),
+            (("vm", "ReadThePingAndPushAddresses"),),
+        ),
+    }
+    # The files a release does not carry are the same for both environments.
+    for file in {file for one in PAGE_ROUTES.values() for file in one.files}:
+        if file not in units.release_files():
+            shadow, paper = (ROOT / "host" / one / file for one in ("shadow", "paper"))
+            assert shadow.read_bytes() == paper.read_bytes(), file
+
+
+def test_the_code_that_writes_the_address_is_listed() -> None:
+    held: dict[str, ast.AST] = {}
+    for node in ast.parse((ROOT / page_routes._PROVISION).read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.ClassDef | ast.FunctionDef):
+            held[node.name] = node
+        elif isinstance(node, ast.Assign):
+            held |= {one.id: node for one in node.targets if isinstance(one, ast.Name)}
+    reached, todo = set(), ["write_settings"]
+    while todo:
+        name = todo.pop()
+        if name in reached or name in HOST_APART:
+            continue
+        reached.add(name)
+        todo += [n.id for n in ast.walk(held[name]) if isinstance(n, ast.Name) and n.id in held]
+    assert reached == {one for one in page_routes._ADDRESS if "." not in one}
 
 
 def test_no_part_of_a_route_differs_from_paper_to_shadow_today() -> None:
@@ -164,7 +216,9 @@ def test_a_part_that_cannot_be_read_counts_as_changed(tmp_path: Path) -> None:
     route = replace(PAGE_ROUTES["forwarder"], code={"adapters/alerts.py": ("LogAlerts", "gone")})
     assert page_route_changes(route, ROOT, ROOT) == ("gone in adapters/alerts.py",)
     changed = page_route_changes(route, tmp_path, ROOT)
-    assert len(changed) == 4 and page_route_changes(route, tmp_path, tmp_path) == changed
+    # Two names, three files, the permission and what its policy refuses, and the host's code.
+    assert len(changed) == 7 + len(page_routes._ADDRESS)
+    assert page_route_changes(route, tmp_path, tmp_path) == changed
 
 
 @pytest.mark.parametrize(
@@ -173,8 +227,9 @@ def test_a_part_that_cannot_be_read_counts_as_changed(tmp_path: Path) -> None:
 )
 def test_a_policy_that_holds_no_one_statement_counts_as_changed(body, tmp_path: Path) -> None:
     route = replace(PAGE_ROUTES["forwarder"], code={})
-    for folder in ("host/shadow/systemd", "infra/modules/bootstrap/tests/policies"):
+    for folder in ("host/shadow", "infra/modules/bootstrap/tests/policies"):
         shutil.copytree(ROOT / folder, tmp_path / folder)
+    shutil.copy(ROOT / "host/ithildin_provision.py", tmp_path / "host")
     path = tmp_path / "infra/modules/bootstrap/tests/policies/paper/vm.json"
     if body == "twice":
         policy = json.loads(path.read_text(encoding="utf-8"))
@@ -183,4 +238,5 @@ def test_a_policy_that_holds_no_one_statement_counts_as_changed(body, tmp_path: 
     path.write_bytes(body)
     assert page_route_changes(route, ROOT, tmp_path) == (
         "the permission ReadThePingAndPushAddresses of vm",
+        "what vm is refused",
     )

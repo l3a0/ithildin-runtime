@@ -61,6 +61,7 @@ from ithildinruntime.journal import (
     SampleOpenedEntry,
 )
 from ithildinruntime.runtime import ithildin
+from ithildinruntime.runtime.deployment import SESSION_TIMER
 from ithildinruntime.runtime.ithildin import samples
 from ithildinruntime.runtime.ithildin.clears import Tools
 from ithildinruntime.runtime.ithildin.release_check import Unreachable
@@ -76,6 +77,7 @@ PAPER, NAME, WRITER = "paper1", "chan-1", "f" * 32
 # Monday evening, after the close, with the sample to open on Tuesday.
 NOW = datetime(2026, 12, 28, 22, 0, tzinfo=UTC)
 DAY = date(2026, 12, 29)
+SECOND = timedelta(seconds=1)
 RELEASE, DRILLED = "c" * 40, "d" * 40
 PINNED, SHOWN = "sha256:" + "a" * 64, "sha256:" + "b" * 64
 OPENED_KEY, ENDED_KEY = sample_opened_key(PAPER, NAME), sample_ended_key(PAPER, NAME)
@@ -111,9 +113,11 @@ def base(tmp_path_factory: pytest.TempPathFactory) -> Path:
     for folder in (
         PACKAGE,
         Path("host/shadow/systemd"),
+        Path("host/shadow/journald.conf.d"),
         Path("infra/modules/bootstrap/tests/policies"),
     ):
         shutil.copytree(ROOT / folder, root / folder, ignore=skipped)
+    shutil.copy(ROOT / "host/ithildin_provision.py", root / "host")
     table = root / PACKAGE / "core/accounts.py"
     text = table.read_text(encoding="utf-8")
     at = text.index(f'name="{PAPER}"')
@@ -283,7 +287,7 @@ def test_a_check_says_every_answer_and_writes_nothing(world: World) -> None:
         "chan-1 is on main and in paper's release, byte for byte",
         "the session of 2026-12-29 is next and has not started",
         "paper1 runs chan_bollinger",
-        "the owner accepted the gap 'frozen quote'",
+        f"the registration links {COMMENT} for the gap 'frozen quote'",
         "the kill switch is clear",
         "the loss stop has not fired",
         "no halt, unmatched entry or fill in dispute holds the account",
@@ -332,18 +336,27 @@ def _working(world: World) -> None:
         add(journal, record, NOW)
 
 
+def _other_registered(world: World) -> str:
+    """The registration `other-1` on main, and the SHA-256 of its file."""
+    root = world.copy("main")
+    data = toml(_document(root / PACKAGE, opens_on=date(2026, 12, 7)))
+    (root / FILES / "other-1.toml").write_bytes(data)
+    return hashlib.sha256(data).hexdigest()
+
+
 def _another_sample(world: World) -> None:
-    add(world.journal(), _entry("other-1"), NOW)
+    add(world.journal(), _entry("other-1", _other_registered(world)), NOW)
 
 
-def _entry(name: str) -> SampleOpenedEntry:
+def _entry(name: str, registered: str = "a" * 64) -> SampleOpenedEntry:
     sha = "a" * 64
-    return SampleOpenedEntry(name, sha, CHAN, sha, date(2026, 12, 1), b"{}", sha, BY)
+    return SampleOpenedEntry(name, registered, CHAN, sha, date(2026, 12, 7), b"{}", sha, BY)
 
 
-def _ended_sample(world: World, name: str = "other-1") -> None:
+def _ended_sample(world: World, registered: str | None = None) -> None:
     journal = world.journal()
-    first = add(journal, _entry(name), NOW)
+    sha = _other_registered(world) if registered is None else registered
+    first = add(journal, _entry("other-1", sha), NOW)
     add(journal, SampleEndedEntry(first, "retired", "the fall reached its limit"), NOW)
 
 
@@ -417,9 +430,15 @@ def _path_moved(world: World) -> None:
     _edit(root / PACKAGE / f"strategies/{CHAN}.toml", "max_open_orders = 4", "max_open_orders = 3")
 
 
-def _rules_differ(world: World) -> None:
+def _signal_moved(world: World) -> None:
     root = world.copy(RELEASE)
-    path = root / PACKAGE / "core/drills.py"
+    path = root / PACKAGE / "alpha/bollinger.py"
+    path.write_bytes(path.read_bytes() + b"MORE = 1\n")
+
+
+def _rules_differ(world: World, file: str = "core/drills.py") -> None:
+    root = world.copy(RELEASE)
+    path = root / PACKAGE / file
     path.write_bytes(path.read_bytes() + b"# later\n")
 
 
@@ -443,6 +462,8 @@ def _drop(key: str) -> Callable[[World], None]:
 
 
 LATE = NOW + timedelta(days=1)
+# When the host's timer starts the run of the session, 09:00 in New York.
+RUN_AT = datetime(2026, 12, 29, 14, 0, tzinfo=UTC)
 # Each refusal alone: what is wrong, and every line it refuses by.
 ALONE: dict[str, tuple[Callable[[World], object], tuple[str, ...]]] = {
     "main holds no registration": (_no_registration, ("main holds no registration chan-1",)),
@@ -451,11 +472,14 @@ ALONE: dict[str, tuple[Callable[[World], object], tuple[str, ...]]] = {
     "the release holds another": (_release_differs, ("holds no copy of chan-1 equal to main's",)),
     "the session has passed": (
         lambda w: setattr(w, "now", LATE),
-        ("the session of 2026-12-29 has started",),
+        ("the run of 2026-12-29 has started or was due to",),
     ),
     "the session has just opened": (
         lambda w: setattr(w, "now", datetime(2026, 12, 29, 14, 30, tzinfo=UTC)),
-        ("the session of 2026-12-29 has started",),
+        ("the run of 2026-12-29 has started or was due to",),
+    ),
+    "its run was due and stored no start": (
+        lambda w: setattr(w, "now", RUN_AT), ("the run of 2026-12-29 has started or was due to",),
     ),
     "the session is not the next": (
         lambda w: w.register("main", RELEASE, opens_on=date(2026, 12, 30)),
@@ -481,6 +505,10 @@ ALONE: dict[str, tuple[Callable[[World], object], tuple[str, ...]]] = {
     ),
     "an account halt": (_account_halt, ("execution-book_differs-",)),
     "a strategy halt": (_strategy_halt, ("chan_bollinger/supervisor-unclean_stop-",)),
+    "a halt whose name is no firing's": (
+        lambda w: put(w.paper, f"accounts/{PAPER}/halts/{CHAN}/by-hand.json", b"{}"),
+        ("by-hand.json holds",),
+    ),
     "an unmatched order": (
         _unmatched, ("3 holds: ", "the strategy's positions and orders: journal paper1"),
     ),
@@ -489,8 +517,19 @@ ALONE: dict[str, tuple[Callable[[World], object], tuple[str, ...]]] = {
     "another sample in the journal": (
         _another_sample, ("entry 2 opened the sample other-1, which has not ended",),
     ),
-    "another sample's record": (_others_record, ("the sample other-1 counts as open",)),
+    "a sample of a file main does not hold": (
+        lambda w: _ended_sample(w, "a" * 64),
+        ("entry 2 opened the sample other-1, and main holds no registration of that name",),
+    ),
+    "another sample's record": (
+        _others_record, ("--registration other-1 --reason <why>` closes it",),
+    ),
+    "it was closed": (
+        lambda w: put(w.paper, ENDED_KEY, b"{}"),
+        ("the sample chan-1 counts as open", f"{ENDED_KEY} is stored, so chan-1 was closed"),
+    ),
     "the decision path moved": (_path_moved, ("paper's release has the decision path",)),
+    "the signal's code moved": (_signal_moved, ("paper's release has the decision path",)),
     "a placeholder cost": (_placeholder, ("cost terms are placeholders or missing for GLD",)),
     "no cost of a leg": (_no_costs, ("cost terms are placeholders or missing for USO",)),
     "no drill": (_no_drill, ("the monitoring route: no drill", "the forwarder route: no drill")),
@@ -521,11 +560,37 @@ def test_1_each_refusal_alone_by_its_line(case: str, world: World) -> None:
     assert f"{len(said)} of the answers above refuse the opening of chan-1. Nothing was" in err
 
 
-def test_1_a_checkout_that_is_not_the_releases_names_the_commit_to_run_from(world: World) -> None:
-    _rules_differ(world)
+@pytest.mark.parametrize("at", [datetime(2026, 12, 28, 21, 0, tzinfo=UTC), RUN_AT - SECOND])
+def test_an_opening_may_come_from_the_close_before_until_its_run_is_due(
+    at: datetime, world: World
+) -> None:
+    world.now = at
+    assert world.open()[0] == ithildin.DONE
+
+
+def test_the_window_ends_when_the_hosts_timer_starts_the_run() -> None:
+    assert samples._RUN_STARTS == SESSION_TIMER
+
+
+def test_no_line_holds_the_account_number_of_the_login(world: World) -> None:
+    out = world.open()[1] + world.open()[1]
+    assert "assumed-role/owner/session" in out and "000000000000" not in out
+
+
+@pytest.mark.parametrize(
+    "file",
+    [
+        "core/decision_path.py", "core/drills.py", "core/page_routes.py", "core/registration.py",
+        "core/samples.py", "runtime/ithildin/samples.py",
+    ],
+)  # fmt: skip
+def test_1_a_checkout_that_is_not_the_releases_names_the_commit_to_run_from(
+    file: str, world: World
+) -> None:
+    _rules_differ(world, file)
     code, out, _ = world.open("--check")
     assert code == ithildin.REFUSED
-    assert "this checkout's core/drills.py is not the release's" in refusals(out)[0]
+    assert f"this checkout's {file} is not the release's" in refusals(out)[0]
     assert f"Run the command from a checkout of commit {RELEASE}" in refusals(out)[0]
     # Without the release, no change to a route can be seen, so both routes refuse as well.
     assert len(refusals(out)) == 3
@@ -633,11 +698,8 @@ def test_a_retirement_of_a_strategy_whose_name_starts_the_same_way_still_refuses
 
 
 def test_3_a_registration_said_never_to_have_opened_that_did_refuses(world: World) -> None:
-    root = world.copy("main")
-    other = toml(_document(root / PACKAGE, opens_on=date(2026, 12, 7)))
-    (root / FILES / "other-1.toml").write_bytes(other)
-    _end_file(world, "other-1")
     _ended_sample(world)
+    _end_file(world, "other-1")
     code, out, _ = world.open()
     assert code == ithildin.REFUSED
     (line,) = refusals(out)
@@ -688,6 +750,28 @@ def test_the_first_sample_alone_opens_without_the_alarms_it_may(world: World, mo
     assert code == ithildin.REFUSED and "the alarm 'A lone leg' is not built" in refusals(out)[0]
 
 
+def test_the_alarms_this_release_holds_refuse_by_the_issues_they_wait_on(
+    world: World, monkeypatch
+) -> None:
+    _alarms(monkeypatch, *OPENING_ALARMS)
+    _, out, _ = world.open("--check")
+    waits = [one for one in OPENING_ALARMS if one.waits_on is not None and not one.first_may_open]
+    assert refusals(out) == [
+        f"refuses: the alarm {one.row!r} is not built, which issue #{one.waits_on} does"
+        for one in waits
+    ]
+
+
+def test_an_assumed_cost_term_is_said_and_refuses_nothing(world: World) -> None:
+    code, out, _ = world.open("--check")
+    assert code == ithildin.DONE
+    said = [line for line in out.splitlines() if "is assumed, and no fill has measured it" in line]
+    assert said == [
+        f"note: a cost term of {one} is assumed, and no fill has measured it"
+        for one in ("GLD", "USO")
+    ]
+
+
 def test_an_alarm_held_by_tests_alone_passes_every_opening(world: World, monkeypatch) -> None:
     _alarms(monkeypatch, OpeningAlarm("A close", tests_alone="tests/test_close_past_stop.py"))
     _ended_sample(world)
@@ -706,6 +790,7 @@ LATER = DRILL_AT + timedelta(days=1)
     [
         ({"held": False}, "the outcome did not hold and the push arrived"),
         ({"push": False}, "the outcome held and the push did not arrive"),
+        ({"push": None}, "the outcome held and the push did not arrive"),
         ({"at": NOW + timedelta(seconds=1)}, "is dated after now"),
         ({"environment": "paper"}, "another drill's or another environment's"),
         ({"digest": "sha256:" + "e" * 64}, "neither a deploy record nor a promotion record"),
@@ -724,6 +809,28 @@ def test_2_the_newest_record_of_a_route_decides(how: dict, words: str, world: Wo
         assert world.open()[0] == ithildin.DONE
 
 
+@pytest.mark.parametrize("newer", ["stored-halt", "claim-wait-long"])
+def test_2_the_newest_record_decides_whichever_drill_of_the_route_it_is(
+    newer: str, world: World
+) -> None:
+    """Monitoring's route has three drills, and an older pass of another one covers nothing."""
+    _no_drill(world)
+    older = "claim-wait-long" if newer == "stored-halt" else "stored-halt"
+    world.drill("switch-cancel-late")
+    world.drill(older, LATER)
+    world.drill(newer, LATER + SECOND, held=False)
+    code, out, _ = world.open("--check")
+    assert code == ithildin.REFUSED
+    (line,) = [one for one in refusals(out) if "the monitoring route" in one]
+    assert f"its newest drill, {newer} of" in line and "did not pass" in line
+    world.drill(older, LATER + 2 * SECOND)
+    assert world.open("--check")[0] == (
+        ithildin.DONE if newer == "stored-halt" else ithildin.REFUSED
+    )
+    world.drill("claim-wait-long", LATER + 3 * SECOND)
+    assert world.open("--check")[0] == ithildin.DONE
+
+
 def test_2_a_drill_recorded_at_the_moment_of_the_opening_counts(world: World) -> None:
     world.drill(at=NOW)
     assert world.open()[0] == ithildin.DONE
@@ -738,8 +845,19 @@ def test_2_a_drill_of_one_route_says_nothing_of_the_other(world: World) -> None:
     assert "the forwarder route: no drill" in line and "switch-cancel-late" in line
 
 
+def test_2_papers_own_topic_counts_for_31_days(world: World) -> None:
+    _drop(drill_record_key("push-topic", DRILL_AT))(world)
+    world.topic(NOW - timedelta(days=31, seconds=1))
+    code, out, _ = world.open("--check")
+    assert code == ithildin.REFUSED
+    (line,) = refusals(out)
+    assert "is older than 31 days. Run the drill push-topic on paper" in line
+    world.topic(NOW - timedelta(days=31))
+    assert world.open("--check")[0] == ithildin.DONE
+
+
 def test_2_papers_own_topic_needs_a_drill_that_passed_and_no_release_ends_it(world: World) -> None:
-    # Its age and its release count for nothing, since no release changes the address.
+    # Its release counts for nothing, since no release changes the address.
     world.topic(DRILL_AT + timedelta(minutes=1), digest="sha256:" + "e" * 64)
     assert world.open("--check")[0] == ithildin.DONE
     world.topic(LATER, push=False)
@@ -779,6 +897,14 @@ CHANGES: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
     "the forwarder's unit": (
         "host/shadow/systemd/ithildin-forwarder.service", "RestartSec=15s", "RestartSec=16s",
         ("forwarder",),
+    ),
+    "how long the journal keeps a line": (
+        "host/shadow/journald.conf.d/ithildin.conf", "[Journal]", "[Journal]\nMaxRetentionSec=1h",
+        ("forwarder",),
+    ),
+    "how the host writes the address": (
+        "host/ithildin_provision.py", "def write_settings(", "def write_settings(_extra, ",
+        ("monitoring", "forwarder"),
     ),
 }  # fmt: skip
 
@@ -822,6 +948,17 @@ def test_3_a_permission_the_page_posts_under_is_part_of_its_route(world: World) 
     assert code == ithildin.REFUSED
     (line,) = refusals(out)
     assert "the permission CreateItsStagesBlobsAndPages of monitoring" in line
+
+
+def test_3_a_refusal_added_to_the_pages_policy_is_part_of_its_route(world: World) -> None:
+    root = world.copy(RELEASE)
+    path = root / "infra/modules/bootstrap/tests/policies/paper/monitoring.json"
+    policy = json.loads(path.read_text(encoding="utf-8"))
+    policy["Statement"].append({"Effect": "Deny", "Action": "s3:PutObject", "Resource": "*"})
+    path.write_text(json.dumps(policy))
+    (line,) = refusals(world.open()[1])
+    assert "the monitoring route: it changed since" in line
+    assert "what monitoring is refused" in line
 
 
 # One opening, written once.
@@ -915,7 +1052,83 @@ def test_4_no_opening_is_journaled_once_its_session_starts(world: World, monkeyp
     monkeypatch.setattr(samples, "_write", slow)
     code, _, err = world.open()
     assert code == ithildin.REFUSED and world.opened() == []
-    assert "the session of 2026-12-29 has started" in err
+    assert "the run of 2026-12-29 has started or was due to" in err
+    # The record stands with no entry, so the line says what closes it.
+    assert OPENED_KEY in world.paper.blobs
+    assert "`ithildin sample withdraw --registration chan-1 --reason <why>`" in err
+
+
+def test_4_answers_that_took_until_the_run_was_due_store_nothing(world: World, monkeypatch) -> None:
+    real = samples._account
+
+    def slow(*given: object) -> None:
+        real(*given)
+        world.now = RUN_AT
+
+    monkeypatch.setattr(samples, "_account", slow)
+    before = dict(world.paper.blobs)
+    code, _, err = world.open()
+    assert code == ithildin.REFUSED and world.paper.blobs == before
+    assert "the run of 2026-12-29 has started or was due to" in err
+
+
+def test_4_a_stop_pulled_while_the_files_download_refuses(world: World, monkeypatch) -> None:
+    real = Hub.tree
+
+    def pulls(self: Hub, ref: str, into: Path) -> Path:
+        put(world.paper, kill_switch_key(PAPER), b"{}")
+        return real(self, ref, into)
+
+    monkeypatch.setattr(Hub, "tree", pulls)
+    code, out, _ = world.open()
+    assert code == ithildin.REFUSED and OPENED_KEY not in world.paper.blobs
+    assert ["the kill switch: it is pulled" in line for line in refusals(out)] == [True]
+
+
+def test_4_a_release_that_reached_paper_during_the_run_stops_the_opening(
+    world: World, monkeypatch
+) -> None:
+    real = samples._write
+
+    def promoted(*given: object) -> None:
+        put(world.paper, release_pin_key(), json.dumps({"digest": SHOWN}).encode())
+        real(*given)
+
+    monkeypatch.setattr(samples, "_write", promoted)
+    code, _, err = world.open()
+    assert code == ithildin.REFUSED and world.opened() == []
+    assert "paper's pin moved while this command ran" in err and "sample withdraw" in err
+
+
+@pytest.mark.parametrize("stored", [True, False])
+@pytest.mark.parametrize("answer", ["503 SlowDown", "403 AccessDenied"])
+@pytest.mark.parametrize("which", ["the record", "the entry"])
+def test_4_a_write_whose_answer_was_lost_is_finished_by_a_second_run(
+    which: str, answer: str, stored: bool, world: World
+) -> None:
+    class Lossy(Memory):
+        lost = False
+
+        def create(self, key: str, data: bytes, sha256: str) -> str:
+            mine = key == OPENED_KEY if which == "the record" else key.startswith("journal/")
+            if self.lost or not mine:
+                return super().create(key, data, sha256)
+            self.lost = True
+            if stored:
+                super().create(key, data, sha256)
+            raise StoreUnavailable(key, answer)
+
+    world.paper = Lossy(world.paper.blobs)
+    code, _, err = world.open()
+    assert world.paper.lost
+    if which == "the entry" and stored:
+        # The journal reads the number back after a lost answer, so the first run may finish.
+        assert len(world.opened()) == 1
+    else:
+        assert code in (ithildin.REFUSED, ithildin.UNREACHABLE) and world.opened() == []
+        assert which == "the record" or "--registration chan-1` again" in err
+    assert world.open()[0] == ithildin.DONE and len(world.opened()) == 1
+    assert [one.registration for one in open_samples(world.paper, PAPER)] == [NAME]
 
 
 # An opening that can no longer be journaled.
@@ -938,6 +1151,19 @@ def test_a_withdrawal_closes_an_opening_no_entry_followed(world: World) -> None:
     before = dict(world.paper.blobs)
     code, out, _ = world.withdraw()
     assert code == ithildin.DONE and "nothing to do" in out and world.paper.blobs == before
+    # A clock that ran a day fast could withdraw it before its session, which opens it no more.
+    world.now = NOW
+    code, out, _ = world.open()
+    assert code == ithildin.REFUSED and world.paper.blobs == before
+    assert f"{ENDED_KEY} is stored, so chan-1 was closed and can open no more" in refusals(out)[0]
+
+
+def test_an_opening_begun_says_what_finishes_it_and_what_closes_it(world: World) -> None:
+    _begun(world)
+    code, out, _ = world.open("--check")
+    assert code == ithildin.DONE
+    assert "an opening of chan-1 was begun at 2026-12-28T22:00Z and has no entry" in out
+    assert "`ithildin sample withdraw --registration chan-1 --reason <why>` closes it" in out
 
 
 def _journaled(world: World) -> None:
