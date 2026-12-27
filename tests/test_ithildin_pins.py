@@ -253,6 +253,23 @@ def test_4_a_rollback_during_a_sample_records_the_replay_it_owes(record: str) ->
     assert ("owes it a replay" in out) is (record != "ended")
 
 
+def test_a_rollback_whose_samples_cannot_be_listed_still_records_a_replay_owed() -> None:
+    class Unlisting(Memory):
+        def list(self, prefix: str, after: str | None = None):
+            if "/samples/" in prefix:
+                raise StoreUnavailable(prefix, "503 SlowDown")
+            return super().list(prefix, after)
+
+    store = Unlisting()
+    put(store, PIN, {"digest": OLD})
+    assert promotion.promotion_record(store, NEW, COMMIT, "1", NOW)
+    entry(store, "suite", "paper1")
+    code, out, err = move(store, environment="paper", typed="paper")
+    assert (code, err, pinned(store)) == (ithildin.DONE, "", NEW)
+    (change,) = [json.loads(b) for k, b in store.blobs.items() if k.startswith("release/changes/")]
+    assert [one["registration"] for one in change["replay_owed"]] == [""]
+
+
 def test_a_move_on_shadow_owes_no_sample_a_replay() -> None:
     # Only paper holds a sample, so shadow's folder of samples is never listed.
     class Refusing(Memory):
