@@ -373,7 +373,7 @@ def test_a_body_that_breaks_partway_is_unavailable(fault: Exception) -> None:
         def get_object(self, **kwargs):
             return {"Body": StreamingBody(raw, 9), "VersionId": "v1", "ChecksumSHA256": B64}
 
-    with pytest.raises(StoreUnavailable, match="k: no answer: "):
+    with pytest.raises(StoreUnavailable, match=r"k: no answer: \w+$"):
         S3Bucket(Answers(), "b", "lake").read("k")
 
 

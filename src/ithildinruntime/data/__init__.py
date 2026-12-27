@@ -19,6 +19,7 @@ imports no adapter and every mode runs the same code.
   tracked files beside it.
 - `splits` reads the record of splits and checks each decision against it,
   and `split_answers` reads the listing of the saved answers its rows cite.
+- `held_out` reads the list of held-out windows, which no worker imports.
 - `spikes` flags a price judged wrong, beside the price.
 - `stage` is data's stage, which stores each decision's snapshot.
 

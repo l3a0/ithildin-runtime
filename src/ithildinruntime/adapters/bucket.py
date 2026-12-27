@@ -130,7 +130,7 @@ class S3Bucket:
         except (BotoCoreError, HTTPError) as error:
             # botocore leaves some of urllib3's errors as they are, such as a TLS failure in a
             # body or an error answer cut short, and none of them is an answer of S3's.
-            raise StoreUnavailable(key, f"no answer: {type(error).__name__}: {error}") from None
+            raise StoreUnavailable(key, f"no answer: {type(error).__name__}") from None
         checksum = reply.get("ChecksumSHA256")
         sha = None
         if checksum and reply.get("ChecksumType", "FULL_OBJECT") == "FULL_OBJECT":
