@@ -13,8 +13,10 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import date, datetime
 from decimal import Decimal
+from typing import NamedTuple
 
 from ithildinruntime.core import (
+    Halt,
     OrderIntent,
     OrderRecord,
     exact_product,
@@ -26,7 +28,15 @@ from ithildinruntime.core.broker_step import leg_name
 from .book import View
 from .entries import DecisionEntry, StrategyOffEntry
 
-__all__ = ["lone_legs", "open_closes", "planned_orders", "session_orders"]
+__all__ = [
+    "Closing",
+    "closing_of",
+    "lone_legs",
+    "open_closes",
+    "working_closes",
+    "planned_orders",
+    "session_orders",
+]
 
 _ZERO = Decimal(0)
 
@@ -105,6 +115,57 @@ def lone_legs(
     return found
 
 
+class Closing(NamedTuple):
+    """What the journal says of one strategy's close after the broker's own trade.
+
+    `fill` is the number of the `outside_fill` it closes. `left` names each
+    instrument the strategy still holds, or is `None` where the journal gives no
+    book, as while an unmatched fill holds the account. `working` is each order
+    of a close the broker may still fill, and `declined` says a later switch-off
+    ended the close, so no decision closes what is left. `off` is the tag and
+    stored time of the switch-off the close goes out under, and no decision
+    closes anything while another `off.json`, or none, stands.
+    """
+
+    fill: int
+    left: tuple[str, ...] | None
+    working: tuple[OrderRecord, ...]
+    declined: bool
+    off: tuple[str, datetime]
+
+
+def closing_of(view: View, strategy: str) -> Closing | None:
+    """The close of `strategy` that no switch-on has ended, or `None` where there is none.
+
+    The journal shows no `off.json` written or deleted with no entry, so the
+    order path reads that blob again before each order.
+    """
+    fill = view.closing(strategy)
+    if fill is None:
+        return None
+    try:
+        held = view.book.positions_by_strategy.get(strategy, {})
+        left = tuple(sorted(name for name, qty in held.items() if qty != _ZERO))
+    except Halt:
+        left = None
+    working = working_closes(view, strategy)
+    off = _version(view, fill)
+    return Closing(fill, left, working, _declined(view, strategy, fill), (off.off, off.stored_at))
+
+
+def working_closes(view: View, strategy: str) -> tuple[OrderRecord, ...]:
+    """Each order of a close of `strategy` at the broker or unanswered, by its id.
+
+    A later trade that is not the broker's own ends the close, and an order it
+    already sent can still fill, so this asks nothing of `View.closing`.
+    """
+    return tuple(
+        order
+        for _, order in sorted(view.live.items())
+        if order.decision in view.closes and order.intent.strategy == strategy
+    )
+
+
 def open_closes(view: View, day: date) -> list[tuple[str, str]]:
     """Each strategy whose close is not done after the session of `day`, as a strategy and a reason.
 
@@ -116,10 +177,9 @@ def open_closes(view: View, day: date) -> list[tuple[str, str]]:
     """
     sessions = load_sessions()
     found = []
-    for strategy, positions in sorted(view.book.positions_by_strategy.items()):
-        fill = view.closing(strategy)
-        left = sorted(name for name, qty in positions.items() if qty != _ZERO)
-        if fill is None or not left or _declined(view, strategy, fill):
+    for strategy in sorted(view.book.positions_by_strategy):
+        closing = closing_of(view, strategy)
+        if closing is None or not closing.left or closing.declined:
             continue
         ends = [
             f"{intent.instrument} {order.state if order is not None else 'with no entry'}"
@@ -134,18 +194,24 @@ def open_closes(view: View, day: date) -> list[tuple[str, str]]:
             else "no decision of the session planned one"
         )
         reason = (
-            f"{strategy} still holds {', '.join(left)} after the close of {day.isoformat()}, which "
-            f"the broker's own trade at entry {fill} left it to close: {said}"
+            f"{strategy} still holds {', '.join(closing.left)} after the close of "
+            f"{day.isoformat()}, which the broker's own trade at entry {closing.fill} left it to "
+            f"close: {said}"
         )
         found.append((strategy, reason))
     return found
 
 
+def _version(view: View, fill: int) -> StrategyOffEntry:
+    """The switch-off the `outside_fill` at `fill` names, which its close goes out under."""
+    version = view.persons[view.outside_fills[fill].entry.off]
+    assert isinstance(version, StrategyOffEntry)
+    return version
+
+
 def _declined(view: View, strategy: str, fill: int) -> bool:
     """Whether a switch-off after the one the `outside_fill` at `fill` names ended its close."""
-    named = view.outside_fills[fill].entry.off
-    version = view.persons[named]
-    assert isinstance(version, StrategyOffEntry)
+    named, version = view.outside_fills[fill].entry.off, _version(view, fill)
     return any(
         (entry.off, entry.stored_at) != (version.off, version.stored_at)
         for seq, entry in view.persons.items()

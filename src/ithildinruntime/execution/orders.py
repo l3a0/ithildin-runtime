@@ -16,9 +16,11 @@ it as a target of zero (hard limit 3).
    because cancelling and replacing an order is #272's. A market order for the
    day sent at one decision can still be working at a later decision of its
    session, and a broker may hold one that arrived after the close for the next
-   session's open. This halt stops a later decision from trading more of it. A
-   strategy that is off plans no order, so an open order of its close halts no
-   other strategy.
+   session's open. This halt stops a later decision from trading more of it,
+   and stands for a strategy a halt or a person switched off too. The one
+   exception is an order of a close after a broker's own trade, which `closes`
+   names. Its strategy is off and plans no order here, so a close still working
+   halts no other strategy.
 4. The orders are sorted by strategy and then instrument and numbered from 01.
    A plan of more than 99 orders halts, since an order id holds two digits.
 
@@ -150,12 +152,15 @@ def plan_orders(
     share_step: Decimal,
     decision_at: datetime,
     off: Collection[str] = (),
+    closes: Collection[str] = (),
 ) -> Plan:
     """The orders that move each strategy's book to its target, and what no order can move.
 
     `types` maps each strategy of the deployment to its order type, and is the
     list of strategies a target file must cover. A strategy in `off` plans no
-    order, though its target is checked like every other.
+    order, though its target is checked like every other. `closes` holds the id
+    of each order of a close, and one still open halts nothing while its strategy
+    is off.
     """
     if share_step <= _ZERO:
         raise Halt(f"the account's share step is {share_step}, and a step is above zero")
@@ -169,6 +174,11 @@ def plan_orders(
         opened: dict[InstrumentId, Decimal] = {}
         for order in open_orders:
             opened[order.instrument] = opened.get(order.instrument, _ZERO) + order.qty
+        halting = {
+            order.instrument
+            for order in open_orders
+            if strategy not in off or order.client_order_id not in closes
+        }
         if missing := sorted({*(i for i, q in held.items() if q != _ZERO), *opened} - {*target}):
             raise Halt(
                 f"the target of {strategy} leaves out {', '.join(missing)}, which its book holds "
@@ -179,14 +189,15 @@ def plan_orders(
             qty = _toward_zero(gap, share_step)
             if qty != gap:
                 remainders.append(Remainder(strategy, instrument, gap - qty))
-            if qty == _ZERO or strategy in off:
+            if qty == _ZERO:
                 continue
-            if instrument in opened:
+            if instrument in halting:
                 raise Halt(
                     f"{strategy} has an open order in {instrument} and needs {qty} more, and "
                     "cancelling and replacing an order is #272's"
                 )
-            planned.append((strategy, instrument, qty))
+            if strategy not in off:
+                planned.append((strategy, instrument, qty))
     if len(planned) > MOST_ORDERS:
         raise Halt(f"the plan holds {len(planned)} orders, past the {MOST_ORDERS} one decision may")
     orders = tuple(

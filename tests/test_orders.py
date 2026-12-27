@@ -50,7 +50,7 @@ def target(shares: dict, strategy: str = CHAN, at: datetime = AT) -> TargetPortf
     return TargetPortfolio(at, strategy, {i: d(q) for i, q in shares.items()})
 
 
-def plan(targets, book=None, step=ONE, types=None, off=()):
+def plan(targets, book=None, step=ONE, types=None, off=(), closes=()):
     return plan_orders(
         targets,
         book if book is not None else gates.book(),
@@ -58,6 +58,7 @@ def plan(targets, book=None, step=ONE, types=None, off=()):
         share_step=step,
         decision_at=AT,
         off=off,
+        closes=closes,
     )
 
 
@@ -202,14 +203,24 @@ def test_a_target_that_leaves_out_a_held_or_ordered_leg_halts(held, opens) -> No
         plan([target({GLD: 1})], book)
 
 
-def test_an_open_order_of_a_strategy_that_is_off_halts_no_other_strategy() -> None:
-    """Its close may still work while its target asks for more, and the other one still trades."""
+def test_an_open_order_of_a_close_halts_no_other_strategy() -> None:
+    """Its close may still work while its target asks for more, and the other one still trades.
+
+    A strategy that is off for any other reason halts the decision, as one a halt stopped does.
+    """
     book = gates.book({CHAN: {GLD: 10}}, (gates.order(-4),))
+    ours = gates.order(-4).client_order_id
     types = {CHAN: MOC, PAIR: MOC}
     targets = (target({GLD: 10}), target({GLD: 5}, PAIR))
-    with pytest.raises(Halt, match=f"{CHAN} has an open order in GLD"):
-        plan(targets, book, types=types)
-    assert legs(plan(targets, book, types=types, off=(CHAN,))) == [(PAIR, GLD, d(5))]
+    for off in ((), (CHAN,)):
+        with pytest.raises(Halt, match=f"{CHAN} has an open order in GLD"):
+            plan(targets, book, types=types, off=off)
+    made = plan(targets, book, types=types, off=(CHAN,), closes=(ours,))
+    assert legs(made) == [(PAIR, GLD, d(5))]
+    # The order counts only while its strategy is off, and only the close's own is let past.
+    for off, closes in (((), (ours,)), ((CHAN,), ("another",))):
+        with pytest.raises(Halt, match=f"{CHAN} has an open order in GLD"):
+            plan(targets, book, types=types, off=off, closes=closes)
 
 
 # The close of what a strategy holds after a broker's own trade

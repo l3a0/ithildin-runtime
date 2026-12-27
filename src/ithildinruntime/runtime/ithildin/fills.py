@@ -69,6 +69,7 @@ from ithildinruntime.journal import (
     StrategyOffEntry,
     StrategyOnEntry,
     View,
+    closing_of,
     stamped,
     taken_in,
 )
@@ -189,6 +190,14 @@ def fill_confirm(
             f"entry {ack.seq} brings the {_fills(entries)} into {strategy}'s book as "
             f"{_whose(source)}, by {_who(by)}"
         )
+        before = closing_of(view, strategy)
+        if source != "broker" and before is not None and not before.declined:
+            # A strategy is closing on its newest entry alone, so this one ends the close.
+            say(
+                f"the close of what the broker's own trade left {strategy} is over, so until "
+                "another trade of the broker's own is confirmed, no decision closes anything it "
+                "still holds. An order of the close the broker already took may still fill"
+            )
         _left(tools, account, (ack.seq,), say)
         return
     raise Unreachable(

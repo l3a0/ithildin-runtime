@@ -78,8 +78,9 @@ carries. These explain one.
    standing, a loss stop fired and not cleared, or a strategy switched off from
    the decision on, explains a difference where shadow stopped. The loss stop
    explains none in the orders or verdicts of a `close`, which goes out past it.
-   So a close pages where it was held because the stop could not be read, or
-   because the store refused a firing's writes.
+   So a close pages where it was held because the stop could not be read,
+   because the store refused a firing's writes, or because a halt of its
+   strategy stood, which the replay does not read.
 3. A strategy switched off before the decision and not back on explains a
    difference where shadow stopped in that strategy's orders or verdicts
    alone, other than those of a `close`, which goes out only while it is off.

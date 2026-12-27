@@ -499,8 +499,20 @@ def test_each_step_keeps_its_urgency_and_the_act_its_reason_asks_for() -> None:
         if re.search(r"\b[Pp]ull\b", kind.step):
             assert "at once" in kind.step or " now " in kind.step, kind.cause
     assert "cancel there at once" in CANCEL_NOW and "at the latest" in CANCEL_NOW
-    # A page read past the cutoff still asks for the cancel, at once.
-    assert "Where the cutoff has passed, cancel those at once all the same" in CANCEL_NOW
+    # A page read past the cutoff still asks for the cancel, at once, of the orders it named to
+    # cancel. An order of a close is named after that, so "those" never reads as one of them.
+    asked = "at the latest. Where the cutoff has passed, cancel those at once all the same"
+    assert CANCEL_NOW.index(asked) < CANCEL_NOW.index("Leave to fill any order it says closes")
+    # No page's fixed step, the text a phone shows, asks a person to stop or cancel a close.
+    waits = stepped["execution.claim-wait-long"].step
+    assert "rests alone on purpose, so it is no reason to pull" in waits
+    planned, left = (stepped[f"execution.close-{end}"].step for end in ("planned", "leg-open"))
+    for step in (planned, left):
+        assert step.startswith(READ_REASON)
+        assert "cancel no order of it, and close nothing by hand" in step
+    assert "Leave the strategy off until `ithildin status` says the close is done" in planned
+    assert "only the owner raising that cap lets it out" in left
+    assert "Where the broker rejects it, tell the owner which journal entry" in left
     # A takeover's and a late cancel's reasons describe a switch already pulled and ask for no
     # pull at once, so their step is the cancel alone.
     for cause in ("execution.taken-over", "supervisor.cancel-unsettled"):

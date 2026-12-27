@@ -50,6 +50,7 @@ from ithildinruntime.core import (
     load_claim_key,
     loss_stop_key,
     off_switch_key,
+    order_id,
     release_key,
     release_pin_key,
     result_key,
@@ -76,12 +77,14 @@ from ithildinruntime.runtime import ithildin
 from ithildinruntime.runtime.ithildin import reads
 from ithildinruntime.runtime.ithildin.clears import KEEPS_FIRST, Tools
 from tests.support.journals import (
+    AT,
     BY,
     CHAN,
     Memory,
     add,
     bring_in,
     broker_record,
+    close,
     confirm,
     decision,
     disputed,
@@ -93,6 +96,7 @@ from tests.support.journals import (
     planned,
     read,
     route,
+    switch_off,
     unmatched_fill,
     unmatched_order,
     unmatched_record,
@@ -164,6 +168,9 @@ def run(store: Memory, *argv: str) -> tuple[int, list[str], str]:
 def put(store: Memory, key: str, data: bytes) -> None:
     store.blobs[key] = data
     store._keys = sorted(store.blobs)
+
+
+DRILL = "drill_rest"
 
 
 def base() -> tuple[Memory, Journal]:
@@ -462,6 +469,70 @@ def test_status_and_explain_show_a_confirmed_fill_in_the_book() -> None:
     _, out, _ = run(store, "halt", "explain", "--account", NAME, str(seq - 2))
     assert out[-1] == (
         f"released: yes, by the outside_fill at entry {seq}, which brought it into {CHAN}'s book"
+    )
+
+
+CLOSES = "held", "working", "done", "flat, working", "declined", "no book", "switch gone"
+CLOSES += "switch rewritten", "later trade", "none"
+
+
+@pytest.mark.parametrize("case", CLOSES)
+def test_status_says_how_far_a_close_after_a_brokers_trade_is(case: str) -> None:
+    store, journal = base()
+    seen = add(journal, read())
+    given = {"strategy": DRILL, "account": NAME, "read": seen, "switch": True}
+    flat = "done", "flat, working"
+    if case != "none":
+        fills = [fill("x::1", "x-1", 1), *([fill("x::2", "x-2", -1)] if case in flat else [])]
+        traded = bring_in(journal, *fills, **given)
+    if case in ("working", "flat, working", "later trade"):
+        order = planned(1, -1, strategy=DRILL)
+        entry = close(order, strategy=DRILL, fill=traded, read=add(journal, read()))
+        add(journal, IntentEntry(add(journal, entry), order))
+    if case == "declined":
+        version = switch_off(store, DRILL, NAME, "for good")
+        add(journal, StrategyOffEntry(DRILL, *version, "for good", BY))
+    if case == "later trade":
+        bring_in(journal, fill("x::7", "x-7", 1), source="other", **{**given, "switch": False})
+    if case == "switch gone":
+        del store.blobs[off_switch_key(NAME, DRILL)]
+    if case == "switch rewritten":
+        switch_off(store, DRILL, NAME, "a switch-off that was never journaled")
+    if case == "no book":
+        add(journal, unmatched_fill(fill("x::9", "x-9", 1)))
+    said = [line for line in run(store, "status")[1] if f" close of {DRILL} " in line]
+    if case == "none":
+        assert said == []
+        return
+    (line,) = said
+    none = "No order of it may still fill"
+    may = f"The broker may still fill {DRILL} {order_id(DRILL, AT, 1)} (no broker id journaled)"
+    if case == "later trade":
+        assert line == (
+            f"{NAME} close of {DRILL} after a broker's own trade: ended by a later trade that is "
+            f"not the broker's own. {may}"
+        )
+        return
+    changed = (
+        "no decision closes GLD, which it still holds, since the switch-off that entry names no "
+        f"longer stands and no entry says who changed it. Tell the owner. {none}"
+    )
+    ends = {
+        "held": f"not done, since it still holds GLD. {none}. Leave the strategy off until this "
+        "line says done",
+        "working": f"not done, since it still holds GLD. {may}. Leave the strategy off until "
+        "this line says done",
+        "flat, working": f"the strategy holds nothing. {may}",
+        "switch gone": changed,
+        "switch rewritten": changed,
+        "done": f"done, since the strategy holds nothing. {none}",
+        "declined": "ended by a later switch-off, so no decision closes GLD, which it still "
+        f"holds. {none}",
+        "no book": "not known to be done, and what the strategy still holds cannot be told, since "
+        f"the journal gives no book. {none}",
+    }
+    assert line == (
+        f"{NAME} close of {DRILL} after the broker's own trade at entry {traded}: {ends[case]}"
     )
 
 

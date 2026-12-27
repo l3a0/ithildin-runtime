@@ -81,7 +81,9 @@ from ithildinruntime.journal import (
     SwitchPullNamedEntry,
     View,
     cancels_done,
+    closing_of,
     standing_pulls,
+    working_closes,
 )
 
 from .clears import Say, Tools, _bounds, _caller, _open, _store_said, _view, _who
@@ -695,7 +697,9 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
     version deletes nothing. Each run is a switch-off of its own, so a version
     an earlier run left unjournaled is replaced and stays unjournaled. No sort
     runs yet, since #306 builds it, so it lists the orders the journal holds
-    open for the strategy.
+    open for the strategy. Where it ended a close after a broker's own trade
+    with something still held, it says that no decision closes the rest until
+    another trade of the broker's own is confirmed.
     """
     _named(account, strategy, stopping=True)
     key = off_switch_key(account.name, strategy)
@@ -774,6 +778,20 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
             f"{stays}, and entry {seq} journals it, but its open orders could not be listed: "
             f"{error}. Meanwhile, {where}"
         ) from None
+    closing = closing_of(view, strategy)
+    if closing is not None and closing.declined and closing.left != ():
+        left = "anything it still holds" if closing.left is None else ", ".join(closing.left)
+        may = (
+            " An order of the close the broker already took may still fill."
+            if closing.working
+            else ""
+        )
+        say(
+            f"the close of what the broker's own trade left {strategy} is over, so until "
+            f"another trade of the broker's own is confirmed, no decision closes {left} and no "
+            f"page after a session's close names it.{may} "
+            "`ithildin strategy on` makes the next decision trade to its full target again"
+        )
     say(_resting(view, strategy, account.mode))
 
 
@@ -804,7 +822,8 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
         done = _newest(
             view, StrategyOnEntry, lambda e, v=version: (e.strategy, e.off, e.stored_at) == v
         )
-        ends = view.closing(strategy) is not None
+        closing = closing_of(view, strategy)
+        ends = closing is not None and closing.left != () and not closing.declined
         if done is None:
             _no_close_order(account, strategy, view)
             record = StrategyOnEntry(strategy, stored.etag, stored.stored_at, reason, by)
@@ -855,11 +874,7 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
 
 def _no_close_order(account: Account, strategy: str, view: View) -> None:
     """Refuse a switch-on while an order of a close of `strategy` is at the broker or unanswered."""
-    live = sorted(
-        name
-        for name, order in view.live.items()
-        if order.decision in view.closes and order.intent.strategy == strategy
-    )
+    live = [order.intent.client_order_id for order in working_closes(view, strategy)]
     if live:
         raise Refused(
             f"{strategy} has an order of a close at the broker or unanswered: {', '.join(live)}. "
@@ -1336,6 +1351,11 @@ def _resting(view: View, strategy: str, mode: Mode) -> str:
         if mode is Mode.SHADOW
         else "the kill switch or the broker's console cancels what rests"
     )
+    if working_closes(view, strategy):
+        cancels += (
+            ". Leave each order of a close after the broker's own trade to fill, since it closes "
+            "what that trade left"
+        )
     return (
         f"the journal holds these open orders of {strategy}: {where}. No sort runs yet, since "
         "#306 builds it, so none is cancelled. Execution abandons each new order of the strategy "

@@ -668,7 +668,7 @@ The figure below is a component-level flowchart of the send stage's steps inside
 flowchart TB
     subgraph prepare["Prepare, once per decision"]
         direction LR
-        a1["Step 1<br/>claim the stage"] --> a2["Step 2<br/>sync with the broker"] --> a3["Step 3<br/>run the daily loss stop's test"] --> a4["Step 4<br/>plan and journal the target"] --> a5["Step 5<br/>check each quote lasts the plan,<br/>then ask the gate about it"] --> a6["Step 6<br/>check the clock"] --> a7["Step 7<br/>work through the plan"]
+        a1["Step 1<br/>claim the stage"] --> a2["Step 2<br/>sync with the broker"] --> a3["Step 3<br/>run the daily loss stop's test"] --> ac["Between steps 3 and 4<br/>close what a broker's<br/>own trade left"] --> a4["Step 4<br/>plan and journal the target"] --> a5["Step 5<br/>check each quote lasts the plan,<br/>then ask the gate about it"] --> a6["Step 6<br/>check the clock"] --> a7["Step 7<br/>work through the plan"]
     end
     subgraph each["Send, once per order"]
         direction LR
@@ -683,7 +683,7 @@ flowchart TB
     each --> finish
 ```
 
-The dotted arrow is the one variation the figure draws. A halt of the stage's inputs, of the sync or of a strategy's switch still runs the daily loss stop's test before the decision ends, as step 3 below says.
+The dotted arrow is the one variation the figure draws. The box between steps 3 and 4 runs only where a broker's own trade left something to close, as [What the first slice builds of these steps](#what-the-first-slice-builds-of-these-steps) says. A halt of the stage's inputs, of the sync or of a strategy's switch still runs the daily loss stop's test before the decision ends, as step 3 below says.
 
 #### Prepare, once per decision
 
@@ -731,7 +731,7 @@ Between steps 3 and 4, once the day's loss is read, it closes what a broker's ow
 4. It pages where this trade's close is planned for the first time, then journals the `close` entry.
 5. It sends each leg alone, the larger in dollars first. A refused or held leg is paged and stops nothing else. A leg still in doubt after its lookups halts the stage, and so does a stop asked during them. The legs after it are then journaled `Abandoned`.
 
-The decision's own plan follows. A strategy that is off plans no order in it, so a close order still working halts no other strategy.
+The decision's own plan follows. A strategy that is off plans no order in it, and an order of a close still working halts no other strategy. Any other open order whose target needs more still halts the decision, whether or not its strategy is off.
 
 Three parts wait on later issues.
 
@@ -919,7 +919,7 @@ Once the send stage has a result for a session's last decision, the day ends in 
    3. It reconciles, with each late order a takeover of the lease named.
    4. It reads the account's settings, stores them as `settings.json`, and judges them as recover does. A difference halts and pages, and holds nothing, as every halt of this read does.
 
-   It sorts nothing, because the sort waits for [#306](https://github.com/l3a0/ithildin-runtime/issues/306), which is deferred until the Live step. A lone leg in one decision's legs pages and halts nothing, and a read that halts judges none and says so. That is one check at the close, and the check a written time after a first fill, which alerts whether or not a halt holds, is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s, as [#50](https://github.com/l3a0/ithildin-runtime/issues/50) asks. A difference halts and pages with its reason, and holds nothing there, as the owner ruled on 2026-12-01, because the next recover reads the same fills before any order and holds the account where the difference still stands.
+   It sorts nothing, because the sort waits for [#306](https://github.com/l3a0/ithildin-runtime/issues/306), which is deferred until the Live step. A lone leg in one decision's legs pages and halts nothing, and a read that halts judges none and says so. Each strategy that a broker's own trade stopped and that still holds something pages too, and halts nothing. That is one check at the close, and the check a written time after a first fill, which alerts whether or not a halt holds, is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s, as [#50](https://github.com/l3a0/ithildin-runtime/issues/50) asks. A difference halts and pages with its reason, and holds nothing there, as the owner ruled on 2026-12-01, because the next recover reads the same fills before any order and holds the account where the difference still stands.
 
 2. Execution stores `after_close.json`, naming each order the session's decisions and closes planned as settled or still open, and then the stage's result.
 3. Monitoring reads that result, a halt included, and writes the session's daily report once, under `monitoring/report/`. It shows the reconciliation the read found, or the reason the read halted, and five figures it reads from the account's journal and the session's last decision's stored inputs, as `monitoring/report.py` lists them. A part it cannot read shows as missing and pages, except a figure missing by construction on a backtest or shadow, and its own halt pages too, since monitoring's stage never reads this row's result. It also compares the journal's checkpoints with the entries, and pages what differs, as [How the daily report checks each checkpoint](08-crosscutting-concepts.md#how-the-daily-report-checks-each-checkpoint) says. Each later entry reads whether the report was written, as [What a missing daily report pages](#what-a-missing-daily-report-pages) says.
@@ -1046,7 +1046,7 @@ A decision with no difference is `matched`. A difference that a record of shadow
 | Record standing at the decision | The differences it explains |
 | --- | --- |
 | A halt shadow's send stage stored, where the replay's send stage halted too | A verdict one side never gave, where the replay did not stop. The send stage journals its plan before either halt and asks the gate after, so the halt can leave an order unjudged and changes no order and no other verdict |
-| A `hold` no clear names, a kill switch pull that the journal's fold of the switch holds standing, a loss stop fired and not cleared, or a strategy switched off from the decision on | A difference where shadow stopped. The loss stop explains none in the orders or verdicts of a close after a broker's trade, which goes out past a fired stop. So a close pages where it was held because the stop could not be read, or because the store refused a firing's writes |
+| A `hold` no clear names, a kill switch pull that the journal's fold of the switch holds standing, a loss stop fired and not cleared, or a strategy switched off from the decision on | A difference where shadow stopped. The loss stop explains none in the orders or verdicts of a close after a broker's trade, which goes out past a fired stop. So a close pages where it was held because the stop could not be read, because the store refused a firing's writes, or because a halt of its strategy stood |
 | A strategy switched off before the decision and not back on | A difference where shadow stopped in that strategy's orders or verdicts alone, other than those of a close after a broker's trade, which goes out only while its strategy is off |
 | A takeover, a broker's own trade or order the journal keeps unmatched, or an `outside_fill` that brings one in, journaled from the decision on | A difference in the orders or the verdicts where the replay did not stop, and a halt shadow stored alone |
 | An order of the decision that shadow planned and never sent, abandoned for a quote's age | A difference where shadow stopped in that order alone, since shadow's gate read the wall clock after the decision's time and the replay's reads that time |

@@ -122,9 +122,9 @@ CANCEL_NOW = (
     "An order may rest at the broker with nothing on the platform to cancel it. "
     f"{READ_REASON}. It names each order to look up at the broker's site and which to cancel "
     f"there at once, by the platform's cancel cutoff, {CANCEL_CUTOFF} minutes before the close, "
-    "at the latest. Leave to fill any order it says closes what a broker's own trade left. "
-    "Where the cutoff has passed, cancel those at once all the same, so none "
-    f"fills alone or rests into the next session. {ON_SHADOW}"
+    "at the latest. Where the cutoff has passed, cancel those at once all the same, so none "
+    "fills alone or rests into the next session. Leave to fill any order it says closes what a "
+    f"broker's own trade left. {ON_SHADOW}"
 )
 
 # A kind's fixed step where its reason may ask for a pull of the kill switch, under an entry

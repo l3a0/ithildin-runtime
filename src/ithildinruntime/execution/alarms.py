@@ -195,7 +195,8 @@ CLAIM_WAIT_LONG = Kind(
     # `execution.send.CLAIM_ENTRY` names the entry, which a test holds equal.
     "If a planned leg may rest unhedged, pull the account's kill switch at once, whatever the "
     f"time, with {pull_step('<account>', 'claim-wait')} for the account `ithildin status` names. "
-    f"Then look each planned order up in the broker's console. {ON_SHADOW}",
+    "An order of a close after a broker's own trade rests alone on purpose, so it is no reason "
+    f"to pull. Then look each planned order up in the broker's console. {ON_SHADOW}",
 )
 CLAIM_NO_RUNNER = Kind(
     "execution.claim-no-runner",
@@ -270,7 +271,8 @@ CLOSE_PLANNED = Kind(
     "A close after a broker's trade is first planned",
     STATUS,
     Clears.NOBODY,
-    step=f"{_CLOSE_STEP}. Leave the strategy off until the close is done",
+    step=f"{READ_REASON}. {_CLOSE_STEP}. Leave the strategy off until `ithildin status` says the "
+    "close is done",
 )
 CLOSE_LEG_OPEN = Kind(
     "execution.close-leg-open",
@@ -280,7 +282,8 @@ CLOSE_LEG_OPEN = Kind(
     Clears.NOBODY,
     step=(
         f"{READ_REASON}. {_CLOSE_STEP}. Where the gate refuses the leg on a cap at every decision, "
-        "only the owner raising that cap lets it out"
+        "only the owner raising that cap lets it out. Where the broker rejects it, tell the owner "
+        "which journal entry the reason names"
     ),
 )
 LONE_LEG = Kind("execution.lone-leg", _FILL, "A lone leg after the close", STATUS, Clears.BY_MODE)

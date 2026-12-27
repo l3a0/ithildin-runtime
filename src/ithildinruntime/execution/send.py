@@ -442,6 +442,7 @@ class SendStage:
             share_step=ready.caps.share_step,
             decision_at=at,
             off=off,
+            closes={name for name, order in view.live.items() if order.decision in view.closes},
         )
         entry = DecisionEntry(
             deployment=self._deployment,
@@ -1034,7 +1035,8 @@ class SendStage:
                 if view is None or journaled in DOUBTFUL:
                     self._later_legs(path, orders[place + 1 :], halt.reason, [halt.reason, *said])
             else:
-                journaled = OrderState.ACKNOWLEDGED
+                # The lookup found it at the broker, so no fault leaves it open.
+                journaled, failed = OrderState.ACKNOWLEDGED, None
             if report.stopping():
                 why = f"the stage was asked to stop while it looked up {name}"
                 self._later_legs(path, orders[place + 1 :], why, [why])
@@ -1087,6 +1089,11 @@ class SendStage:
             if stopping is None or stopping.declined:
                 return None, ""
             return "strategy-halt", f"its {instrument} leg is not sent: {stopping.reason}"
+        if state is OrderState.REJECTED:
+            return f"{state}", (
+                f"the broker rejected its {instrument} leg, and journal entry "
+                f"{view.orders[name].entries[-1].seq} holds the broker's words"
+            )
         return f"{state}", f"its {instrument} leg is {state}"
 
     def _leg_open(

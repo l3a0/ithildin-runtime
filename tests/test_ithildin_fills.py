@@ -1589,6 +1589,20 @@ def test_a_run_that_switches_off_twice_names_the_record_it_stored() -> None:
     assert f"It switched {DRILL} off, which stays. The owner's record" in err
 
 
+@pytest.mark.parametrize("source", ["other", "broker"])
+def test_a_trade_not_the_brokers_own_says_it_ends_the_close_an_earlier_one_started(
+    source: str,
+) -> None:
+    store, journal = world()
+    assert confirm(store, kept(journal, fill("x::0", "x-0", 1)), source="broker")[0] == 0
+    journal.view()
+    code, out, err = confirm(store, kept(journal), source=source)
+    assert (code, err) == (ithildin.DONE, "")
+    assert (journal.view().closing(DRILL) is None) == (source == "other")
+    said = f"the close of what the broker's own trade left {DRILL} is over"
+    assert (said in out) == (source == "other")
+
+
 def test_a_fill_for_zero_shares_is_listed_with_its_clear() -> None:
     store, journal = world()
     nothing = kept(journal, fill("x::2", "x-1", 0, "45", GLD))

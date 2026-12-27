@@ -17,7 +17,10 @@ from ithildinruntime.core import (
     DecisionResult,
     Halt,
     Limit,
+    OrderIntent,
     OrderState,
+    StoreError,
+    StoreUnavailable,
     StrategyEnd,
     encode,
     kill_switch_key,
@@ -28,9 +31,11 @@ from ithildinruntime.core import (
     strategy_halts_prefix,
 )
 from ithildinruntime.core.broker_step import CLOSE_RULE
-from ithildinruntime.execution.brokers.faults import Faults, Late
+from ithildinruntime.execution.brokers.faults import Faults, Late, OrderFault
+from ithildinruntime.execution.order_path import OrderPath
 from ithildinruntime.execution.retrying import TRIES
 from ithildinruntime.journal import (
+    CancelEntry,
     CloseEntry,
     Journal,
     StrategyOffEntry,
@@ -47,7 +52,7 @@ from tests.support.sim_world import ACCOUNT, FULL, GLD, USO, after, close_of
 from tests.support.watched_broker import watch_cancels, watch_submits
 from tests.test_close import closed
 
-DAYS = [FULL, after(FULL), after(FULL, 2), after(FULL, 3)]
+DAYS = [FULL, after(FULL), after(FULL, 2), after(FULL, 3), after(FULL, 4)]
 CLOSES = {GLD: {day: 100 + n for n, day in enumerate(DAYS)}, USO: dict.fromkeys(DAYS, 20)}
 OTHER = "other"
 HELD = {GLD: 3, USO: -5}
@@ -156,8 +161,13 @@ def test_the_page_names_the_strategy_and_the_step_and_no_quantity_or_order() -> 
     (page,) = [a for a in made.alarms.alarms if a.cause.startswith(PLANNED)]
     assert CHAN in page.reason and "ithildin strategy on` ends the close" in page.reason
     assert "close nothing by hand" in page.step and "Leave the strategy off" in page.step
-    for name in ids(made):
-        assert name not in page.reason
+    (entry,) = closes(made)
+    assert page.reason == (
+        f"account {ACCOUNT}: the close of what {CHAN} still holds after the broker's own trade, "
+        f"which entry {entry.fill} confirmed, is first planned at the decision of "
+        f"{made.at.isoformat()}. Each later decision plans again what is left. Leave {CHAN} off "
+        "until it holds nothing, since `ithildin strategy on` ends the close"
+    )
 
 
 def test_a_lone_leg_is_closed_alone() -> None:
@@ -268,6 +278,24 @@ def test_a_refused_leg_stops_neither_its_partner_nor_another_strategy(
     assert mine[place] not in page
 
 
+def test_a_leg_the_broker_rejects_pages_where_its_words_are_and_the_other_goes() -> None:
+    at = close_of(DAYS[1])
+    first, second = order_id(CHAN, at, 1), order_id(CHAN, at, 2)
+    made = SendWorld(CLOSES, faults=Faults(orders={first: OrderFault.REJECT}))
+    made.ready(close_of(FULL), {CHAN: HELD})
+    assert made.send_stage().halt is None
+    trade(made)
+    made.ready(at, {CHAN: HELD})
+    made.alarms.alarms.clear()
+    assert made.send_stage().halt is None
+    assert made.states()[first] == "Rejected" and made.states()[second] == "Acknowledged"
+    (page,) = pages(made, OPEN)
+    assert "the broker rejected its GLD leg" in page
+    # The entry it names holds that leg's words, whatever was rejected after it.
+    named = made.view().orders[first].entries[-1].seq
+    assert f"journal entry {named} holds the broker's words" in page and first not in page
+
+
 def test_two_strategies_close_at_one_decision_each_under_its_own_entry() -> None:
     made = SendWorld(CLOSES, **BOTH)
     targets = {CHAN: HELD, OTHER: {GLD: 2, USO: 0}}
@@ -287,6 +315,20 @@ def test_two_strategies_close_at_one_decision_each_under_its_own_entry() -> None
     assert [s.end for s in outcome.strategies] == [StrategyEnd.OFF] * 2
 
 
+def test_two_strategies_refused_on_one_limit_and_instrument_each_page() -> None:
+    made = SendWorld(CLOSES, **BOTH)
+    targets = {CHAN: HELD, OTHER: {GLD: 2, USO: 0}}
+    made.ready(close_of(FULL), targets)
+    assert made.send_stage().halt is None
+    for name in (CHAN, OTHER):
+        trade(made, name)
+    made.ready(close_of(DAYS[1]), targets)
+    for name in (CHAN, OTHER):
+        made.keeper.planted[ids(made, 1, name)[0]] = ["refuse"]
+    made.send_stage()
+    assert len(pages(made, f"{OPEN}:{CHAN}")) == len(pages(made, f"{OPEN}:{OTHER}")) == 1
+
+
 def test_a_leg_left_open_is_planned_again_and_pages_once_a_session_for_its_cause() -> None:
     made = world(at=close_of(DAYS[1]) - timedelta(minutes=60))
     stage = made.sender()
@@ -301,9 +343,11 @@ def test_a_leg_left_open_is_planned_again_and_pages_once_a_session_for_its_cause
     first, second = closes(made)
     assert [o.instrument for o in first.orders] == [USO, GLD]
     assert [o.instrument for o in second.orders] == [GLD] and second.fill == first.fill
+    # The next session pages the same cause again, from the process that paged it before.
     made.ready(close_of(DAYS[2]), {CHAN: HELD})
+    stage._run = made.sender()._run
     made.keeper.planted[ids(made)[0]] = ["refuse"]
-    assert made.send_stage().halt is None
+    assert made.send_stage(stage).halt is None
     assert len(pages(made, OPEN)) == 2 and len(pages(made, PLANNED)) == 1
     assert holds(made) == {GLD: 3}
 
@@ -317,6 +361,10 @@ def test_a_leg_a_strategy_halt_holds_pages_and_is_planned_once_it_ends() -> None
     assert closes(made) == [] and len(made.submits()) == 2
     (page,) = pages(made, OPEN)
     assert "strategy halt" in page
+    made.store.drop(key)
+    made.ready(close_of(DAYS[2]), {CHAN: HELD})
+    assert made.send_stage().halt is None
+    assert len(closes(made)) == 1 and len(made.submits()) == 4
 
 
 @pytest.mark.parametrize("ends", ["a later switch-off", "a switch-on"])
@@ -351,6 +399,32 @@ def test_a_switch_off_between_two_legs_ends_the_close_and_leaves_the_first_to_fi
     assert made.send_stage().halt is None
     assert made.states()[first] == "Acknowledged" and made.states()[second] == "Abandoned"
     assert cancels == [] and pages(made, OPEN) == []
+
+
+@pytest.mark.parametrize("journaled", [True, False])
+def test_a_switch_on_between_two_legs_ends_the_close_and_leaves_the_first_to_fill(
+    journaled: bool,
+) -> None:
+    """`ithildin strategy on` journals before it deletes `off.json`, so each half is met alone."""
+    made = world()
+    first, second = ids(made)
+    done = []
+
+    def on(number: int, op: str, key: str) -> None:
+        if op == "create" and not done and b'"ack"' in made.store.blobs.get(key, b""):
+            done.append(key)
+            if journaled:
+                off = made.store.head(off_switch_key(ACCOUNT, CHAN))
+                writer = Journal(made.store, ACCOUNT, "c" * 32)
+                entry = StrategyOnEntry(CHAN, off.etag, off.stored_at, "back on", BY)
+                writer.record(writer.view(), entry, made.clock.now())
+            else:
+                made.store.drop(off_switch_key(ACCOUNT, CHAN))
+
+    made.store.after = on
+    assert made.send_stage().halt is None
+    assert done and made.states()[first] == "Acknowledged"
+    assert made.states()[second] == "Abandoned" and pages(made, OPEN) == []
 
 
 def test_a_kill_switch_between_two_legs_holds_the_second_and_pages() -> None:
@@ -393,6 +467,66 @@ def test_a_leg_left_in_doubt_halts_the_stage_and_no_page_asks_for_a_cancel(monke
     assert pages(made, "execution.legs-stand") == []
 
 
+@pytest.mark.parametrize("fired", [False, True])
+def test_an_order_whose_cancel_is_not_settled_halts_before_any_close(fired: bool) -> None:
+    """The book counts it as one that will fill, so a close planned on it could pass flat."""
+    made = world(at=close_of(DAYS[1]) - timedelta(minutes=60))
+    stage = made.sender()
+    made.keeper.planted[ids(made)[1]] = ["refuse"]
+    assert made.send_stage(stage).halt is None
+    working = made.view().orders[ids(made)[0]]
+    if fired:
+        # Any loss at all is past it, and the halt then gives both reasons.
+        made.constraints = gates.constraints(loss_stop=Decimal("0.0001"))
+    # Recover finds the order still listed at the broker, so nothing settles its cancel.
+    writer = Journal(made.store, ACCOUNT, "c" * 32)
+    view = writer.view()
+    named = working.intent.client_order_id, working.broker_order_id
+    writer.record(view, CancelEntry(*named, 1, view.through.seq), made.clock.now())
+    made.ready(close_of(DAYS[1]) - timedelta(minutes=30), {CHAN: HELD})
+    before = made.submits()
+    reason = reason_of(made.send_stage())
+    assert "is not settled" in reason and ("past its stop" in reason) == fired
+    assert made.submits() == before and len(closes(made)) == 1
+
+
+def test_a_journal_that_cannot_be_read_after_a_leg_went_pages_the_leg_once(monkeypatch) -> None:
+    made = world()
+    first, _ = ids(made)
+    before = len(made.submits())
+
+    def lost(intent: OrderIntent) -> None:
+        def down(number: int, op: str, key: str) -> None:
+            if "/journal/" in f"/{key}":
+                raise StoreUnavailable(key, "no answer")
+
+        made.store.before = down
+
+    watch_submits(monkeypatch, after=lost)
+    assert made.send_stage().halt is not None
+    made.store.before = None
+    (page,) = pages(made, "execution.in-doubt")
+    assert first in page and CLOSE_RULE in page
+    assert len(made.submits()) == before + 1
+
+
+def test_a_leg_whose_send_faults_pages_and_the_next_leg_goes(monkeypatch) -> None:
+    made = world()
+    first, second = ids(made)
+    real = OrderPath.send
+
+    def faulty(self: OrderPath, name: str, **given) -> object:
+        if name == first:
+            raise ValueError("a fault")
+        return real(self, name, **given)
+
+    monkeypatch.setattr(OrderPath, "send", faulty)
+    assert made.send_stage().halt is None
+    assert made.states()[first] == "Abandoned" and made.states()[second] == "Acknowledged"
+    (page,) = pages(made, OPEN)
+    assert "raised ValueError" in page
+
+
 def test_a_stop_asked_while_a_leg_is_looked_up_sends_no_later_leg(monkeypatch) -> None:
     cancels = watch_cancels(monkeypatch)
     at = close_of(DAYS[1]) - timedelta(minutes=20)
@@ -411,6 +545,26 @@ def test_a_stop_asked_while_a_leg_is_looked_up_sends_no_later_leg(monkeypatch) -
     assert "asked to stop" in reason_of(result)
     assert made.states()[second] == "Abandoned" and cancels == []
     assert "decision" not in made.kinds(made.before)
+
+
+def test_a_leg_whose_answer_the_store_refused_is_found_and_pages_nothing() -> None:
+    """The broker took it and only the `ack` was lost, so its lookup leaves nothing open."""
+    made = world(at=close_of(DAYS[1]) - timedelta(minutes=20))
+    first, second = ids(made)
+    refused = []
+    real = type(made.store).create
+
+    def create(key: str, data: bytes, sha256: str) -> str:
+        if len(refused) < 2 and b'"kind":"ack"' in data and first.encode() in data:
+            refused.append(key)
+            raise StoreError(key, "503 SlowDown")
+        return real(made.store, key, data, sha256)
+
+    made.store.create = create
+    result = made.send_stage()
+    assert result.halt is None, reason_of(result)
+    assert refused and made.states()[first] == made.states()[second] == "Acknowledged"
+    assert len(made.submits()) == 4 and pages(made, OPEN) == []
 
 
 def test_a_leg_whose_answer_comes_late_is_found_and_the_next_leg_goes() -> None:
@@ -490,9 +644,15 @@ def test_the_read_after_the_close_names_a_strategy_that_still_holds_something() 
     made.ready(close_of(DAYS[2]), {CHAN: HELD})
     ((name, reason),) = open_closes(made.view(), day)
     assert name == CHAN and "GLD Refused, USO Filled" in reason and "holds GLD after" in reason
+    # The next session's reason names what its own decisions planned, not the day before's.
+    made.keeper.planted[ids(made)[0]] = ["refuse"]
     assert made.send_stage().halt is None
+    ((_, later),) = open_closes(made.view(), DAYS[2])
+    assert "planned ended GLD Refused" in later and "USO" not in later
     made.ready(close_of(DAYS[3]), {CHAN: HELD})
-    assert open_closes(made.view(), DAYS[2]) == []
+    assert made.send_stage().halt is None
+    made.ready(close_of(DAYS[4]), {CHAN: HELD})
+    assert open_closes(made.view(), DAYS[3]) == []
 
 
 def test_a_strategy_whose_close_a_person_ended_is_not_named_after_the_close() -> None:

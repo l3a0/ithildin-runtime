@@ -338,7 +338,8 @@ asks.
 4. **Size.** A fill is whole whatever its size, and moves no price.
 5. **Terms it does not book.** Commission, borrow, interest, distributions, credit
    on a short's proceeds and buying power read as unknown, never as zero. A split
-   is [#191](https://github.com/l3a0/ithildin-runtime/issues/191)'s, and a forced close or a buy-in [#152](https://github.com/l3a0/ithildin-runtime/issues/152)'s.
+   is [#191](https://github.com/l3a0/ithildin-runtime/issues/191)'s, and the broker makes no trade of its own, such as a forced close or a
+   buy-in.
 6. **The time a market order lands.** A market order fills at the decision's
    quote whatever the time of the call, so its cost from the decision's midpoint
    is half the spread by construction and never shows the market moving in

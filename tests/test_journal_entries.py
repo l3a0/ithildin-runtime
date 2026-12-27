@@ -1256,8 +1256,8 @@ def _committed() -> list[tuple[Record, datetime]]:
         # What a later decision closes of the strategy that entry brings the fill into, one order
         # for each leg it holds, on that decision's own read of the broker, and the first of the
         # orders, which the gate refused as each release before #117 refused every such order.
-        # Appended after entry 87 so no earlier entry is written again. #152's second pull
-        # request writes the kind, and this release reads it first. None moves the book.
+        # Appended after entry 87 so no earlier entry is written again. The send stage
+        # writes the kind. None moves the book.
         ReadEntry("execution/send", close_at, blob("close-broker-read"), t(88)),
         CloseEntry(
             deployment="fixture",

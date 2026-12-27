@@ -51,7 +51,8 @@ for it, and keeps the plan's order. Its handler works in this order.
    `settings.json` before it is judged. A difference halts and pages and holds
    nothing, as step 7's does, since the next recover runs the same check before
    any order.
-9. An alarm for each lone leg, which halts nothing.
+9. An alarm for each lone leg, and for each strategy a broker's own trade
+   stopped that still holds something, which halts nothing.
 10. `after_close.json`, naming each order of the session's decisions as settled
    or still open, each order of a close among them, and the result.
 
