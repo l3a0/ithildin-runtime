@@ -625,6 +625,7 @@ def test_all_a_covered_function_uses_in_its_file_is_covered_or_named_here(
     body = ast.parse((PACKAGE / file).read_text()).body
     top = {n.name: n for n in body if isinstance(n, ast.ClassDef | ast.FunctionDef)}
     top |= {t.id: n for n in body if isinstance(n, ast.Assign) for t in n.targets}
+    top |= {n.target.id: n for n in body if isinstance(n, ast.AnnAssign)}
     # What it imports from the package counts as its own.
     top |= {a.name: n for n in body if isinstance(n, ast.ImportFrom) and n.level for a in n.names}
     used, methods = set(), set()
@@ -634,16 +635,34 @@ def test_all_a_covered_function_uses_in_its_file_is_covered_or_named_here(
         if method:
             node = next(n for n in node.body if getattr(n, "name", "") == method)
             methods |= {
-                n.func.attr
+                n.attr
                 for n in ast.walk(node)
-                if isinstance(n, ast.Call)
-                and isinstance(n.func, ast.Attribute)
-                and isinstance(n.func.value, ast.Name)
-                and n.func.value.id == "self"
+                if isinstance(n, ast.Attribute)
+                and isinstance(n.value, ast.Name)
+                and n.value.id == "self"
+                and callable(getattr(SessionTable, n.attr, None))
             }
         used |= {n.id for n in ast.walk(node) if isinstance(n, ast.Name)} & set(top)
     assert used - set(named) == outside
     assert {f"SessionTable.{name}" for name in methods} <= set(named)
+
+
+def test_the_shape_of_a_session_does_no_arithmetic() -> None:
+    # It is outside the version, so a method there would work on a fill's session unseen.
+    body = ast.parse((PACKAGE / "core" / "sessions.py").read_text()).body
+    (shape,) = [n for n in body if isinstance(n, ast.ClassDef) and n.name == "Session"]
+    assert {type(n) for n in shape.body} == {ast.AnnAssign}
+
+
+def test_2_an_annotated_constant_can_be_covered_by_name(
+    package: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exact = package / "core" / "exact.py"
+    exact.write_text(exact.read_text() + "\nSTART: int = 0\n")
+    monkeypatch.setattr(decision_path, "_NAMED", {"core/exact.py": ("START",)})
+    before = version(package)
+    _edit(exact, "START: int = 0", "START: int = 5")
+    assert version(package) != before
 
 
 @pytest.mark.parametrize(

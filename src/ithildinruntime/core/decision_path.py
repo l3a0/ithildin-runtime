@@ -185,8 +185,9 @@ def _named(package: Path, name: str, wanted: tuple[str, ...]) -> object:
         if isinstance(node, ast.ClassDef):
             methods = (one for one in node.body if isinstance(one, ast.FunctionDef))
             held |= {f"{node.name}.{method.name}": method for method in methods}
-        if isinstance(node, ast.Assign):
-            held |= {one.id: node for one in node.targets if isinstance(one, ast.Name)}
+        if isinstance(node, ast.Assign | ast.AnnAssign):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            held |= {one.id: node for one in targets if isinstance(one, ast.Name)}
     if lost := sorted(set(wanted) - set(held)):
         raise Halt(f"the decision path's {name} holds no {lost[0]}")
     return {one: _node(held[one]) for one in wanted}
