@@ -33,13 +33,15 @@ per order` gives the steps.
 fired.** The gate decides which orders those are, from the `close` entry the
 journal holds, so nothing a caller passes marks one. Five places here stop any
 other order on a firing: the ask, the verdict step, the last checks' read of the
-journal, their read of the stop's blob, and the test under the lock. Each stops a
-leg of a close only where this process holds a firing the journal has not taken,
-where a firing's entry or blob could not be stored, or where the blob cannot be
-read or holds no firing of this account. A leg whose own check is the first to
-read the loss past its stop pages, journals the firing and is checked again
-before its `verdict`, because an entry between the `verdict` and the `sending`
-would end the order.
+journal, their read of the stop's blob, and the test under the lock. None of them
+stops a leg of a close on a firing the journal holds. A firing this process holds
+that the journal has not taken stops one at each place but the read of the blob,
+and a blob that cannot be read or holds no firing of this account stops one at
+each place that reads it. A leg whose own check is the first to read the loss past
+its stop pages, journals the firing and is checked again before its `verdict`,
+because an entry between the `verdict` and the `sending` would end the order. It
+halts there where the store refuses that firing's entry or blob. A blob the store
+refused for another firing stops a leg only at the settle each send starts with.
 
 **Every time read here that a quote's age or an order's last moment is judged
 by comes from a judged reading of the clock.** `judged` reads the clock once
@@ -3097,8 +3099,8 @@ class OrderPath:
                 # holds it, and nothing comes between its `verdict` and its `sending`.
             else:
                 raise Halt(
-                    f"the loss stop fired and was cleared {_STARTS_OVER + 1} times while {name} "
-                    "was checked, and the day's loss is still past it"
+                    f"the loss stop fired {_STARTS_OVER + 1} times while {name} was checked, with "
+                    "a clear between each, and the day's loss is still past it"
                 )
             # The gate read each quote's age once, and the call comes after two appends. The
             # verdict is no send, so its own append is not cut short.
@@ -3401,8 +3403,12 @@ class OrderPath:
             # A firing counts itself under this lock as it is held, so one that another thread
             # held, or held and stored whole, since the checks began is seen here. A leg of a
             # close goes past one stored, and never past one the journal has not taken.
-            if shared.latch.holding() or (shared.latch.count() != fired and not closing):
-                raise Halt(f"the order {cleared.name} is not sent: the loss stop fired")
+            holding = shared.latch.holding()
+            if holding or (shared.latch.count() != fired and not closing):
+                unjournaled = ", and the journal has not taken that firing" if holding else ""
+                raise Halt(
+                    f"the order {cleared.name} is not sent: the loss stop fired{unjournaled}"
+                )
             shared.called.add(ack.seq)
         # What the budget held back is read from this call alone, whatever the broker.
         forget()
@@ -3816,7 +3822,7 @@ class OrderPath:
         other order. The leg goes on, so no halt carries the words of a page the
         channel refused, and the page is kept for a later settle to send. Where
         this process holds a firing, or could not store this one's entry and
-        blob, it halts, because only a firing wholly stored lets the leg go.
+        blob, it halts, and the leg waits for a settle that stores them.
         """
         shared = self._shared
         if view.stop.standing is not None:

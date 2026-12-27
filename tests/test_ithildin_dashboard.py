@@ -97,6 +97,7 @@ from tests.support.journals import (
 from tests.test_ithildin_reads import (
     DECISION,
     DIGEST,
+    HOLDS,
     NAME,
     NO_FIRING,
     NOW,
@@ -540,6 +541,7 @@ def test_the_page_names_the_firing_where_the_stops_blob_holds_none(held: str) ->
     got = shown(store)
     assert got["stop"]["state"] == "fired" and got["tiles"]["stop"] == "halt"
     assert f"entry {seq} fired it" in got["needs"][0]["what"]
+    assert f". {HOLDS[held]}, which stops a close after a broker's trade too" in got["stop"]["why"]
     assert got["needs"][0]["command"] == f"ithildin status --account {NAME}"
 
 
@@ -556,7 +558,7 @@ def test_a_fired_stop_with_its_journal_unread_names_no_entry_to_clear() -> None:
     ("failed", "words"),
     [
         (kill_switch_key, "Kill switch not read, so execution reads it as pulled"),
-        (loss_stop_key, "Loss stop not read, so execution reads it as fired"),
+        (loss_stop_key, "Loss stop not read, so execution sends no order"),
     ],
 )
 def test_a_switch_or_stop_not_read_reads_as_execution_reads_it(failed, words: str) -> None:

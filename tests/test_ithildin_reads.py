@@ -975,8 +975,9 @@ def test_a_stop_blob_with_no_firing_in_the_journal_reads_as_fired_and_says_how_t
     _, out, _ = run(store, "status")
     assert lines_of(out, "loss stop:") == [
         f"{NAME} loss stop: fired: {loss_stop_key(NAME)} stands, and the journal holds no firing "
-        "of it. Its blob was stored 2026-10-01T19:40:00Z, 61 days 20 minutes ago. Clear it with "
-        f"`ithildin stop clear --account {NAME} --fired <entry> --reason <why>`"
+        "of it. Its blob was stored 2026-10-01T19:40:00Z, 61 days 20 minutes ago. Its blob holds "
+        "no firing this release reads: CodecError, which stops a close after a broker's trade too. "
+        f"Clear it with `ithildin stop clear --account {NAME} --fired <entry> --reason <why>`"
     ]
 
 
@@ -989,6 +990,10 @@ NO_FIRING = {
         StopBlob("b" * 32, "another", None, None, None, None, "a firing", None)
     ),
 }
+
+
+HOLDS = dict.fromkeys(NO_FIRING, "Its blob holds no firing this release reads: CodecError")
+HOLDS["another account's"] = "Its blob holds a firing of another account"
 
 
 def a_firing_under(held: str) -> tuple[Memory, int]:
@@ -1009,6 +1014,8 @@ def test_status_names_the_entry_to_clear_where_the_stops_blob_holds_no_firing(he
     assert code == ithildin.DONE
     assert f"entry {seq} fired it, because the day's loss read past it" in line
     assert f"`ithildin stop clear --account {NAME} --fired {seq} --reason <why>`" in line
+    # Execution holds a close on this blob too, so the line says what the blob holds.
+    assert f". {HOLDS[held]}, which stops a close after a broker's trade too. Clear it" in line
 
 
 def test_a_stop_blob_that_cannot_be_read_is_said_as_execution_reads_it() -> None:
@@ -1017,7 +1024,7 @@ def test_a_stop_blob_that_cannot_be_read_is_said_as_execution_reads_it() -> None
     code, out, _ = run_on(failing, "status")
     assert code == ithildin.UNREACHABLE
     assert lines_of(out, "loss stop's blob") == [
-        f"{NAME} loss stop's blob, which execution then reads as fired, could not be read: "
+        f"{NAME} loss stop's blob, without which execution sends no order, could not be read: "
         f"{loss_stop_key(NAME)}: 503 SlowDown"
     ]
 
@@ -1419,7 +1426,7 @@ def _stop_case(case: str) -> tuple[Memory, str]:
         )
     if case == "unread journal, a blob":
         put(store, journal_entry_key(NAME, 2), b"not json")
-        put(store, key, b"{}")
+        put(store, key, encode(StopBlob("b" * 32, NAME, None, None, None, None, "a firing", None)))
         return store, (
             f"{NAME} loss stop: fired: {key} stands, and the journal could not be read to say "
             f"which firing. {stored} Run the command again once the journal can be read, which "

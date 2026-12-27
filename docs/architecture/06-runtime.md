@@ -452,7 +452,7 @@ sequenceDiagram
         X->>F: is the switch absent, no halt stored, its own<br/>send result empty and the strategy not off?
         X->>F: reads the files the plan was made from
         X->>J: replays the book
-        X->>F: has the loss stop not fired?
+        X->>F: does the loss stop let this order go?
         X->>X: judges one reading of the clock: is it<br/>before the order's last moment?
         X->>X: runs the risk gate check at that reading's time
         X->>J: journals the approval
@@ -464,7 +464,7 @@ sequenceDiagram
         X->>F: is no run or account halt stored<br/>or on the plan's lease?
         X->>F: is its own send result empty?
         X->>F: is the lease tag unchanged?
-        X->>F: has the loss stop not fired?
+        X->>F: does the loss stop let this order go?
         X->>F: is the strategy not off,<br/>and no halt of its stored?
         X->>B: asks the broker for its clock
         B-->>X: returns the broker's time
@@ -1478,7 +1478,7 @@ The stop has a stated limit: no decision tests the price move from close−20 to
 
 A fired stop latches, which means it stays fired whatever the price does next. It takes four steps. Execution takes the first, `OrderPath` the second, the gate the third and a person the fourth.
 
-1. The first time the send stage's test, or any verdict, reads the day's loss past the stop, execution records the firing and halts the decision. No order follows a firing until a person clears it, across a failed write and a restart, apart from the one exception [Which orders a stop refuses](#which-orders-a-stop-refuses) names.
+1. The first time the send stage's test, or any verdict, reads the day's loss past the stop, execution records the firing and halts the decision, unless the order it was checking is one its close entry covers. No order follows a firing until a person clears it, across a failed write and a restart, apart from the one exception [Which orders a stop refuses](#which-orders-a-stop-refuses) names.
 2. `OrderPath` reads the stop's state before every new order, as it reads the switch, and hands it to the gate. The submit reads it again just before the broker's call.
 3. The gate refuses every new order while a firing stands, across sessions and apart from that exception, so a price that recovers never resumes trading on its own.
 4. `ithildin stop clear --account <a> --fired <entry> --reason <why>` journals the clear of the firing the person names and then deletes the blob. On a live account only the owner may, and on shadow and paper the operator may too, as the charter's owner and risk engineer sections say. The command lives in `runtime/ithildin/clears.py`.
@@ -1487,7 +1487,7 @@ The figure below is a C4 dynamic diagram.
 
 ```mermaid
 flowchart TD
-    fire["Step 1: execution finds the day's loss past the stop,<br/>records the firing and halts the decision"]
+    fire["Step 1: execution finds the day's loss past the stop,<br/>records the firing and halts the decision,<br/>unless the order is of a close after a broker's trade"]
     read["Step 2: OrderPath reads the stop's state before every<br/>new order and hands it to the gate"]
     refuse["Step 3: the gate refuses every new order,<br/>apart from the close after a broker's trade"]
     clear["Step 4: a person runs ithildin stop clear,<br/>which journals the clear and then deletes stop.json"]
@@ -1580,7 +1580,7 @@ A covered order goes past those two checks and no other. Every limit still refus
 A firing whose entry and blob are both stored never stops a covered order, whenever it lands. Three things do stop one.
 
 1. This process holds a firing the journal has not taken.
-2. The store would not take a firing's entry or blob when the account last settled.
+2. The store would not take a firing's entry or blob when the account last settled, or when the order's own check fired the stop.
 3. The blob, `stop.json`, cannot be read, or its bytes hold no firing of this account.
 
 A blob that does read never stops a covered order, even one that a person's clear left behind. It still stops every other order. The price is that a close waits while the store refuses a firing's writes.

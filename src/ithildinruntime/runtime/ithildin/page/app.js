@@ -101,7 +101,7 @@ function tiles(a) {
   const t = [
     {l: 'Orders in the newest run', v: a.orders.known ? a.orders.items.length : '?', s: a.orders.known ? `${a.tiles.working} waiting on the broker` : 'journal not read'},
     {l: 'Open halts', v: halts, sev: halts ? 'halt' : 'ok', s: a.halts.missed.length ? 'a halts folder was not listed' : halts ? 'see Needs you' : 'none stand'},
-    {l: 'Loss stop', v: a.stop.state === 'fired' ? 'Fired' : a.stop.state === 'unread' ? 'Read as fired' : 'Not fired', sev: a.tiles.stop, s: stop},
+    {l: 'Loss stop', v: a.stop.state === 'fired' ? 'Fired' : a.stop.state === 'unread' ? 'Not read' : 'Not fired', sev: a.tiles.stop, s: stop},
     {l: 'Drills held on the pin', v: a.drills.known && held !== null ? `${held} of ${a.tiles.drills_total}` : '?', s: held !== null ? `of the drills with a record here${a.tiles.drills_other ? `, and ${a.tiles.drills_other} more held on another release, which a gate does not count` : ''}` : a.pin.state === 'unread' ? 'the pin was not read' : a.pin.state === 'none' ? 'no pin is stored' : 'the pin names no digest'},
   ];
   return `<div class="panel"><h2>Key figures</h2><div class="tiles">${t.map(x => `<div class="tile"><div class="l">${esc(x.l)}</div><div class="fig-n">${esc(x.v)}</div><div class="s">${x.sev ? `<span class="sev ${x.sev}">${ICON[x.sev]}</span> ` : ''}${esc(x.s)}</div></div>`).join('')}</div></div>`;
@@ -228,7 +228,7 @@ function stops(a) {
   const rows = [
     ['Kill switch', s.state === 'pulled' ? state('halt', 'Pulled') : s.state === 'unread' ? state('unread', 'Not read, read as pulled') : state('ok', 'Not pulled')],
     ...a.strategies.map(x => [`Strategy ${x.strategy}`, x.state === 'on' ? state('ok', 'On') : x.state === 'off' ? state('halt', 'Switched off') : state('unread', 'Not read, read as halting')]),
-    ['Loss stop', st.state === 'fired' ? state('halt', 'Fired') : st.state === 'unread' ? state('unread', 'Not read, read as fired') : st.known ? state('ok', 'Not fired') : state('warn', 'No blob stored, and whether a firing stands is not known')],
+    ['Loss stop', st.state === 'fired' ? state('halt', 'Fired') : st.state === 'unread' ? state('unread', 'Not read, so no order is sent') : st.known ? state('ok', 'Not fired') : state('warn', 'No blob stored, and whether a firing stands is not known')],
     ['Lease', l.state === 'held' ? esc(`held, run ${l.run}, restart count ${l.restart_count}`) : l.state === 'unread' ? state('unread', 'Not read') : esc(l.state)],
   ];
   const open = a.halts.open.length ? table(['Id', 'Kind', 'Why', 'Stored'], a.halts.open.map(h => [`<code>${esc(h.id)}</code>`, esc(h.kind), esc(h.reason), time(h.at)])) : '<p class="empty">None open.</p>';

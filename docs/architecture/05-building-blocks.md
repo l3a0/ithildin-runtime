@@ -1362,8 +1362,7 @@ classDiagram
     }
     class Controls {
         -BlobStore store
-        +stopping(where, tries, with_stop, closing) Stopping or None
-        +stop(tries) StopState
+        +stopping(where, tries, with_stop, clears, closing) Stopping or None
     }
     class OrderPath {
         -Broker broker

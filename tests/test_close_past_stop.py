@@ -40,6 +40,7 @@ from ithildinruntime.journal import (
     AbandonedEntry,
     AckEntry,
     FillEntry,
+    GateAnswer,
     IntentEntry,
     OpeningEntry,
     SendingEntry,
@@ -62,7 +63,17 @@ from tests.support.order_world import (
     order,
     planted_verdict,
 )
-from tests.test_latch import KEY, PAST, answered, clear, entry_prefix, fire_in, standing, stop_kinds
+from tests.test_latch import (
+    KEY,
+    PAST,
+    answered,
+    clear,
+    entry_prefix,
+    fire_in,
+    past_verdict,
+    standing,
+    stop_kinds,
+)
 
 ABSENT, FIRED, UNREADABLE = StopState.ABSENT, StopState.FIRED, StopState.UNREADABLE
 STOP = d(100)
@@ -453,6 +464,9 @@ def test_4_the_path_fires_the_stop_before_the_verdict_of_a_close_and_sends_it() 
         assert len(world.alarms.sent) == fires
         (made,) = verdicts(world)
         assert made.verdict.loss.past is fires and made.stop == (FIRED if fires else ABSENT)
+        if fires:
+            entry = standing(world).standing.entry
+            assert (entry.deployment, entry.run, entry.decision_at) == (DEPLOYMENT, RUN, AT)
         # The same book and the same order, planned by a decision.
         other = world_of(by="decision", **_loses(loss))
         if fires:
@@ -460,6 +474,36 @@ def test_4_the_path_fires_the_stop_before_the_verdict_of_a_close_and_sends_it() 
             assert other.state() is not OrderState.ACKNOWLEDGED
         else:
             sent(other)
+
+
+def test_4_a_close_that_fires_the_stop_pages_before_it_journals_the_firing() -> None:
+    world = world_of(**_loses(STOP + CENT))
+    paged: list[int] = []
+
+    def after(number: int, op: str, key: str) -> None:
+        if op == "create" and world.every_kind()[-1] == "stop_fired" and not paged:
+            paged.append(len(world.alarms.sent))
+
+    world.store.after = after
+    sent(world)
+    assert paged == [1]
+
+
+@pytest.mark.parametrize("ask", [False, True], ids=["send", "ask"])
+def test_5_the_cutoff_holds_a_close_past_a_fired_stop(ask: bool) -> None:
+    for past in (False, True):
+        world = world_of(caps=gates.caps(moc_cutoff=10))
+        assert fire_in(world) == ""
+        world.clock.at = gates.CLOSE - timedelta(minutes=10) + (TICK if past else timedelta(0))
+        if ask:
+            (asked,) = world.path().ask([world.orders[0].client_order_id])
+            assert asked.verdict.approved is not past
+            assert asked.verdict.limit is (Limit.MOC_CUTOFF if past else None)
+        elif past:
+            halted(world, "its market-on-close cutoff")
+            ended(world, "its market-on-close cutoff")
+        else:
+            sent(world)
 
 
 CAPPED: dict[str, dict[str, object]] = {
@@ -472,23 +516,26 @@ CAPPED: dict[str, dict[str, object]] = {
 }
 
 
-@pytest.mark.parametrize("limit", CAPPED)
+@pytest.mark.parametrize("limit", [*CAPPED, "close_entry"])
 @pytest.mark.parametrize("ask", [False, True], ids=["send", "ask"])
 def test_8_a_leg_refused_on_a_limit_names_it_and_adds_no_page(limit: str, ask: bool) -> None:
     given = _loses(STOP + CENT)
-    given["constraints"] = (gates.constraints(loss_stop=STOP, **CAPPED[limit]),)
+    given["constraints"] = (gates.constraints(loss_stop=STOP, **CAPPED.get(limit, {})),)
+    # A sale of 11 of the 10 GLD held is one its close does not cover.
+    leg = sale(qty=-11) if limit == "close_entry" else sale()
     # Selling the GLD leaves another strategy's USO alone, which is what `max_net` reads.
-    world = world_of(theirs={USO: -10}, **given)
+    world = world_of(leg, theirs={USO: -10}, **given)
     if ask:
         (asked,) = world.path().ask([world.orders[0].client_order_id])
         assert asked.verdict.limit is Limit(limit)
-        assert f"the gate refused {asked.client_order_id} on {limit}, at" in asked.reason
+        figure = "" if limit == "close_entry" else ", at"
+        assert f"the gate refused {asked.client_order_id} on {limit}{figure}" in asked.reason
     else:
         assert held_on(world, Limit(limit)) == ""
     # One page, for the firing.
     assert len(world.alarms.sent) == 1 and stop_kinds(world) == ["stop_fired", "stop_stored"]
     # The next check of it, under the firing that stands, pages nothing more.
-    path = world_of(theirs={USO: -10}, **given)
+    path = world_of(leg, theirs={USO: -10}, **given)
     assert fire_in(path) == ""
     held_on(path, Limit(limit))
     assert path.alarms.sent == []
@@ -556,8 +603,7 @@ def test_6_a_firing_wholly_stored_before_any_call_never_stops_a_close(at: int, m
     # The verdict and the `sending` each take the number after the view they were made on, so
     # any entry between the two ends the leg, a firing or not. The next decision plans it again.
     if ASKED_ON < at <= SENDING:
-        with pytest.raises(Halt):
-            world.send(account=account)
+        halted(world, "another writer took the number", lambda: world.send(account=account))
         assert fired()
         assert world.submits == 0 and world.state() is not OrderState.ACKNOWLEDGED
     else:
@@ -598,11 +644,14 @@ def firing_blob(account: str = ACCOUNT) -> bytes:
     return encode(StopBlob("b" * 32, account, None, None, None, PAST, "a firing", None))
 
 
+UNREAD = "its blob holds no firing this release reads: CodecError"
+# What the store holds, and all a halt says of it, which quotes none of the bytes.
 BYTES = {
-    "empty": b"",
-    "no firing": b"{}",
-    "other bytes": b"\xff\x00",
-    "another account's": firing_blob("paper-2"),
+    "empty": (b"", UNREAD),
+    "no firing": (b"{}", UNREAD),
+    "a field nobody named": (b'{"AKIAPLANTED": 1}', UNREAD),
+    "other bytes": (b"\xff\x00", UNREAD),
+    "another account's": (firing_blob("paper-2"), "its blob holds a firing of another account"),
 }
 
 
@@ -614,18 +663,21 @@ def test_7_a_stop_blob_that_holds_no_firing_of_the_account_holds_a_close(
     before = world_of()
     if fires:
         assert fire_in(before) == ""
-    before.store.put(KEY, BYTES[held])
-    reason = held_on(before, Limit.STOP, "loss stop unreadable: its blob holds")
+    data, says = BYTES[held]
+    before.store.put(KEY, data)
+    reason = held_on(before, Limit.STOP, f"loss stop unreadable: {says}. loss stop stands: entry ")
     # The settle journals a blob no entry names, so the reason says which entry a clear names.
-    seq = standing(before).standing.seq
-    assert f"--fired {seq} --reason <why>` clears it" in reason
+    firing = standing(before).standing
+    assert f"--fired {firing.seq} --reason <why>` clears it" in reason
+    if not fires:
+        assert firing.entry.reason == f"{KEY} {says.removeprefix('its blob ')}"
     # The same bytes, once the `sending` is journaled.
     late = world_of()
     if fires:
         assert fire_in(late) == ""
-    late.store.after = _at_sending(late, lambda: late.store.put(KEY, BYTES[held]))
-    halted(late, "loss stop unreadable: its blob holds")
-    ended(late, "loss stop unreadable: its blob holds")
+    late.store.after = _at_sending(late, lambda: late.store.put(KEY, data))
+    halted(late, f"loss stop unreadable: {says}")
+    ended(late, f"loss stop unreadable: {says}")
 
 
 def _at_sending(world: World, land: Callable[[], object]) -> Callable[[int, str, str], None]:
@@ -645,7 +697,9 @@ def test_7_a_stop_blob_that_cannot_be_read_holds_a_close(fires: bool) -> None:
     if fires:
         assert fire_in(before) == "" and fire_in(late) == ""
     before.store.refuse(("get", KEY))
-    held_on(before, Limit.STOP, "loss stop unreadable: StoreUnavailable AccessDenied")
+    reason = held_on(before, Limit.STOP, "loss stop unreadable: StoreUnavailable AccessDenied")
+    # No clear ends a read the store refuses, so none is named.
+    assert "stop clear" not in reason
     late.store.after = _at_sending(late, lambda: late.store.refuse(("get", KEY)))
     halted(late, "loss stop")
     ended(late, "AccessDenied")
@@ -728,7 +782,7 @@ def test_7_a_firing_held_after_the_last_read_holds_a_close() -> None:
 
     world.store.before = before
     halted(world, "is not sent: the loss stop fired", lambda: world.send(account=account))
-    ended(world, "the loss stop fired")
+    ended(world, "the loss stop fired, and the journal has not taken that firing")
 
 
 def test_7_a_cleared_firings_blob_left_behind_holds_no_close() -> None:
@@ -750,6 +804,52 @@ def test_7_a_cleared_firings_blob_left_behind_holds_no_close() -> None:
             sent(late)
         else:
             halted(late, "loss stop stands")
+
+
+def test_7_a_cleared_firings_blob_left_behind_that_holds_no_firing_says_how_to_clear_it() -> None:
+    for by in ("close", "decision"):
+        world = world_of(by=by)
+        # The firing's own blob was damaged before its `stop_stored` named it.
+        world.store.put(KEY, b"{}")
+        assert fire_in(world) == ""
+        world.record(StopClearedEntry(standing(world).standing.seq, "a person looked", BY))
+        assert not standing(world).fired and KEY in world.store.blobs
+        reason = held_on(world, Limit.STOP, f"loss stop unreadable: {UNREAD}. loss stop stands: ")
+        assert "or it is a cleared firing's blob" in reason
+        assert "`ithildin stop clear --account" in reason
+
+
+def test_7_a_leg_fires_beside_a_cleared_firings_blob_and_goes() -> None:
+    world = world_of(**_loses(STOP + CENT))
+    assert fire_in(world) == ""
+    clear_entry = StopClearedEntry(standing(world).standing.seq, "a person looked", BY)
+    world.record(clear_entry)
+    assert not standing(world).fired and KEY in world.store.blobs
+    sent(world)
+    # The new firing is journaled and stops every other order. Its blob waits for the clear,
+    # since the cleared firing's stands in its place.
+    fired = standing(world).standing
+    assert fired is not None and fired.stored is None
+    assert len(world.alarms.sent) == 1
+
+
+def test_7_a_leg_whose_check_meets_a_past_verdict_with_no_firing_fires_the_stop() -> None:
+    """Another process journals its verdict before its firing, and may end between the two."""
+    world = world_of(*PAIRED, held=HELD, **_loses(STOP + CENT))
+
+    def after(number: int, op: str, key: str) -> None:
+        if op == "create" and world.every_kind()[-1] == "intent":
+            world.store.after = lambda n, o, k: None
+            mine = next(r for r in reversed(world.entries()) if isinstance(r, IntentEntry))
+            seq = world.record(replace(mine, order=world.orders[1]))
+            made = past_verdict(world.orders[1].client_order_id)
+            world.record(replace(made, book=seq, close_entry=mine.decision))
+            assert standing(world).alone and standing(world).standing is None
+
+    world.store.after = after
+    sent(world)
+    fired = standing(world).standing
+    assert fired is not None and fired.stored is not None and len(fired.verdicts) == 2
 
 
 # 8. One page and one firing
@@ -791,7 +891,7 @@ def test_8_a_clear_at_every_check_of_one_leg_ends_it() -> None:
             world.store.delete_if_match(KEY, stop.standing.stored.etag)
 
     world.store.after = after
-    reason = halted(world, "the loss stop fired and was cleared [0-9]+ times while")
+    reason = halted(world, "the loss stop fired [0-9]+ times while .* with a clear between each")
     assert "the day's loss is still past it" in reason
     assert len(world.alarms.sent) == stop_kinds(world).count("stop_fired") > 1
 
@@ -894,4 +994,10 @@ def test_13_a_standing_firing_explains_a_decisions_order_and_no_leg_of_a_close()
     (explains,) = _explaining(stop, AT, gates.CLOSE, "execution/send", {})
     assert explains.said == "the loss stop fired at entry 1"
     for one in found:
+        assert explains.explains(one) is (one.orders == {mine.client_order_id}) is not one.close
+    # Both sides planned each order, and shadow stopped before its gate judged any.
+    passed = [GateAnswer(o.client_order_id, True, "") for o in (*PAIRED, mine)]
+    unjudged = _plan_differs(_plans(replayed, replayed, AT), (), passed)
+    assert len(unjudged) == 3 and all(one.unjudged for one in unjudged)
+    for one in unjudged:
         assert explains.explains(one) is (one.orders == {mine.client_order_id}) is not one.close

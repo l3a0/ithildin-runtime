@@ -1239,11 +1239,32 @@ def test_a_later_firings_blob_is_left_where_the_delete_meets_another_tag() -> No
     store.delete_if_match = later  # type: ignore[method-assign]
     code, out, _ = run(store, "stop", "clear", "--account", NAME, "--fired", "2", "--reason", "x")
     assert code == ithildin.DONE
-    assert (
-        out.splitlines()[-1]
-        == f"{loss_stop_key(NAME)} now holds a later firing's blob, which stays"
+    assert out.splitlines()[-1] == (
+        f"{loss_stop_key(NAME)} now holds another blob than that firing's, which stays and still "
+        "stops new orders. Run the command again, which names the entry to clear"
     )
     assert store.blobs[loss_stop_key(NAME)] == b"a later firing"
+
+
+def test_a_stop_clear_run_as_its_words_say_ends_a_firing_whose_blob_was_replaced() -> None:
+    store = Memory()
+    released(store)
+    _, seq = fired(store)
+    data = b"{}"
+    store.blobs[loss_stop_key(NAME)] = data
+    clear = ("stop", "clear", "--account", NAME, "--reason", "read it", "--fired")
+    code, out, _ = run(store, *clear, str(seq))
+    assert code == ithildin.DONE and "Run the command again" in out.splitlines()[-1]
+    assert store.blobs[loss_stop_key(NAME)] == data
+    # The second run journals the blob it finds as a firing, and names it.
+    code, _, err = run(store, *clear, str(seq))
+    assert code == ithildin.REFUSED
+    second = Journal(store, NAME).view().stop.standing.seq
+    assert second != seq and f"--fired {second} --reason" in err
+    code, _, _ = run(store, *clear, str(second))
+    assert code == ithildin.DONE
+    assert loss_stop_key(NAME) not in store.blobs
+    assert not Journal(store, NAME).view().stop.fired
 
 
 # How the tool answers
