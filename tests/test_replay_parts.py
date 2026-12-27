@@ -659,21 +659,22 @@ def _worker(mode: Mode, brokers: object) -> None:
     )
 
 
-@pytest.mark.parametrize("mode", [Mode.LIVE, Mode.PAPER, Mode.BACKTEST])
-def test_a_worker_refuses_a_stored_broker_outside_shadow(mode: Mode) -> None:
-    with pytest.raises(ValueError, match="on shadow alone"):
+@pytest.mark.parametrize("mode", [Mode.LIVE, Mode.BACKTEST])
+def test_9_a_worker_refuses_a_stored_broker_outside_shadow_and_paper(mode: Mode) -> None:
+    with pytest.raises(ValueError, match="on shadow and paper alone"):
         _worker(mode, _brokers())
 
 
-def test_a_worker_refuses_a_broker_that_is_not_a_stored_one() -> None:
-    with pytest.raises(ValueError, match="on shadow alone"):
-        _worker(Mode.SHADOW, lambda at: None)
+@pytest.mark.parametrize("mode", [Mode.SHADOW, Mode.PAPER])
+def test_9_a_worker_refuses_a_broker_that_is_not_a_stored_one(mode: Mode) -> None:
+    with pytest.raises(ValueError, match="on shadow and paper alone"):
+        _worker(mode, lambda at: None)
 
     class Sending(StoredBrokers):
         """A stored broker with a send of its own, which the worker must not take."""
 
-    with pytest.raises(ValueError, match="on shadow alone"):
-        _worker(Mode.SHADOW, Sending(StoredAnswers("shadow1", (), ()), HistoryClock(readings=None)))
+    with pytest.raises(ValueError, match="on shadow and paper alone"):
+        _worker(mode, Sending(StoredAnswers("shadow1", (), ()), HistoryClock(readings=None)))
 
 
 def test_the_replay_runs_the_send_stage_and_every_stage_it_reads_and_no_other() -> None:

@@ -427,6 +427,7 @@ def test_a_claim_pushed_again_keeps_the_kinds_step() -> None:
             SWITCH_UNREAD,
             monitoring_alarms.CHECKPOINT_WRONG,
             monitoring_alarms.JOURNAL_MOVED,
+            monitoring_alarms.PAPER_DIFFERS,
         )
     }
 

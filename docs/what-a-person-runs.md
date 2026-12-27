@@ -327,7 +327,7 @@ It refuses a strategy the account's `strategies` in `ACCOUNTS` does not name, be
 
 **It ends a close.** Where the strategy still holds something after a broker's own trade, a run ends the close that trade started, and the command says so. A trade that `ithildin fill confirm` brings in as not the broker's own ends it too. Until another trade of the broker's own is confirmed, no decision closes what is left, and neither the page after a session's close nor the daily report names it as a close left open. An order of the close the broker already took may still fill. Switching the strategy on again makes the next decision trade to its full target.
 
-No sort is built yet, since [#306](https://github.com/l3a0/ithildin-runtime/issues/306) builds it. So today the command prints the orders the journal holds open for the strategy and says none is cancelled. Where the journal cannot be read for that list after the switch-off is journaled, the line says so, and names the broker's own console as the place to read what rests, or on shadow names `ithildin switch pull`, which cancels what rests, or says no order rests where the environment builds no broker. Execution abandons each new order of the strategy before it sends, and the kill switch or the broker's console cancels an order that rests. An order of a close after a broker's own trade is left to fill, and the command says so. On shadow the line names the kill switch alone, since the simulated broker has no console.
+No sort is built yet, since [#306](https://github.com/l3a0/ithildin-runtime/issues/306) builds it. So today the command prints the orders the journal holds open for the strategy and says none is cancelled. Where the journal cannot be read for that list after the switch-off is journaled, the line says so, and names the broker's own console as the place to read what rests and `ithildin switch pull` as what cancels it or says to cancel it there, or on shadow names the pull alone, or says no order rests where the environment builds no broker. Execution abandons each new order of the strategy before it sends, and the kill switch cancels an order that rests. The line also says that a cancel at the broker's console alone leaves the account halted until a kill switch pull settles it. An order of a close after a broker's own trade is left to fill, and the command says so. On shadow the line names the kill switch alone, since the simulated broker has no console.
 
 As with the kill switch, this doc proposes that the blob's event wakes execution, which takes the account's lease and makes a pass called the sort. [How a sort runs](halts-and-drills.md#how-a-sort-runs) proposes the steps of this pass.
 
@@ -345,7 +345,7 @@ Once [#306](https://github.com/l3a0/ithildin-runtime/issues/306) builds the sort
 2. It reads the journal once, at a deadline set before the cancel cutoff, for the `sort_done` entry.
 3. If the entry is there, it prints which orders went, which stayed and which were lost with a partner. If not, it tells the person to cancel at the broker's own console.
 
-A kept order still fills unless the kill switch, which cancels every order in the account, or the broker's console cancels it before the cancel cutoff. A cancel at the console traces to nothing, so it halts all trading until the owner confirms it.
+A kept order still fills unless the kill switch, which cancels every order in the account, or the broker's console cancels it before the cancel cutoff. A cancel at the console matches nothing in the journal, so each later read of the account halts until a kill switch pull settles that order.
 
 Past the cutoff, the command says no order can be stopped and lists the adding orders that will still fill.
 
@@ -671,6 +671,34 @@ The shipper's own alarms, whose row names the shipper's lines first, are about t
 The price is that a page no longer says which leg to cancel or which key failed. A person reads that on the laptop, or on the VM, before the step the page gives.
 
 Monitoring's report after each decision, which [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds and has not built, is to end with the same summary `ithildin status` prints.
+
+#### When a comparison with a replay pages on paper
+
+After each paper session's last decision, monitoring replays the session's decisions and compares the orders paper sent with the ones the replay emits, as [How paper's decisions are judged](architecture/06-runtime.md#how-papers-decisions-are-judged) says. Three alarms ask for a step.
+
+Before any of them, sign in with `aws login --profile ithildin-owner`. Then read the alarm's reason with `uv run --locked --extra ithildin ithildin alarm explain --account paper1 --since "<the phone's time in UTC>"`.
+
+**The comparison found an error.** Paper sent an order its strategy would not give, sent one while a stop stood, or did not send one it would, and nothing on record says why. So the strategy stops until somebody knows the cause. The reason names each strategy and the key of the session's `replay.json`.
+
+1. Run `uv run --locked --extra ithildin ithildin status --account paper1` first. Switch off at once each named strategy it shows on, with `uv run --locked --extra ithildin ithildin strategy off --account paper1 --strategy <s> --reason "<why>"`. For any other named strategy, pull the kill switch at once, as step 3 says, because a switch-off can end its close after a broker's trade. Clear that pull only once the fix runs on paper, or once the cause is known not to be in code. A session holding the operator's role on paper does this. The switch stops the strategy's new orders. It cancels none and flattens nothing. The command lists the strategy's open orders. Where it prints no list, read what is open at the broker's console. The comparison runs after the session's last decision, 20 minutes before the close, so one of them can still fill at the close.
+2. Read the comparison with `aws s3 cp s3://ithildin-runtime-paper/<key> - --profile ithildin-paper`. Each decision whose `end` is `differs` names the orders at fault in its `why`. Where a `why` says an order was sent past a stop or a stored halt, tell the owner at once and pull as step 3 says, whether or not an order is open, because that release may ignore a switch-off. It may ignore a pull too. Clear no stop, the one it went past included, until the fix runs on paper or the cause is known not to be in code. [#901](https://github.com/l3a0/ithildin-runtime/issues/901) tracks what stops such a release. The file holds order ids and quantities, so it stays on the laptop.
+3. Where an order at fault is still open, pull the kill switch before the [cancel cutoff](architecture/06-runtime.md#the-cancel-cutoff), 10 minutes before the close. Pull it too where the file cannot be read in time, and clear no stop until it is read. Past the cutoff, pull at once all the same, though the order may still fill. The command is `uv run --locked --extra ithildin ithildin switch pull --account paper1 --name replay-differs --reason "<why>; ends once the comparison is read and its cancels are done, and where an order went past a stop or a stored halt, or a named strategy was not shown on, once the fix runs on paper or the cause is known not to be in code"`. It cancels every open order in the account and stops all trading there. Clear it under [Every kill switch pull in these steps](#every-kill-switch-pull-in-these-steps). A cancel at the broker's console alone matches nothing in the journal, so the account halts until such a pull settles it.
+4. File an issue that names the session, the decision and the kind of difference, with no order id, quantity or position, since issues are public.
+5. Switch each strategy that step 1 switched off back on with `uv run --locked --extra ithildin ithildin strategy on --account paper1 --strategy <s> --reason "<why>"` once the fix runs on paper, or once the cause is known not to be in code. One such cause is a loss stop cleared between a decision and its send, which [Which records explain an order paper did not send](architecture/06-runtime.md#which-records-explain-an-order-paper-did-not-send) describes. Where a close after a broker's trade has started for the strategy by then, wait until the strategy is flat too, because a switch-on ends the close.
+
+**The comparison could not read an input.** The session does not read as a match, and no strategy is switched off. The reason names the first decision not compared, and the blob or the kind of input that could not be read there.
+
+1. Read that decision's send stage with `uv run --locked --extra ithildin ithildin halt explain --account paper1 paper/<YYYY-MM-DD>/<decision>/execution/send`, with the session's date and the decision's time as `<YYYYMMDD>T<HHMMSS>Z`. Where it halted, follow the row of that halt in [Every alarm and its drill](halts-and-drills.md#every-alarm-and-its-drill).
+2. Where the input is `caps.json` or a blob under `releases/` on every session, paper's monitoring role lacks the read. Tell the owner, who applies paper's bootstrap as [Grant monitoring the replay's reads](#grant-monitoring-the-replays-reads) says.
+3. Where the reason names the caps file on one session alone, somebody rewrote it before the session's last decision, and no step follows.
+4. Where it names the replay's own folder, read the VM's memory as [Read the VM after a memory or CPU page](#read-the-vm-after-a-memory-or-cpu-page) says.
+5. Any other input on one session alone needs no further step. File an issue where the same input is unread again on a later session.
+
+**A session has no result.** The comparison never ran, or its result cannot be read, so nothing says that session's orders match. The reason names the session and the key of what is missing. On the first session after the release that turned the comparison on for paper, expect this page once for the session before, and do nothing.
+
+1. Read the comparison's own result with `uv run --locked --extra ithildin ithildin halt explain --account paper1 paper/<YYYY-MM-DD>/<decision>/monitoring/replay`. The id is the key the reason names, without its leading `runs/` and its file name. Where it shows a halt of the comparison, follow that halt's row.
+2. Where it shows a halt of the whole run, or no result, the run stopped or monitoring's unit did. Follow the page that run or that unit sent on the day.
+3. Where neither explains it, file an issue that names the session. No later run compares that session again.
 
 #### When a writing command is needed
 
@@ -1654,7 +1682,7 @@ Run these steps once, after that merge and before shadow's next session.
 2. Run step 3's `init` and `apply` of shadow's [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it-1), as [Change a role's grant or the bucket's settings](#change-a-roles-grant-or-the-buckets-settings) says. Expect the plan to change only the monitoring role's policy, by the statement `ReadTheCapsAndReleases` that `infra/modules/bootstrap/roles.tf` adds. Where the bootstrap has not been applied since it moved into that module, the plan also lists the moves `moved.tf` names, which change no resource. A plan that changes anything else stops the step at step 2 of [Check a plan before an apply](#check-a-plan-before-an-apply), with nothing applied. Find which merge the other change comes from.
 3. After shadow's next session, expect no page that a decision is not compared because the replay could not read the caps blob or a release blob.
 
-Paper runs no replay, and its daily report needs the same reads, because the report works out the book, which halts on an `outside_fill` whose owner's record it cannot read. [PR #876](https://github.com/l3a0/ithildin-runtime/pull/876) gives paper the grant. So apply paper's bootstrap once, after that pull request merges and before the first `ithildin fill confirm` on paper, as [Change a role's grant or the bucket's settings on paper](#change-a-roles-grant-or-the-buckets-settings-on-paper) says. Expect the plan to change only monitoring's policy on paper, by that one statement. Until the apply, the report on a day whose journal holds an unmatched entry or a fill in dispute a `clear` released, or an `outside_fill`, gives no account value, worst loss, fall, position past its window or closed result, and pages for each missing figure. Trading does not change.
+Paper's comparison needs the same reads, and so does its daily report, because the report works out the book, which halts on an `outside_fill` whose owner's record it cannot read. [PR #876](https://github.com/l3a0/ithildin-runtime/pull/876) gives paper the grant. So apply paper's bootstrap once, after that pull request merges and before the first `ithildin fill confirm` on paper, as [Change a role's grant or the bucket's settings on paper](#change-a-roles-grant-or-the-buckets-settings-on-paper) says. Expect the plan to change only monitoring's policy on paper, by that one statement. Until the apply, the report on a day whose journal holds an unmatched entry or a fill in dispute a `clear` released, or an `outside_fill`, gives no account value, worst loss, fall, position past its window or closed result, and pages for each missing figure. Each decision the comparison replays reads as not compared too. Trading does not change.
 
 #### Clear a lock a failed apply leaves on shadow
 
@@ -4140,7 +4168,7 @@ The price comes in three parts.
 | Day 1, about 15:56 | The dead-man check pages | The owner's phone |
 | Day 2, 09:00 to 09:20 | Step 6's two pages come | The owner's phone |
 | Day 2, by 09:55 | Step 7 clears the hold | A session or a person on the laptop |
-| Day 2, 10:00 to 10:05 | Step 8's next order goes out | The owner's phone, for the report's page |
+| Day 2, 10:00 to 10:05 | Step 8's next order goes out | The owner's phone, for the pages on the report and the comparison |
 
 Run it where all four conditions hold.
 
@@ -4224,7 +4252,7 @@ After a merge replaced the VM, step 4's pages can differ without failing the dri
    aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/<decision>/execution/send/outcome.json - | jq -r '.body.entries[0].orders[] | .client_order_id + " " + .state'
    ```
 
-   Two notices come at about the same time. Monitoring pages that the daily report's last run is past its bound, titled `ithildin shadow: monitoring.report-late`, because day 1's report holds the run's halt. healthchecks.io pushes that the check is up. Neither needs an action.
+   Three notices come at about the same time. Monitoring pages that the daily report's last run is past its bound, titled `ithildin shadow: monitoring.report-late`, because day 1's report holds the run's halt. It pages that day 1 has no comparison with its replay, titled `ithildin shadow: monitoring.replay-late`, for the same reason. healthchecks.io pushes that the check is up. None needs an action.
 
 Record with `--drill order-given-up --session <day 1> --outcome held --push arrived` where steps 4 to 8 held, and with `--outcome failed` otherwise, with `--push missing` where the `execution.given-up` page never arrived. `--push` speaks for that page alone. The session is day 1, because that is the one the drill halted. Where step 4 left the order in doubt, the record is written on day 2, which costs nothing, because a run that halted never counts toward a release's health. The record takes its digest from day 1's plan, and day 2's release is the one that gave the order up. So on day 2 compare the `release` of the two plans. Where they differ, the note says so, and the drill runs again on the digest paper's gate reads. The note also says when each page came and what step 5 printed, and it names no order id. Record from the `main` checkout, as [Record a drill](#record-a-drill) says, then remove the release's worktree.
 

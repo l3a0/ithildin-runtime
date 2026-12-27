@@ -36,6 +36,7 @@ from ithildinruntime.core import (
     Halt,
     InstrumentId,
     KeyExists,
+    Mode,
     OrderIntent,
     OrderState,
     OrderType,
@@ -953,6 +954,7 @@ def _replayer(made: Replaying, **changes: object):
     from tests.support.trading import DEPLOYMENT, RELEASE, RUN, TABLE
 
     fields: dict[str, object] = {
+        "mode": Mode.SHADOW,
         "source": made.made.store,
         "root": made.folder,
         "account": ACCOUNT,

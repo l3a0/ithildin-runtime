@@ -359,6 +359,7 @@ STEPPED = {
     "loop.holding",
     "monitoring.checkpoint-wrong",
     "monitoring.journal-moved",
+    "monitoring.paper-differs",
     "monitoring.switch-late",
     "monitoring.switch-unread",
     "supervisor.cancel-unsettled",
