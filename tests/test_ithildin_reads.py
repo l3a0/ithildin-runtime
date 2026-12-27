@@ -1432,6 +1432,15 @@ def _stop_case(case: str) -> tuple[Memory, str]:
             f"which firing. {stored} Run the command again once the journal can be read, which "
             "names the entry to clear"
         )
+    if case == "unread journal, a blob with no firing":
+        put(store, journal_entry_key(NAME, 2), b"not json")
+        put(store, key, b"{}")
+        return store, (
+            f"{NAME} loss stop: fired: {key} stands, and the journal could not be read to say "
+            f"which firing. {stored} {HOLDS['no firing']}, which stops a close after a broker's "
+            "trade too. Run the command again once the journal can be read, which names the entry "
+            "to clear"
+        )
     if case == "a verdict alone":
         one, two = planned(1, 4), planned(2, 3)
         add(journal, read())
@@ -1468,6 +1477,7 @@ def _stop_case(case: str) -> tuple[Memory, str]:
     [
         "unread journal, no blob",
         "unread journal, a blob",
+        "unread journal, a blob with no firing",
         "a verdict alone",
         "a firing with no blob",
         "a covered blob",

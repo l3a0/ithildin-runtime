@@ -431,7 +431,7 @@ class Storage:
         """Create `key` holding `data`, where any blob already there stands for it.
 
         It is for a mark that must outlive the process, such as a fired loss
-        stop, which one blob of any bytes says. The blob that stands is named,
+        stop, which any one firing's blob says. The blob that stands is named,
         so a caller compares its SHA-256 with its own. One S3 does not take is
         held as a capture is: every later halt names it, `retry_held` tries it
         again, and the receive loop keeps the process alive until it is stored.

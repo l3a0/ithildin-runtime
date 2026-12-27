@@ -1001,3 +1001,6 @@ def test_13_a_standing_firing_explains_a_decisions_order_and_no_leg_of_a_close()
     assert len(unjudged) == 3 and all(one.unjudged for one in unjudged)
     for one in unjudged:
         assert explains.explains(one) is (one.orders == {mine.client_order_id}) is not one.close
+    # The page's reason says which are in a close, since a person takes another step for one.
+    for one in (*found, *unjudged):
+        assert one.said.endswith(", in a close after a broker's trade") is one.close

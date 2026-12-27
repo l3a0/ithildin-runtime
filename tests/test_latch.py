@@ -583,7 +583,8 @@ def test_a_firing_stored_whole_by_another_thread_before_the_call_stops_it() -> N
                 added.append(fire_in(world, account))
 
     world.store.before = before
-    halted(world, "is not sent: the loss stop fired", lambda: world.send(account=account))
+    # The journal took this firing, so the halt does not say it has not.
+    halted(world, "is not sent: the loss stop fired$", lambda: world.send(account=account))
     assert added == [""] and not account._shared.latch.held()
     assert stop_kinds(world) == ["stop_fired", "stop_stored"]
     assert world.state() is OrderState.ABANDONED

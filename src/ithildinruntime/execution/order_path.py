@@ -34,14 +34,11 @@ fired.** The gate decides which orders those are, from the `close` entry the
 journal holds, so nothing a caller passes marks one. Five places here stop any
 other order on a firing: the ask, the verdict step, the last checks' read of the
 journal, their read of the stop's blob, and the test under the lock. None of them
-stops a leg of a close on a firing the journal holds. A firing this process holds
-that the journal has not taken stops one at each place but the read of the blob,
-and a blob that cannot be read or holds no firing of this account stops one at
-each place that reads it. A leg whose own check is the first to read the loss past
-its stop pages, journals the firing and is checked again before its `verdict`,
-because an entry between the `verdict` and the `sending` would end the order. It
-halts there where the store refuses that firing's entry or blob. A blob the store
-refused for another firing stops a leg only at the settle each send starts with.
+stops a leg of a close on a firing that is wholly stored. The runtime page's
+`##### Which firings still hold a close` says which firings do, and its table what
+each place tests. A leg whose own check is the first to read the loss past its
+stop pages, journals the firing and is checked again before its `verdict`, because
+an entry between the `verdict` and the `sending` would end the order.
 
 **Every time read here that a quote's age or an order's last moment is judged
 by comes from a judged reading of the clock.** `judged` reads the clock once
@@ -3441,7 +3438,7 @@ class OrderPath:
         A firing stops every order here but a leg of a close, whose `close`
         entry the last part of the answer says it has. The gate approved it past
         a fired stop, and only a firing the journal has not taken, or a stop's
-        blob that cannot be read, stops it.
+        blob that cannot be read or holds no firing of this account, stops it.
         """
         shared, name = self._shared, cleared.name
         tries = shared.patience.tries(self._report, cleared.last.at)
