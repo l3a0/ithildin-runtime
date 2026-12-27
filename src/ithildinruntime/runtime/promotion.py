@@ -1,20 +1,15 @@
 """What paper's promotion job reads and writes: shadow's health, paper's pin, the record.
 
 docs/architecture/07-deployment.md's environment rule 1 says shadow's release promotes to
-paper, waiting for shadow to be healthy on it only while paper has a registered sample open,
-and environment rule 2 says what healthy means. `runtime.sample.sample_open` says whether a
-sample is open. `scripts/promote_paper.py` runs the job's steps in order, and this module holds
+paper, and that while paper has a registered sample open each new release is held until the
+owner starts the job by hand with a reason, and then waits for shadow to be healthy on it.
+Environment rule 2 says what healthy means. `runtime.sample.open_samples` says which samples
+are open. `scripts/promote_paper.py` runs the job's steps in order, and this module holds
 each step that reads or writes a bucket, so the tests drive them over a folder store.
 
-1. **Which digest a run judges.** While a sample is open, the release of shadow's newest
-   finished run, which is a run with a stop record, across every deployment shadow's table
-   lists. Runs from the last `LOOK_BACK` are read, because a listing of a deployment's whole
-   history grows with every decision. A run with no decision, such as a weekday market
-   holiday's, counts here, since its stop names the release shadow ran that day. While none
-   is open, the digest shadow's pin names, which `shadow_digest` reads, so paper takes
-   shadow's newest deploy without waiting for a session on it. One digest a run, so a night
-   the schedule drops never lets a later run promote an older digest over a newer one paper
-   already runs.
+1. **Which digest a run judges.** The digest shadow's pin names, which `shadow_digest`
+   reads, so paper takes shadow's newest deploy. One digest a run, so a night the schedule
+   drops never lets a later run promote an older digest over a newer one paper already runs.
 2. **Whether paper has taken it.** Paper's pin never moves to a digest shadow deployed
    before the one the pin names, by shadow's deploy records. So the run ends where the pin
    names the digest and paper holds its record, or names a digest deployed later or at the
@@ -24,7 +19,8 @@ each step that reads or writes a bucket, so the tests drive them over a folder s
    deploy record of it, has a decision that no stored comparison matched, or a run with no
    stop stored one that does not match. A session still running that has stored no
    comparison holds nothing. Otherwise,
-   for each deployment, every finished session of the window whose stop names the digest
+   for each deployment, every finished session of the last `LOOK_BACK` whose stop names the
+   digest
    must hold all of these, and at least `SESSIONS` such sessions and `DECISIONS` counted
    decisions must exist.
    - No run halt.
@@ -38,7 +34,8 @@ each step that reads or writes a bucket, so the tests drive them over a folder s
      session, so no count is compared. The price is that one lost ping followed by another
      inside the check's grace goes unseen.
    A decision counts toward `DECISIONS` when every result the run stored for it lists no
-   halt and the comparison matched it.
+   halt and the comparison matched it. `Health.halted` says how many of a counted session's
+   decisions halted, which the job prints and which holds nothing back.
    A session that a halting drill's record names counts toward neither number, because a
    halt the owner planted says nothing about the release. `drilled` reads those records from
    shadow's bucket. The session is still judged like any other, so a record only takes
@@ -57,10 +54,12 @@ each step that reads or writes a bucket, so the tests drive them over a folder s
    already lists the bucket, and refuses with `Reason.PAUSED`, so the page says a person's
    pause stands. A block or pause read that fails refuses, rather than reading as neither.
 5. **The promotion record**, created only where none exists, saying whether the run waited
-   for shadow's health and which sessions a drill halted. A re-run finds its own, reads it
-   back, and goes on where it names the same digest.
+   for shadow's health, which sessions a drill halted, and, where the owner took the release
+   by hand while a sample was open, the reason, the replays it owes and every commit it
+   carries. A re-run finds its own, reads it back, and goes on where it names the same digest
+   and owes the same replays.
 
-A digest not yet healthy is `NotYet`, which pages nothing, because it waits for its sessions.
+A digest a sample holds, or one not yet healthy, is `NotYet`, which pages nothing.
 Every other refusal is `Refused` with a `Reason`, which the job reports as its metric's
 dimension, so the page's first line names it.
 """
@@ -114,6 +113,7 @@ __all__ = [
     "DECISIONS",
     "LOOK_BACK",
     "SESSIONS",
+    "ByHand",
     "Check",
     "Checks",
     "Health",
@@ -125,10 +125,11 @@ __all__ = [
     "differences",
     "drilled",
     "healthy",
+    "halted_words",
     "left_out_words",
-    "newest_digest",
     "not_blocked",
     "not_paused",
+    "pinned",
     "promotion_record",
     "shadow_digest",
     "taken",
@@ -138,7 +139,8 @@ __all__ = [
 # Environment rule 2's N and M for slice 1: one session and one decision.
 SESSIONS = 1
 DECISIONS = 1
-# How far back the job reads shadow's runs, from the day it runs, while a sample is open.
+# How far back the job reads shadow's runs, from the day it runs, while a sample is open. A
+# listing of a deployment's whole history grows with every decision.
 # While none is open, `differences` reads back to shadow's deploy record of the digest.
 LOOK_BACK = timedelta(days=14)
 _MATCHES = (Compared.MATCHED, Compared.EXPLAINED)
@@ -170,7 +172,7 @@ class Refused(Exception):
 
 
 class NotYet(Exception):
-    """A digest shadow is not yet healthy on, which waits for its sessions and pages nothing."""
+    """A digest that waits, for an open sample or for shadow's sessions, and pages nothing."""
 
     def __init__(self, why: str) -> None:
         super().__init__(why)
@@ -206,6 +208,8 @@ class Health:
     sample was open on paper, and the counts are then empty.
     `drilled` names each session a drill halted, which neither count holds, by its deployment
     and its date, with the keys of the drill records that name it.
+    `halted` counts the halted decisions of each session `sessions` counts that has any, by its
+    deployment and its date. No drill record names such a session.
     """
 
     digest: str
@@ -213,11 +217,28 @@ class Health:
     decisions: Mapping[str, int]
     waited: bool
     drilled: Mapping[str, Mapping[str, tuple[str, ...]]]
+    halted: Mapping[str, Mapping[str, int]]
+
+
+@dataclass(frozen=True)
+class ByHand:
+    """What a release the owner took by hand carries, which its promotion record keeps.
+
+    `owed` names each sample that was open, as `runtime.sample.replays_owed` gives it, and the
+    sample's verdict waits for a replay of the release over its sessions. `replaced` is the
+    digest paper's pin named, and `commits` every commit of `main` after that digest's, newest
+    first, which the replay covers. All three are empty where no sample was open.
+    """
+
+    reason: str
+    owed: Sequence[Mapping[str, str]] = ()
+    replaced: str | None = None
+    commits: tuple[str, ...] = ()
 
 
 def unwaited(digest: str) -> Health:
     """What the record holds where the run did not wait for shadow's health: no counts."""
-    return Health(digest, {}, {}, False, {})
+    return Health(digest, {}, {}, False, {}, {})
 
 
 def check_name(environment: str, deployment: str) -> str:
@@ -278,18 +299,6 @@ def _is_day(run: str) -> bool:
         return False
 
 
-def newest_digest(shadow: BlobStore, deployments: Iterable[str], now: datetime) -> str:
-    """The release of shadow's newest finished run, across every deployment."""
-    newest: tuple[str, str] | None = None
-    for deployment in deployments:
-        for run, stop in _stopped(shadow, deployment, now).items():
-            if newest is None or run > newest[0]:
-                newest = (run, stop.release)
-    if newest is None:
-        raise NotYet(f"shadow has finished no run since {(now - LOOK_BACK).date()}")
-    return newest[1]
-
-
 def shadow_digest(shadow: BlobStore) -> str:
     """The digest shadow's pin names, which is the newest one shadow deployed.
 
@@ -344,6 +353,17 @@ def taken(paper: BlobStore, shadow: BlobStore, digest: str) -> str | None:
     return None
 
 
+def pinned(paper: BlobStore) -> str | None:
+    """The digest paper's pin names, or None where paper has no pin."""
+    pin = _read(paper, release_pin_key(), "paper's pin")
+    if pin is None:
+        return None
+    digest = _field(pin, "digest")
+    if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
+        raise Refused(Reason.CHECK_FAILED, "paper's pin names no digest")
+    return digest
+
+
 def _deployed_at(shadow: BlobStore, digest: str, which: str) -> datetime:
     """When shadow's deploy record says it deployed the digest."""
     try:
@@ -391,6 +411,7 @@ def healthy(
     sessions: dict[str, tuple[str, ...]] = {}
     decisions: dict[str, int] = {}
     left_out: dict[str, dict[str, tuple[str, ...]]] = {}
+    halts: dict[str, dict[str, int]] = {}
     for deployment in deployments:
         check = checks.find(check_name(environment, deployment))
         on = {
@@ -405,11 +426,14 @@ def healthy(
             decided = _session(shadow, deployment, run, digest, check, checks)
             if decided is None:
                 continue
+            count, halted = decided
             if (deployment, run) in records:
                 out[run] = records[deployment, run]
                 continue
             ran.append(run)
-            counted += decided
+            counted += count
+            if halted:
+                halts.setdefault(deployment, {})[run] = halted
         if len(ran) < SESSIONS or counted < DECISIONS:
             besides = f", leaving out {left_out_words({deployment: out})}" if out else ""
             raise NotYet(
@@ -420,7 +444,7 @@ def healthy(
         decisions[deployment] = counted
         if out:
             left_out[deployment] = out
-    return Health(digest, sessions, decisions, True, left_out)
+    return Health(digest, sessions, decisions, True, left_out, halts)
 
 
 def drilled(
@@ -471,6 +495,16 @@ def left_out_words(drilled: Mapping[str, Mapping[str, tuple[str, ...]]]) -> str:
     ]
     count = f"{len(named)} session{'' if len(named) == 1 else 's'}"
     return f"{count} a drill halted: {', '.join(named)}"
+
+
+def halted_words(halted: Mapping[str, Mapping[str, int]]) -> list[str]:
+    """A line for each counted session with a halt, which no drill record names."""
+    return [
+        f"{deployment}'s {run} counts with {count} decision{'' if count == 1 else 's'} that "
+        "halted, and no drill record names it"
+        for deployment, runs in sorted(halted.items())
+        for run, count in sorted(runs.items())
+    ]
 
 
 def differences(shadow: BlobStore, deployments: Iterable[str], digest: str) -> None:
@@ -566,8 +600,9 @@ def _stored(shadow: BlobStore, deployment: str, run: str, plan: Plan) -> bool:
 
 def _session(
     shadow: BlobStore, deployment: str, run: str, digest: str, check: Check, checks: Checks
-) -> int | None:
-    """The decisions one finished session counts, or `NotYet` where the session is not healthy.
+) -> tuple[int, int] | None:
+    """The decisions one finished session counts and those that halted, or `NotYet` where the
+    session is not healthy.
 
     A run whose plan holds ping-only entries and no decision, such as a weekday market
     holiday's, is no session, so it gives None once the session table shows no full trading
@@ -600,7 +635,7 @@ def _session(
         )
     _pinged(where, check, checks, [*times, *plan.pings])
     halted = _halted_decisions(shadow, deployment, run, times)
-    return len(times) - len(halted)
+    return len(times) - len(halted), len(halted)
 
 
 def _no_full_session(where: str, run: str) -> None:
@@ -722,9 +757,19 @@ def not_paused(paper: BlobStore) -> None:
 
 
 def promotion_record(
-    paper: BlobStore, health: Health, commit: str, run: str, now: datetime
+    paper: BlobStore,
+    health: Health,
+    commit: str,
+    run: str,
+    now: datetime,
+    by_hand: ByHand | None = None,
 ) -> bool:
-    """Create the promotion record, or read back an earlier run's. True where it is new."""
+    """Create the promotion record, or read back an earlier run's. True where it is new.
+
+    One kept from before that owes no replay a run by hand now owes refuses, since the record
+    is never rewritten and the sample's verdict would not wait for that replay.
+    """
+    owed = [dict(one) for one in by_hand.owed] if by_hand else []
     record = {
         "format": 1,
         "digest": health.digest,
@@ -735,6 +780,10 @@ def promotion_record(
             d: {run: list(keys) for run, keys in runs.items()} for d, runs in health.drilled.items()
         },
         "waited_for_shadow": health.waited,
+        "reason": by_hand.reason if by_hand else None,
+        "replay_owed": owed,
+        "replaced": by_hand.replaced if by_hand else None,
+        "commits": list(by_hand.commits) if by_hand else [],
         "run": run,
         "at": now.astimezone(UTC).isoformat().replace("+00:00", "Z"),
     }
@@ -755,5 +804,17 @@ def promotion_record(
     if _field(kept, "digest") != health.digest:
         raise Refused(
             Reason.CHECK_FAILED, "the promotion record kept for the digest names another digest"
+        )
+    held = _field(kept, "replay_owed")
+    names = {
+        one.get("registration")
+        for one in (held if isinstance(held, list) else [])
+        if isinstance(one, dict)
+    }
+    if {one["registration"] for one in owed} - names:
+        raise Refused(
+            Reason.CHECK_FAILED,
+            "the digest's promotion record is from before the open sample and owes it no replay. "
+            "Give paper the digest with `ithildin pin set`, which records the replay",
         )
     return False

@@ -135,9 +135,9 @@ resource "aws_iam_role_policy" "promotion" {
         Resource = [local.source_bucket]
       },
       {
-        # Steps 1 and 3: the source's finished sessions, the release each ran, its plan, its
-        # halts, every decision's results and the comparison with a replay. The broker's
-        # pages under runs/ match none of these.
+        # Step 3: the source's finished sessions, the release each ran, its plan, its halts,
+        # every decision's results and the comparison with a replay. The broker's pages under
+        # runs/ match none of these.
         Sid    = "ReadTheSourcesSessions"
         Effect = "Allow"
         Action = ["s3:GetObject"]
@@ -150,9 +150,9 @@ resource "aws_iam_role_policy" "promotion" {
         ]
       },
       {
-        # Step 1: the source's pin, which names the digest the job judges while no registered
-        # sample is open. Steps 2, 4 and 8: the source's deploy record, which names the
-        # commit the attestation is checked against, and its block records.
+        # Step 1: the source's pin, which names the digest the job judges. Steps 2, 4 and 8:
+        # the source's deploy record, which names the commit the attestation is checked
+        # against, and its block records.
         Sid    = "ReadTheSourcesPinAndDeployAndBlockRecords"
         Effect = "Allow"
         Action = ["s3:GetObject"]
@@ -172,8 +172,16 @@ resource "aws_iam_role_policy" "promotion" {
         Resource = ["${local.source_bucket}/drills/*"]
       },
       {
-        # Steps 2, 8 and 9: whether the release was promoted already, its block
-        # records, and the promotion record a re-run reads back.
+        # Step 1: the records of each registered sample on the environment's account, which say
+        # whether one is open and holds every release.
+        Sid      = "ReadTheSamplesRecords"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = ["${local.bucket}/accounts/${local.account}/samples/*"]
+      },
+      {
+        # Steps 2, 4, 8 and 9: whether the release was promoted already, the release it
+        # replaces, its block records, and the promotion record a re-run reads back.
         Sid    = "ReadThePinAndThePromotionAndBlockRecords"
         Effect = "Allow"
         Action = ["s3:GetObject"]

@@ -1,15 +1,19 @@
 """Promote shadow's release to paper, or refuse to, for #398 and #693.
 
-promote.yml's `promote` job runs this on a schedule, or when the owner dispatches it with no
-input, in the `paper-promotion` GitHub environment, with the promotion role in paper's account,
-which reads shadow's records across accounts. docs/architecture/07-deployment.md's environment
-rule 1 lists the steps, and `ithildinruntime.runtime.promotion` holds each that reads or writes
-a bucket. It takes these in this order.
+promote.yml's `promote` job runs this on a schedule, or when the owner dispatches it, in the
+`paper-promotion` GitHub environment, with the promotion role in paper's account, which reads
+shadow's records across accounts. docs/architecture/07-deployment.md's environment rule 1 lists
+the steps, and `ithildinruntime.runtime.promotion` holds each that reads or writes a bucket. It
+takes these in this order.
 
-1. **Shadow names a digest.** While a registered sample is open on paper, which
-   `runtime.sample.sample_open` says, the digest of shadow's newest finished run. While
-   none is open, the digest shadow's pin names, which is the newest one shadow deployed, so
-   paper takes it without waiting for a session on it. One digest a run.
+1. **No registered sample on paper holds the release, and shadow names a digest.** While a
+   sample is open, which `runtime.sample.open_samples` says, a run with no reason ends with
+   nothing written and pages nothing, so the sample keeps the release it opened under. A
+   dispatch by the owner with a reason, in `REASON`, goes on. That is how a fix to the gate or
+   to a halt reaches paper during a sample, and the release that carries the sample's declared
+   end. A sample's record that cannot be read refuses, for the reason `read-failed`, where no
+   reason is given, since the hold may be for a sample that has ended. The digest is the one
+   shadow's pin names, which is the newest one shadow deployed. One digest a run.
 2. **Paper has not taken it yet.** The run ends with nothing written where paper's pin names
    it with its promotion record, or names a digest shadow deployed after it or at the same
    instant, so paper's pin never moves back. A pin naming it with no promotion record goes on
@@ -23,7 +27,9 @@ a bucket. It takes these in this order.
    line of its own names it by that record's key. A digest not
    yet healthy, or held, ends the run with nothing written and pages nothing, since the
    comparison pages each difference, each decision it did not compare, and its own halt.
-4. **Shadow holds a deploy record for it**, which names its commit.
+4. **Shadow holds a deploy record for it**, which names its commit. While a sample is open,
+   the step also lists every commit the release carries since the one paper's pin names,
+   because the replay the release owes covers them all.
 5. **The attestation names `sign.yml` on `main`, built from that commit.**
 6. **The commit's apply to paper passed**, where the commit changes a file that starts
    infra.yml's push run, read once with scripts/deploy_shadow.py's `starts_the_apply` and
@@ -51,8 +57,9 @@ a bucket. It takes these in this order.
    This is the last read before the writes, because a block or a pause can land while the run
    reads. One that lands after this step does not stop the run.
 9. **The promotion record exists**, created only where none exists, holding the counts,
-   whether step 3 waited for them and the drilled sessions they leave out. A re-run finds
-   its own and goes on where it names the same digest.
+   whether step 3 waited for them, the drilled sessions they leave out, the owner's reason,
+   each open sample the release owes a replay, and the commits it carries. A re-run finds
+   its own and goes on where it names the same digest and owes the same replays.
 10. **Paper's pin names the digest.**
 
 No step reads whether paper is stopped. A halt, a hold, a set kill switch, a fired loss stop
@@ -84,8 +91,9 @@ write of paper's record or pin inside session hours, however long its reads took
 
 Usage: `uv run --locked python scripts/promote_paper.py <owner/repo>`, from a checkout of
 `main` with its whole history, with the run's id and attempt in `RUN`, the run's commit in
-`COMMIT`, healthchecks.io's read-only key in `HEALTHCHECKS_READ_KEY`, and the event that started
-the run, `schedule` or `workflow_dispatch`, in `EVENT`.
+`COMMIT`, healthchecks.io's read-only key in `HEALTHCHECKS_READ_KEY`, the event that started
+the run, `schedule` or `workflow_dispatch`, in `EVENT`, and the owner's reason, or nothing, in
+`REASON`.
 """
 
 from __future__ import annotations
@@ -139,6 +147,8 @@ IN_FLIGHT = ("queued", "in_progress", "pending", "requested")
 # The runs read a page at a time, since the scan stops at the newest passed attempt.
 RUNS_PER_PAGE = 20
 COMMIT_ID = re.compile(r"[0-9a-f]{40}")
+# The longest reason a dispatch may give, which the promotion record keeps whole.
+REASON_LIMIT = 1000
 # The promotion check's namespace, which infra/modules/bootstrap's alarms read and the
 # promotion role alone may write.
 NAMESPACE = "Ithildin/Promotion"
@@ -440,7 +450,8 @@ class Promote:
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         git: Run = lambda args: _run(["git", *args]),
         head: str = "HEAD",
-        sample_open: Callable[[], bool] | None = None,
+        samples: Callable[[], Sequence[sample.OpenSample]] | None = None,
+        reason: str = "",
     ) -> None:
         self.repo, self.run_id = repo, run_id
         self.shadow, self.paper, self.checks = shadow, paper, checks
@@ -450,11 +461,12 @@ class Promote:
         self.read_apply = read_apply or (
             lambda repo, commit: wait_for_checks.ci_jobs(repo, commit, APPLY_WORKFLOW)
         )
-        # Whether paper has a registered sample open, which keeps step 3's wait for health.
-        self.sample_open = sample_open or (
-            lambda: sample.sample_open(paper, PAPER.deployment.account)
-        )
-        self.waits = True
+        # The registered samples open on paper, which hold a release the owner gives no reason
+        # for, and keep step 3's wait for health on one the owner does.
+        self.samples = samples or (lambda: sample.open_samples(paper, PAPER.deployment.account))
+        self.reason = reason
+        self.open: Sequence[sample.OpenSample] = ()
+        self.by_hand: promotion.ByHand | None = promotion.ByHand(reason) if reason else None
         self.digest = ""
         self.commit = ""
         self.health: promotion.Health | None = None
@@ -463,13 +475,26 @@ class Promote:
     # -- the steps --------------------------------------------------------------------
 
     def newest(self) -> None:
-        self.waits = self.sample_open()
-        if not self.waits:
-            self.digest = promotion.shadow_digest(self.shadow)
+        self.open = self.samples()
+        if self.open and not self.reason:
+            held = "; ".join(f"{one.registration or 'a sample'}: {one.why}" for one in self.open)
+            if any(one.unread for one in self.open):
+                raise Refused(
+                    Reason.READ_FAILED,
+                    f"a sample's record on paper could not be read, so it counts as open. {held}",
+                )
+            raise NotYet(
+                f"a registered sample is open on paper, {held}. The release waits for the "
+                "sample's end, or for the owner to dispatch this job with a reason"
+            )
+        self.digest = promotion.shadow_digest(self.shadow)
+        if self.open:
+            print(
+                "pass: a registered sample is open on paper, and the owner gave a reason, so the "
+                "run takes shadow's pin and owes the sample a replay"
+            )
+        else:
             print("pass: no registered sample is open on paper, so the run takes shadow's pin")
-            return
-        names = [d.name for d in SHADOW.deployments]
-        self.digest = promotion.newest_digest(self.shadow, names, self.at)
 
     def untaken(self) -> None:
         why = promotion.taken(self.paper, self.shadow, self.digest)
@@ -478,7 +503,7 @@ class Promote:
 
     def healthy(self) -> None:
         names = [d.name for d in SHADOW.deployments]
-        if not self.waits:
+        if not self.open:
             promotion.differences(self.shadow, names, self.digest)
             self.health = promotion.unwaited(self.digest)
             print(
@@ -492,9 +517,38 @@ class Promote:
         if self.health.drilled:
             left_out = promotion.left_out_words(self.health.drilled)
             print(f"pass: the counts leave out {left_out}")
+        for line in promotion.halted_words(self.health.halted):
+            print(f"pass: {line}")
 
     def deploy_record(self) -> None:
         self.commit = promotion.deploy_commit(self.shadow, self.digest)
+        if self.open:
+            self.by_hand = self._carried()
+
+    def _carried(self) -> promotion.ByHand:
+        """Every commit the release carries since paper's, which the replay it owes covers."""
+        replaced = promotion.pinned(self.paper)
+        owed = sample.replays_owed(self.open)
+        if replaced is None:
+            return promotion.ByHand(self.reason, owed)
+        since = promotion.deploy_commit(self.shadow, replaced)
+        if not COMMIT_ID.fullmatch(since) or not COMMIT_ID.fullmatch(self.commit):
+            raise Refused(Reason.READ_FAILED, "a deploy record names no commit id git reads")
+        log = self.git(["log", "--first-parent", "--format=%H %s", f"{since}..{self.commit}"])
+        if log.returncode != 0:
+            raise Refused(
+                Reason.READ_FAILED, "git could not list the commits since paper's release"
+            )
+        lines = [line for line in log.stdout.split("\n") if line]
+        commits = tuple(line.partition(" ")[0] for line in lines)
+        if not all(COMMIT_ID.fullmatch(commit) for commit in commits):
+            raise Refused(Reason.READ_FAILED, "git listed a commit since paper's release badly")
+        print(f"pass: the release carries {len(commits)} commits since paper's, newest first")
+        # Each line starts with its commit and holds no character that could end it, so no
+        # subject can start a workflow command.
+        for line in lines:
+            print("  " + "".join(c if c.isprintable() else "?" for c in line))
+        return promotion.ByHand(self.reason, owed, replaced, commits)
 
     def attested(self) -> None:
         done = self.run([
@@ -627,7 +681,7 @@ class Promote:
         self.outside_session()
         assert self.health is not None
         if not promotion.promotion_record(
-            self.paper, self.health, self.commit, self.run_id, self.now()
+            self.paper, self.health, self.commit, self.run_id, self.now(), self.by_hand
         ):
             print("pass: the promotion record a run before created names this digest")
 
@@ -643,7 +697,10 @@ class Promote:
 
     def steps(self) -> list[tuple[str, Callable[[], None]]]:
         return [
-            ("shadow names a digest", self.newest),
+            (
+                "no registered sample on paper holds the release, and shadow names a digest",
+                self.newest,
+            ),
             ("paper has not taken the digest yet", self.untaken),
             (
                 "shadow is healthy on the digest where a registered sample is open on paper, "
@@ -780,6 +837,13 @@ def main(argv: list[str], now: Callable[[], datetime] = lambda: datetime.now(UTC
             "HEALTHCHECKS_READ_KEY is empty."
         )
         return 1
+    reason = os.environ.get("REASON", "").strip()
+    if len(reason) > REASON_LIMIT or not reason.isprintable():
+        print(
+            f"::error::the reason is longer than {REASON_LIMIT} characters or holds one that does "
+            "not print, so the run promotes nothing. Dispatch it again with a one-line reason."
+        )
+        return 1
     if in_session_hours(now()):
         # Nothing is reported, so neither ending pages, and the night's slots run as usual.
         hours = f"{SESSION_TIMER.local:%H:%M} to {SESSION_STOP.local:%H:%M} New York time"
@@ -816,7 +880,7 @@ def main(argv: list[str], now: Callable[[], datetime] = lambda: datetime.now(UTC
 
     return Promote(
         argv[0], run_id, S3Store(s3, SHADOW.bucket), S3Store(s3, PAPER.bucket),
-        Healthchecks(key), put_pin, report, now=now, head=commit,
+        Healthchecks(key), put_pin, report, now=now, head=commit, reason=reason,
     )()  # fmt: skip
 
 

@@ -64,6 +64,7 @@ __all__ = [
     "VALUATION_OUTPUT",
     "is_broker_id",
     "is_name",
+    "is_registration_name",
     "is_sha256",
     "is_unstated",
     "shows_instrument",
@@ -130,6 +131,9 @@ DAILY = "1d"
 UNSTATED = "unstated"
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# A registration's name is part of a storage key and of its file's name, so it holds no
+# dot, which would let `x.end` name both a registration and the end of `x`.
+_REGISTRATION = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 # The form of a broker's order or fill id the journal takes, which a halt may show.
 _BROKER_ID = re.compile(r"[A-Za-z0-9:_-]{1,128}")
 # The longest instrument a halt shows.
@@ -157,6 +161,11 @@ def is_broker_id(value: object) -> bool:
 def shows_instrument(value: object) -> bool:
     """Whether a halt may show `value` as an instrument: a name, and no longer than 80."""
     return is_name(value) and len(str(value)) <= _INSTRUMENT_SHOWN
+
+
+def is_registration_name(value: object) -> bool:
+    """Whether `value` can name a registration: lower case letters, digits, `_` and `-`."""
+    return isinstance(value, str) and _REGISTRATION.fullmatch(value) is not None
 
 
 def is_sha256(value: object) -> bool:

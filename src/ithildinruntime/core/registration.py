@@ -1,0 +1,565 @@
+"""A registered sample's file, and the file beside it that declares the sample's end.
+
+A registered sample is a paper run whose hypothesis is committed in writing before
+it opens. docs/design.md's `### A strategy is judged over a sample, and runs
+unchanged through it` says why, and #910 what this file holds. Each registration is
+one TOML file, `<name>.toml`, in the `registrations` folder beside this package's
+modules, so the release carries it and git shows it came before the opening session.
+`Registration` below is the form: each field is a key of the file, and each nested
+class a table of it.
+
+1. **Every key is required** but the ones marked `optional`, and a key the form does
+   not have is refused. Each refusal is a `Halt` naming the file and the key, because
+   an absent term never reads as a default (hard limit 3).
+2. **Neither file changes once merged.** `tests/test_registration.py` fails a change to a
+   file of the folder already on `main`, and its removal. A date missed or a term changed before the
+   opening takes a new file, and the old one gets an end file whose cause is
+   `NEVER_OPENED`.
+3. **An end is declared in `<name>.end.toml`** beside the registration, with its cause
+   and its reason. It names the registration's SHA-256, so an end written for one file
+   never closes another. The owner's early end is declared this way before it takes
+   effect. One the supervisor makes is written here afterwards, because CI cannot read
+   the journal.
+
+The figures are decimals. A TOML float is read exactly, and never as a double.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import re
+import tomllib
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from .codec import CodecError, from_received
+from .halt import Halt
+from .limits import shown
+from .names import is_name, is_registration_name, is_sha256
+from .sessions import load_sessions
+
+__all__ = [
+    "NEVER_OPENED",
+    "REGISTRATIONS",
+    "REGISTRATION_FORMAT",
+    "Registration",
+    "SampleEnd",
+    "is_end_cause",
+    "load_end",
+    "load_registration",
+    "parse_end",
+    "parse_registration",
+    "registration_names",
+]
+
+# The tracked registrations, which ship inside the package. The folder is absent until
+# the first one is written, which #917 does.
+REGISTRATIONS = Path(__file__).parents[1] / "registrations"
+REGISTRATION_FORMAT = 1
+# The cause of an end file for a registration whose sample never opened.
+NEVER_OPENED = "never_opened"
+
+_END = ".end.toml"
+_FILE = ".toml"
+_CAUSE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_COMMENT = re.compile(
+    r"https://github\.com/l3a0/ithildin-runtime/(issues|pull)/[0-9]+#issuecomment-[0-9]+"
+)
+
+
+def is_end_cause(value: object) -> bool:
+    """Whether `value` is a word an end can carry as its cause, such as `never_opened`."""
+    return isinstance(value, str) and _CAUSE.fullmatch(value) is not None
+
+
+# The forms. Each gives the value it read, or None for one it refuses.
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _strategy(value: object) -> str | None:
+    return value if is_name(value) else None  # type: ignore[return-value]
+
+
+def _sha(value: object) -> str | None:
+    return value if is_sha256(value) else None  # type: ignore[return-value]
+
+
+def _cause(value: object) -> str | None:
+    return value if is_end_cause(value) else None  # type: ignore[return-value]
+
+
+def _day(value: object) -> date | None:
+    # A datetime is a date to Python, and no session.
+    return value if type(value) is date else None
+
+
+def _session(value: object) -> date | None:
+    day = _day(value)
+    if day is None:
+        return None
+    try:
+        load_sessions().session(day)
+    except Halt:
+        return None
+    return day
+
+
+def _count(value: object) -> int | None:
+    return value if type(value) is int and value > 0 else None
+
+
+def _whole(value: object) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
+def _figure(value: object) -> Decimal | None:
+    if type(value) not in (int, Decimal):
+        return None
+    try:
+        return from_received(value)  # type: ignore[arg-type]
+    except CodecError:
+        return None
+
+
+def _above(value: object) -> Decimal | None:
+    figure = _figure(value)
+    return figure if figure is not None and figure > 0 else None
+
+
+def _chance(value: object) -> Decimal | None:
+    figure = _figure(value)
+    return figure if figure is not None and 0 < figure < 1 else None
+
+
+def _share(value: object) -> Decimal | None:
+    figure = _figure(value)
+    return figure if figure is not None and 0 <= figure <= 1 else None
+
+
+def _unit(value: object) -> str | None:
+    return value if value in ("trades", "sessions") else None  # type: ignore[return-value]
+
+
+def _sign(value: object) -> str | None:
+    return value if value in ("negative", "positive") else None  # type: ignore[return-value]
+
+
+def _comment(value: object) -> str | None:
+    return value if isinstance(value, str) and _COMMENT.fullmatch(value) else None
+
+
+_SAYS: dict[Callable[[object], object], str] = {
+    _text: "text",
+    _strategy: "a strategy's name",
+    _sha: "a SHA-256",
+    _cause: "a cause, one word in lower case",
+    _day: "a date",
+    _session: "the date of a session the calendar holds",
+    _count: "a whole number above zero",
+    _whole: "a whole number of zero or more",
+    _figure: "a number",
+    _above: "a number above zero",
+    _chance: "a number above 0 and below 1",
+    _share: "a number from 0 to 1",
+    _unit: '"trades" or "sessions"',
+    _sign: '"negative" or "positive"',
+    _comment: "the address of a comment on this repository's issues",
+}
+
+
+def _key(form: Any, *, optional: bool = False) -> Any:
+    """One key of a table: a form above, a table's class, or a list holding a table's class."""
+    if optional:
+        return field(default=None, kw_only=True, metadata={"form": form, "optional": True})
+    return field(metadata={"form": form})
+
+
+@dataclass(frozen=True)
+class SampleSize:
+    """How long the sample runs, with its bounds.
+
+    The sample ends at the first of `registered`, `most_trades` and `longest_sessions`,
+    pauses included, and one that ends below a lower bound has no verdict.
+    """
+
+    counted_in: str = _key(_unit)
+    registered: int = _key(_count)
+    least_trades: int = _key(_count)
+    most_trades: int = _key(_count)
+    least_sessions: int = _key(_count)
+    longest_sessions: int = _key(_count)
+
+
+@dataclass(frozen=True)
+class Measure:
+    """One figure the sample is judged by, net of costs."""
+
+    name: str = _key(_text)
+    definition: str = _key(_text)
+
+
+@dataclass(frozen=True)
+class CountedTerm:
+    """One cost of holding a position the measures count, and the text that states it, if any."""
+
+    term: str = _key(_text)
+    source: str | None = _key(_text, optional=True)
+
+
+@dataclass(frozen=True)
+class LeftOutTerm:
+    """One cost of holding a position the measures leave out, why, and the text that states it."""
+
+    term: str = _key(_text)
+    why: str = _key(_text)
+    source: str | None = _key(_text, optional=True)
+
+
+@dataclass(frozen=True)
+class HoldingTerms:
+    """Which holding costs the measures count, and which they leave out and why."""
+
+    counted: tuple[CountedTerm, ...] = _key([CountedTerm])
+    left_out: tuple[LeftOutTerm, ...] = _key([LeftOutTerm])
+
+
+@dataclass(frozen=True)
+class Passing:
+    """The result that counts as the edge holding.
+
+    `level` is the chance that a strategy with no edge passes, which the batch's control
+    fixes when the sample registers, and `power` the chance that one with an edge of
+    `smallest_effect` does, at the sample's lower bounds.
+    """
+
+    measure: str = _key(_text)
+    at_least: Decimal = _key(_figure)
+    smallest_effect: Decimal = _key(_above)
+    level: Decimal = _key(_chance)
+    power: Decimal = _key(_chance)
+    independent_results: str = _key(_text)
+
+
+@dataclass(frozen=True)
+class Batch:
+    """The online false-discovery-rate control every sample of the project is judged under."""
+
+    control: str = _key(_text)
+    rate: Decimal = _key(_chance)
+
+
+@dataclass(frozen=True)
+class ExpectedLosses:
+    """The drawdown in dollars and the losing streak to expect, and the rule that widened them."""
+
+    drawdown: Decimal = _key(_above)
+    losing_streak: int = _key(_count)
+    drawn_from: str = _key(_text)
+    widened_by: str = _key(_text)
+
+
+@dataclass(frozen=True)
+class Retiring:
+    """The fall of the net result from its peak, in dollars, that retires the strategy.
+
+    `false_rate` is how often it would retire a strategy that works.
+    """
+
+    fall: Decimal = _key(_above)
+    checked: str = _key(_text)
+    false_rate: Decimal = _key(_chance)
+
+
+@dataclass(frozen=True)
+class Stops:
+    """The most human overrides, and the longest total pause a person starts or ends."""
+
+    most_overrides: int = _key(_whole)
+    longest_pause_sessions: int = _key(_whole)
+
+
+@dataclass(frozen=True)
+class ReplayShare:
+    """The largest share of the decisions that asked a change the sample may score by replay."""
+
+    largest_share: Decimal = _key(_share)
+
+
+@dataclass(frozen=True)
+class BreakReading:
+    """One reading, named in advance, that would show the strategy's idea stopped working."""
+
+    name: str = _key(_text)
+    low: Decimal = _key(_figure)
+    high: Decimal = _key(_figure)
+    readings_tried: int = _key(_count)
+
+
+@dataclass(frozen=True)
+class Specification:
+    """What the strategy bets on, when it loses, how it leaves a position and who it trades against.
+
+    It states `longest_hold_sessions`, or `no_longest_hold` with why it sets no bound.
+    """
+
+    bets_on: str = _key(_text)
+    why_it_holds: str = _key(_text)
+    loses_when: str = _key(_text)
+    sign_then: str = _key(_sign)
+    exits: str = _key(_text)
+    trades_against: str = _key(_text)
+    break_reading: BreakReading = _key(BreakReading)
+    longest_hold_sessions: int | None = _key(_count, optional=True)
+    no_longest_hold: str | None = _key(_text, optional=True)
+
+
+@dataclass(frozen=True)
+class RefusedDecisions:
+    """How a decision the quote or price check refused is counted, and the most the sample takes."""
+
+    counted_as: str = _key(_text)
+    most: int = _key(_whole)
+
+
+@dataclass(frozen=True)
+class Prices:
+    """What a change in a price's source or kind does, and how a frozen quote is looked for."""
+
+    on_change: str = _key(_text)
+    frozen_quote: str = _key(_text)
+
+
+@dataclass(frozen=True)
+class GapTest:
+    """The level and the power one gap to the close is read at."""
+
+    level: Decimal = _key(_chance)
+    power: Decimal = _key(_chance)
+
+
+@dataclass(frozen=True)
+class GapsToClose:
+    """The gap from each fill to the close, and from the decision's midpoint to the close.
+
+    A Live proposal shows both beside the verdict, because the strategy sends
+    market-on-close orders and paper prices their fills from quotes.
+    """
+
+    fill: GapTest = _key(GapTest)
+    midpoint: GapTest = _key(GapTest)
+
+
+@dataclass(frozen=True)
+class AcceptedGap:
+    """One known gap the owner accepted for this sample, and the comment that says so."""
+
+    gap: str = _key(_text)
+    accepted: str = _key(_comment)
+
+
+@dataclass(frozen=True)
+class _Terms:
+    """The keys of a registration's file but its format, which the reader reads first."""
+
+    strategy: str = _key(_strategy)
+    opens_on: date = _key(_session)
+    decision_path: str = _key(_sha)
+    size: SampleSize = _key(SampleSize)
+    measures: tuple[Measure, ...] = _key([Measure])
+    holding_terms: HoldingTerms = _key(HoldingTerms)
+    passing: Passing = _key(Passing)
+    batch: Batch = _key(Batch)
+    expected_losses: ExpectedLosses = _key(ExpectedLosses)
+    retiring: Retiring = _key(Retiring)
+    stops: Stops = _key(Stops)
+    replay: ReplayShare = _key(ReplayShare)
+    specification: Specification = _key(Specification)
+    refused_decisions: RefusedDecisions = _key(RefusedDecisions)
+    prices: Prices = _key(Prices)
+    gaps_to_close: GapsToClose = _key(GapsToClose)
+    accepted_gaps: tuple[AcceptedGap, ...] = _key([AcceptedGap])
+
+
+@dataclass(frozen=True)
+class Registration(_Terms):
+    """One registered sample, as its file states it, with the SHA-256 of the file's bytes."""
+
+    name: str
+    sha256: str
+
+
+@dataclass(frozen=True)
+class SampleEnd:
+    """The declared end of one registration's sample, or that it never opened."""
+
+    registration: str = _key(_sha)
+    cause: str = _key(_cause)
+    reason: str = _key(_text)
+    declared_on: date = _key(_day)
+
+
+def parse_registration(name: str, data: bytes) -> Registration:
+    """Read one registration from the bytes of its file, or halt naming what it lacks."""
+    where = f"registration {_named(name)}"
+    terms = _table(where, "", _document(where, data), _Terms)
+    fields = {f.name: getattr(terms, f.name) for f in dataclasses.fields(_Terms)}
+    found = Registration(**fields, name=name, sha256=hashlib.sha256(data).hexdigest())
+    if why := _contradiction(found):
+        raise Halt(f"{where} {why}")
+    return found
+
+
+def load_registration(folder: Path, name: str) -> Registration:
+    """Read the registration `name` from its file in `folder`."""
+    _named(name)
+    return parse_registration(name, _bytes(folder / f"{name}{_FILE}", f"registration {name}"))
+
+
+def parse_end(registration: Registration, data: bytes) -> SampleEnd:
+    """Read the end declared for `registration` from the bytes of its end file."""
+    where = f"the end of registration {registration.name}"
+    end = _table(where, "", _document(where, data), SampleEnd)
+    if end.registration != registration.sha256:
+        raise Halt(
+            f"{where} names the registration {end.registration}, and the file beside it is "
+            f"{registration.sha256}"
+        )
+    return end
+
+
+def load_end(folder: Path, registration: Registration) -> SampleEnd | None:
+    """The end declared beside `registration`, or None where no end file stands."""
+    path = folder / f"{registration.name}{_END}"
+    if not path.exists():
+        return None
+    return parse_end(registration, _bytes(path, f"the end of registration {registration.name}"))
+
+
+def registration_names(folder: Path) -> tuple[str, ...]:
+    """Every registration `folder` holds, in order of name, and none where there is no folder.
+
+    A file that is neither a registration nor the end of one beside it halts, because a
+    registration with a mistyped name would otherwise go unread.
+    """
+    if not folder.exists():
+        return ()
+    names, ends = set(), set()
+    for path in folder.iterdir():
+        held, suffix = (ends, _END) if path.name.endswith(_END) else (names, _FILE)
+        name = path.name.removesuffix(suffix)
+        if not path.name.endswith(suffix) or not is_registration_name(name):
+            raise Halt(f"{folder.name}/{shown(path.name)} is no registration and no end of one")
+        held.add(name)
+    if orphans := sorted(ends - names):
+        raise Halt(f"{folder.name} holds the end of {orphans[0]} and no registration of that name")
+    return tuple(sorted(names))
+
+
+def _named(name: str) -> str:
+    if not is_registration_name(name):
+        raise Halt(f"{shown(name)} is no registration's name")
+    return name
+
+
+def _bytes(path: Path, where: str) -> bytes:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        raise Halt(f"{where} has no file {path.parent.name}/{path.name}") from None
+    except OSError as error:
+        raise Halt(f"{where} cannot be read: {type(error).__name__}") from None
+
+
+def _document(where: str, data: bytes) -> dict[str, object]:
+    """The file's keys but its format, which is read first so a later form refuses by number."""
+    try:
+        document = tomllib.loads(data.decode("utf-8"), parse_float=Decimal)
+    except (ValueError, ArithmeticError, RecursionError) as error:
+        # `tomllib` lets through what a number too large or too many brackets raise.
+        raise Halt(f"{where} is not TOML: {type(error).__name__}: {shown(str(error))}") from None
+    if "format" not in document:
+        raise Halt(f"{where} holds no format")
+    written = document.pop("format")
+    if type(written) is not int or written != REGISTRATION_FORMAT:
+        raise Halt(
+            f"{where} has format {shown(written)}, and this release reads {REGISTRATION_FORMAT}"
+        )
+    return document
+
+
+def _table(where: str, at: str, value: object, kind: type) -> Any:
+    """`value` as `kind`, with each key known and every one but the optional ones given."""
+    if not isinstance(value, dict):
+        raise Halt(f"{where}'s {at.rstrip('.')} is {shown(value)}, not a table")
+    fields = dataclasses.fields(kind)
+    for one in fields:
+        if one.name not in value and not one.metadata.get("optional"):
+            raise Halt(f"{where} holds no {at}{one.name}")
+    if unknown := sorted(set(value) - {one.name for one in fields}):
+        raise Halt(f"{where} holds {at}{shown(unknown[0])}, which this release does not read")
+    return kind(
+        **{
+            one.name: _value(where, f"{at}{one.name}", value[one.name], one.metadata["form"])
+            for one in fields
+            if one.name in value
+        }
+    )
+
+
+def _value(where: str, at: str, value: object, form: Any) -> object:
+    if isinstance(form, type):
+        return _table(where, f"{at}.", value, form)
+    if isinstance(form, list):
+        if not isinstance(value, list):
+            raise Halt(f"{where}'s {at} is {shown(value)}, not a list of tables")
+        return tuple(_table(where, f"{at}[{n}].", v, form[0]) for n, v in enumerate(value, 1))
+    found = form(value)
+    if found is None:
+        raise Halt(f"{where}'s {at} is {shown(value)}, not {_SAYS[form]}")
+    return found
+
+
+def _contradiction(found: Registration) -> str | None:
+    """What the file states twice in ways that cannot both hold, or None."""
+    size, spec = found.size, found.specification
+    if size.least_trades > size.most_trades:
+        return "has a size.least_trades above its size.most_trades"
+    if size.least_sessions > size.longest_sessions:
+        return "has a size.least_sessions above its size.longest_sessions"
+    low, high = (
+        (size.least_trades, size.most_trades)
+        if size.counted_in == "trades"
+        else (size.least_sessions, size.longest_sessions)
+    )
+    if not low <= size.registered <= high:
+        return f"has a size.registered outside its own bounds in {size.counted_in}"
+    names = [m.name for m in found.measures]
+    if not names:
+        return "holds no measures"
+    if len(set(names)) != len(names):
+        return "names one of its measures twice"
+    if found.passing.measure not in names:
+        return "has a passing.measure that is none of its measures"
+    terms = [t.term for t in (*found.holding_terms.counted, *found.holding_terms.left_out)]
+    if not terms:
+        return "holds no holding_terms, counted or left out"
+    if len(set(terms)) != len(terms):
+        return "names one of its holding_terms twice"
+    if spec.longest_hold_sessions is None and spec.no_longest_hold is None:
+        return (
+            "holds no specification.longest_hold_sessions, and no "
+            "specification.no_longest_hold that says why it sets none"
+        )
+    if spec.longest_hold_sessions is not None and spec.no_longest_hold is not None:
+        return "holds both specification.longest_hold_sessions and specification.no_longest_hold"
+    if spec.break_reading.low >= spec.break_reading.high:
+        return "has a specification.break_reading.low that is not below its high"
+    return None

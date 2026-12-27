@@ -1,0 +1,155 @@
+"""The records that say whether an account has a registered sample open.
+
+A registered sample opens and ends in the account's journal. The promotion job has to
+know whether one is open, and its role reads no journal, so each of the two leaves a
+record beside it, under `accounts/<account>/samples/<registration>/`.
+docs/architecture/08-crosscutting-concepts.md's `##### The two records of a sample`
+says the order each is written in, so a writer that stops halfway always leaves the
+sample reading as open.
+
+1. `opened.json` is a `SampleOpened`, which the opening command stores before it
+   journals its `sample_opened` entry.
+2. `ended.json` is a `SampleEnded`, which the supervisor stores after its
+   `sample_ended` entry is in the journal, and which names that entry.
+
+#914 writes the first and #915 the second. `open_samples` below reads both, for the
+promotion job through `runtime.sample` and for `ithildin pin set`, which may not import
+`runtime`.
+
+A sample is open from the moment its `opened.json` is stored, and closed only by an
+`ended.json` that names the same registration and the journal entry that ended it. Any
+other state counts as open, because missing input means stop: a record that cannot be
+read, an end with no opening, and a key this release does not know.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime
+
+from .codec import CodecError, decode
+from .keys import sample_ended_key, sample_opened_key, samples_prefix
+from .ports import BlobStore
+from .storage import BlobMissing, StoreError
+
+__all__ = [
+    "SAMPLE_FORMAT",
+    "OpenSample",
+    "SampleEnded",
+    "SampleOpened",
+    "open_samples",
+    "replays_owed",
+]
+
+SAMPLE_FORMAT = 1
+
+
+@dataclass(frozen=True)
+class SampleOpened:
+    """A sample that opened, or whose opening command stopped before its journal entry."""
+
+    format: int
+    account: str
+    registration: str
+    # The SHA-256 of the registration's file in the release that opened the sample.
+    registration_sha256: str
+    at: datetime
+    # The ARN AWS's STS gave for the login that opened it.
+    by: str
+
+
+@dataclass(frozen=True)
+class SampleEnded:
+    """A sample whose end the journal holds, at entry `entry`."""
+
+    format: int
+    account: str
+    registration: str
+    registration_sha256: str
+    # The numbers of the `sample_opened` entry and of the `sample_ended` that ends it.
+    opened: int
+    entry: int
+    at: datetime
+
+
+@dataclass(frozen=True)
+class OpenSample:
+    """One sample that counts as open, and why.
+
+    `registration` is empty where the listing itself could not be read. `unread` is true
+    where a record or the listing could not be read, so the sample may be closed.
+    """
+
+    registration: str
+    why: str
+    unread: bool = False
+
+
+def open_samples(store: BlobStore, account: str) -> tuple[OpenSample, ...]:
+    """Each sample of `account` that counts as open, by its registration's name.
+
+    `why` never holds what a record says, because the promotion job prints it in a public
+    log.
+    """
+    prefix = samples_prefix(account)
+    try:
+        keys = sorted(store.list(prefix, None))
+    except StoreError as error:
+        return (OpenSample("", f"the samples could not be listed: {error.answer}", True),)
+    names = sorted({key.removeprefix(prefix).partition("/")[0] for key in keys})
+    found = (_open(store, account, name, keys) for name in names)
+    return tuple(one for one in found if one is not None)
+
+
+def replays_owed(samples: Iterable[OpenSample]) -> list[dict[str, str]]:
+    """What a release's record says it owes: a replay over each open sample's sessions.
+
+    The sample's verdict waits for each one.
+    """
+    return [{"registration": one.registration, "why": one.why} for one in samples]
+
+
+def _open(store: BlobStore, account: str, name: str, keys: list[str]) -> OpenSample | None:
+    prefix = f"{samples_prefix(account)}{name}/"
+    held = {key for key in keys if key.startswith(prefix)}
+    try:
+        first, last = sample_opened_key(account, name), sample_ended_key(account, name)
+    except ValueError:
+        return OpenSample(name, "its folder is no registration's name", True)
+    if held - {first, last} or not held:
+        return OpenSample(name, "its folder holds a key this release does not know", True)
+    if first not in held:
+        return OpenSample(name, "its end is stored and its opening is not")
+    opened = _record(store, first, SampleOpened)
+    if not isinstance(opened, SampleOpened):
+        return OpenSample(name, f"its opening could not be read: {opened}", True)
+    if (opened.format, opened.account, opened.registration) != (SAMPLE_FORMAT, account, name):
+        return OpenSample(name, "its opening is another sample's or of another format", True)
+    if last not in held:
+        return OpenSample(name, "it has opened and has not ended")
+    ended = _record(store, last, SampleEnded)
+    if not isinstance(ended, SampleEnded):
+        return OpenSample(name, f"its end could not be read: {ended}", True)
+    if (ended.format, ended.account, ended.registration, ended.registration_sha256) != (
+        SAMPLE_FORMAT,
+        account,
+        name,
+        opened.registration_sha256,
+    ):
+        return OpenSample(name, "its end is another sample's or of another format", True)
+    if not 1 <= ended.opened < ended.entry:
+        return OpenSample(name, "its end names no journal entry after its opening's", True)
+    return None
+
+
+def _record[T](store: BlobStore, key: str, kind: type[T]) -> T | str:
+    """The record at `key`, or why it could not be read."""
+    try:
+        return decode(store.get(key), kind)
+    except BlobMissing:
+        return "it was listed and is gone"
+    except StoreError as error:
+        return error.answer
+    except CodecError:
+        return "it is not one this release reads"

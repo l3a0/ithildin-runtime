@@ -817,7 +817,7 @@ The thread starts once the loop has started, and runs a pass at once, then waits
 
 A pass reads the newest decision whose time has passed, and journals only between that decision's send result and the next decision, or the session's close after its last. Each bound has a reader that halts on an entry written across it.
 
-1. **Before the send result.** The send stage halts on an entry written between recover's book and its own read of the broker, unless it is a `read`, an entry of the loss stop, a person's entry other than an `outside_fill`, a contract-suite run's `suite_end`, or a breaker's `breaker_release`, none of which moves the book. An `outside_fill` moves it, so one that lands there halts the decision.
+1. **Before the send result.** The send stage halts on an entry written between recover's book and its own read of the broker, unless it is a `read`, an entry of the loss stop, a person's entry other than an `outside_fill`, a contract-suite run's `suite_end`, a breaker's `breaker_release`, or a registered sample's `sample_ended`, none of which moves the book. A person's entry includes a sample's `sample_opened`. An `outside_fill` moves it, so one that lands there halts the decision.
 2. **After the next decision.** The replay copies shadow's journal only up to the decision's time, so a fill journaled after it would move shadow's read and not the replay's.
 3. **From the close.** The read after the close compares the book with the broker, and a difference halts and pages.
 

@@ -1153,6 +1153,7 @@ class _View:
 
     def __init__(self, doubt: tuple[str, ...], sent: bool) -> None:
         self.stop, self.persons, self.suite_ends, self.breaker_releases = _Stop(), {}, {}, {}
+        self.sample_ends: dict[int, object] = {}
         self.reads: dict[int, object] = {}
         self.account_book = _Book(doubt)
         self.sent_at = gates.DECISION if sent else None

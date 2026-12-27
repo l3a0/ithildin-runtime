@@ -82,6 +82,9 @@ _DAY_LOST = 881
 _ENDED_DISPUTE = 896
 # #152's first pull request reads a `close` one release before the send stage writes it.
 _CLOSE = 921
+# #910's pull request reads a registered sample's opening and its end one release before #914's
+# command writes the one and #915's supervisor the other.
+_SAMPLE = 923
 
 READERS: Mapping[str, int] = MappingProxyType(
     {
@@ -128,6 +131,8 @@ READERS: Mapping[str, int] = MappingProxyType(
         "strategy_on": _TOOL,
         "suite": _SUITE,
         "suite_end": _SUITE,
+        "sample_opened": _SAMPLE,
+        "sample_ended": _SAMPLE,
     }
 )
 

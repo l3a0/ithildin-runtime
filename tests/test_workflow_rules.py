@@ -81,6 +81,9 @@ MAIN_CONDITIONS = {
 # 07-deployment.md's environment rule 6 adds the promotion job and the drift check's three
 # jobs to these lists.
 SCHEDULED = {"promote.yml", "drift.yml"}
+# What a dispatch of one may give. The promotion job takes the owner's reason, which it keeps in
+# the promotion's record, and nothing that names a digest.
+DISPATCH_INPUTS = {"promote.yml": {"reason"}}
 SCHEDULE_CONDITION = (
     "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')"
     " && github.ref == 'refs/heads/main'"
@@ -280,8 +283,9 @@ def problems(name: str, loaded: dict) -> list[str]:
         triggers = _triggers(loaded)
         if set(triggers) - {"workflow_dispatch"} != {"schedule"}:
             found.append(f"{name} runs on more than its schedule and a dispatch")
-        if (triggers.get("workflow_dispatch") or {}).get("inputs"):
-            found.append(f"{name}'s dispatch takes an input")
+        inputs = set((triggers.get("workflow_dispatch") or {}).get("inputs") or {})
+        if extra := sorted(inputs - DISPATCH_INPUTS.get(name, set())):
+            found.append(f"{name}'s dispatch takes {extra[0]} as an input")
     if writes and name != "board.yml" and name not in SCHEDULED:
         extra = set(_triggers(loaded)) - WRITER_TRIGGERS
         if extra:
@@ -636,8 +640,10 @@ def test_the_promotion_job_runs_on_its_schedule_and_a_dispatch_alone() -> None:
         "promote.yml runs on more than its schedule and a dispatch"
     ]
     promote = copy.deepcopy(_workflows()["promote.yml"])
-    promote[True]["workflow_dispatch"] = {"inputs": {"digest": {"required": True}}}
-    assert problems("promote.yml", promote) == ["promote.yml's dispatch takes an input"]
+    promote[True]["workflow_dispatch"]["inputs"]["digest"] = {"required": True}
+    assert problems("promote.yml", promote) == ["promote.yml's dispatch takes digest as an input"]
+    # The reason is the promotion job's alone.
+    assert DISPATCH_INPUTS == {"promote.yml": {"reason"}}
     promote = copy.deepcopy(_workflows()["promote.yml"])
     del promote[True]["schedule"]
     assert problems("promote.yml", promote) == [

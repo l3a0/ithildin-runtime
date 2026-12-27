@@ -24,6 +24,8 @@ from .codec import (
     places,
     to_decimal,
 )
+from .decision_path import *  # noqa: F403
+from .decision_path import __all__ as _decision_path
 from .drills import *  # noqa: F403
 from .drills import __all__ as _drills
 from .exact import *  # noqa: F403
@@ -76,6 +78,7 @@ from .names import (
     VALUATION_OUTPUT,
     is_broker_id,
     is_name,
+    is_registration_name,
     is_sha256,
     shows_instrument,
 )
@@ -100,10 +103,14 @@ from .reconcile import *  # noqa: F403
 from .reconcile import __all__ as _reconcile
 from .records import *  # noqa: F403
 from .records import __all__ as _records
+from .registration import *  # noqa: F403
+from .registration import __all__ as _registration
 from .release import *  # noqa: F403
 from .release import __all__ as _release
 from .runs import *  # noqa: F403
 from .runs import __all__ as _runs
+from .samples import *  # noqa: F403
+from .samples import __all__ as _samples
 from .sessions import (
     BeforeClose,
     ExchangeTime,
@@ -231,6 +238,7 @@ __all__ = [
     "from_received",
     "is_broker_id",
     "is_name",
+    "is_registration_name",
     "is_sha256",
     "load_sessions",
     "load_strategies",
@@ -258,6 +266,7 @@ __all__ = [
     *_accounts,
     *_alarms,
     *_clock,
+    *_decision_path,
     *_drills,
     *_exact,
     *_firings,
@@ -270,7 +279,9 @@ __all__ = [
     *_readers,
     *_reconcile,
     *_records,
+    *_registration,
     *_runs,
+    *_samples,
     *_storage,
     *_release,
     *_stress,
