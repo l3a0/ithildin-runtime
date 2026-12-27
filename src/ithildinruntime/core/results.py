@@ -327,9 +327,9 @@ def sharpe_ratio(results: Sequence[Decimal | float], gross: Decimal) -> Sharpe:
     2. A strategy that holds a position in few of the sessions, whose error runs small.
     3. Good days that follow good days, because the yearly scale is right only for
        days that do not depend on each other.
-    4. The interest, borrow fees and dividends no result holds, and the interest rate
-       of zero, for a strategy that borrows, is short, or holds a position with the
-       account's own cash.
+    4. The costs no result holds, which are interest, borrow fees and the dividends a
+       short owes, and the interest rate of zero for a strategy that holds a position
+       with the account's own cash.
 
     So a claim of significance takes a null built in blocks. `gross` stands for every
     session, so a reader whose strategy's size changed scales each result first.

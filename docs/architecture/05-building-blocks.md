@@ -2362,7 +2362,7 @@ Before a caller reads a result, it must check for the first two. It must also ch
 1. The error assumes that repeat fades from day to day at one rate, so it misses a dependence that lasts longer.
 2. The error runs small for a strategy that holds a position in few of its sessions.
 3. Scaling to a year is right only where days do not depend on each other, so good days that follow good days raise the ratio.
-4. The results hold no interest, borrow fee or dividend, and the interest rate is zero. That flatters a strategy that borrows or is short, and one that holds a position with the account's own cash.
+4. The results hold no interest or borrow fee, and no dividend a short owes, which flatters a strategy that borrows or is short. The interest rate is zero, which flatters one that holds a position with the account's own cash.
 
 So a claim of significance still needs a null built in blocks, as [A result is read against the luck that could have produced it](../design.md#a-result-is-read-against-the-luck-that-could-have-produced-it) asks. The stated gross covers every session, so a reader whose strategy changed size must scale each session's result first.
 
