@@ -27,6 +27,7 @@ from ithildinruntime.core import (
     StoreUnavailable,
     StrategyEnd,
     TimeInForce,
+    account_halts_prefix,
     encode,
     kill_switch_key,
     loss_stop_key,
@@ -58,6 +59,7 @@ from ithildinruntime.journal import (
 )
 from tests.support import gates
 from tests.support.journals import BY, add, bring_in, fill, read, switch_off
+from tests.support.order_world import SHADOW_TOP
 from tests.support.recover_world import Waits
 from tests.support.send_world import CHAN, ONE, RESTARTED, SendWorld, lapsing, strategy
 from tests.support.sim_world import ACCOUNT, FULL, GLD, USO, after, close_of
@@ -514,6 +516,23 @@ def test_a_strategy_halt_between_two_legs_holds_the_second_and_pages_why() -> No
     assert "its USO leg is not sent: strategy off: strategy halt stands" in page.reason
 
 
+@pytest.mark.parametrize("live", [True, False])
+def test_a_quote_too_old_at_a_leg_holds_the_account_only_where_the_caps_name_it(
+    live: bool, monkeypatch
+) -> None:
+    early = close_of(DAYS[1]) - timedelta(minutes=20)
+    made = world(at=early, caps_top={} if live else SHADOW_TOP)
+    late = made.at + timedelta(seconds=31)
+    watch_submits(monkeypatch, before=lambda _: setattr(made.clock, "at", late))
+    made.send_attempt()
+    # The first leg went on a fresh quote. The second leg's was too old by then.
+    assert [made.states()[name] for name in ids(made)] == ["Acknowledged", "Abandoned"]
+    [why] = pages(made, OPEN)
+    assert "quote" in why
+    held = made.store.list(account_halts_prefix(ACCOUNT), None)
+    assert ["quote_aged" in key for key in held] == [True] * live
+
+
 @pytest.mark.parametrize("garbled", [False, True])
 @pytest.mark.parametrize("what", ["strategy off switch", "strategy halt"])
 def test_a_control_nobody_can_read_as_a_close_is_planned_halts_the_decision(
@@ -570,6 +589,10 @@ def test_two_strategies_close_at_one_decision_each_under_its_own_entry() -> None
         OTHER: (trades[OTHER], 1),
     }
     assert made.states()[ids(made, 1, OTHER)[0]] == "Acknowledged"
+    # The second is planned on a journal that holds what the first one's orders came to.
+    orders = made.view().orders
+    last = max(entry.seq for name in ids(made) for entry in orders[name].entries)
+    assert closes(made)[1].synced >= last
     assert len(outcome.orders) == 3 and len(pages(made, PLANNED)) == 2
     assert [s.end for s in outcome.strategies] == [StrategyEnd.OFF] * 2
 
@@ -845,6 +868,28 @@ def test_a_leg_whose_answer_comes_late_is_found_and_the_next_leg_goes() -> None:
     assert result.halt is None, reason_of(result)
     assert made.states()[first] == made.states()[second] == "Acknowledged"
     assert len(made.submits()) == 4 and pages(made, OPEN) == []
+
+
+@pytest.mark.parametrize("closes_late", [2, 1])
+def test_a_close_and_the_plan_after_it_share_the_stages_one_window_of_lookups(
+    closes_late: int,
+) -> None:
+    at = close_of(DAYS[1]) - timedelta(minutes=40)
+    legs = [order_id(CHAN, at, n) for n in (1, 2)]
+    plan = [order_id(OTHER, at, n) for n in (1, 2)]
+    late = [*legs[:closes_late], *plan][:2]
+    made = SendWorld(CLOSES, faults=Faults(orders=dict.fromkeys(late, Late(3))), **BOTH)
+    made.ready(close_of(FULL), {CHAN: HELD, OTHER: {GLD: 0, USO: 0}})
+    assert made.send_stage().halt is None
+    trade(made)
+    made.ready(at, {CHAN: HELD, OTHER: {GLD: 1, USO: -1}})
+    assert late[1] in reason_of(made.send_stage())
+    # The first late order used up most of the tries, so the second stays in doubt.
+    states = made.states()
+    assert states[late[0]] == "Acknowledged" and states[late[1]] == "InDoubt"
+    # Nothing after it goes out, which a window of its own would have let go.
+    unsent = plan if closes_late == 2 else plan[1:]
+    assert {states.get(name) for name in unsent} <= {None, "Abandoned"}
 
 
 def _killed_at(made: SendWorld, when: str, kind: bytes) -> None:

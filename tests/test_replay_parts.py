@@ -222,6 +222,17 @@ def test_a_strategy_off_explains_that_strategys_orders_alone_until_back_on() -> 
     assert explained(shadow((BEFORE, off)), neither) == []
     assert explained(shadow((BEFORE, off)), TWO_ORDERS) == []
     assert explained(shadow((BEFORE, off), (BEFORE, on)), SHADOW_STOPPED) == []
+    # A second switch-off writes over the first, so the switch-on that names it ends both.
+    again = dataclasses.replace(off, off="again", stored_at=BEFORE + timedelta(minutes=1))
+    both = dataclasses.replace(on, off="again", stored_at=again.stored_at)
+    read = (BEFORE, off), (BEFORE, again)
+    assert explained(shadow(*read, (BEFORE, both)), SHADOW_STOPPED) == []
+    # One journaled late, for the first, takes nothing back.
+    assert explained(shadow(*read, (BEFORE, both), (BEFORE, on)), SHADOW_STOPPED) == []
+    # One written after that ending stands, wherever the switch-on that ended the last one sits.
+    assert explained(shadow(*read, (BEFORE, on)), SHADOW_STOPPED) == [
+        "chan_bollinger switched off at entry 2"
+    ]
     # A halt is no strategy's, and another strategy's switch-off explains nothing here.
     assert explained(shadow((BEFORE, off)), SHADOW_HALTED) == []
     retired = StrategyOffEntry("some_retired_strategy", "tag", BEFORE, "retired", BY)

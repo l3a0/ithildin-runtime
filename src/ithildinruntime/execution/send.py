@@ -914,9 +914,10 @@ class SendStage:
         `close` entry, and the next decision pages again, where the other order
         would leave a close nobody was told of.
 
-        A leg refused on a cap, or held, stops no other strategy. An off
-        switch or a strategy's halt nobody can read halts the stage before the plan
-        of a close, and `_leg` says what halts it after.
+        A leg refused on a cap, or held, stops no other strategy, unless its cause
+        holds the account, as a quote too old can. An off switch or a strategy's
+        halt nobody can read halts the stage before the plan of a close, and
+        `_leg` says what halts it after.
         """
         account, path, at = self._account, ready.path, pair.at
         view = ready.view

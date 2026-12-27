@@ -1654,7 +1654,12 @@ def test_a_rerun_with_the_switch_changed_says_whether_anything_is_left_to_close(
     code, out, _ = confirm(store, first, source="other")
     assert code == ithildin.DONE
     assert (f"{DRILL} is not off" if gone else "is off by another switch-off") in out
-    left = "no decision closes what is left" if gone else "so no decision closes it until another"
+    left = "so no decision closes it until another"
+    if gone:
+        left = (
+            "no decision closes what is left, and once nothing else stops the account the next one "
+            "trades to its full target, which `ithildin strategy off` stops"
+        )
     assert (left in out) is not flat
 
 

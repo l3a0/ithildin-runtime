@@ -1065,7 +1065,10 @@ def _explaining(
     held: dict[str, int] = {}
     # Every entry under the bound, which the switch's fold reads for its four kinds.
     read: list[tuple[int, Record]] = []
-    off: dict[tuple[str, str], tuple[int, bool]] = {}
+    off: dict[tuple[str, str], tuple[int, bool, datetime]] = {}
+    # Each strategy's newest switch-off a switch-on ended. A second switch-off writes over the
+    # first, so it ended each one stored no later too, as `paper._controls` reads it.
+    on: dict[str, datetime] = {}
     fired: dict[int, int] = {}
     for entry, record in shadow.entries:
         if entry.built_at > bound:
@@ -1077,9 +1080,11 @@ def _explaining(
             case ClearEntry():
                 held.pop(record.firing, None)
             case StrategyOffEntry():
-                off[(record.strategy, record.off)] = entry.seq, entry.seq > through
+                off[record.strategy, record.off] = entry.seq, entry.seq > through, record.stored_at
             case StrategyOnEntry():
-                off.pop((record.strategy, record.off), None)
+                on[record.strategy] = max(
+                    record.stored_at, on.get(record.strategy, record.stored_at)
+                )
             case StopFiredEntry():
                 fired[entry.seq] = entry.seq
             case StopClearedEntry():
@@ -1110,7 +1115,8 @@ def _explaining(
     # the decision on stops shadow alone, as a hold does, even where its send halts mid-pair.
     found += [
         _Explaining(f"{name} switched off at entry {seq}", stopped if late else _of_strategy(name))
-        for (name, _), (seq, late) in off.items()
+        for (name, _), (seq, late, stored) in off.items()
+        if name not in on or stored > on[name]
     ]
     # A fired stop lets a close out, so it hides none that shadow did not send.
     found += [

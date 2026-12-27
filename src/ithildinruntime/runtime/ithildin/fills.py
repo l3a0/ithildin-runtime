@@ -503,7 +503,7 @@ def _switch_off(tools: Tools, account: Account, view: View, one: OutsideFill, sa
     if stands is None:
         said = (
             ", so no decision closes what is left, and once nothing else stops the account the "
-            "next one trades to its full target"
+            "next one trades to its full target, which `ithildin strategy off` stops"
             if left
             else ""
         )
