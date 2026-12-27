@@ -1095,7 +1095,7 @@ Paper's comparison, in `monitoring/paper.py`, asks one question of each decision
 | Paper sent every order the replay emitted, and no other | `matched` |
 | A stage before the send stage halted, and paper sent nothing | `matched`, with no replay. The journal is read first, so an order sent past the halt is still found |
 | Paper sent an order the replay did not emit | `differs`, whatever record stands |
-| Paper sent an order while a hold, a kill switch pull, a fired loss stop or its strategy's switch-off stood | `differs`. The replay cannot show this, so the journal does |
+| Paper sent an order while a hold, a kill switch pull, a fired loss stop or its strategy's switch-off stood | `differs`. The replay can repeat this fault and match, so the journal shows it |
 | Both hold an order, and its instrument, quantity, type or time in force differs | `differs`, whatever record stands |
 | The replay emitted an order paper did not send, and a record explains it | `explained` |
 | The replay emitted an order paper did not send, and no record explains it | `differs` |
@@ -1104,14 +1104,14 @@ Paper's comparison, in `monitoring/paper.py`, asks one question of each decision
 | An input, the journal or the time of the send stage's result cannot be read | `not compared` |
 | The run's worker names no account or no folder for the replay | `not compared` |
 
-Four things leave a decision with no input missing from the bucket and still `not compared`, as on shadow.
+Beside an input that is missing, these four things leave a decision `not compared`, as they do on shadow.
 
 1. The caps blob was rewritten after the decision.
 2. The replay asked the broker something paper's run stored no answer to.
 3. An order's read of the broker's clock failed or was not stored.
 4. An order was given up after its `sending` entry and before that read, because another check stopped it.
 
-The replay reads no blob of a hold, a pull or a switch-off, so it would send an order each of those should have stopped, just as a faulty send would. The order path reads each of them before it journals an order as `sending`, and again after. So the comparison reads the journal: an order whose `sending` entry comes after a standing entry of one of those is a found error. A close after a broker's trade goes out while its strategy is off, so a switch-off counts against no close.
+The replay reads no blob of a hold or a pull, and of the switch-offs it reads only those the `decision` entry names. So it can send an order one of those should have stopped, just as a faulty send would. The order path reads each of them before it journals an order as `sending`, and again after. So the comparison reads the journal: an order whose `sending` entry comes after a standing entry of one of those is a found error. A close after a broker's trade goes out while its strategy is off, and [#117](https://github.com/l3a0/ithildin-runtime/issues/117) lets one past a fired loss stop, so neither counts against a close.
 
 A decision that `differs` is a found error. A bug that halts paper before its send stage reads as a match here, since neither side holds an order. That halt pages by itself, and `replay.json` counts the decisions replayed, so a reader can tell a session that matched from one that never traded.
 
@@ -1129,7 +1129,7 @@ A record explains a missing order only where it stood when paper's send stage en
 | An `abandoned` for the order | That order, unless paper's gate refused it |
 | A halt paper's send stage stored at the decision | Every order of the decision, other than one paper's gate refused |
 
-The last two rows leave out a refused order because a refusal leaves both records itself: an `abandoned` for the refused order's partners, and the stage's halt. Without the exception, a gate that wrongly refuses on paper would explain itself. A refusal over a loss stop that nobody could read is the store's fault, so the halt explains that order.
+The last two rows leave out a refused order because a refusal leaves both records itself: an `abandoned` for the refused order's partners, and the stage's halt. Without the exception, a gate that wrongly refuses on paper would explain itself. A gate handed a loss stop is right to refuse, even where the journal holds no standing one. The store may not have let anybody read the stop, or a clear may be journaled whose delete the store refused. So the halt explains that order.
 
 What ends a record is judged by what the ending entry names. A `clear` ends the hold it names, even where recover journaled that hold late. A `strategy_on` ends the switch-off it names and each one stored before it, because a second switch-off writes over the first.
 
@@ -1149,7 +1149,7 @@ Five pages go out, each once a session.
 
 None names an order, a quantity or a position, in the page or in its reason. `replay.json` holds that detail in paper's own bucket. [When a comparison with a replay pages on paper](../what-a-person-runs.md#when-a-comparison-with-a-replay-pages-on-paper) gives the steps for the first two, and for a session with no result. The other three have rows in [Every alarm and its drill](../halts-and-drills.md#every-alarm-and-its-drill).
 
-A page the push channel refuses is tried again only while its own run lasts. The comparison runs at the end of the run, so a found error's page can be lost that way. [#277](https://github.com/l3a0/ithildin-runtime/issues/277) carries such a page into the next run.
+A page the push channel refuses is tried again only while its own run lasts. The comparison runs at the end of the run, so a found error's page can be lost that way. [#277](https://github.com/l3a0/ithildin-runtime/issues/277) will carry such a page into the next run.
 
 ### What a missing comparison pages
 
@@ -1159,7 +1159,7 @@ A comparison that never ran pages nothing itself, so monitoring checks for its r
 2. **What owes a result.** Each run whose `plan.json` holds a decision owes one. A session with every strategy off stores a result that matches with no orders, so it raises nothing. A day with no plan held no run.
 3. **What reads as missing.** A result that is absent, empty, halted or unreadable, or whose file is gone or holds other bytes.
 4. **How it pages.** Once in a run for each session that owes a result, and once for each plan that cannot be read, which never reads as no session. Neither halts monitoring's stage.
-5. **When a session can page twice.** A run whose monitoring could not read a later plan, or its own earlier record, walks past it, so it can page a session an earlier run already paged.
+5. **When a session can page twice.** A run walks past a later run whose plan or whose monitoring's record it could not read, and past one in which monitoring stored a halt at every decision. So it can page a session an earlier run already paged.
 
 The first session after a release that turns the comparison on for paper pages once, because the older release stored an empty result for the session before it.
 

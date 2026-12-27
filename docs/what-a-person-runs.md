@@ -342,7 +342,7 @@ Once [#306](https://github.com/l3a0/ithildin-runtime/issues/306) builds the sort
 2. It reads the journal once, at a deadline set before the cancel cutoff, for the `sort_done` entry.
 3. If the entry is there, it prints which orders went, which stayed and which were lost with a partner. If not, it tells the person to cancel at the broker's own console.
 
-A kept order still fills unless the kill switch, which cancels every order in the account, or the broker's console cancels it before the cancel cutoff. A cancel at the console traces to nothing, so it halts all trading until the owner confirms it.
+A kept order still fills unless the kill switch, which cancels every order in the account, or the broker's console cancels it before the cancel cutoff. A cancel at the console matches nothing in the journal, so each later read of the account halts until a kill switch pull settles that order.
 
 Past the cutoff, the command says no order can be stopped and lists the adding orders that will still fill.
 
@@ -669,14 +669,14 @@ Monitoring's report after each decision, which [#11](https://github.com/l3a0/ith
 
 #### When a comparison with a replay pages on paper
 
-After each paper session, monitoring replays the session's decisions and compares the orders paper sent with the ones the replay emits, as [How paper's decisions are judged](architecture/06-runtime.md#how-papers-decisions-are-judged) says. Three alarms ask for a step.
+After each paper session's last decision, monitoring replays the session's decisions and compares the orders paper sent with the ones the replay emits, as [How paper's decisions are judged](architecture/06-runtime.md#how-papers-decisions-are-judged) says. Three alarms ask for a step.
 
 Before any of them, sign in with `aws login --profile ithildin-owner`. Then read the alarm's reason with `uv run --locked --extra ithildin ithildin alarm explain --account paper1 --since "<the phone's time in UTC>"`.
 
 **The comparison found an error.** Paper sent an order its strategy would not give, sent one while a stop stood, or did not send one it would, and nothing on record says why. So the strategy stops until somebody knows the cause. The reason names each strategy and the key of the session's `replay.json`.
 
 1. Switch each named strategy off before the next session's first decision, with `uv run --locked --extra ithildin ithildin strategy off --account paper1 --strategy <s> --reason "<why>"`. A session holding the operator's role on paper does this. The switch stops the strategy's new orders. It cancels none and flattens nothing.
-2. Read the open orders that command lists. The comparison runs after the session's last decision, 20 minutes before the close, so an order can still rest and fill at the close. Where one should not fill, cancel it at the broker's console before the [cancel cutoff](architecture/06-runtime.md#the-cancel-cutoff). A cancel there halts all trading on the account until the owner confirms it.
+2. Read the open orders that command lists. The comparison runs after the session's last decision, 20 minutes before the close, so an order can still rest and fill at the close. Where one should not fill, pull the kill switch before the [cancel cutoff](architecture/06-runtime.md#the-cancel-cutoff) with `uv run --locked --extra ithildin ithildin switch pull --account paper1 --name replay-differs --reason "<why>; ends once its cancels are done"`. The pull cancels every order in the account and stops all trading there. Clear it under [Every kill switch pull in these steps](#every-kill-switch-pull-in-these-steps). A cancel at the broker's console alone matches nothing in the journal, so the account halts until such a pull settles it.
 3. Read the comparison with `aws s3 cp s3://ithildin-runtime-paper/<key> - --profile ithildin-paper`. Each decision whose `end` is `differs` says why in its `why`. The file holds order ids and quantities, so it stays on the laptop.
 4. Where `why` says the replay did not emit an order, or that a stage halted on the replay alone, look for a loss stop cleared between that decision's time and its send. `uv run --locked --extra ithildin ithildin status --account paper1` names the newest clear and its time. Such a clear is the cause, no code differs, and the strategy can go back on.
 5. Otherwise file an issue that names the session, the decision and the kind of difference, with no order id, quantity or position, since issues are public.
@@ -4164,7 +4164,7 @@ The price comes in three parts.
 | Day 1, about 15:56 | The dead-man check pages | The owner's phone |
 | Day 2, 09:00 to 09:20 | Step 6's two pages come | The owner's phone |
 | Day 2, by 09:55 | Step 7 clears the hold | A session or a person on the laptop |
-| Day 2, 10:00 to 10:05 | Step 8's next order goes out | The owner's phone, for the report's page |
+| Day 2, 10:00 to 10:05 | Step 8's next order goes out | The owner's phone, for the pages on the report and the comparison |
 
 Run it where all four conditions hold.
 

@@ -720,7 +720,7 @@ The last three rows of the table watch paper's comparison. Three proofs show tha
 
 1. The tests each row names pin its words and fire it on synthetic data.
 2. Shadow's record of the `stored-halt` drill shows the route these pages take reaching the phone, and paper's record of the `push-topic` drill shows paper's own address reaching it.
-3. The first paper session whose result compares every decision, with at least one order sent, shows that paper's monitoring role can read every input. It stands in for the drill of its own that an alarm needs where only that alarm uses a permission. A session with no `clear` that names a release blob reads nothing under `releases/`, so that one read stays unproved until a session needs it. Before a sample opens on Paper, that session's `replay.json` has been read.
+3. The first paper session whose result compares every decision, with at least one order sent, shows that paper's monitoring role can read every input. No permission it uses serves these alarms alone, since the daily report reads the journal, the caps and the releases too, so none of the three needs a drill for a permission of its own. A session with no `clear` that names a release blob reads nothing under `releases/`, so that one read stays unproved until a session needs it. Before a sample opens on Paper, that session's `replay.json` has been read.
 
 ### Alarms on a fill and a quote
 

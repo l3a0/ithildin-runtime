@@ -20,7 +20,8 @@ of its `decision` entry and of each `close` entry it journaled.
    2. Both hold an order, and it differs in a field, whatever record stands.
    3. Paper sent an order while a hold, a kill switch pull, a fired loss stop
       or its strategy's switch-off stood in the journal. The replay reads no
-      control's blob, so it repeats that fault and cannot show it.
+      blob of the first two, nor a switch-off the decision did not name, so it
+      can repeat that fault and match.
    4. The replay emitted an order paper did not send, and no record below
       explains that order.
    5. A stage halted on the replay alone.
@@ -37,8 +38,9 @@ of its `decision` entry and of each `close` entry it journaled.
       explains every order, unless a `verdict` refused the order. A refusal
       leaves its partners an `abandoned` and the stage a halt, so without that
       exception a gate that wrongly refuses on paper would explain itself. A
-      refusal over a loss stop nobody could read is the store's fault, so the
-      halt explains that one.
+      refusal by a gate handed a loss stop is right whatever the journal says,
+      such as over one the store would not let it read, or one a clear journaled
+      and could not delete, so the halt explains that one.
 5. **A halt on paper with no order that differs is no error**, since a broker's
    fault can halt a send. The decision is `explained`, its reason names the
    halt, and the halt pages by itself. Where the replay halted in the same
@@ -225,11 +227,12 @@ class _PaperComparing(_Comparing):
         passed = {v.client_order_id for v in _verdicts(replayed, at) if v.approved}
         emitted = {name: one for name, one in _orders(replayed, at).items() if name in passed}
         planned, sent = _orders(records, at), self._sent(shadow.entries, at, ended)
-        # A gate handed a stop nobody could read refuses for the store's fault, which its halt says.
+        # A gate handed a stop refuses rightly, and the halt says which stop. Only the refusal of a
+        # gate handed none can be the gate's own fault.
         refused = {
             v.client_order_id
             for v in _verdicts(records, at)
-            if v.approved is False and v.stop is not StopState.UNREADABLE
+            if v.approved is False and v.stop is StopState.ABSENT
         }
         standing = _standing(shadow.entries, at, ended, through)
         closing = {one.client_order_id for e in _closes(replayed, at).values() for one in e.orders}
@@ -399,12 +402,12 @@ def _standing(entries: _Entries, at: datetime, ended: datetime, through: int) ->
 def _past(entries: _Entries, sent: Iterable[str], closes: Iterable[CloseEntry]) -> dict[str, str]:
     """Each order of `sent` that paper sent while a control stood, with what stood.
 
-    The replay cannot show one. It reads no control's blob, so it emits the
-    order as paper did. The order path reads each control before an order's
-    `sending` entry and again after it, so a control journaled before that entry
-    and still standing there should have stopped the order. A `close` entry's
-    order goes out while its strategy is off, and #117 lets one past a fired
-    stop, so neither counts against it.
+    The replay can miss one. It reads no blob of a hold, a pull or a switch-off
+    the decision did not name, so it emits the order as paper did. The order path
+    reads each control before an order's `sending` entry and again after it, so a
+    control journaled before that entry and still standing there should have
+    stopped the order. A `close` entry's order goes out while its strategy is
+    off, and #117 lets one past a fired stop, so neither counts against it.
     """
     closing = {one.client_order_id for close in closes for one in close.orders}
     controls = [(entry.seq, r) for entry, r in entries if isinstance(r, _CONTROLS)]

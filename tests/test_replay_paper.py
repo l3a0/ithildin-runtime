@@ -314,7 +314,7 @@ def test_1_an_extra_order_is_a_found_error(paper: Paper) -> None:
 def test_1_an_order_sent_while_a_control_stood_is_a_found_error_whatever_the_replay_did(
     paper: Paper, kind: str, said: str, emitted: bool
 ) -> None:
-    """The replay reads no control's blob, so it repeats the fault and its orders agree."""
+    """The replay reads no blob of these, so it repeats the fault and its orders agree."""
     seq = paper.on_both(off_entry(paper) if kind == "off" else standing(kind, paper))
     one = paper.order(1)
     paper.plans(one)
@@ -650,15 +650,16 @@ def test_3_an_order_paper_alone_refused_is_a_found_error_and_its_partner_is_not(
     assert pages(paper) == [PAPER_DIFFERS.row]
 
 
-def test_3_an_order_refused_over_a_stop_nobody_could_read_is_explained_by_the_halt(
-    paper: Paper,
+@pytest.mark.parametrize("stop", [StopState.UNREADABLE, StopState.FIRED])
+def test_3_an_order_refused_over_a_stop_the_journal_does_not_hold_is_explained_by_the_halt(
+    paper: Paper, stop: StopState
 ) -> None:
     one = paper.order(1)
     paper.plans(one)
     refusal = verdict(one.client_order_id, approved=False)
-    paper.journals(replace(refusal, stop=StopState.UNREADABLE))
+    paper.journals(replace(refusal, stop=stop))
     paper.emits(one)
-    found = paper.compare(halt="the loss stop could not be read")
+    found = paper.compare(halt="the gate refused the order over the loss stop")
     assert found.end is Compared.EXPLAINED, found.why
     assert pages(paper) == []
 
