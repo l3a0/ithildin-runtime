@@ -146,9 +146,9 @@ class PositionResult:
 
     A position is flat once every leg is at zero and no order that has begun to
     fill has a fill still to come. The fills show nothing of an order sent and not
-    filled yet, which `journal/initial_risk.py` counts as keeping a position open.
-    So a reader that holds the journal takes a position's bounds and any count of
-    positions from there.
+    filled, so a reader that holds the journal takes a position's bounds from
+    `journal/initial_risk.py`. The module docstring's section of the docs says how
+    the two differ, and which positions count.
     """
 
     opened: date
@@ -178,11 +178,12 @@ class StrategyResult(NamedTuple):
     - `positions` holds each position in the order they opened, the one still
       open last. Their `net` sums to the last day's `total`.
     - `booked` is the cash the broker's own records moved on the account, by
-      their kind and a debit below zero. Such a record names no order and no
-      strategy, so it is part of no result. Never add its fees to a result, because
-      the `charge` terms may already hold them. Its interest and dividends are in
-      no result, so a strategy that is short or borrows can lose more than `net`
-      and `fall` show.
+      their kind and a debit below zero, without the owner's own deposits and
+      withdrawals. Such a record names no order and no strategy, so it is part of
+      no result. A fee a `charge` term covers is in the results already, so adding
+      it counts it twice. Any other fee, and all interest and dividends, are in no
+      result, so a strategy that is short or borrows can lose more than `net` and
+      `fall` show.
     """
 
     days: tuple[DayResult, ...]
@@ -319,13 +320,15 @@ def sharpe_ratio(results: Sequence[Decimal | float], gross: Decimal) -> Sharpe:
     mean and r the ratio a day, as Lo's "The Statistics of Sharpe Ratios" (2002)
     derives it. The variance of the mean of those pulls is scaled by
     (1 + ρ)/(1 − ρ), where ρ is how far each day's pull repeats the one before.
-    Three things make a ratio read better than it is.
+    Four things make a ratio read better than it is.
 
     1. A dependence that lasts longer than that rate of fading, which the error
        does not see.
     2. A strategy that holds a position in few of the sessions, whose error runs small.
     3. Good days that follow good days, because the yearly scale is right only for
        days that do not depend on each other.
+    4. The interest rate of zero, for a strategy that borrows or that holds a position
+       with the account's own cash.
 
     So a claim of significance takes a null built in blocks. `gross` stands for every
     session, so a reader whose strategy's size changed scales each result first.
@@ -400,7 +403,8 @@ def _by_session(fills: Iterable[Fill], first: date, last: date) -> dict[date, li
 def _booked(records: Iterable[BrokerRecord], first: date, last: date) -> dict[RecordKind, Decimal]:
     """What the broker booked by itself, for each kind it booked, each record checked.
 
-    A record is dated by the day the broker gave it, which is no moment of a session.
+    A record's date is the UTC day of its `at`. A broker that gives a bare day is read as
+    that day's midnight, which is no moment of a session.
     """
     seen: set[str] = set()
     amounts: dict[RecordKind, list[Decimal]] = defaultdict(list)

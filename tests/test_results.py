@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 import random
 import statistics
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal as D
 
@@ -359,7 +360,7 @@ def test_fills_count_in_time_order_and_at_one_time_as_they_were_given() -> None:
 
 def test_a_swap_counts_by_which_order_fills_first() -> None:
     # The fills cannot show that both orders were sent together, so a sale that fills first
-    # leaves the strategy flat. The journal counts one position either way.
+    # leaves the strategy flat. tests/test_journal_initial_risk.py holds the journal's one.
     ends = [fill(MON, 10, 100), fill(WED, -5, 50, USO)]
     sale, buy = fill(TUE, -10, 100), fill(TUE, 5, 50, USO)
     marks = {MON: {GLD: D(100)}, TUE: {USO: D(50)}}
@@ -402,7 +403,7 @@ def test_an_overnight_fill_counts_in_the_session_before_it() -> None:
 
 
 def test_random_fills_give_what_a_plain_rebuild_gives() -> None:
-    """Each session's figures are worked out afresh from every fill so far, with no running sum."""
+    """Each session's total, net and fall are worked out afresh, with no running sum."""
     days, draw = (MON, TUE, WED, THU, FRI), random.Random(911)
     compared = 0
     for _ in range(400):
@@ -554,6 +555,15 @@ def test_a_brokers_record_from_outside_the_span_or_listed_twice_halts() -> None:
         result([], {}, last=THU, records=(fee,))
     with pytest.raises(Halt, match="deposit/2026-11-02 is dated 2026-11-02, outside"):
         result([], {}, first=TUE, records=(record(RecordKind.DEPOSIT, "5"),))
+
+
+def test_a_brokers_record_with_a_time_is_dated_by_its_utc_day() -> None:
+    # 20:30 on Thursday in New York is Friday in UTC.
+    evening = datetime(2026, 11, 6, 1, 30, tzinfo=UTC)
+    late = replace(record(RecordKind.FEE, "-5"), at=evening)
+    assert result([], {}, first=FRI, records=(late,)).booked == {RecordKind.FEE: D(-5)}
+    with pytest.raises(Halt, match="is dated 2026-11-06, outside"):
+        result([], {}, last=THU, records=(late,))
 
 
 def test_a_span_with_no_session_halts() -> None:
