@@ -76,6 +76,7 @@ from .switch import clear_step, pull_step
 
 __all__ = [
     "CANCEL_NOW",
+    "CLOSE_RULE",
     "CONSOLE_STEP",
     "NO_SITE",
     "ON_SHADOW",
@@ -164,6 +165,13 @@ LATER_PARTNER = (
     "cancelling one, once the send of each decision already due has ended, look on the broker's "
     "site for a later decision's order for its partner, and leave the leg where one is open or "
     "fully filled with no cancel pending. "
+)
+
+# What a page adds on an order a `close` plans, whose legs are no pair. A person who cancelled it
+# would leave the position it closes with no exit until the next decision.
+CLOSE_RULE = (
+    "It closes what the broker's own trade left, so where it still works, leave it to fill unless "
+    "the account's kill switch is pulled, which alone cancels an order of a close"
 )
 
 # The kill switch's entry for an order a takeover left, or that no look takes over.
