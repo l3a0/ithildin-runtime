@@ -730,7 +730,7 @@ Between steps 3 and 4, once the day's loss is read, it closes what a broker's ow
 2. It halts on any order whose cancel the broker has not answered, so no close is sized beside one.
 3. For each strategy that is closing and still holds something, it sizes one order for each leg from the book. Each is for what the strategy holds less its working orders on the closing side.
 4. It pages where this trade's close is planned for the first time, then journals the `close` entry.
-5. It sends each leg alone, the larger in dollars first. A refused or held leg is paged and stops nothing else. A leg still in doubt after its lookups halts the stage, and so does a stop asked during them. The legs after it are then journaled `Abandoned`.
+5. It sends each leg alone, the larger in dollars first. A refused or held leg is paged and stops nothing else, unless the gate refused it because the loss stop could not be read. That halts the stage, and so does a leg still in doubt after its lookups, or a stop asked during them. The legs after it are then journaled `Abandoned`.
 
 The decision's own plan follows. A strategy that is off plans no order in it, and an order of a close still working halts no other strategy. Any other open order whose target needs more still halts the decision, whether or not its strategy is off.
 
@@ -1124,7 +1124,7 @@ Beside an input that is missing, these four things leave a decision `not compare
 3. An order's read of the broker's clock failed or was not stored.
 4. An order was given up after its `sending` entry and before that read, because another check stopped it.
 
-The replay reads no blob of a hold or a pull, and of the switch-offs it reads only those the `decision` entry names. So it can send an order one of those should have stopped, just as a faulty send would. It reads a loss stop from its journal copy, so it misses one fired after the decision's time. The order path reads each of them before it journals an order as `sending`, and again after. So the comparison reads the journal: an order whose `sending` entry comes after a standing entry of one of those is a found error. A close after a broker's trade goes out while its strategy is off, and past a fired loss stop, as [Which orders a stop refuses](#which-orders-a-stop-refuses) says, so neither counts against a close.
+The replay reads no blob of a hold or a pull, and of the switch-offs it reads only those the `decision` entry or a `close` entry names. So it can send an order one of those should have stopped, just as a faulty send would. It reads a loss stop from its journal copy, so it misses one fired after the decision's time. The order path reads each of them before it journals an order as `sending`, and again after. So the comparison reads the journal: an order whose `sending` entry comes after a standing entry of one of those is a found error. A close after a broker's trade goes out while its strategy is off, and past a fired loss stop, as [Which orders a stop refuses](#which-orders-a-stop-refuses) says, so neither counts against a close.
 
 A decision that `differs` is a found error. A bug that halts paper before its send stage reads as a match here, since neither side holds an order. That halt pages by itself, and `replay.json` counts the decisions replayed, so a reader can tell a session that matched from one that never traded.
 
@@ -1151,7 +1151,12 @@ The price of the last row is that a bug which halts only paper's send stage read
 
 A loss stop cleared between a decision's time and its send makes a false found error. The replay starts from the journal as it stood at the decision's time, so its send stage halts on that stop before it plans, while paper sends its orders. The decision's `why` then says that send stage halted with "loss stop stands" on the replay alone, and `ithildin status` names the clear and its time. Such a decision shows nothing about the code, so the next session's comparison is the one that judges it.
 
-A halt of one strategy makes a false found error too, where it stands as that strategy's close after a broker's trade would be planned. Paper then plans no close, and the journal holds no entry that says why. The replay reads no halt of a strategy, so it emits the close. The page that a leg of the close stays open names that halt. Where the halt comes after the close is planned, each leg ends `abandoned`, which explains it.
+A close after a broker's trade that paper never planned makes a false found error too, because no entry of the journal says why it was not planned. The replay starts from the journal as it stood at the decision's time and reads no halt of a strategy, so it emits the close. Two things do this.
+
+1. **A halt of the strategy that stands as its close would be planned.** The page that a leg of the close stays open names it.
+2. **A switch-off or a switch-on of the strategy between the decision's time and that plan.** Either ends the close, and no page goes out. `ithildin status` says a later switch-off ended it, and the journal holds each switch.
+
+Where either comes after the close is planned, each leg not yet sent ends `abandoned`, which explains it.
 
 #### What paper's comparison pages
 
@@ -1214,7 +1219,7 @@ The supervisor runs the match at its start, before it writes the release file th
 
 1. It reads the journal and walks each `decision` entry past the position it last recorded, oldest first. A request still in flight stops the walk there.
 2. For each strategy with no outcome, it writes the strategy's halt with the cause `outcome_match`, at the decision's time. Execution's controls then refuse that strategy's new orders, and each strategy no mismatch halts trades on.
-3. It pages each strategy under a cause of its own, so the forwarder holds none as a repeat of another, naming the strategy, the decision and why. It names no position, quantity or order, because a page leaves the platform for a third-party channel, so its reason counts the orders a request planned, while the halt's reason names each. It tells a person to compare the strategy's positions and working orders at the broker's site with what `ithildin halt explain` lists on the laptop, and to cancel there before today's cancel cutoff each working order of it that adds to a position, until [#306](https://github.com/l3a0/ithildin-runtime/issues/306) cancels them. A page sent at or after the cutoff says it passed and tells a person to confirm at the broker's site that no working order of the strategy rests into the next session, and to cancel any that does. On shadow it says instead that no step waits at a broker, and gives no time.
+3. It pages each strategy under a cause of its own, so the forwarder holds none as a repeat of another, naming the strategy, the decision and why. It names no position, quantity or order, because a page leaves the platform for a third-party channel, so its reason counts the orders a request planned, while the halt's reason names each. It tells a person to compare the strategy's positions and working orders at the broker's site with what `ithildin halt explain` lists on the laptop, and to cancel there before today's cancel cutoff each working order of it that adds to a position, until [#306](https://github.com/l3a0/ithildin-runtime/issues/306) cancels them. A page sent at or after the cutoff says it passed and tells a person to confirm at the broker's site that no working order of the strategy rests into the next session, and to cancel any that does, other than an order of a close after a broker's own trade. On shadow it says instead that no step waits at a broker, and gives no time.
 4. It moves its position past every entry it judged, matched or not. So each request is judged once, and a halt a person cleared is not raised again for the same request.
 5. It stores a `MatchRecord` naming the position, how many targets it judged and what the retiring check measured, at `runs/<deployment>/<run>/match/<UTC time>.json`. It stores one each time the position moves, and at least every five minutes, `MATCH_EVERY`.
 

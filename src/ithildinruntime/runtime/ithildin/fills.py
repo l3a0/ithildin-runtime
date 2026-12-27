@@ -193,10 +193,11 @@ def fill_confirm(
         before = closing_of(view, strategy)
         if source != "broker" and before is not None and not before.declined:
             # A strategy is closing on its newest entry alone, so this one ends the close.
+            may = ". An order of the close the broker already took may still fill"
             say(
                 f"the close of what the broker's own trade left {strategy} is over, so until "
                 "another trade of the broker's own is confirmed, no decision closes anything it "
-                "still holds. An order of the close the broker already took may still fill"
+                f"still holds{may if before.working else ''}"
             )
         _left(tools, account, (ack.seq,), say)
         return
@@ -498,7 +499,9 @@ def _switch_off(tools: Tools, account: Account, view: View, one: OutsideFill, sa
         say(f"{strategy} is not off: the switch-off entry {one.seq} names no longer stands{said}")
         return
     if (stands.etag, stands.stored_at) == (named.off, named.stored_at):
-        if one.entry.source == "broker":
+        # A strategy is closing on its newest entry alone, which a rerun need not name. A later
+        # switch-off that declined the close would stand in place of the one this entry names.
+        if closing_of(view, strategy) is not None:
             say(
                 f"{strategy} is off, by entry {one.entry.off}, for the reason {named.reason!r}. "
                 f"Once nothing else stops the account, the next decision closes what {strategy} "

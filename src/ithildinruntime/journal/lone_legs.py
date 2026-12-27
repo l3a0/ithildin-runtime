@@ -19,6 +19,7 @@ from ithildinruntime.core import (
     Halt,
     OrderIntent,
     OrderRecord,
+    OrderState,
     exact_product,
     exact_total,
     load_sessions,
@@ -182,7 +183,7 @@ def open_closes(view: View, day: date) -> list[tuple[str, str]]:
         if closing is None or not closing.left or closing.declined:
             continue
         ends = [
-            f"{intent.instrument} {order.state if order is not None else 'with no entry'}"
+            f"{intent.instrument} {_ended(order)}"
             for _, entry in sorted(view.closes.items())
             if entry.strategy == strategy and sessions.opened_by(entry.decision_at).day == day
             for intent in entry.orders
@@ -200,6 +201,15 @@ def open_closes(view: View, day: date) -> list[tuple[str, str]]:
         )
         found.append((strategy, reason))
     return found
+
+
+def _ended(order: OrderRecord | None) -> str:
+    """What became of a leg of a close, with the entry a person reads for a rejected one."""
+    if order is None:
+        return "with no entry"
+    if order.state is not OrderState.REJECTED:
+        return f"{order.state}"
+    return f"{order.state} (journal entry {order.entries[-1].seq} holds the broker's answer)"
 
 
 def _version(view: View, fill: int) -> StrategyOffEntry:

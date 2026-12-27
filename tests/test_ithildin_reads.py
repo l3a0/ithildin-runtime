@@ -261,7 +261,8 @@ def test_status_shows_what_holds_the_account_with_each_halts_reason_and_age() ->
     store, journal = base()
     put(store, kill_switch_key(NAME), b"")
     put(store, off_switch_key(NAME, "drill_rest"), b"")
-    add(journal, StrategyOffEntry("drill_rest", '"o"', STORED, "a found error", BY))
+    off = store.head(off_switch_key(NAME, "drill_rest"))
+    add(journal, StrategyOffEntry("drill_rest", off.etag, off.stored_at, "a found error", BY))
     hold(store)
     stopped = StrategyHalt(
         1, NAME, "drill_rest", "unclean_stop", "the supervisor stopped uncleanly", RUN, NOW
@@ -474,6 +475,7 @@ def test_status_and_explain_show_a_confirmed_fill_in_the_book() -> None:
 
 CLOSES = "held", "working", "done", "flat, working", "declined", "no book", "switch gone"
 CLOSES += "switch rewritten", "switch unread", "later trade", "none"
+CLOSES += ("declined, no book",)
 
 
 @pytest.mark.parametrize("case", CLOSES)
@@ -489,7 +491,7 @@ def test_status_says_how_far_a_close_after_a_brokers_trade_is(case: str) -> None
         order = planned(1, -1, strategy=DRILL)
         entry = close(order, strategy=DRILL, fill=traded, read=add(journal, read()))
         add(journal, IntentEntry(add(journal, entry), order))
-    if case == "declined":
+    if case.startswith("declined"):
         version = switch_off(store, DRILL, NAME, "for good")
         add(journal, StrategyOffEntry(DRILL, *version, "for good", BY))
     if case == "later trade":
@@ -498,11 +500,18 @@ def test_status_says_how_far_a_close_after_a_brokers_trade_is(case: str) -> None
         del store.blobs[off_switch_key(NAME, DRILL)]
     if case == "switch rewritten":
         switch_off(store, DRILL, NAME, "a switch-off that was never journaled")
-    if case == "no book":
+    if case.endswith("no book"):
         add(journal, unmatched_fill(fill("x::9", "x-9", 1)))
     heads = (off_switch_key(NAME, DRILL),) if case == "switch unread" else ()
     lines = run_on(Failing(store.blobs, "no answer", heads=heads), "status")[1]
     said = [line for line in lines if f" close of {DRILL} " in line]
+    (switch,) = [line for line in lines if f"strategy {DRILL}: " in line]
+    # The later trade's own `strategy_off` names a version the store never held.
+    another = case in ("switch rewritten", "later trade")
+    assert ("no entry says who stored it" in switch) == another, switch
+    assert ("The newest strategy_off names it" in switch) == (
+        not another and case not in ("none", "switch gone", "switch unread")
+    ), switch
     if case == "none":
         assert said == []
         return
@@ -532,6 +541,8 @@ def test_status_says_how_far_a_close_after_a_brokers_trade_is(case: str) -> None
         "done": f"done, since the strategy holds nothing. {none}",
         "declined": "ended by a later switch-off, so no decision closes GLD, which it still "
         f"holds. {none}",
+        "declined, no book": "ended by a later switch-off, and what the strategy still holds "
+        f"cannot be told, since the journal gives no book. {none}",
         "no book": "not known to be done, and what the strategy still holds cannot be told, since "
         f"the journal gives no book. {none}",
     }

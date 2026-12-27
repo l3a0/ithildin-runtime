@@ -79,7 +79,8 @@ platform cancels a held strategy's working orders that add to a position until
 person to cancel each one at the broker's site before today's cancel cutoff,
 `core.cancel_cutoff`, when the closing auction stops taking cancels. A page
 sent at or after that cutoff says it passed, and tells the person to confirm
-that no working order rests into the next session and cancel any that does.
+that no working order rests into the next session and cancel any that does,
+other than an order of a close after a broker's own trade.
 `ithildin halt explain`, run on the owner's laptop, lists the journal's book with each
 order's broker id, which the page never names. Clearing the hold is a journaled
 `clear`, which `ithildin halt clear` writes once the outcome match has run
@@ -119,7 +120,7 @@ from ithildinruntime.core import (
     sha256_of,
     strategy_halt_key,
 )
-from ithildinruntime.core.broker_step import site_step
+from ithildinruntime.core.broker_step import BUT_A_CLOSES, site_step
 from ithildinruntime.core.switch import pull_step
 from ithildinruntime.journal import Journal, NumberTaken, PauseEntry, View
 
@@ -850,7 +851,7 @@ def book_steps(
             when = (
                 f"Today's cancel cutoff passed at {cutoff:%H:%M} UTC. Confirm at the broker's "
                 f"site that no working order of {strategies} rests into the next session, and "
-                f"cancel any that does. {listed}"
+                f"cancel any that does, {BUT_A_CLOSES}. {listed}"
             )
     else:
         when = (

@@ -17,6 +17,7 @@ from ithildinruntime.core.broker_step import (
     PULL_ASKED,
     PULL_OWED,
     READ_REASON,
+    RESTS_ALONE,
     pull_named,
 )
 
@@ -195,8 +196,7 @@ CLAIM_WAIT_LONG = Kind(
     # `execution.send.CLAIM_ENTRY` names the entry, which a test holds equal.
     "If a planned leg may rest unhedged, pull the account's kill switch at once, whatever the "
     f"time, with {pull_step('<account>', 'claim-wait')} for the account `ithildin status` names. "
-    "An order of a close after a broker's own trade rests alone on purpose, so it is no reason "
-    f"to pull. Then look each planned order up in the broker's console. {ON_SHADOW}",
+    f"{RESTS_ALONE}. Then look each planned order up in the broker's console. {ON_SHADOW}",
 )
 CLAIM_NO_RUNNER = Kind(
     "execution.claim-no-runner",
@@ -282,8 +282,10 @@ CLOSE_LEG_OPEN = Kind(
     Clears.NOBODY,
     step=(
         f"{READ_REASON}. {_CLOSE_STEP}. Where the gate refuses the leg on a cap at every decision, "
-        "only the owner raising that cap lets it out. Where the broker rejects it, tell the owner "
-        "which journal entry the reason names"
+        "only the owner raising that cap lets it out. Where a halt of the strategy holds it, clear "
+        "that halt once its cause has ended, as `ithildin halt explain` lists it. Where the broker "
+        "rejects it, tell the owner which journal entry holds the broker's answer. Where "
+        "`ithildin status` says no decision closes what is left, tell the owner that"
     ),
 )
 LONE_LEG = Kind("execution.lone-leg", _FILL, "A lone leg after the close", STATUS, Clears.BY_MODE)

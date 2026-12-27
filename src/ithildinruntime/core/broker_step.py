@@ -76,8 +76,10 @@ from .switch import clear_step, pull_step
 
 __all__ = [
     "CANCEL_NOW",
+    "BUT_A_CLOSES",
     "CLOSE_RULE",
     "CONSOLE_STEP",
+    "RESTS_ALONE",
     "NO_SITE",
     "ON_SHADOW",
     "PULL_ASKED",
@@ -174,6 +176,16 @@ CLOSE_RULE = (
     "It closes what the broker's own trade left, so where it still works, leave it to fill unless "
     "the account's kill switch is pulled, which alone cancels an order of a close"
 )
+
+# What a page adds where it asks for a pull over a leg that may rest unhedged, since a pull
+# cancels every order in the account and a close's leg has no partner to wait for.
+RESTS_ALONE = (
+    "An order of a close after a broker's own trade rests alone on purpose, so it is no reason to "
+    "pull"
+)
+
+# What a page adds where it asks for a cancel of any order that rests into the next session.
+BUT_A_CLOSES = "other than an order of a close after a broker's own trade"
 
 # The kill switch's entry for an order a takeover left, or that no look takes over.
 LEFT_ENTRY = "left-order"

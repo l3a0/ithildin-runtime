@@ -50,6 +50,7 @@ from ithildinruntime.execution.brokers.faults import (
 )
 from ithildinruntime.journal import (
     ClearEntry,
+    IntentEntry,
     Journal,
     OutsideFillEntry,
     ReadEntry,
@@ -75,6 +76,7 @@ from tests.support.journals import (
     add,
     bring_in,
     broker_record,
+    close,
     confirmation,
     decision,
     disputed,
@@ -1601,6 +1603,45 @@ def test_a_trade_not_the_brokers_own_says_it_ends_the_close_an_earlier_one_start
     assert (journal.view().closing(DRILL) is None) == (source == "other")
     said = f"the close of what the broker's own trade left {DRILL} is over"
     assert (said in out) == (source == "other")
+    # No order of the close was ever sent, so none is named as able to fill.
+    assert "already took may still fill" not in out
+
+
+def test_a_trade_that_ends_a_close_says_an_order_it_already_sent_may_still_fill() -> None:
+    store, journal = world()
+    assert confirm(store, kept(journal, fill("x::0", "x-0", 1)), source="broker")[0] == 0
+    (traded,) = journal.view().outside_fills
+    order = planned(1, -1, strategy=DRILL)
+    entry = close(order, strategy=DRILL, fill=traded, read=add(journal, read()))
+    add(journal, IntentEntry(add(journal, entry), order))
+    code, out, _ = confirm(store, kept(journal), source="other")
+    assert code == ithildin.DONE
+    assert "An order of the close the broker already took may still fill" in out
+
+
+@pytest.mark.parametrize("newest", ["broker", "other"])
+def test_a_rerun_on_an_older_trade_says_what_the_newest_one_left(newest: str) -> None:
+    """A strategy is closing on its newest trade alone, as `ithildin status` says."""
+    store, journal = world()
+    older = {"broker": "other", "other": "broker"}[newest]
+    first = kept(journal, fill("x::0", "x-0", 1))
+    assert confirm(store, first, source=older)[0] == ithildin.DONE
+    journal.view()
+    assert confirm(store, kept(journal), source=newest)[0] == ithildin.DONE
+    code, out, err = confirm(store, first, source=older)
+    assert (code, err) == (ithildin.DONE, "")
+    assert ("the next decision closes what" in out) is (newest == "broker")
+    assert ("Switch it on last with" in out) is (newest == "other")
+
+
+def test_a_trade_not_the_brokers_own_says_nothing_of_a_close_already_declined() -> None:
+    store, journal = world()
+    assert confirm(store, kept(journal, fill("x::0", "x-0", 1)), source="broker")[0] == 0
+    argv = ("strategy", "off", "--account", NAME, "--strategy", DRILL, "--reason", "for good")
+    assert run(store, *argv)[0] == ithildin.DONE
+    journal.view()
+    code, out, _ = confirm(store, kept(journal), source="other")
+    assert code == ithildin.DONE and "the close of what the broker's own trade left" not in out
 
 
 def test_a_fill_for_zero_shares_is_listed_with_its_clear() -> None:

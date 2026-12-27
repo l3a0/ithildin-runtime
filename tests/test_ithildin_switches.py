@@ -1442,6 +1442,15 @@ def test_a_strategy_on_ends_a_close_and_says_the_next_decision_reopens_the_targe
     assert Journal(store, NAME).view().closing(CHAN) is None
 
 
+def test_a_strategy_on_while_the_journal_gives_no_book_still_says_it_ends_the_close() -> None:
+    store = ready()
+    add(_closing(store), unmatched_fill(fill("x::9", "x-9", 1)))
+    argv = ("strategy", "on", "--account", NAME, "--strategy", CHAN, "--reason", "r")
+    code, out, err = run(store, *argv)
+    assert (code, err) == (ithildin.DONE, "")
+    assert "this ends the close of what the broker's own trade left" in out
+
+
 @pytest.mark.parametrize("ended", ["it holds nothing", "a later switch-off"])
 def test_a_strategy_on_says_nothing_of_a_close_that_is_already_over(ended: str) -> None:
     store = ready()
@@ -1451,6 +1460,7 @@ def test_a_strategy_on_says_nothing_of_a_close_that_is_already_over(ended: str) 
     argv = ("strategy", "on", "--account", NAME, "--strategy", CHAN, "--reason", "r")
     code, out, _ = run(store, *argv)
     assert code == ithildin.DONE and "this ends the close" not in out
+    assert "the next decision trades from what it holds to its full target" in out
 
 
 @pytest.mark.parametrize("working", [False, True])

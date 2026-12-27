@@ -60,6 +60,7 @@ from ithildinruntime.journal import (
     Journal,
     Record,
     StrategyOffEntry,
+    StrategyOnEntry,
     SwitchClearEntry,
     SwitchClearNamedEntry,
     SwitchPullEntry,
@@ -1247,6 +1248,11 @@ def test_4_a_close_shadow_sent_is_planned_by_the_replay_too(made: Replaying, tol
     from ithildinruntime.core import off_switch_key
 
     made.decide(0)
+    # A switch-off and a switch-on before the trade, whose version the replay must not take.
+    day = made.made.days[made.made.first + 1]
+    early = datetime(day.year, day.month, day.day, 8, tzinfo=UTC)
+    journaled(made, StrategyOffEntry(NAME, '"off-0"', early, "a check", BY), early)
+    journaled(made, StrategyOnEntry(NAME, '"off-0"', early, "over", BY), early)
     trade, _ = _brokers_trade(made, day=1, stands=True)
     at = made.decide(1)
     journal = Journal(made.made.store, ACCOUNT)

@@ -478,8 +478,11 @@ def _strategies(read: _Reader, account: Account, view: View | None, now: datetim
         when = _when(off.stored_at, now) if isinstance(off, StoredBlob) else "at a time unread"
         said = f"strategy {strategy}: switched off, stored {when}"
         entry = offs.get(strategy)
-        if entry is not None:
-            said += f". The newest strategy_off names it, by {_who(entry.by)}: {entry.reason}"
+        if entry is not None and isinstance(off, StoredBlob):
+            if (off.etag, off.stored_at) == (entry.off, entry.stored_at):
+                said += f". The newest strategy_off names it, by {_who(entry.by)}: {entry.reason}"
+            else:
+                said += ". The newest strategy_off names another, so no entry says who stored it"
         read.say(said)
 
 

@@ -852,6 +852,8 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
                     f"this ends the close of what the broker's own trade left {strategy}, so the "
                     "next decision trades from what it still holds to its full target"
                 )
+            elif closing is not None:
+                say("the next decision trades from what it holds to its full target")
         else:
             say(
                 f"entry {done[0]} already journals this switch-on, by {_who(done[1].by)}, so this "

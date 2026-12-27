@@ -82,7 +82,8 @@ this order. docs/architecture/06-runtime.md's
       holds something, gets one `close` entry and one order for each leg, as
       `SendStage._closes` says. Each leg goes through `OrderPath.send` alone,
       before the decision's own plan, and no end of it cancels another. One left
-      in doubt halts the stage. A refused or held one pages and stops nothing
+      in doubt halts the stage, and so does one refused because the loss stop
+      could not be read. Any other refused or held one pages and stops nothing
       else.
 6. `plan_orders`, and then the `decision` entry, which names every file the plan
    was made from, before anything is asked or sent. A plan of this decision the
@@ -184,6 +185,7 @@ from ithildinruntime.core import (
     Halt,
     HardCaps,
     InstrumentId,
+    Limit,
     OrderIntent,
     OrderLookup,
     OrderState,
@@ -225,6 +227,7 @@ from ithildinruntime.core import (
 from ithildinruntime.core.broker_step import (
     CLOSE_RULE,
     LEFT_ENTRY,
+    RESTS_ALONE,
     SEND_ENDS,
     SENDS_ENDED,
     later_partner,
@@ -913,9 +916,10 @@ class SendStage:
         `close` entry, and the next decision pages again, where the other order
         would leave a close nobody was told of.
 
-        No refused or held leg stops another strategy. A leg still in doubt after
-        its lookups halts the stage, as any order in doubt does, and so does a
-        store that stops answering.
+        A leg refused on a cap, or held, stops no other strategy. Three things halt
+        the stage, as they do for any order: a leg still in doubt after its
+        lookups, a loss stop that could not be read, and a store that stops
+        answering.
         """
         account, path, at = self._account, ready.path, pair.at
         view = ready.view
@@ -993,8 +997,9 @@ class SendStage:
 
         No end of it cancels another leg. A refused, rejected or held leg returns,
         and the next decision plans it again. A leg in doubt is looked up as any
-        order is. Where it stays in doubt, or a stop was asked during the lookups,
-        each later leg is journaled `abandoned` and the stage halts.
+        order is. In three cases each later leg is journaled `abandoned` and the
+        stage halts: the leg stays in doubt, a stop was asked during the lookups,
+        or the gate refused the leg because the loss stop could not be read.
         """
         order = orders[place]
         name = order.client_order_id
@@ -1048,6 +1053,10 @@ class SendStage:
         cause, words = self._why_open(path, view, order, fill, journaled, failed)
         if cause is not None:
             self._leg_open(order.strategy, pair.at, cause, words, report)
+        if failed is not None and path.refused_on(name) is Limit.STOP:
+            # The loss stop refuses a leg its close covers only where it cannot be read. That is
+            # missing input, so no more goes.
+            self._later_legs(path, orders[place + 1 :], failed.reason, [failed.reason])
 
     def _later_legs(
         self, path: OrderPath, orders: tuple[OrderIntent, ...], why: str, said: list[str]
@@ -1077,8 +1086,8 @@ class SendStage:
         The cause is `None` where the close is over, since a person ended it.
         """
         name, instrument = order.client_order_id, order.instrument
-        if state is OrderState.REFUSED:
-            limit = path.refused_on(name)
+        limit = path.refused_on(name) if state is OrderState.REFUSED else None
+        if limit is not None and limit is not Limit.STOP:
             return f"refused-{limit}", f"the gate refuses its {instrument} leg on {limit}"
         if state is OrderState.REJECTED:
             return f"{state}", (
@@ -1974,8 +1983,7 @@ def _waiting(
         "storing no result. If a planned leg may rest unhedged, pull the account's kill switch at "
         f"once, whatever the time, with {pull_step(account, CLAIM_ENTRY)}. It cancels every "
         "order resting in the account, other strategies' included, and stops the runner before "
-        "its next order. An order of a close after a broker's own trade rests alone on purpose, "
-        "so it is no reason to pull. Look each planned order up in the broker's console. Once "
+        f"its next order. {RESTS_ALONE}. Look each planned order up in the broker's console. Once "
         f"{SENDS_ENDED} and the console shows no leg resting unhedged, clear the entry with "
         f"{clear_step(account, CLAIM_ENTRY)}. {SEND_ENDS}"
         f"{_cutoff(at)}, after which a closing-auction order may still fill"

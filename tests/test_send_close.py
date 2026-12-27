@@ -282,6 +282,32 @@ def test_a_refused_leg_stops_neither_its_partner_nor_another_strategy(
     assert mine[place] not in page
 
 
+def test_a_leg_refused_on_a_cap_stops_nothing_else_though_its_verdicts_answer_is_lost() -> None:
+    """The path raises then too, and only a stop nobody could read halts the decision."""
+    made = world(targets={OTHER: {GLD: 0, USO: 0}}, **BOTH)
+    made.ready(made.at, {CHAN: HELD, OTHER: {GLD: 0, USO: 1}}, recover=False)
+    mine, lost = ids(made), []
+    made.keeper.planted[mine[0]] = ["refuse"]
+    create = made.store.create
+
+    def unanswered(key: str, data: bytes, sha256: str) -> object:
+        """Each write of the verdict lands or finds it there, and no answer comes back."""
+        if b'"kind":"verdict"' not in data or mine[0].encode() not in data:
+            return create(key, data, sha256)
+        lost.append(key)
+        if key not in made.store.blobs:
+            create(key, data, sha256)
+        raise StoreUnavailable(key, "no answer")
+
+    made.store.create = unanswered
+    assert made.send_stage().halt is None and lost
+    states = made.states()
+    assert states[mine[0]] == "Refused" and states[mine[1]] == "Acknowledged"
+    assert states[ids(made, 1, OTHER)[0]] == "Acknowledged"
+    (page,) = pages(made, OPEN)
+    assert f"the gate refuses its GLD leg on {Limit.MAX_ORDER_QTY}" in page
+
+
 def test_a_leg_the_broker_rejects_pages_where_its_words_are_and_the_other_goes() -> None:
     at = close_of(DAYS[1])
     first, second = order_id(CHAN, at, 1), order_id(CHAN, at, 2)
@@ -327,6 +353,98 @@ def test_a_leg_its_lookup_finds_rejected_names_the_entry_and_the_other_goes(monk
     # Off the close, this world quotes both at one price, so USO's five are the larger leg.
     assert "the broker rejected its USO leg" in page
     assert f"journal entry {named} holds the broker's answer" in page and first not in page
+
+
+def test_a_leg_its_lookup_finds_ending_stays_open_and_pages(monkeypatch) -> None:
+    """The lookup found it at the broker, but not working, so its fault still stands."""
+    at = close_of(DAYS[1]) - timedelta(minutes=20)
+    first = order_id(CHAN, at, 1)
+    made = SendWorld(CLOSES, faults=Faults(orders={first: OrderFault.LOSE_ANSWER}))
+    made.ready(close_of(FULL), {CHAN: HELD})
+    assert made.send_stage().halt is None
+    trade(made)
+    made.ready(at, {CHAN: HELD})
+    made.alarms.alarms.clear()
+    real = SimulatedBroker.lookup
+
+    def lookup(self, broker_order_id: str) -> Ack:
+        found = real(self, broker_order_id)
+        if found.order is None or found.order.client_order_id != first:
+            return found
+        return replace(found, order=replace(found.order, state=BrokerState.PENDING_CANCEL))
+
+    monkeypatch.setattr(SimulatedBroker, "lookup", lookup)
+    made.send_stage()
+    (page,) = pages(made, OPEN)
+    assert "its USO leg stopped" in page and "pending_cancel" in page and first not in page
+
+
+@pytest.mark.parametrize("place", [0, 1])
+def test_a_stop_the_gate_cannot_read_ends_a_leg_and_halts_the_decision(place: int) -> None:
+    """A fired stop lets a close past, so this refusal is missing input, and nothing more goes."""
+    made = world(targets={OTHER: {GLD: 0, USO: 0}}, **BOTH)
+    made.ready(made.at, {CHAN: HELD, OTHER: {GLD: 0, USO: 1}}, recover=False)
+    mine, before = ids(made), len(made.submits())
+    real = type(made.store).get
+
+    def get(key: str) -> bytes:
+        name = mine[place].encode()
+        planned = any(b'"kind":"intent"' in b and name in b for b in made.store.blobs.values())
+        if planned and key == loss_stop_key(ACCOUNT):
+            raise StoreUnavailable(key, "AccessDenied")
+        return real(made.store, key)
+
+    made.store.get = get
+    result = made.send_stage()
+    assert "loss stop" in reason_of(result) and "AccessDenied" in reason_of(result)
+    states = made.states()
+    assert states[mine[place]] == "Refused"
+    if place == 0:
+        assert states.get(mine[1]) in (None, "Abandoned")
+    assert ids(made, 1, OTHER)[0] not in states and len(made.submits()) == before + place
+    (page,) = pages(made, OPEN)
+    assert "AccessDenied" in page and mine[place] not in page
+
+
+@pytest.mark.parametrize("garbled", [False, True])
+@pytest.mark.parametrize("what", ["strategy off switch", "strategy halt"])
+def test_a_control_nobody_can_read_as_a_close_is_planned_halts_the_decision(
+    what: str, garbled: bool
+) -> None:
+    """It is missing input, so no `close` is planned and no other strategy's order goes.
+
+    A store that does not answer also pages, and an answer nobody can read halts alone.
+    """
+    made = SendWorld(CLOSES, **BOTH)
+    made.ready(close_of(FULL), {CHAN: HELD, OTHER: {GLD: 2, USO: 0}})
+    assert made.send_stage().halt is None
+    trade(made)
+    made.ready(close_of(DAYS[1]), {CHAN: HELD, OTHER: {GLD: 4, USO: 0}})
+    before = made.submits()
+
+    def down(number: int, op: str, key: str) -> None:
+        switch = op == "head" and key == off_switch_key(ACCOUNT, CHAN)
+        halts = op == "list" and key.startswith(strategy_halts_prefix(ACCOUNT, CHAN))
+        if switch if what == "strategy off switch" else halts:
+            raise ValueError("no such form") if garbled else StoreUnavailable(key, "AccessDenied")
+
+    made.store.before = down
+    made.alarms.alarms.clear()
+    assert f"{what} unreadable" in reason_of(made.send_stage())
+    assert made.submits() == before and not closes(made)
+    assert len([p for p in made.alarms.sent if "The owner's step" in p]) == (not garbled)
+
+
+def test_a_working_order_no_close_planned_halts_the_plan_though_its_strategy_is_off() -> None:
+    made = SendWorld(CLOSES, **BOTH)
+    at = close_of(DAYS[1]) - timedelta(minutes=60)
+    made.ready(at, {CHAN: HELD, OTHER: {GLD: 0, USO: 0}})
+    assert made.send_stage().halt is None
+    switch_off(made.store, CHAN, ACCOUNT, "by a person")
+    before = made.submits()
+    made.ready(at + timedelta(minutes=30), {CHAN: {GLD: 4, USO: -6}, OTHER: {GLD: 1, USO: 0}})
+    assert "has an open order in" in reason_of(made.send_stage())
+    assert made.submits() == before
 
 
 def test_two_strategies_close_at_one_decision_each_under_its_own_entry() -> None:
@@ -686,6 +804,21 @@ def test_the_read_after_the_close_names_a_strategy_that_still_holds_something() 
     assert made.send_stage().halt is None
     made.ready(close_of(DAYS[4]), {CHAN: HELD})
     assert open_closes(made.view(), DAYS[3]) == []
+
+
+def test_the_read_after_the_close_names_the_entry_of_a_leg_the_broker_rejected() -> None:
+    at = close_of(DAYS[1])
+    first = order_id(CHAN, at, 1)
+    made = SendWorld(CLOSES, faults=Faults(orders={first: OrderFault.REJECT}))
+    made.ready(close_of(FULL), {CHAN: HELD})
+    assert made.send_stage().halt is None
+    trade(made)
+    made.ready(at, {CHAN: HELD})
+    assert made.send_stage().halt is None
+    ((_, reason),) = open_closes(made.view(), DAYS[1])
+    named = made.view().orders[first].entries[-1].seq
+    assert named < made.view().through.seq
+    assert f"GLD Rejected (journal entry {named} holds the broker's answer)" in reason
 
 
 def test_a_strategy_whose_close_a_person_ended_is_not_named_after_the_close() -> None:

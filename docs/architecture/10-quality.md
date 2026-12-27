@@ -86,6 +86,7 @@ package.
 | The form of each strategy's data section, and data's settings built from it | [#110](https://github.com/l3a0/ithildin-runtime/issues/110) |
 | The stress move's calculation, `Verdict.stress_move`, the command that prints a record, the records' file and reader, and the hold of the caps to them by the gate, the risk model and portfolio construction | [#116](https://github.com/l3a0/ithildin-runtime/issues/116) |
 | The gate's reading of a close after a broker's trade, and the order path that sends one past a fired loss stop | [#117](https://github.com/l3a0/ithildin-runtime/issues/117) |
+| The close itself, which each decision's send stage plans and sends for what a strategy still holds after a broker's trade | [#152](https://github.com/l3a0/ithildin-runtime/issues/152) |
 | The flat and linear cost model, `CostSchedule` and `CostTerm`, the form of each strategy's cost section | [#8](https://github.com/l3a0/ithildin-runtime/issues/8) |
 | Equal-risk-weight portfolio construction and its stage, the `[portfolio]` section of a strategy's file, `Sizing`, the record of how a target was sized, `share_step` in the hard caps, and a stage's reads of a file of several entries and of an input's configuration hashes | [#9](https://github.com/l3a0/ithildin-runtime/issues/9) |
 | `OrderPath` and `Account`, the controls read before a broker call, what each broker call answers, the fake broker and the sweep that nothing reaches a broker around the path | [#143](https://github.com/l3a0/ithildin-runtime/issues/143) |
