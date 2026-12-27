@@ -385,6 +385,7 @@ def test_a_forecast_set_holds_forecasts_and_signals_of_different_names() -> None
         core.ForecastSet((_forecast(),), (one, two, two))
 
 
-def test_a_gate_reads_a_close_from_its_journal_entry() -> None:
+def test_a_gate_reads_two_fields_of_a_close_and_no_journal_entry() -> None:
     hints = get_type_hints(core.GateInputs)
-    assert hints["close_entry"] == core.JournalEntry | None
+    assert hints["close_entry"] == core.PlannedClose | None
+    assert [f.name for f in dataclasses.fields(core.PlannedClose)] == ["strategy", "orders"]

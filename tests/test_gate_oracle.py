@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import random
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import replace
 from decimal import Decimal
 from fractions import Fraction
@@ -22,6 +23,7 @@ from ithildinruntime.core import (
     Limit,
     OrderIntent,
     OrderType,
+    PlannedClose,
     Snapshot,
     StopState,
     StressRecord,
@@ -216,7 +218,37 @@ def _world(seed: int) -> World:
     # the net cap is half of it.
     worth = made.losing(draw.randint(-30, 30)).inputs.valuation.value
     made = made.given(valuation=_valued(draw, max(worth, Decimal(1)), instruments))
-    return _split(seed, made.at(records=_records(seed, made)))
+    return _closing(seed, _split(seed, made.at(records=_records(seed, made))))
+
+
+# Each field of an order, and a value unlike the one it holds.
+OFF: dict[str, Callable[[OrderIntent], object]] = {
+    "client_order_id": lambda o: "new-2",
+    "strategy": lambda o: OTHER,
+    "instrument": lambda o: InstrumentId("ZZZ"),
+    "qty": lambda o: o.qty + Decimal("1E-9"),
+    "type": lambda o: next(kind for kind in OrderType if kind is not o.type),
+    "time_in_force": lambda o: next(t for t in TimeInForce if t is not o.time_in_force),
+}
+
+
+def _closing(seed: int, made: World) -> World:
+    """A `close` entry in some worlds, which plans the order, or one unlike it in one field.
+
+    Drawn apart from the rest, as a split is. A fired stop is what a covering entry goes past,
+    so more of these worlds have one.
+    """
+    draw = random.Random(f"closes of {seed}")
+    if draw.random() >= 0.4:
+        return made
+    intent, field = made.intent, draw.choice((None,) * 12 + tuple(OFF))
+    mine = intent if field is None else replace(intent, **{field: OFF[field](intent)})
+    other = replace(intent, client_order_id="new-3", instrument=InstrumentId("ZZZ"))
+    orders = draw.choice(((mine,), (mine, other), (other, mine)))
+    close = PlannedClose(draw.choice((intent.strategy,) * 9 + (OTHER,)), orders)
+    if draw.random() < 0.4:
+        made = made.given(stop=StopState.FIRED)
+    return made.given(close_entry=close)
 
 
 def _split(seed: int, made: World) -> World:
@@ -422,6 +454,15 @@ def test_4_the_books_hold_each_kind_the_limits_can_be_wrong_about(worlds: list[W
             split_ahead(snap, intent.instrument, CLOSE)
             != split_ahead(uncovered, intent.instrument, CLOSE)
         )
+        if world.inputs.close_entry is not None:
+            covered = verdict.limit is not Limit.CLOSE_ENTRY
+            fired = world.inputs.stop is StopState.FIRED
+            seen["covered past a fired stop"] += covered and fired and verdict.approved
+            past = verdict.loss.past
+            seen["covered past the day's loss"] += covered and past and verdict.approved
+            seen["covered and refused on net"] += covered and verdict.limit is Limit.MAX_NET
+            seen["a close that adds"] += not covered and verdict.adding
+            seen["reducing, and not the close's"] += not covered and not verdict.adding
         seen["approved"] += verdict.approved
         if verdict.limit is not None:
             seen[f"refused on {verdict.limit}"] += 1
@@ -451,7 +492,12 @@ def test_4_the_books_hold_each_kind_the_limits_can_be_wrong_about(worlds: list[W
         "a midpoint at five places",
         "four prices apart",
         "refused or released by the first covered session",
-        *(f"refused on {limit}" for limit in Limit if limit is not Limit.CLOSE_ENTRY),
+        "covered past a fired stop",
+        "covered past the day's loss",
+        "covered and refused on net",
+        "a close that adds",
+        "reducing, and not the close's",
+        *(f"refused on {limit}" for limit in Limit),
     ):
         assert seen[kind] > 10, (kind, seen)
 

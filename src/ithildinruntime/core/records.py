@@ -87,6 +87,7 @@ __all__ = [
     "Outcome",
     "PastLimit",
     "Plan",
+    "PlannedClose",
     "PingEntry",
     "PlanDecision",
     "PositionsRead",
@@ -1631,12 +1632,27 @@ class StopState(StrEnum):
 
 
 @dataclass(frozen=True)
+class PlannedClose(_Record):
+    """What the gate reads of the journal's `close` entry that plans the order it checks.
+
+    `strategy` is the one strategy the entry closes after a trade of the
+    broker's own, and `orders` one order for each leg still open. The gate
+    imports no journal, so the order path builds this from the entry the
+    journal holds, and no caller hands one in.
+    """
+
+    strategy: str
+    orders: tuple[OrderIntent, ...]
+
+
+@dataclass(frozen=True)
 class GateInputs(_Record):
     """What the order path reads for one check, beside the book, the snapshot and the limits.
 
     `caps` are the hard caps as they read as the order's send began, `valuation`
-    the session's V or `None` where none was found, and `close_entry` the
-    journal's entry of a close after a broker's trade. `stress_of` names the
+    the session's V or `None` where none was found, and `close_entry` the close
+    after a broker's trade that plans the order, or `None` for an order any
+    other entry plans. `stress_of` names the
     strategy whose stress records hold the caps for an order whose limits are no
     strategy's own, a contract suite's, and is `None` for every other order.
     `loss_book` is the book the day's loss is measured on, the strategies' alone
@@ -1647,7 +1663,7 @@ class GateInputs(_Record):
     caps: HardCaps
     valuation: Valuation | None
     stop: StopState
-    close_entry: JournalEntry | None
+    close_entry: PlannedClose | None
     stress_of: str | None
     loss_book: Book | None
 

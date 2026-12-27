@@ -97,7 +97,9 @@ from tests.support.journals import (
 from tests.test_ithildin_reads import (
     DECISION,
     DIGEST,
+    HOLDS,
     NAME,
+    NO_FIRING,
     NOW,
     RUN,
     SHADOW,
@@ -106,6 +108,7 @@ from tests.test_ithildin_reads import (
     Failing,
     NoGitHub,
     ReadOnly,
+    a_firing_under,
     base,
     hold,
     no_blob_needed,
@@ -532,6 +535,23 @@ def test_a_fired_stop_reads_as_halted_and_copies_status_never_its_clear() -> Non
     assert got["tiles"]["stop"] == "halt"
 
 
+@pytest.mark.parametrize("held", NO_FIRING)
+def test_the_page_names_the_firing_where_the_stops_blob_holds_none(held: str) -> None:
+    store, seq = a_firing_under(held)
+    got = shown(store)
+    assert got["stop"]["state"] == "fired" and got["tiles"]["stop"] == "halt"
+    assert f"entry {seq} fired it" in got["needs"][0]["what"]
+    assert f". {HOLDS[held]}, which stops a close after a broker's trade too" in got["stop"]["why"]
+    assert got["needs"][0]["command"] == f"ithildin status --account {NAME}"
+    # The page says it too where the journal cannot be read to name the firing.
+    failing = Failing(store.blobs, "503 SlowDown", lists={f"journal/{NAME}/"})
+    why = account_health(failing, SHADOW, NOW)["stop"]["why"]
+    assert why == (
+        "the journal could not be read, so the firing in force is not known. "
+        f"{HOLDS[held]}, which stops a close after a broker's trade too"
+    )
+
+
 def test_a_fired_stop_with_its_journal_unread_names_no_entry_to_clear() -> None:
     store, journal = base()
     a_fired_stop(store, journal)
@@ -545,7 +565,7 @@ def test_a_fired_stop_with_its_journal_unread_names_no_entry_to_clear() -> None:
     ("failed", "words"),
     [
         (kill_switch_key, "Kill switch not read, so execution reads it as pulled"),
-        (loss_stop_key, "Loss stop not read, so execution reads it as fired"),
+        (loss_stop_key, "Loss stop not read, so execution sends no order"),
     ],
 )
 def test_a_switch_or_stop_not_read_reads_as_execution_reads_it(failed, words: str) -> None:
