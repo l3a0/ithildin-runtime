@@ -202,16 +202,27 @@ def answer(
     count = min(constraints.max_open_orders, caps.max_open_orders)
     minutes = left / 60
 
+    # A close lets out one of its own orders, field by field, that shrinks both books in every case.
+    close_ = inputs.close_entry
+    fields = ("client_order_id", "strategy", "instrument", "qty", "type", "time_in_force")
+    closes = (
+        close_ is not None
+        and reduces
+        and close_.strategy == intent.strategy
+        and any(all(getattr(o, f) == getattr(intent, f) for f in fields) for o in close_.orders)
+    )
+
+    stopped = {"absent": False, "fired": not closes, "unreadable": True}[str(inputs.stop)]
     ladder = [
-        ("stop", str(inputs.stop) != "absent", None, None),
-        ("close_entry", inputs.close_entry is not None, None, None),
+        ("close_entry", close_ is not None and not closes, None, None),
+        ("stop", stopped, None, None),
         ("in_doubt", i in in_doubt, None, None),
         ("position", intent.strategy == "", None, None),
         ("max_order_qty", abs(q) > most, abs(q), most),
         *((n, n in refusing, refusing.get(n), bounds[n]) for n in ("max_position", "max_gross")),
         ("max_open_orders", len(opens) + 1 > count, Fraction(len(opens) + 1), Fraction(count)),
         ("max_net", "max_net" in refusing, refusing.get("max_net"), bounds["max_net"]),
-        ("loss_stop", loss > stop, loss, stop),
+        ("loss_stop", loss > stop and not closes, loss, stop),
         ("split", adding and _split_ahead(snapshot, i, close), None, None),
         (
             "moc_cutoff",

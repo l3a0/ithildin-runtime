@@ -14,6 +14,7 @@ the parts of it that a whole replay reaches only through a contrived run:
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -198,6 +199,15 @@ def test_a_record_that_stops_shadow_explains_where_shadow_stopped_until_cleared(
     # Both sides went on, so a record that stops shadow causes no difference in the fields.
     assert explained(alone, FIELDS) == []
     assert explained(shadow((BEFORE, standing), (BEFORE, cleared)), SHADOW_STOPPED) == []
+
+
+def test_a_fired_stop_explains_no_close_and_a_hold_still_does() -> None:
+    """A stop lets a close out, so one shadow did not send pages. A hold stops every order."""
+    leg = dataclasses.replace(SHADOW_STOPPED, close=True)
+    stop, hold = shadow((BEFORE, STOP)), shadow((BEFORE, HoldEntry(FIRING, "the book differs")))
+    assert explained(stop, SHADOW_STOPPED) == ["the loss stop fired at entry 1"]
+    assert explained(stop, leg) == []
+    assert len(explained(hold, leg)) == len(explained(hold, SHADOW_STOPPED)) == 1
 
 
 def test_a_strategy_off_explains_that_strategys_orders_alone_until_back_on() -> None:

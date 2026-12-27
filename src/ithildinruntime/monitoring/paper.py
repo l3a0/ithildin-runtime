@@ -29,8 +29,9 @@ of its `decision` entry and of each `close` entry it journaled.
    5. A stage halted on the replay alone.
 4. **A record explains a missing order** only where it stood at the end of the
    send stage. A later record does not count, and a later clear erases none.
-   1. A `hold`, a kill switch pull or a fired loss stop explains every order of
-      the decision.
+   1. A `hold` or a kill switch pull explains every order of the decision. A
+      fired loss stop explains each but those of a `close`, which goes out past
+      it, so it is no reason to miss one.
    2. A `strategy_off` explains that strategy's orders, other than those of a
       `close`, which goes out only while the strategy is off.
    3. A takeover, an order, fill or record of the broker's the journal keeps
@@ -42,7 +43,8 @@ of its `decision` entry and of each `close` entry it journaled.
       exception a gate that wrongly refuses on paper would explain itself. A
       refusal by a gate handed a loss stop is right whatever the journal says,
       such as over one the store would not let it read, or one a clear journaled
-      and could not delete, so the halt explains that one.
+      and could not delete, so the halt explains that one. For a `close` only a
+      stop that could not be read makes it right.
 5. **A halt on paper with no order that differs is no error**, since a broker's
    fault can halt a send. The decision is `explained`, its reason names the
    halt, and the halt pages by itself. Where the replay halted in the same
@@ -160,9 +162,14 @@ class _Controls:
 
 @dataclass(frozen=True)
 class _Standing:
-    """The records that stood when paper's send stage ended, by which orders each explains."""
+    """The records that stood when paper's send stage ended, by which orders each explains.
+
+    `every` explains each order of the decision's own plan, and `close` each
+    order of a `close`, which a fired loss stop does not hold.
+    """
 
     every: str | None
+    close: str | None
     off: Mapping[str, str]
     abandoned: frozenset[str]
 
@@ -212,15 +219,20 @@ class _PaperComparing(_Comparing):
         passed = {v.client_order_id for v in _verdicts(replayed, at) if v.approved}
         emitted = {name: one for name, one in _orders(replayed, at).items() if name in passed}
         planned, sent = _orders(records, at), self._sent(shadow.entries, at, ended)
+        standing = _standing(shadow.entries, at, ended, through)
+        closing = {one.client_order_id for e in _closes(replayed, at).values() for one in e.orders}
         # A gate handed a stop refuses rightly, and the halt says which stop. Only the refusal of a
-        # gate handed none can be the gate's own fault.
+        # gate handed none can be the gate's own fault, or of a close by one handed a fired stop,
+        # which lets a close past.
         refused = {
             v.client_order_id
             for v in _verdicts(records, at)
-            if v.approved is False and v.stop is StopState.ABSENT
+            if v.approved is False
+            and (
+                v.stop is StopState.ABSENT
+                or (v.stop is StopState.FIRED and v.client_order_id in closing)
+            )
         }
-        standing = _standing(shadow.entries, at, ended, through)
-        closing = {one.client_order_id for e in _closes(replayed, at).values() for one in e.orders}
         passed_over = _past(shadow.entries, sent, _closes(records, at).values())
         errors = [
             said
@@ -367,7 +379,7 @@ def _standing(entries: _Entries, at: datetime, ended: datetime, through: int) ->
     """
     read = [(entry.seq, record) for entry, record in entries if entry.built_at <= ended]
     controls = _controls(read, doubted=False)
-    held = {**controls.account, **controls.stops}
+    held = dict(controls.account)
     gone: set[str] = set()
     for seq, record in read:
         if (done := abandonment(record)) is not None and _of(done[0], at):
@@ -381,12 +393,18 @@ def _standing(entries: _Entries, at: datetime, ended: datetime, through: int) ->
                 held[seq] = "the outside fill"
             case _ if isinstance(record, _OUTSIDE):
                 held[seq] = "the broker's own record"
-    first = min(held, default=None)
     return _Standing(
-        every=None if first is None else f"{held[first]} at entry {first}",
+        every=_first({**held, **controls.stops}),
+        close=_first(held),
         off={name: f"{name} switched off at entry {seq}" for name, seq in controls.off.items()},
         abandoned=frozenset(gone),
     )
+
+
+def _first(held: Mapping[int, str]) -> str | None:
+    """The first of `held` to be journaled, in words, or `None` where it holds none."""
+    seq = min(held, default=None)
+    return None if seq is None else f"{held[seq]} at entry {seq}"
 
 
 def _past(entries: _Entries, sent: Iterable[str], closes: Iterable[CloseEntry]) -> dict[str, str]:
@@ -397,7 +415,7 @@ def _past(entries: _Entries, sent: Iterable[str], closes: Iterable[CloseEntry]) 
     reads each control before an order's `sending` entry and again after it, so a
     control journaled before that entry and still standing there should have
     stopped the order. A `close` entry's order goes out while its strategy is
-    off, and #117 lets one past a fired stop, so neither counts against it.
+    off, and past a fired stop, so neither counts against it.
     """
     closing = {one.client_order_id for close in closes for one in close.orders}
     sending = {r.client_order_id: entry.seq for entry, r in entries if isinstance(r, SendingEntry)}
@@ -420,8 +438,9 @@ def _why(
     order: OrderIntent, standing: _Standing, refused: Iterable[str], close: bool, halted: bool
 ) -> str | None:
     """The record that explains why paper did not send `order`, or `None` where none does."""
-    if standing.every is not None:
-        return standing.every
+    held = standing.close if close else standing.every
+    if held is not None:
+        return held
     if not close and order.strategy in standing.off:
         return standing.off[order.strategy]
     if order.client_order_id in refused:

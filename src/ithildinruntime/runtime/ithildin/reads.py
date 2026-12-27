@@ -113,6 +113,7 @@ from ithildinruntime.journal import (
     ClearEntry,
     Dispute,
     Journal,
+    NoFiringHeld,
     OutsideFill,
     StopClearedEntry,
     StrategyOffEntry,
@@ -480,10 +481,10 @@ def _strategies(read: _Reader, account: Account, view: View | None, now: datetim
 
 
 def _stop(read: _Reader, account: Account, view: View | None, now: datetime) -> None:
-    """The loss stop as execution reads it, through `journal.read_stop`, in the latch's words."""
+    """The loss stop, through `journal.read_stop` as execution reads it, in the latch's words."""
     key = loss_stop_key(account.name)
     latch = view.stop if view is not None else Latched()
-    state = _stop_state(read, account, latch)
+    state, holds = _stop_state(read, account, latch)
     if state is None:
         return
     if state is StopState.ABSENT:
@@ -509,17 +510,26 @@ def _stop(read: _Reader, account: Account, view: View | None, now: datetime) -> 
         else f"Clear it with `ithildin stop clear --account {account.name} --fired {fired} "
         "--reason <why>`"
     )
-    read.say(f"loss stop: fired: {what}.{stored} {step}")
+    read.say(f"loss stop: fired: {what}.{stored}{holds} {step}")
 
 
-def _stop_state(read: _Reader, account: Account, latch: Latched) -> StopState | None:
-    """The loss stop's state as execution reads it, or `None` where its blob failed, said."""
+def _stop_state(read: _Reader, account: Account, latch: Latched) -> tuple[StopState | None, str]:
+    """The loss stop's state, or `None` where its blob failed, said, and a word on its blob.
+
+    Execution reads a blob that holds no firing of the account as unreadable,
+    which holds the close after a broker's trade too. The tool shows it as fired,
+    because `ithildin stop clear` ends it as it ends a firing, and the second
+    part says what the blob holds and what that stops. It is empty otherwise.
+    """
     key = loss_stop_key(account.name)
-    state, error = read_stop(latch, lambda: read.store.get(key))
+    state, error = read_stop(latch, lambda: read.store.get(key), account.name)
+    if isinstance(error, NoFiringHeld):
+        holds = f"{str(error)[0].upper()}{str(error)[1:]}"
+        return StopState.FIRED, f" {holds}, which stops a close after a broker's trade too."
     if error is not None:
-        read.failed("loss stop's blob, which execution then reads as fired,", error)
-        return None
-    return state
+        read.failed("loss stop's blob, without which execution sends no order,", error)
+        return None, ""
+    return state, ""
 
 
 def _stop_firing(view: View | None, latch: Latched, key: str) -> tuple[str, str]:

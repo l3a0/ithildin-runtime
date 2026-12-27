@@ -26,9 +26,9 @@ from ithildinruntime.core import (
     Correction,
     Halt,
     InstrumentId,
-    JournalEntry,
     Limit,
     OrderType,
+    PlannedClose,
     Snapshot,
     StopState,
     TimeInForce,
@@ -70,7 +70,6 @@ from tests.support.gates import (
 from tests.support.quotes import MAX_AGE, quote
 
 TICK = timedelta(microseconds=1)
-ENTRY = JournalEntry(seq=1, format=1, built_at=DECISION, body={"kind": "close"}, prev_hash="0" * 64)
 
 
 def refusal(world: World) -> tuple[Limit | None, Decimal | None, Decimal | None]:
@@ -209,12 +208,22 @@ def test_1_an_order_naming_no_strategy_is_refused_for_its_position() -> None:
     assert world.at(book=book({CHAN: {GLD: 5}}), intent=order(-1, strategy="")).check().adding
 
 
-def test_1_an_order_with_a_close_entry_is_refused_until_117_reads_one() -> None:
-    world = World().given(close_entry=ENTRY)
-    assert refusal(world) == (Limit.CLOSE_ENTRY, None, None)
-    flat = world.at(book=book({CHAN: {GLD: 1}}), intent=order(-1))
-    assert flat.check().limit is Limit.CLOSE_ENTRY
-    assert World().check().approved
+def test_1_an_order_with_a_close_entry_that_does_not_cover_it_is_refused() -> None:
+    world = World()
+    # One of the close's own orders, which adds.
+    planned = world.given(close_entry=PlannedClose(CHAN, (world.intent,)))
+    assert refusal(planned) == (Limit.CLOSE_ENTRY, None, None)
+    # An order that only reduces, and is none of the close's own.
+    flat = planned.at(book=book({CHAN: {GLD: 1}}), intent=order(-1))
+    assert refusal(flat) == (Limit.CLOSE_ENTRY, None, None)
+    assert world.check().approved
+    assert flat.given(close_entry=PlannedClose(CHAN, (flat.intent,))).check().approved
+
+
+def test_1_a_close_entry_that_is_no_planned_close_halts() -> None:
+    for held in ({"kind": "close"}, 7, (order(-1),)):
+        with pytest.raises(Halt, match="the close that plans the order is .*, not a planned close"):
+            World().given(close_entry=held).check()
 
 
 def test_1_a_replacement_counts_the_order_it_replaces_until_its_cancel_settles() -> None:
@@ -285,13 +294,13 @@ def test_1_a_wide_book_names_the_first_limit_in_the_tables_order() -> None:
             moc_cutoff=12,
         )
     )
-    world = world.given(close_entry=ENTRY, stop=StopState.FIRED)
+    world = world.given(close_entry=PlannedClose(CHAN, ()), stop=StopState.FIRED)
     world = world.at(
         book=replace(world.book, in_doubt=(GLD,)), intent=replace(world.intent, strategy="")
     )
     steps: list[tuple[Limit, Callable[[World], World]]] = [
-        (Limit.STOP, lambda w: w.given(stop=StopState.ABSENT)),
         (Limit.CLOSE_ENTRY, lambda w: w.given(close_entry=None)),
+        (Limit.STOP, lambda w: w.given(stop=StopState.ABSENT)),
         (Limit.IN_DOUBT, lambda w: w.at(book=replace(w.book, in_doubt=()))),
         (Limit.POSITION, lambda w: w.at(intent=replace(w.intent, strategy=CHAN))),
         (Limit.MAX_ORDER_QTY, lambda w: w.held_to(max_order_qty=BOTH)),

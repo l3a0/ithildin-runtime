@@ -70,6 +70,7 @@ from ithildinruntime.journal import Journal, VerdictEntry, record_of
 from ithildinruntime.risk import Gate
 from ithildinruntime.runtime.loop import Item
 from tests.support import gates
+from tests.support.order_world import planned_close
 from tests.support.recover_world import HASHES, Polls, RecoverWorld, Waits
 from tests.support.sim_world import ACCOUNT, DEPLOYMENT
 
@@ -410,7 +411,7 @@ class SendWorld(RecoverWorld):
                 caps=decode(entry.caps, HardCaps),
                 valuation=valuation,
                 stop=StopState(entry.stop),
-                close_entry=entry.close_entry,
+                close_entry=planned_close(then, entry.close_entry),
                 stress_of=None if suite is None else suite.stress,
                 loss_book=then.book,
             )

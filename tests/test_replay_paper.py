@@ -833,7 +833,7 @@ def test_a_close_sent_past_a_hold_or_a_pull_is_a_found_error(paper: Paper, kind:
 
 
 def test_a_close_both_sides_sent_past_a_fired_loss_stop_matches(paper: Paper) -> None:
-    """#117 lets a close past a fired loss stop, so one counts against no close."""
+    """The gate lets a close past a fired loss stop, so one counts against no close."""
     leg = paper.order(1, -10)
     paper.on_both(off_entry(paper))
     paper.on_both(standing("stop", paper))
@@ -865,6 +865,65 @@ def test_a_strategy_off_never_explains_a_missing_order_of_a_close(paper: Paper) 
     add(paper.replay, verdict(leg.client_order_id), paper.at)
     found = paper.compare()
     assert found.end is Compared.DIFFERS and leg.client_order_id in found.why
+
+
+@pytest.mark.parametrize(
+    ("kind", "end"),
+    [("stop", Compared.DIFFERS), ("hold", Compared.EXPLAINED), ("named", Compared.EXPLAINED)],
+)
+def test_a_fired_loss_stop_never_explains_a_missing_order_of_a_close(
+    paper: Paper, kind: str, end: Compared
+) -> None:
+    """A close goes out past a fired stop, so only a hold or a pull is a reason to miss it."""
+    leg, own = paper.order(1, -10), paper.order(1, strategy=OTHER)
+    paper.on_both(off_entry(paper))
+    seq = paper.on_both(standing(kind, paper))
+    paper.plans(own, off=(CHAN,))
+    paper.emits(own)
+    add(paper.replay, close(leg, fill=2, at=paper.at), paper.at)
+    add(paper.replay, verdict(leg.client_order_id), paper.at)
+    found = paper.compare()
+    assert found.end is end, found.why
+    assert leg.client_order_id in found.why
+    if end is Compared.DIFFERS:
+        # The stop still explains the decision's own order, so only the close is at fault.
+        assert own.client_order_id not in found.why
+    else:
+        assert found.why.count(f"at entry {seq} explains") == 2
+
+
+@pytest.mark.parametrize(
+    ("stop", "end"),
+    [
+        (StopState.ABSENT, Compared.DIFFERS),
+        (StopState.FIRED, Compared.DIFFERS),
+        (StopState.UNREADABLE, Compared.EXPLAINED),
+    ],
+)
+def test_a_close_paper_alone_refused_is_explained_only_by_a_stop_it_could_not_read(
+    paper: Paper, stop: StopState, end: Compared
+) -> None:
+    leg = paper.order(1, -10)
+    paper.on_both(off_entry(paper))
+    paper.journals(close(leg, fill=2, at=paper.at))
+    paper.journals(replace(verdict(leg.client_order_id, approved=False), stop=stop))
+    add(paper.replay, close(leg, fill=2, at=paper.at), paper.at)
+    add(paper.replay, verdict(leg.client_order_id), paper.at)
+    found = paper.compare(halt="the gate refused the close")
+    assert found.end is end, found.why
+
+
+def test_a_halt_explains_a_close_held_while_a_firing_was_not_stored(paper: Paper) -> None:
+    """The store refused a firing's writes, so the send stage halted with no verdict."""
+    leg = paper.order(1, -10)
+    paper.on_both(off_entry(paper))
+    paper.on_both(standing("stop", paper))
+    paper.journals(close(leg, fill=2, at=paper.at))
+    add(paper.replay, close(leg, fill=2, at=paper.at), paper.at)
+    add(paper.replay, verdict(leg.client_order_id), paper.at)
+    found = paper.compare(halt="the loss stop's firing could not be stored")
+    assert found.end is Compared.EXPLAINED, found.why
+    assert "the halt paper's send stage stored explains" in found.why
 
 
 # 6. A contract suite's orders, and a decision halted before the send stage
