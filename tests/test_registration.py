@@ -6,6 +6,7 @@ sample, with every required key given, and each case changes it by one key.
 
 from __future__ import annotations
 
+import ast
 import copy
 import os
 import shutil
@@ -500,12 +501,13 @@ TRADED = load_strategies(STRATEGIES, ["chan_bollinger"])[0]
 OTHER_MODEL = next(n for n in MODELS if n != TRADED.section("alpha")["model"])
 
 
-def test_the_version_reads_the_model_the_cost_model_and_what_they_import() -> None:
+def test_the_version_reads_the_model_the_cost_model_and_how_a_result_is_worked_out() -> None:
     (strategy,) = load_strategies(STRATEGIES, ["chan_bollinger"])
     name, files = decision_path_files(strategy)
     assert name == MODELS[strategy.section("alpha")["model"]].__name__
     assert "cost/model.py" in files and any(f.startswith("alpha/") for f in files)
-    assert not any(f.startswith("core/") for f in files)
+    # Of `core`, only how a daily result is worked out, and the arithmetic it uses.
+    assert [f for f in files if f.startswith("core/")] == ["core/exact.py", "core/results.py"]
     assert decision_path_version(strategy) == decision_path_version(strategy, PACKAGE)
 
 
@@ -560,6 +562,9 @@ def test_2_each_file_of_the_path_changed_alone_changes_the_version(
             "    per_dollar: Money\n    source: str",
         ),
         ("core/records.py", "side == CostSide.BOTH or qty < 0", "side == CostSide.BOTH or qty > 0"),
+        ("core/results.py", "SESSIONS_A_YEAR = 252", "SESSIONS_A_YEAR = 365"),
+        ("core/results.py", "FillBasis.QUOTE: CostKind.CHARGE", "FillBasis.QUOTE: None"),
+        ("core/exact.py", "context.add(result", "context.subtract(result"),
     ],
 )
 def test_2_a_constant_or_an_operator_changed_alone_changes_the_version(
@@ -572,11 +577,20 @@ def test_2_a_constant_or_an_operator_changed_alone_changes_the_version(
 
 def test_2_the_files_of_each_tracked_strategy_s_path() -> None:
     # Written out, so a file the version stops reading fails here.
-    bollinger, cost = "alpha/bollinger.py", "cost/model.py"
-    assert decision_path_files(TRADED) == ("BollingerSpread", [bollinger, cost])
+    bollinger = "alpha/bollinger.py"
+    shared = ["core/exact.py", "core/results.py", "cost/model.py"]
+    assert decision_path_files(TRADED) == ("BollingerSpread", [bollinger, *shared])
     (rest,) = load_strategies(STRATEGIES, ["drill_rest"])
     # Its model's file imports the other's.
-    assert decision_path_files(rest)[1] == ["alpha/alternate.py", bollinger, cost]
+    assert decision_path_files(rest)[1] == ["alpha/alternate.py", bollinger, *shared]
+
+
+def test_the_parts_of_core_a_daily_result_is_worked_out_from() -> None:
+    # A new import here has to go in the version, or be named outside it where the module's
+    # docstring says what the path leaves out.
+    tree = ast.parse((PACKAGE / "core" / "results.py").read_text())
+    read = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.level}
+    assert read == {"exact", "halt", "records", "sessions"}
 
 
 def test_2_a_file_a_tracked_model_imports_changes_its_version(package: Path) -> None:

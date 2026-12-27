@@ -1,13 +1,13 @@
 """The version of a strategy's decision path, which stays fixed through its sample.
 
-A decision path is a strategy's own code, parameters and configuration, and the cost
-model, as docs/design.md's vocabulary says. A change to it closes the strategy's
-sample, so a registration names the path's version and `drifted` finds a registration
-whose path moved with no end declared beside it. `tests/test_registration.py` runs
-`drifted` over the tracked files, so the pull request that changes the path fails until
-it declares the sample's end.
+A decision path is a strategy's own code, parameters and configuration, the cost model,
+and the function that works out its daily result, as docs/design.md's vocabulary says. A
+change to it closes the strategy's sample, so a registration names the path's version and
+`drifted` finds a registration whose path moved with no end declared beside it.
+`tests/test_registration.py` runs `drifted` over the tracked files, so the pull request
+that changes the path fails until it declares the sample's end.
 
-The version is one SHA-256 over four parts.
+The version is one SHA-256 over five parts.
 
 1. **The strategy's settings as read**: its instruments and every section of its file,
    with the type of each value. A comment, blank line or order of keys changes nothing,
@@ -19,6 +19,8 @@ The version is one SHA-256 over four parts.
 4. **What a cost comes to**: the classes `_COSTED` names in `core/records.py`, whose
    `CostSchedule.estimate` does the arithmetic. No order depends on it, so a replay of a
    sample's orders would never show a change, though the sample's measures rest on it.
+5. **How a daily result is worked out**: `core/results.py`, and `core/exact.py`, whose
+   arithmetic it uses. A replay compares orders alone, so it can miss a change to either.
 
 Code is compared as Python parses it, with comments, docstrings and layout left out, so
 nobody closes a sample by editing a comment. The rest of the platform is outside the path:
@@ -26,9 +28,9 @@ the rest of `core`, the stage that runs the model, and the function in `alpha/mo
 builds it. design.md keeps a sample open through such a change once a replay of its sessions
 shows the strategy's orders unchanged, which #918 builds. A data file a model opens, a module
 it loads by a name worked out as it runs, and the versions of Python and of each library are
-outside too, and no model opens or loads one today. So is the function that works out a
-sample's daily result, which no replay of orders shows a change to. #911 builds it, and the
-version has to cover it before a sample registers.
+outside too, and no model opens or loads one today. So is the calendar in `core/sessions.py`,
+which says which session a fill belongs to. Every decision reads the same calendar, and its
+file is extended for each new year, which should close no sample.
 
 Two things follow from reading every setting. A smaller size or limit written in the
 strategy's own file closes the sample, where one written in the owner's caps does not, so
@@ -63,6 +65,8 @@ _SHARED = f"{_ROOT}.core"
 _MODELS = "alpha/models.py"
 _COST = "cost/model.py"
 _RECORDS = "core/records.py"
+# How a sample's daily result is worked out, and the module whose arithmetic it uses.
+_RESULTS = ("core/exact.py", "core/results.py")
 _COSTED = ("CostKind", "CostSide", "CostTerm", "CostSchedule")
 # What this module writes before the parts, so a later form never gives an earlier version.
 _FORM = "decision path 1"
@@ -94,7 +98,7 @@ def decision_path_files(strategy: StrategyConfig, package: Path = _PACKAGE) -> t
     name = classes[named]
     if name not in imported:
         raise Halt(f"{_MODELS} imports no {name}, so its code cannot be found")
-    return name, sorted(_followed(package, [imported[name], _COST]))
+    return name, sorted({*_followed(package, [imported[name], _COST]), *_RESULTS})
 
 
 def drifted(
