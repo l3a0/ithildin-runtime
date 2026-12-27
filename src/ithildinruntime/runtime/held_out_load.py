@@ -131,7 +131,7 @@ _TRIES = 50
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 # A GitHub login, and the longest reason. Both stay in a record nobody can correct, and the
 # command prints `by`, whose output is quoted on a public pull request.
-_LOGIN = re.compile(r"[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}")
+_LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}")
 _REASON = 500
 # The largest record read, far past any the step writes.
 _RECORD_BYTES = 65_536
@@ -595,7 +595,10 @@ def load(
     asked = _asked(first, last, instruments, by, repeats, reason)
     # A file an earlier read left there would be read with nothing asked of the lake.
     if mirror.exists() and any(mirror.iterdir()):
-        raise Halt("the folder for the lake's files is not empty")
+        raise Halt(
+            "the folder the step copies files into is not empty. Each try gets a new empty one, "
+            "and the lake's own copy stays as it is"
+        )
     list_bytes = _bytes(checkout, _LIST)
     listed = parse_held_out(list_bytes)
     windows = tuple(
@@ -756,7 +759,12 @@ def _record(
         before = earlier()
         number = len(before) + 1
         data, key = encode(replace(record, number=number)), load_key(number)
-        stored = _stored(key, number, data)
+        try:
+            stored = _stored(key, number, data)
+        except Halt as halt:
+            raise Halt(
+                f"this load's record would not read back, so none was stored: {halt}"
+            ) from None
         try:
             store.create(key, data, stored.sha256)
             return stored, before

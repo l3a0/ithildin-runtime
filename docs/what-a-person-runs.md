@@ -1158,7 +1158,7 @@ Run this before a search is written. It reads no price and writes nothing. Sign 
 uv run --locked --extra save-answer python -m ithildinruntime.runtime.held_out --bucket <marketlake's backup bucket> [--instruments <ticker>,<ticker> --first <YYYY-MM-DD> --last <YYYY-MM-DD> [--strategy <name>]]
 ```
 
-1. It prints the windows, the listed reads and the stored loads. With a span, it also prints the label a load of that span would get. `--strategy` keeps the label to that strategy's settings.
+1. It prints the windows, the listed reads and the stored loads. With a span, it also prints the label a load of that span would get. `--strategy` keeps the label to that strategy's settings, and the label then names each other strategy whose settings came from one of the reads.
 2. A label that starts `in-sample` names each earlier load and listed read that shares an instrument and a session with the span, and each setting chosen or checked on one. A result there is never quoted as out-of-sample evidence.
 3. A label that starts `no earlier read is recorded` says only that. A read nobody listed is unknown.
 4. It reads the list as the checkout holds it, so update `main` first. It refuses an instrument the security master lacks and a strategy with no tracked file, because a mistyped name matches no read.
@@ -1180,7 +1180,7 @@ A run reaches a window only through `load` in `runtime.held_out_load`, and [#922
 
 1. Merge the written test, and every entry the list needs. The step compares both files with the ones GitHub's `main` holds at that moment.
 2. Run from a clean checkout, with `gh` signed in, on a commit of `main` or of an open pull request. The record names that commit, and GitHub can drop one no branch or pull request holds.
-3. Have a folder that holds a copy of marketlake's lake, with a partition for each instrument and session of the span, and an empty folder for the files the step copies from it.
+3. Have a folder that holds a copy of marketlake's lake, with a partition for each instrument and session of the span, and a second, empty folder for the files the step copies from it. Each try needs a new empty folder, because a refused one can leave files there.
 4. Sign in to marketlake's AWS account as above.
 5. Run the command above, which tries the login and the bucket before a load depends on them.
 6. Name who runs it by GitHub login. That name, and the reason where there is one, stay in the record for good, so neither holds a path, a price or anything private.
@@ -1214,37 +1214,41 @@ Every refusal of a load comes before a price is read. A run already under way ca
 | A record is missing | Put it back, as the next section says |
 | A record cannot be read, or differs from the list | Change nothing at its key. Stop and tell the owner |
 | An earlier load is of the same strategy, configuration and written test | Name that load, and why this one follows it |
+| The folder the step copies files into is not empty | Give it a new empty folder. Leave the copy of the lake alone |
+| This load's record would not read back | Nothing was stored. Mend what it names, such as a written test whose file name holds a character that cannot be printed |
 | The lake lacks a session, or holds bars from another file than the window names | Copy the right lake, or add a window on the new file |
 | The store gave no answer to the record | Run the command above. A record that landed late counts as a load, so the next try names it, and why |
 | The lake's manifest changed, or a file of the lake is gone or damaged, since the load was recorded | The record stays and counts. Leave the folder alone during a run, and repeat the load with the reason |
-| A read is outside the record, or would open quotes | The run asked for a session, an instrument or a file the record does not name. Report no figure, and fix the run |
+| A read is outside the record, or would open quotes | The run asked for a session, an instrument or a file the record does not name, or `data/splits.csv` has no row covering a pair of raw bars, which data would check against a day's quotes. Report no figure, and mend the cause |
 
 #### Put a lost record back
 
 These steps are for a key that holds nothing. Where the key holds any blob, copy nothing and ask the owner, because that blob can be the record of another load. `<key>` is `ithildin-runtime/held-out/loads/` and the record's six-digit number, ending in `.json`.
 
-1. List the key's versions, under the same sign-in as above. The newest must be a delete marker, which is what a delete leaves. If a version of the record is the newest, stop and ask the owner.
+1. Sign in as above, which signs in as the account's root user, and list the key's versions. The newest must be a delete marker, which is what a delete leaves. If a version of the record is the newest, stop and ask the owner.
 
    ```bash
    aws s3api list-object-versions --bucket <marketlake's backup bucket> --prefix <key> --query '[Versions[].[VersionId,LastModified,IsLatest],DeleteMarkers[].[VersionId,LastModified,IsLatest]]'
    ```
 
-2. Download a version, and check that its SHA-256 is the one the load's entry on the list holds. Do this before anything is written. Where another version has a different SHA-256, it is another load's record, so stop and ask the owner.
+2. Download every version step 1 lists into an empty folder, each to a file of its own, and check that each has the SHA-256 the load's entry on the list holds. Do this before anything is written. A version with another SHA-256 is another load's record, so stop and ask the owner.
 
    ```bash
-   aws s3api get-object --bucket <marketlake's backup bucket> --key <key> --version-id <version> <folder>/load.json
+   aws s3api get-object --bucket <marketlake's backup bucket> --key <key> --version-id <version> <folder>/load-<version>.json
    ```
 
    ```bash
-   shasum -a 256 <folder>/load.json
+   shasum -a 256 <folder>/load-*.json
    ```
 
-3. Where no version has that SHA-256, or the list holds no entry for the load, stop and ask the owner. The step stays refused until the owner rules.
-4. Create the key from the downloaded version. S3 refuses the write if a blob has reached the key since step 1. That refusal means stop and ask the owner.
+3. Where step 1 lists no version, or the list holds no entry for the load, stop and ask the owner. The step stays refused until the owner rules.
+4. Create the key from one of the downloaded files. S3 refuses the write if a blob has reached the key since step 1. That refusal means stop and ask the owner.
 
    ```bash
-   aws s3api put-object --bucket <marketlake's backup bucket> --key <key> --body <folder>/load.json --checksum-algorithm SHA256 --if-none-match '*'
+   aws s3api put-object --bucket <marketlake's backup bucket> --key <key> --body <folder>/load-<version>.json --checksum-algorithm SHA256 --if-none-match '*'
    ```
+
+5. Sign out with `aws logout --profile <the profile>`, here and wherever a step above says to stop.
 
 The record gets a new time, so the entry keeps the first one, and the command prints both. Never create anything else at an old number.
 
@@ -1252,7 +1256,7 @@ The record gets a new time, so the entry keeps the first one, and the command pr
 
 1. The price of a step that holds by convention is that a script reading the lake or a price file itself leaves no record, as most of the listed reads did. [#926](https://github.com/l3a0/ithildin-runtime/issues/926) holds the check on the platform's own reads.
 2. A load that fails after its record is stored counts as a load. That errs toward calling a window spent.
-3. The newest records, deleted before their entries reach the list, are not missed, and the next loads take their numbers. Only the bucket's old versions then hold them.
+3. Nothing notices that the newest records were deleted before their entries reached the list, and the next loads take their numbers. Only the bucket's old versions then hold them.
 4. A load needs a sign-in to marketlake's AWS account as its root user, which reaches the whole account. Sign out once the load is done.
 
 ### Count how often quotes would be refused

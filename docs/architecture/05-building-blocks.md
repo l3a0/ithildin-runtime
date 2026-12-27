@@ -2102,11 +2102,12 @@ sequenceDiagram
     end
 ```
 
-The figure leaves out three cases.
+The figure leaves out four cases.
 
-1. Any check that fails refuses the load, before a record is stored or a price is read.
+1. A check drawn above the create that fails refuses the load, before a record is stored or a price is read.
 2. Another load can take the number first. The step then reads the records again and tries the next number.
 3. The bucket can give no answer to the record. The step then reads the number back, and hands nothing over unless it finds its own bytes there.
+4. A manifest that changed after the record, or a read the record does not cover, is refused. The record stays and counts as a load.
 
 The record names its bars by one SHA-256, `core.vintage_of`, the form a stress record's vintage takes. `LoadRecord` in that module holds each of its fields. [Hold out a window, and load one](../what-a-person-runs.md#hold-out-a-window-and-load-one) holds what a person does before a load and after a refusal, and what it costs.
 

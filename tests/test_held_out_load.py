@@ -843,12 +843,14 @@ def test_9_each_refusal_comes_before_any_price_and_any_record(
         (dict(instruments=(GLD, GLD)), "names its instruments"),
         (dict(instruments=(GLD, InstrumentId("SPY"))), "chan does not trade SPY"),
         (dict(strategy="nobody"), "nobody"),
+        # A disk that ignores case, as a Mac's does, would open chan's file for it.
         (dict(strategy="CHAN"), "no strategy 'CHAN' is tracked"),
         (dict(test="docs/nothing.md"), "docs/nothing.md cannot be read"),
         (dict(test="../outside.md"), "not a file of the repository"),
         (dict(by=" "), "names who runs it"),
         (dict(by="A Person <a@example.com>"), "names who runs it"),
         (dict(by="somebody\n"), "names who runs it"),
+        (dict(by="a" * 40), "names who runs it"),
         (dict(repeats=1, reason="a fault\n- load 2"), "one line of at most 500"),
         (dict(repeats=1, reason="a" * 501), "one line of at most 500"),
     ],
@@ -923,15 +925,33 @@ def test_a_load_whose_record_would_not_read_back_stores_none(folder: World) -> N
     folder.write(name, "# A written test\n")
     made.git(folder.checkout, "config", "core.quotePath", "false")
     folder.merge()
-    with pytest.raises(Halt, match="000001.json is no record of a load: .*cannot be printed"):
+    with pytest.raises(Halt, match="so none was stored: .*cannot be printed"):
         folder.load(test=name)
     assert folder.keys() == [] and folder.prices_read == []
+
+
+def test_the_longest_login_and_reason_are_taken(world: World) -> None:
+    world.load()
+    record = world.load(by="a_b-" + "c" * 35, repeats=1, reason="r" * 500).stored.record
+    assert (len(record.by), len(record.reason or "")) == (39, 500)
+
+
+def test_the_order_instruments_are_named_in_moves_no_hash(world: World) -> None:
+    first = world.load(instruments=(USO, GLD)).stored.record
+    again = world.load(instruments=(GLD, USO), repeats=1, reason="made up").stored.record
+    assert first.bars == again.bars
+
+
+def test_a_file_an_earlier_read_was_refused_does_not_refuse_the_next(folder: World) -> None:
+    loaded = folder.load()
+    loaded._pinned.asked.append("quotes/earlier.parquet")
+    assert loaded.read(close(WINDOW[20])).halts == ()
 
 
 def test_a_folder_that_already_holds_files_is_refused(folder: World, tmp_path: Path) -> None:
     """A sealed day copied there earlier would be read with nothing asked of the lake."""
     (tmp_path / "used" / "quotes").mkdir(parents=True)
-    with pytest.raises(Halt, match="is not empty"):
+    with pytest.raises(Halt, match="copies files into is not empty"):
         folder.load(mirror=tmp_path / "used")
     assert folder.keys() == []
 

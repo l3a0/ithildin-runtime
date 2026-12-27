@@ -101,12 +101,14 @@ def read(
     )
 
 
-def listed_load(stored: step.StoredLoad, sha: str | None = None) -> str:
+def listed_load(
+    stored: step.StoredLoad, sha: str | None = None, at: str = "2026-12-26T12:00:00Z"
+) -> str:
     """The row that names a stored load."""
     return (
         "[[load]]\n"
         f'number = {stored.record.number}\nsha256 = "{sha or stored.sha256}"\n'
-        'stored_at = 2026-12-26T12:00:00Z\nwhere = "made up"\n'
+        f'stored_at = {at}\nwhere = "made up"\n'
     )
 
 

@@ -243,8 +243,10 @@ def test_a_body_that_breaks_partway_through_a_read_is_no_answer(stubbed) -> None
 
     store, stub = stubbed
     stub.add_response("get_object", {"Body": Broken()})
-    with pytest.raises(StoreUnavailable, match="no answer"):
+    with pytest.raises(StoreUnavailable, match="no answer") as refused:
         store.get(KEY)
+    # An answer reaches a page, and botocore's words can name the bucket.
+    assert refused.value.answer == "no answer: ResponseStreamingError"
 
 
 @pytest.mark.parametrize(

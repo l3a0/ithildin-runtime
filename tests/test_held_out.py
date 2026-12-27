@@ -380,6 +380,14 @@ def test_a_record_put_back_shows_the_time_the_list_kept(world: World) -> None:
     assert ", where the list says 2026-12-26T12:00:00+00:00, sha256 " in out
 
 
+def test_a_record_never_put_back_shows_one_time(world: World) -> None:
+    stored = world.load().stored
+    at = world.store.head(stored.key).stored_at.isoformat()
+    world.listing(made.window(), made.listed_load(stored, at=at))
+    code, out, _ = ran(world)
+    assert code == 0 and f"at {at}, sha256" in out and "where the list says" not in out
+
+
 def test_the_command_runs_as_the_module_and_refuses_with_no_login(tmp_path: Path) -> None:
     """The command as a person runs it, with no login to find and no bucket to reach."""
     done = subprocess.run(

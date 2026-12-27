@@ -291,10 +291,17 @@ def stress_vintage(bars: Mapping[InstrumentId, Sequence[Bar]]) -> str:
 
 
 def vintage_of(bars: Iterable[tuple[InstrumentId, date, str, str]]) -> str:
-    """The SHA-256 of bars named by instrument, session, partition key and its SHA-256.
+    """The SHA-256 of a set of bars, each named by its partition's key and SHA-256.
+
+    It is taken over one UTF-8 line a bar, sorted by instrument and then
+    session: the instrument, the session as YYYY-MM-DD, the key and the
+    partition file's SHA-256 in lowercase hex, with a tab between each and a
+    line feed after the last. It names the files and not the prices, so a file
+    rewritten with the same prices gives another hash.
 
     A stress record's vintage and the record of a held-out load both take this
-    form, so one can be held against the other.
+    form, and records already stored hold it. So it never changes. Another form
+    is a new function, and a new format of the record that takes it.
     """
     digest = hashlib.sha256()
     for instrument, session, key, sha256 in sorted(bars, key=lambda bar: bar[:2]):
