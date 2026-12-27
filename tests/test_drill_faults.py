@@ -58,6 +58,7 @@ from ithildinruntime.execution.brokers.faults import (
     OrderFault,
     read_drill,
 )
+from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.switch import KillSwitch
 from ithildinruntime.execution.sync_thread import (
     ALARM_AFTER,
@@ -156,13 +157,6 @@ def test_a_format_3_blob_fails_the_fills_until_its_end_beside_the_other_faults()
         cancels={FIRST: CancelUntil(CancelFault.LOSE_CONFIRMATION, END)},
         reads_until={"fills": END},
     )
-    # The newest format, which the sync drill's steps check for by name, is the one that reads the
-    # fills, and no later format is read.
-    fills = {"fault": "read_fails", "until": stamp(END)}
-    newest = json.dumps({"format": DRILL_FORMAT, "fills": fills}).encode()
-    assert read_drill(newest) == Faults(reads_until={"fills": END})
-    with pytest.raises(ValueError, match=f"its format is {DRILL_FORMAT + 1}, not "):
-        read_drill(json.dumps({"format": DRILL_FORMAT + 1, "fills": fills}).encode())
     # Format 3 reads what format 2 holds as format 2 does.
     assert read_drill(blob(format=3)) == read_drill(blob())
     assert read_drill(json.dumps({"format": 3, "orders": {NEXT: "fill_none"}}).encode()) == (
@@ -200,6 +194,24 @@ def test_a_blob_of_format_2_rests_one_decisions_orders_and_loses_cancels() -> No
     )
 
 
+def loses(orders: object, **top: object) -> bytes:
+    """A blob of format 4 that loses the request of the one order it names."""
+    return json.dumps({"format": 4, "orders": orders, **top}).encode()
+
+
+def test_a_blob_of_format_4_loses_one_orders_request_and_no_later_format_is_read() -> None:
+    assert read_drill(loses({NEXT: "lose_request"})) == Faults(
+        orders={NEXT: OrderFault.LOSE_REQUEST}
+    )
+    # The newest format is the one the lost order's drill writes.
+    assert DRILL_FORMAT == 4
+    with pytest.raises(ValueError, match="its format is 5, not 1, 2, 3 or 4"):
+        read_drill(loses({NEXT: "lose_request"}, format=5))
+
+
+ORDERS_ALONE = 'it is not an object of exactly "format" and "orders"'
+ONE_ORDER = 'its "orders" is not an object that names exactly one order'
+
 REFUSED = {
     "not JSON": (b"{", "it is not JSON"),
     "not UTF-8": (b"\xff", "it is not JSON"),
@@ -222,9 +234,9 @@ REFUSED = {
         json.dumps({"format": 1}).encode(),
         'it is not an object of exactly "format" and "cancels"',
     ),
-    "format 4": (blob(format=4), "its format is 4, not 1, 2 or 3"),
-    "format true": (blob(format=True), "its format is True, not 1, 2 or 3"),
-    "format 1.0": (blob(format=1.0), "its format is 1.0, not 1, 2 or 3"),
+    "format 5": (blob(format=5), "its format is 5, not 1, 2, 3 or 4"),
+    "format true": (blob(format=True), "its format is True, not 1, 2, 3 or 4"),
+    "format 1.0": (blob(format=1.0), "its format is 1.0, not 1, 2, 3 or 4"),
     "format 2 with another member": (
         blob(format=2, by="owner"),
         'a blob of format 2 holds "format" and one or both of "cancels" and "orders", not by, '
@@ -289,7 +301,52 @@ REFUSED = {
             rests({NEXT: fault}),
             f"the fault of {NEXT} is {fault!r}, and a drill of an order takes fill_none alone",
         )
-        for fault in ("reject", "reject_later", "lose_answer", {"fault": "fill_none"})
+        for fault in (
+            "reject",
+            "reject_later",
+            "lose_request",
+            "lose_answer",
+            {"fault": "fill_none"},
+        )
+    },
+    "a lost request in format 3": (
+        json.dumps({"format": 3, "orders": {NEXT: "lose_request"}}).encode(),
+        f"the fault of {NEXT} is 'lose_request', and a drill of an order takes fill_none alone",
+    ),
+    "a lost request beside a cancel": (
+        blob(format=4, orders={NEXT: "lose_request"}),
+        ORDERS_ALONE,
+    ),
+    "a lost request beside the fills": (
+        loses({NEXT: "lose_request"}, fills={"fault": "read_fails", "until": stamp(END)}),
+        ORDERS_ALONE,
+    ),
+    "a lost request beside another member": (
+        loses({NEXT: "lose_request"}, by="owner"),
+        ORDERS_ALONE,
+    ),
+    "format 4 with nothing": (json.dumps({"format": 4}).encode(), ORDERS_ALONE),
+    "format 4 with a cancel alone": (blob(format=4), ORDERS_ALONE),
+    "two lost requests of one decision": (
+        loses({NEXT: "lose_request", NEXT_SECOND: "lose_request"}),
+        ONE_ORDER,
+    ),
+    "two lost requests of two decisions": (
+        loses({NEXT: "lose_request", FIRST: "lose_request"}),
+        ONE_ORDER,
+    ),
+    "no lost request": (loses({}), ONE_ORDER),
+    "a lost request in a list": (loses([NEXT]), ONE_ORDER),
+    "a lost request of an order no platform id names": (
+        loses({"ith-chan": "lose_request"}),
+        "'ith-chan' is not an order id the platform writes",
+    ),
+    **{
+        f"an order fault of {fault} in format 4": (
+            loses({NEXT: fault}),
+            f"the fault of {NEXT} is {fault!r}, and a blob of format 4 takes lose_request alone",
+        )
+        for fault in ("fill_none", "lose_answer", "duplicate", None, {"fault": "lose_request"})
     },
     "orders of two decisions": (
         rests({NEXT: "fill_none", FIRST: "fill_none"}),
@@ -476,7 +533,7 @@ def test_a_drill_blob_shapes_the_broker_and_is_named_by_its_hash() -> None:
     assert named == [ref]
 
 
-@pytest.mark.parametrize("data", [b"{", blob(format=4), b"[" * 100_000 + b"]" * 100_000])
+@pytest.mark.parametrize("data", [b"{", blob(format=5), b"[" * 100_000 + b"]" * 100_000])
 def test_a_bad_drill_blob_halts_a_decision_and_never_the_kill_switch(data: bytes) -> None:
     made = faulted()
     key = drilled(made, data).key
@@ -568,8 +625,11 @@ def test_no_mode_but_shadow_reads_the_drill_key(monkeypatch, mode: Mode) -> None
         DEPLOYMENT,
         "2026-11-03",
         Faults(),
+        key=lambda: pytest.fail("the key was read"),
     )
-    if mode is Mode.BACKTEST:
+    if mode is Mode.PAPER:
+        assert isinstance(built, execution_worker._Paper)
+    elif mode is Mode.BACKTEST:
         assert not isinstance(built, Halt | execution_worker._Shadow)
         made.at, made.run = DECIDED, "2026-11-03"
         broker_at(built, DECIDED, lambda ref: pytest.fail(f"named {ref}"))
@@ -919,6 +979,64 @@ def test_the_window_drills_rested_order_halts_the_next_send_only_where_its_targe
         return
     assert halt is not None
     assert f"{CHAN} has an open order in {GLD} and needs {needs} more" in halt.reason
+
+
+def test_the_lost_order_drill_ends_the_next_morning_and_the_next_decision_sends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The runbook's steps: one lost request stays in doubt overnight, and nothing sends it again.
+
+    `tests/test_start_settle.py` runs the start's own lookup over a day order, and
+    `tests/test_supervisor.py` the hold, so here recover gives the order up.
+    """
+    # Each call's one token, which a send takes before the broker can refuse or lose it.
+    taken: list[str] = []
+    spent = SimulatedBroker._spent
+
+    def counted(broker: SimulatedBroker, name: str, *, moves: bool = False) -> bool:
+        taken.append(name)
+        return spent(broker, name, moves=moves)
+
+    monkeypatch.setattr(SimulatedBroker, "_spent", counted)
+    made = SendWorld(CLOSES, strategies=(strategy(execution=DRILL_EXECUTION),))
+    made.ready(WINDOW_DECIDED, {CHAN: {GLD: 1, USO: 0}})
+    drilled(made, loses({NEXT: "lose_request"}))
+    result = made.send_stage(made.sender(brokers=shadow(made)))
+    # The drilled order is a market order for the day, which the reader cannot see in its id.
+    lost = made.view().orders[NEXT]
+    assert lost.intent.type is OrderType.MARKET
+    assert lost.intent.time_in_force is TimeInForce.DAY
+    assert lost.state is OrderState.IN_DOUBT
+    assert result.halt is not None and "is in doubt" in result.halt.reason
+    # The two pages of execution that step 4 expects, about 2 minutes after the send.
+    raised = [alarm.cause.split(":")[0] for alarm in made.alarms.alarms]
+    assert raised == ["execution.in-doubt", "execution.legs-stand"], raised
+    ended = (WINDOW_DECIDED + timedelta(minutes=2)).isoformat()
+    assert f"No lookup settled it by {ended}" in result.halt.reason
+    # A halted send stage writes no outcome file, so step 4 reads the order from `status`.
+    assert not [key for key in made.store.blobs if key.endswith("/execution/send/outcome.json")]
+    # A lookup that evening cannot rule the order out, since its day has not ended.
+    made.prepare(close_of(DAYS[1]) + timedelta(hours=1))
+    made.recover()
+    assert made.view().orders[NEXT].state is OrderState.IN_DOUBT
+    # The next session's run reads a blob of its own, which is absent, so no fault acts.
+    second = close_of(DAYS[2]) - timedelta(hours=6)
+    made.prepare(second)
+    broker, ref = shadow(made).drilled(second)
+    assert ref is None and made.faults == Faults()
+    assert made.recover().halt is None
+    assert made.view().orders[NEXT].state is OrderState.LOST
+    pages = [a for a in made.alarms.alarms if a.cause.startswith("execution.given-up")]
+    assert len(pages) == 1
+    # The book took nothing in, so the next decision's order is the same buy, under its own id.
+    made.ready(second, {CHAN: {GLD: 1, USO: 0}}, recover=False)
+    result = made.send_stage(made.sender(brokers=shadow(made)))
+    assert result.halt is None, result.halt
+    order_now = made.view().orders[order_id(CHAN, second, 1)]
+    assert order_now.intent.qty == 1 and order_now.state is OrderState.ACKNOWLEDGED
+    # Two sends in all, the lost one and this one, so nothing sent the lost one again.
+    assert taken.count("send_order") == 2
+    assert made.submits() == [order_id(CHAN, second, 1)]
 
 
 def test_the_drill_strategys_execution_is_the_one_these_tests_send_with() -> None:

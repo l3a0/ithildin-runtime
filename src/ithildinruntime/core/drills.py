@@ -131,6 +131,9 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
             push=True,
             halts=True,
         ),
+        "order-given-up": Drill(
+            "An order in doubt given up as `Lost`", "paper", push=True, halts=True
+        ),
         "switch-cancel-late": Drill(
             "A cancel the kill switch's pass waits on, left pending past its deadline",
             "paper",
