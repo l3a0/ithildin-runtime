@@ -22,14 +22,17 @@ from ithildinruntime.core import (
     Limit,
     OrderIntent,
     OrderState,
+    OrderType,
     StoreError,
     StoreUnavailable,
     StrategyEnd,
+    TimeInForce,
     encode,
     kill_switch_key,
     loss_stop_key,
     off_switch_key,
     order_id,
+    release_key,
     sha256_of,
     strategy_halts_prefix,
 )
@@ -42,6 +45,7 @@ from ithildinruntime.execution.order_path import OrderPath
 from ithildinruntime.execution.retrying import TRIES
 from ithildinruntime.journal import (
     CancelEntry,
+    ClearEntry,
     CloseEntry,
     Journal,
     StopFiredEntry,
@@ -165,6 +169,32 @@ def test_the_next_decision_closes_what_the_strategy_holds_and_the_one_after_find
     assert holds(made) == {} and len(closes(made)) == 1
     assert len(pages(made, PLANNED)) == 1
     made.agree()
+
+
+def test_a_close_goes_out_as_the_strategys_own_order_type(monkeypatch) -> None:
+    """One that trades at the market before close−20 closes that way too."""
+    toml = "\n".join(
+        ["[execution]", 'order = "market"', 'close_order = "market_on_close"', "close_minutes = 20"]
+    )
+    sent: list[OrderIntent] = []
+    watch_submits(monkeypatch, before=sent.append)
+    early = close_of(DAYS[1]) - timedelta(minutes=60)
+    made = world(at=early, strategies=(strategy(CHAN, toml),))
+    sent.clear()
+    assert made.send_stage().halt is None
+    assert sorted((o.instrument, o.type, o.time_in_force) for o in sent) == [
+        (GLD, OrderType.MARKET, TimeInForce.DAY),
+        (USO, OrderType.MARKET, TimeInForce.DAY),
+    ]
+
+
+def test_a_close_is_sized_to_the_accounts_share_step(monkeypatch) -> None:
+    sent: list[OrderIntent] = []
+    watch_submits(monkeypatch, before=sent.append)
+    made = world({GLD: Decimal("2.5"), USO: 0}, share_step=Decimal("0.1"))
+    sent.clear()
+    assert made.send_stage().halt is None
+    assert [(o.instrument, o.qty) for o in sent] == [(GLD, Decimal("-2.5"))]
 
 
 def test_the_page_names_the_strategy_and_the_step_and_no_quantity_or_order() -> None:
@@ -583,16 +613,23 @@ def test_a_leg_left_open_is_planned_again_and_pages_once_a_session_for_its_cause
 
 def test_a_leg_a_strategy_halt_holds_pages_and_is_planned_once_it_ends() -> None:
     made = world()
-    key = f"{strategy_halts_prefix(ACCOUNT, CHAN)}a-check.json"
+    halt = "supervisor-unclean_stop-20261001T194000Z-1"
+    key = f"{strategy_halts_prefix(ACCOUNT, CHAN)}{halt}.json"
     body = encode({"why": "a check"})
     made.store.create(key, body, sha256_of(body))
     assert made.send_stage().halt is None
     assert closes(made) == [] and len(made.submits()) == 2
     (page,) = pages(made, OPEN)
     assert "strategy halt" in page
-    made.store.drop(key)
+    # The clear the page asks for ends it, and the halt's file stays.
+    firing = f"{CHAN}/{halt}"
+    release = encode({"account": ACCOUNT, "firing": firing})
+    digest = sha256_of(release)
+    made.store.create(release_key(ACCOUNT, digest), release, digest)
+    writer = Journal(made.store, ACCOUNT, "c" * 32)
+    writer.record(writer.view(), ClearEntry(firing, digest, "over", BY), made.clock.now())
     made.ready(close_of(DAYS[2]), {CHAN: HELD})
-    assert made.send_stage().halt is None
+    assert made.send_stage().halt is None and made.store.head(key) is not None
     assert len(closes(made)) == 1 and len(made.submits()) == 4
 
 
@@ -960,7 +997,7 @@ def test_a_firing_the_journal_has_not_taken_sends_no_close(monkeypatch) -> None:
         return real(self, *args, **given)
 
     monkeypatch.setattr(Latch, "state", state)
-    assert made.send_stage().halt is not None
+    assert "a firing the journal has not taken yet" in reason_of(made.send_stage())
     assert held and closes(made) == [] and len(made.submits()) == before
 
 
@@ -972,11 +1009,32 @@ def test_a_switch_off_stored_first_and_journaled_last_ends_no_close() -> None:
     early = named.stored_at - timedelta(seconds=1)
     older = StrategyOffEntry(CHAN, "an-older-version", early, "at once", BY)
     writer.record(writer.view(), older, made.clock.now())
+    # A later one of another strategy ends no close of this one either.
+    others = replace(older, strategy=OTHER, off="others", stored_at=made.clock.now())
+    writer.record(writer.view(), others, made.clock.now())
     closing = closing_of(made.view(), CHAN)
     assert closing is not None and not closing.declined
     assert made.send_stage().halt is None
     assert [made.states()[name] for name in ids(made)] == ["Rejected", "Acknowledged"]
     assert [name for name, _ in open_closes(made.view(), DAYS[1])] == [CHAN]
+
+
+def test_the_read_after_the_close_pages_each_closing_strategy_with_its_own_legs() -> None:
+    made = SendWorld(CLOSES, **BOTH)
+    targets = {CHAN: HELD, OTHER: {GLD: 2, USO: 0}}
+    made.ready(close_of(FULL), targets)
+    assert made.send_stage().halt is None
+    for name in (CHAN, OTHER):
+        trade(made, name)
+    made.ready(close_of(DAYS[1]), targets)
+    for name in (CHAN, OTHER):
+        made.keeper.planted[ids(made, 1, name)[0]] = ["refuse"]
+    assert made.send_stage().halt is None
+    made.alarms.alarms.clear()
+    closed(made)
+    chan, other = sorted(pages(made, OPEN), key=lambda page: f"{OTHER} still" in page)
+    assert f"{CHAN} still" in chan and "USO" in chan
+    assert f"{OTHER} still" in other and "USO" not in other
 
 
 def test_a_strategy_whose_close_a_person_ended_is_not_named_after_the_close() -> None:

@@ -481,10 +481,15 @@ def test_status_and_explain_show_a_confirmed_fill_in_the_book() -> None:
 CLOSES = "held", "working", "done", "flat, working", "declined", "no book", "switch gone"
 CLOSES += "switch rewritten", "switch unread", "later trade", "none"
 CLOSES += ("declined, no book",)
+# An order of the close may still fill whatever ended it, and the pages count on its line.
+STILL = "declined", "no book", "declined, no book", "switch gone", "switch unread"
+CLOSES += tuple(f"{one}, still working" for one in STILL)
 
 
 @pytest.mark.parametrize("case", CLOSES)
 def test_status_says_how_far_a_close_after_a_brokers_trade_is(case: str) -> None:
+    still = case.endswith(", still working")
+    case = case.removesuffix(", still working")
     store, journal = base()
     seen = add(journal, read())
     given = {"strategy": DRILL, "account": NAME, "read": seen, "switch": True}
@@ -492,7 +497,7 @@ def test_status_says_how_far_a_close_after_a_brokers_trade_is(case: str) -> None
     if case != "none":
         fills = [fill("x::1", "x-1", 1), *([fill("x::2", "x-2", -1)] if case in flat else [])]
         traded = bring_in(journal, *fills, **given)
-    if case in ("working", "flat, working", "later trade"):
+    if still or case in ("working", "flat, working", "later trade"):
         order = planned(1, -1, strategy=DRILL)
         entry = close(order, strategy=DRILL, fill=traded, read=add(journal, read()))
         add(journal, IntentEntry(add(journal, entry), order))
@@ -522,6 +527,7 @@ def test_status_says_how_far_a_close_after_a_brokers_trade_is(case: str) -> None
     (line,) = said
     none = "No order of it may still fill"
     may = f"The broker may still fill {DRILL} {order_id(DRILL, AT, 1)} (no broker id journaled)"
+    none = may if still else none
     if case == "later trade":
         assert line == (
             f"{NAME} close of {DRILL} after a broker's own trade: ended by a later trade that is "

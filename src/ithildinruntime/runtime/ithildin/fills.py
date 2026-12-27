@@ -501,7 +501,12 @@ def _switch_off(tools: Tools, account: Account, view: View, one: OutsideFill, sa
     closing = closing_of(view, strategy)
     left = closing is not None and closing.left != ()
     if stands is None:
-        said = ", so no decision closes what is left" if left else ""
+        said = (
+            ", so no decision closes what is left, and once nothing else stops the account the "
+            "next one trades to its full target"
+            if left
+            else ""
+        )
         say(f"{strategy} is not off: the switch-off entry {one.seq} names no longer stands{said}")
         return
     standing = (stands.etag, stands.stored_at)
@@ -527,7 +532,8 @@ def _switch_off(tools: Tools, account: Account, view: View, one: OutsideFill, sa
         return
     # #152's close of what the broker left reads the standing version, so it would not start.
     declined = (
-        ". A close of what the broker left reads that as declined, so no decision closes it"
+        ". A close of what the broker left reads that as declined, so no decision closes it "
+        "until another trade of the broker's own is confirmed"
         if left
         else ""
     )

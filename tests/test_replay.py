@@ -1254,6 +1254,9 @@ def test_4_a_close_shadow_sent_is_planned_by_the_replay_too(made: Replaying, tol
     journaled(made, StrategyOffEntry(NAME, '"off-0"', early, "a check", BY), early)
     journaled(made, StrategyOnEntry(NAME, '"off-0"', early, "over", BY), early)
     trade, _ = _brokers_trade(made, day=1, stands=True)
+    # A switch-off stored before the trade's own and journaled after it, which never stood.
+    late = datetime.combine(day, datetime.min.time(), UTC).replace(hour=9)
+    journaled(made, StrategyOffEntry(NAME, '"off-1"', early, "at once", BY), late)
     at = made.decide(1)
     journal = Journal(made.made.store, ACCOUNT)
     (entry,) = journal.view().closes.values()

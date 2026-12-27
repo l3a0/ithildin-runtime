@@ -755,9 +755,11 @@ class _Comparing:
         owners = [r.release for r in before if isinstance(r, ClearEntry)]
         owners += [r.record for r in before if isinstance(r, OutsideFillEntry)]
         off = tuple(dict.fromkeys((*(planned.off if planned is not None else ()), *closes)))
-        versions = {
-            r.strategy: (r.off, r.stored_at) for r in before if isinstance(r, StrategyOffEntry)
-        }
+        # The newest write is the one that stands, and two can be journaled out of order.
+        offs = sorted(
+            (r for r in before if isinstance(r, StrategyOffEntry)), key=lambda r: r.stored_at
+        )
+        versions = {r.strategy: (r.off, r.stored_at) for r in offs}
         return ReplayInputs(
             decision_at=at,
             journal=tuple(prefix),

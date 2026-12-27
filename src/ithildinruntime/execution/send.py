@@ -81,10 +81,8 @@ this order. docs/architecture/06-runtime.md's
    1. **The closes.** Each strategy a broker's own trade stopped, and that still
       holds something, gets one `close` entry and one order for each leg, as
       `SendStage._closes` says. Each leg goes through `OrderPath.send` alone,
-      before the decision's own plan, and no end of it cancels another. One left
-      in doubt halts the stage, and so does one the gate refused because the
-      loss stop could not be read. Any other refused or held one pages and stops
-      nothing else.
+      before the decision's own plan, and no end of it cancels another. A
+      refused or held one pages, and `_leg` says which ends halt the stage.
 6. `plan_orders`, and then the `decision` entry, which names every file the plan
    was made from, before anything is asked or sent. A plan of this decision the
    journal already holds that is not this one halts, with an alarm naming both.
@@ -916,8 +914,9 @@ class SendStage:
         `close` entry, and the next decision pages again, where the other order
         would leave a close nobody was told of.
 
-        A leg refused on a cap, or held, stops no other strategy. `_leg` says what
-        halts the stage.
+        A leg refused on a cap, or held, stops no other strategy. An off
+        switch or a strategy's halt nobody can read halts the stage before the plan
+        of a close, and `_leg` says what halts it after.
         """
         account, path, at = self._account, ready.path, pair.at
         view = ready.view
