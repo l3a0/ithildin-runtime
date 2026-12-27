@@ -1321,10 +1321,9 @@ class _Shadow:
     drill writes may stop a cancel.
 
     The blob names lost cancel confirmations and a failure of every read of the
-    fills, each ending at its own time, and orders that rest unfilled, as
-    `read_drill` says, so a restarted
-    worker, whose log has a new writer, reads the same faults and ends them at
-    the same time.
+    fills, each ending at its own time, orders that rest unfilled, or one order
+    whose request is lost, as `read_drill` says, so a restarted worker, whose
+    log has a new writer, reads the same faults and ends them at the same time.
     """
 
     def __init__(

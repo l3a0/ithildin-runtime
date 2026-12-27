@@ -8,8 +8,9 @@ one that has to hold across two processes is handed to both.
 A count is of the calls made on one `SimulatedAccount` in one process, from 1.
 A cancel fault with an end, `CancelUntil`, is judged by time instead, so it
 holds across a restart and ends with no one deleting it. Shadow reads its
-lost cancel confirmations, its orders that rest unfilled, and a failure of its
-fills read until a time, from a run's faults blob, which `read_drill` reads.
+lost cancel confirmations, its orders that rest unfilled, a failure of its
+fills read until a time, and one order whose request is lost, from a run's
+faults blob, which `read_drill` reads.
 """
 
 from __future__ import annotations
@@ -241,7 +242,7 @@ class Faults:
 
 
 # The newest format of a faults blob, which `read_drill` reads with every format before it.
-DRILL_FORMAT = 3
+DRILL_FORMAT = 4
 # The one read a faults blob may fail, and the one way it fails.
 _DRILLED_READ = "fills"
 _READ_FAILS = "read_fails"
@@ -251,6 +252,7 @@ _DRILL_MEMBERS = {
     1: ("cancels",),
     2: ("cancels", "orders"),
     3: ("cancels", "orders", _DRILLED_READ),
+    4: ("orders",),
 }
 _UTC_SECOND = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -258,28 +260,40 @@ _UTC_SECOND = "%Y-%m-%dT%H:%M:%SZ"
 def read_drill(data: bytes) -> Faults:
     """The faults a run's faults blob names, or `ValueError` saying why it names none.
 
-    The blob is a JSON object whose `format` is 1, 2 or 3. A blob of format 1
+    The blob is a JSON object whose `format` is 1, 2, 3 or 4. A blob of format 1
     holds `cancels` alone, one of format 2 holds `cancels`, `orders` or both,
-    and one of format 3 holds one or more of `cancels`, `orders` and `fills`.
-    Each of `cancels` and `orders` names at least one order, by a client order
-    id the platform writes. Nothing else is read, and any other member is
-    refused.
+    one of format 3 holds one or more of `cancels`, `orders` and `fills`, and
+    one of format 4 holds `orders` alone. Each of `cancels` and `orders` names
+    at least one order, by a client order id the platform writes. Nothing else
+    is read, and any other member is refused.
 
     - `cancels` maps each order to an object of two members: `fault`, which is
       `lose_confirmation`, and `until`, a UTC time written with a `Z`, to the
       second, such as `2026-12-04T20:48:00Z`, or with up to six fractional
       digits as the codec writes one. A fault that ends later than the cancel
-      cutoff of its order's own session is refused, so no fault outlives the
-      session its order was sent in. Every other fault is refused, because the
-      late-cancel drill needs no other. Under `lose_request` a lost cancel
-      never lands and nothing sends it again, so the order's cancel would stay
-      unsettled into later sessions, and under `refuse` the pull's cancels are
-      spent and the order stays working under a pulled switch.
-    - `orders` maps each order to `fill_none`, so the simulated broker takes it
-      and rests it unfilled, and a market order expires at its close. Every
-      order it names is of one decision, because the window's drill holds one
-      decision's request past its window and no more. Every other fault is
-      refused, since that drill needs no other.
+      cutoff of its order's own session is refused, so no fault of a cancel
+      outlives the session its order was sent in. Every other fault is refused,
+      because the late-cancel drill needs no other. Under `lose_request` a lost
+      cancel never lands and nothing sends it again, so the order's cancel would
+      stay unsettled into later sessions, and under `refuse` the pull's cancels
+      are spent and the order stays working under a pulled switch.
+    - `orders`, in formats 2 and 3, maps each order to `fill_none`, so the
+      simulated broker takes it and rests it unfilled, and a market order
+      expires at its close. Every order it names is of one decision, because the
+      window's drill holds one decision's request past its window and no more.
+      Every other fault is refused, since that drill needs no other.
+    - `orders`, in format 4, maps one order to `lose_request`, so its request
+      never reaches the simulated broker and gets no answer, and the order
+      stays in doubt past the session it was sent in. That is on purpose, since
+      the drill is of what ends it: the next trading session's start gives the
+      order up as `Lost`, as #211 built, on the broker's whole order list, which
+      never shows it. The fault acts on the send alone, and the next run reads a
+      blob of its own, so that start's lookup meets no fault. It names one order
+      and stands with no other fault, so one lost request is all the run holds.
+      The id names a decision and no order type, so this reader cannot tell a
+      market order from any other. The drill's steps name a decision that sends
+      a market order for the day, and a closing-auction order named instead is
+      given up at the same start.
     - `fills` is an object of two members: `fault`, which is `read_fails`, and
       `until`, a UTC time written as `cancels` writes one. Every read of the
       broker's fills fails before it, whoever reads, so the sync thread's
@@ -305,8 +319,8 @@ def read_drill(data: bytes) -> Faults:
         raise ValueError(f"its format is {form!r}, not {told} or {formats[-1]}")
     members = set(body) - {"format"}
     allowed = _DRILL_MEMBERS[form]
-    if form == 1 and members != set(allowed):
-        raise ValueError('it is not an object of exactly "format" and "cancels"')
+    if len(allowed) == 1 and members != set(allowed):
+        raise ValueError(f'it is not an object of exactly "format" and "{allowed[0]}"')
     if not members or not members <= set(allowed):
         quoted = [f'"{name}"' for name in allowed]
         some = (
@@ -318,6 +332,8 @@ def read_drill(data: bytes) -> Faults:
             f'a blob of format {form} holds "format" and {some}, '
             f"not {', '.join(sorted(members)) or 'nothing else'}"
         )
+    if form == 4:
+        return Faults(orders=_lost_request(body["orders"]))
     cancels = _cancels(body["cancels"]) if "cancels" in body else {}
     orders = _orders(body["orders"]) if "orders" in body else {}
     reads = {_DRILLED_READ: _fills(body[_DRILLED_READ])} if _DRILLED_READ in body else {}
@@ -399,6 +415,22 @@ def _orders(named: object) -> dict[str, OrderFault | Late | FillPart]:
             "decision's orders"
         )
     return orders
+
+
+def _lost_request(named: object) -> dict[str, OrderFault | Late | FillPart]:
+    """The one order whose request a blob of format 4 loses."""
+    if not isinstance(named, dict) or len(named) != 1:
+        raise ValueError('its "orders" is not an object that names exactly one order')
+    ((order, what),) = named.items()
+    try:
+        read_order_id(order)
+    except Halt as halt:
+        raise ValueError(halt.reason) from None
+    if what != OrderFault.LOSE_REQUEST.value:
+        raise ValueError(
+            f"the fault of {order} is {what!r}, and a blob of format 4 takes lose_request alone"
+        )
+    return {order: OrderFault.LOSE_REQUEST}
 
 
 def _utc_second(value: object, order: str) -> datetime:
