@@ -173,7 +173,7 @@ resource "aws_iam_role_policy" "promotion" {
       },
       {
         # Step 1: the records of each registered sample on the environment's account, which say
-        # whether one is open and holds every release.
+        # whether one is open, which keeps the wait for shadow.
         Sid    = "ReadTheSamplesRecords"
         Effect = "Allow"
         Action = ["s3:GetObject"]

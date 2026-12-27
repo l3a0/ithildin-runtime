@@ -290,26 +290,14 @@ class World:
         self.job_counts: dict[int, int] = {}
         self.git = _same_commit
         self.head = "HEAD"
-        # Whether paper has a registered sample open, which keeps step 3's wait for health, and
-        # the owner's reason, without which an open sample holds every release.
+        # Whether paper has a registered sample open, which keeps step 3's wait for health.
         self.sample = True
-        self.reason = "a fix to the gate"
         self.samples_asked = 0
         # Whether the run reads paper's own records rather than `sample`.
         self.samples_read = False
-        # What git lists of the commits since paper's release, and the ranges asked for.
-        self.logged = ""
-        self.ranges: list[str] = []
         write_session(self.shadow)
         write_deploy(self.shadow)
         write_shadow_pin(self.shadow)
-
-    def git_or_log(self, args: list[str]) -> subprocess.CompletedProcess:
-        if args[0] == "log":
-            assert args[1:3] == ["--first-parent", "--format=%H %s"] and len(args) == 4
-            self.ranges.append(args[3])
-            return _done(out=self.logged)
-        return self.git(args)
 
     def samples(self) -> tuple[OpenSample, ...]:
         self.samples_asked += 1
@@ -366,7 +354,7 @@ class World:
         return SCRIPT.Promote(
             REPO, "9-1", self.shadow, self.paper, self.checks, self.put_pin, self.reports.append,
             run=self.run, read_apply=self.read_apply, now=lambda: NOW,
-            git=self.git_or_log, head=self.head, reason=self.reason,
+            git=lambda args: self.git(args), head=self.head,
             samples=None if self.samples_read else self.samples,
         )  # fmt: skip
 
@@ -495,7 +483,6 @@ def _loss_stop(world: World) -> None:
 def _no_deploy(world: World) -> None:
     world.shadow = FolderStore(world.tmp / "bare")
     write_session(world.shadow)
-    write_shadow_pin(world.shadow)
 
 
 def _unattested(world: World) -> None:
@@ -753,8 +740,8 @@ def test_a_read_that_fails_refuses_rather_than_reading_as_no_block(world: World)
 
 
 def test_only_the_newest_finished_session_s_digest_is_judged(world: World) -> None:
-    # Shadow moved on to OLDER, whose own session is not healthy. DIGEST, healthy on its session,
-    # is never promoted in its place.
+    # A newer session on another digest, not yet healthy on its own, takes the run: the
+    # older digest shadow has moved past is never promoted over it.
     write_session(
         world.shadow,
         run="2026-12-04",
@@ -762,7 +749,6 @@ def test_only_the_newest_finished_session_s_digest_is_judged(world: World) -> No
         release=OLDER,
         end=Compared.DIFFERS,
     )
-    write_shadow_pin(world.shadow, OLDER)
     assert world.promote() == 0
     assert world.reports == [None] and _pin(world) is None
 
@@ -772,7 +758,6 @@ def _only_session(world: World, **session) -> None:
     world.shadow = FolderStore(world.tmp / "only")
     write_session(world.shadow, **session)
     write_deploy(world.shadow)
-    write_shadow_pin(world.shadow)
 
 
 @pytest.mark.parametrize(
@@ -1305,7 +1290,6 @@ def test_an_unreadable_comparison_keeps_the_digest_waiting(world: World, capsys)
     world.shadow = FolderStore(world.tmp / "unreadable")
     write_session(world.shadow, replay_bytes=b"{}")
     write_deploy(world.shadow)
-    write_shadow_pin(world.shadow)
     assert world.promote() == 0
     assert world.reports == [None] and _pin(world) is None
     assert "comparison is not one this checkout reads" in capsys.readouterr().out
@@ -1316,7 +1300,6 @@ def test_a_halted_decision_counts_toward_no_decision(tmp_path: Path) -> None:
     world.shadow = FolderStore(tmp_path / "halted")
     write_session(world.shadow, halted=True)
     write_deploy(world.shadow)
-    write_shadow_pin(world.shadow)
     assert world.promote() == 0
     assert _pin(world) is None
 
@@ -1346,8 +1329,6 @@ def test_an_apply_still_running_waits(world: World) -> None:
 def test_no_finished_session_waits(tmp_path: Path) -> None:
     world = World(tmp_path)
     world.shadow = FolderStore(tmp_path / "empty")
-    write_deploy(world.shadow)
-    write_shadow_pin(world.shadow)
     assert world.promote() == 0 and world.reports == [None]
 
 
@@ -1664,20 +1645,12 @@ def test_the_workflow_masks_the_account_id() -> None:
     assert login["with"]["mask-aws-account-id"] is True
 
 
-def test_the_workflow_runs_the_script_on_its_schedule_and_a_dispatch_that_takes_a_reason() -> None:
+def test_the_workflow_runs_the_script_on_its_schedule_and_an_input_free_dispatch() -> None:
     loaded = _promote_job()
     # PyYAML reads the key `on` as True.
     assert set(loaded[True]) == {"schedule", "workflow_dispatch"}
-    (name,) = loaded[True]["workflow_dispatch"]["inputs"]
-    asked = loaded[True]["workflow_dispatch"]["inputs"][name]
-    assert name == "reason" and asked["required"] is False and asked["default"] == ""
+    assert loaded[True]["workflow_dispatch"] is None
     (job,) = loaded["jobs"].values()
-    # The reason reaches the script as data, through one variable, and no shell line holds it.
-    passed = [step["env"]["REASON"] for step in job["steps"] if "REASON" in step.get("env", {})]
-    assert passed == ["${{ inputs.reason }}"]
-    text = (ROOT / ".github/workflows/promote.yml").read_text(encoding="utf-8")
-    assert text.count("${{ inputs.") == 1 and "github.event.inputs" not in text
-    assert not any("${{" in step.get("run", "") for step in job["steps"])
     assert job["environment"] == "paper-promotion"
     assert job["concurrency"] == {"group": "promote-paper", "cancel-in-progress": False}
     run = "\n".join(step.get("run", "") for step in job["steps"])
@@ -1750,7 +1723,7 @@ def test_every_call_a_promotion_makes_is_one_the_role_and_shadows_bucket_grant(
     assert calls["shadow"] and calls["paper"]
     if setup is None:
         assert ("s3:PutObject", promotion_record_key(DIGEST)) in calls["paper"]
-    assert ("s3:GetObject", release_pin_key()) in calls["shadow"]
+    assert (("s3:GetObject", release_pin_key()) in calls["shadow"]) is not sample
     assert ("s3:GetObject", sample_opened_key("paper1", "chan-1")) in calls["paper"]
     assert (("s3:GetObject", sample_ended_key("paper1", "chan-1")) in calls["paper"]) is not sample
     if setup is _drilled_before:
@@ -1851,7 +1824,6 @@ def test_the_ping_leg_reads_from_the_session_s_first_expected_time(world: World)
     world.shadow = FolderStore(world.tmp / "pings")
     write_session(world.shadow, pings=(AT - timedelta(hours=1),))
     write_deploy(world.shadow)
-    write_shadow_pin(world.shadow)
     world.checks.down.append(AT - timedelta(minutes=30))
     assert world.promote() == 0
     assert world.checks.since == [AT - timedelta(hours=1)] and _pin(world) is None
@@ -1866,7 +1838,6 @@ def test_a_decision_with_no_result_of_its_own_counts_toward_none(world: World) -
     world.shadow = FolderStore(world.tmp / "two")
     write_session(world.shadow, earlier=(AT - timedelta(hours=1),))
     write_deploy(world.shadow)
-    write_shadow_pin(world.shadow)
     assert world.promote() == 0
     record = json.loads(world.paper.get(promotion_record_key(DIGEST)))
     assert record["decisions"] == {"shadow": 1}
@@ -1900,7 +1871,6 @@ def test_a_shadow_rolled_back_onto_a_digest_paper_moved_past_never_takes_paper_b
     write_session(world.shadow, release=OLDER)
     write_deploy(world.shadow, OLDER)
     write_deploy(world.shadow, DIGEST)
-    write_shadow_pin(world.shadow, OLDER)
     assert world.promote() == 0
     assert world.pins == [] and _pin(world) == DIGEST and world.reports == [None]
     out = capsys.readouterr().out
@@ -1918,7 +1888,6 @@ def test_a_shadow_rolled_back_onto_a_digest_paper_never_took_never_moves_paper_b
     write_session(world.shadow, release=OLDER)
     write_deploy(world.shadow, OLDER)
     write_deploy(world.shadow, DIGEST)
-    write_shadow_pin(world.shadow, OLDER)
     capsys.readouterr()
     assert world.promote() == 0
     assert world.pins == [] and _pin(world) == DIGEST
@@ -1990,7 +1959,6 @@ def test_a_deploy_record_the_rule_cannot_read_refuses(
 ) -> None:
     world.shadow = FolderStore(world.tmp / "bad-deploy")
     write_session(world.shadow)
-    write_shadow_pin(world.shadow)
     for digest in (OLDER, DIGEST):
         if digest != bad:
             write_deploy(world.shadow, digest)
@@ -2020,7 +1988,6 @@ def test_a_deploy_record_no_step_can_read_refuses(
     # its commit.
     world.shadow = FolderStore(world.tmp / "step-4")
     write_session(world.shadow)
-    write_shadow_pin(world.shadow)
     body = {"format": 1, "digest": DIGEST, "commit": COMMIT, "at": "2026-12-03T14:00:00Z"}
     _put(world.shadow, deploy_record_key(DIGEST), json.dumps({**body, **deploy}).encode())
     assert world.promote() == 1
@@ -2077,7 +2044,6 @@ def test_a_kept_promotion_record_naming_another_or_no_digest_refuses(tmp_path: P
 def test_a_judged_digest_with_no_deploy_record_refuses_at_step_2(world: World, capsys) -> None:
     world.shadow = FolderStore(world.tmp / "no-deploy")
     write_session(world.shadow)
-    write_shadow_pin(world.shadow)
     write_deploy(world.shadow, OLDER)
     world.put_pin((json.dumps({"digest": OLDER}) + "\n").encode())
     world.pins.clear()
@@ -2472,7 +2438,6 @@ def _digest_of(world: World, repo: Repo, commit: str) -> None:
     world.shadow = FolderStore(world.tmp / "shadow-of-the-commit")
     write_session(world.shadow)
     write_deploy(world.shadow, commit=commit)
-    write_shadow_pin(world.shadow)
     world.git = repo.git
 
 
@@ -2902,7 +2867,6 @@ def test_a_commit_id_git_could_read_as_an_option_refuses_before_git_runs(
         world.shadow = FolderStore(world.tmp / "shadow-of-the-commit")
         write_session(world.shadow)
         write_deploy(world.shadow, commit=value)
-        write_shadow_pin(world.shadow)
     else:
         world.vm_runs = [_infra_run(1, value)]
     assert world.promote() == 1
@@ -3252,12 +3216,11 @@ def test_with_no_sample_open_a_shadow_with_no_finished_session_promotes(world: W
     assert _pin(world) == DIGEST and world.reports == [None]
 
 
-def test_with_a_sample_open_a_later_merge_never_keeps_a_fix_from_paper(
-    world: World, capsys
-) -> None:
-    # Shadow finished a healthy session on OLDER, which holds the fix, and a merge since moved its
-    # pin to DIGEST, which has no session. The run takes OLDER and says what it leaves out.
+def test_with_a_sample_open_shadow_s_pin_is_never_judged(world: World) -> None:
+    # The newest finished session ran OLDER, healthy on it, so the run promotes OLDER rather
+    # than the pin's DIGEST.
     _shadow_ahead(world)
+    assert world.sample is True
     run = world.run
 
     def attested(command: list[str]) -> subprocess.CompletedProcess:
@@ -3271,20 +3234,21 @@ def test_with_a_sample_open_a_later_merge_never_keeps_a_fix_from_paper(
     assert _pin(world) == OLDER and world.reports == [None]
     record = json.loads(world.paper.get(promotion_record_key(OLDER)))
     assert record["waited_for_shadow"] is True and record["sessions"] == {"shadow": [RUN]}
-    assert f"shadow's pin names {DIGEST}, which this run does not take" in capsys.readouterr().out
 
 
 LATER = "sha256:" + "7" * 64
 
 
-def test_with_a_sample_open_a_holiday_s_run_never_keeps_a_fix_from_paper(world: World) -> None:
+def test_with_a_sample_open_a_holiday_s_run_never_keeps_a_healthy_release_from_paper(
+    world: World,
+) -> None:
     # A later release ran only the market holiday after the healthy session.
     _only_session(world, run="2026-12-23", at=datetime(2026, 12, 23, 20, 40, tzinfo=UTC))
     write_holiday(world.shadow, CHRISTMAS, plan_release=LATER, stop_release=LATER)
     names, now = ["shadow"], datetime(2026, 12, 26, 2, tzinfo=UTC)
     said = f"shadow's session 2026-12-25 on {LATER}, which held no decision"
     found = promotion.newest_digest(world.shadow, names, now)
-    assert found == promotion.Newest(DIGEST, "shadow's session 2026-12-23", (said,))
+    assert found == promotion.Newest(DIGEST, (said,))
 
 
 @pytest.mark.parametrize(
@@ -3310,7 +3274,7 @@ def test_with_a_sample_open_a_run_that_may_have_lost_its_day_is_never_passed_ove
     stop = RunStop(format=1, deployment="shadow", run=run, release=LATER, stopped_at=ended)
     _put(world.shadow, run_stop_key("shadow", run), encode(stop))
     found = promotion.newest_digest(world.shadow, ["shadow"], ended + timedelta(hours=6))
-    assert found == promotion.Newest(LATER, f"shadow's session {run}", ())
+    assert found == promotion.Newest(LATER, ())
 
 
 def test_with_a_sample_open_a_release_that_lost_a_day_s_decisions_is_never_passed_over(
@@ -3327,7 +3291,7 @@ def test_with_a_sample_open_a_release_that_lost_a_day_s_decisions_is_never_passe
     assert "step 3 of 10 waits" in out and "session 2026-12-04's plan holds no decision" in out
 
 
-def test_with_a_sample_open_a_drilled_session_never_keeps_a_fix_from_paper(
+def test_with_a_sample_open_a_drilled_session_never_keeps_a_healthy_release_from_paper(
     world: World, capsys
 ) -> None:
     after = AT + timedelta(days=1)
@@ -3337,11 +3301,9 @@ def test_with_a_sample_open_a_drilled_session_never_keeps_a_fix_from_paper(
     assert world.promote() == 0
     assert _pin(world) == DIGEST and world.reports == [None]
     out = capsys.readouterr().out
-    assert f"last finished a session on, {DIGEST}" in out
     assert (
         f"passes over shadow's session 2026-12-04 on {OLDER}, which a drill halted, by {key}" in out
     )
-    assert f"shadow's pin names {OLDER}, which this run does not take" in out
 
 
 def test_where_every_session_was_drilled_the_newest_release_waits(world: World, capsys) -> None:
@@ -3350,7 +3312,7 @@ def test_where_every_session_was_drilled_the_newest_release_waits(world: World, 
     write_drill(world.shadow, session="2026-12-04", digest=OLDER)
     write_drill(world.shadow, at=DRILLED_AT + timedelta(hours=1))
     found = promotion.newest_digest(world.shadow, ["shadow"], NOW + timedelta(days=1))
-    assert (found.digest, found.session, len(found.passed)) == (OLDER, None, 2)
+    assert (found.digest, len(found.passed)) == (OLDER, 2)
     assert world.promote() == 0 and _pin(world) is None
     out = capsys.readouterr().out
     assert "step 3 of 10 waits" in out and out.count("pass: it passes over shadow's session") == 2
@@ -3370,33 +3332,7 @@ def test_a_drill_that_halts_nothing_never_passes_over_its_session(world: World) 
     assert not DRILLS["push-topic"].halts
     write_drill(world.shadow, "push-topic")
     found = promotion.newest_digest(world.shadow, ["shadow"], NOW)
-    assert found == promotion.Newest(DIGEST, "shadow's session 2026-12-03", ())
-
-
-def test_which_prints_the_release_a_run_by_hand_would_take(
-    world: World, monkeypatch, capsys
-) -> None:
-    monkeypatch.setattr(SCRIPT, "_client", lambda name: name)
-    monkeypatch.setattr(
-        "ithildinruntime.adapters.s3.S3Store",
-        lambda client, bucket: {SCRIPT.SHADOW.bucket: world.shadow}[bucket],
-    )
-    before = set(world.shadow.list("", None))
-    assert SCRIPT.main(["--which"], now=lambda: NOW) == 0
-    held = f"release {DIGEST}\ncommit {COMMIT}\n"
-    assert capsys.readouterr().out == f"from shadow's session 2026-12-03\n{held}"
-    assert SCRIPT.main(["--which"], now=lambda: NOW + timedelta(days=30)) == 1
-    assert "no release: shadow has finished no run since" in capsys.readouterr().out
-    assert set(world.shadow.list("", None)) == before
-    key = write_drill(world.shadow)
-    assert SCRIPT.main(["--which"], now=lambda: NOW) == 0
-    assert capsys.readouterr().out == (
-        f"passed over shadow's session 2026-12-03 on {DIGEST}, which a drill halted, by {key}\n"
-        f"from no session that counts, so a run would wait\n{held}"
-    )
-    write_session(world.shadow, run="2026-12-04", at=AT + timedelta(days=1), release=LATER)
-    assert SCRIPT.main(["--which"], now=lambda: NOW + timedelta(days=1)) == 1
-    assert "no release: shadow holds no deploy record" in capsys.readouterr().out
+    assert found == promotion.Newest(DIGEST, ())
 
 
 def test_with_a_sample_open_a_shadow_that_finished_no_session_waits(world: World, capsys) -> None:
@@ -3435,113 +3371,82 @@ def _paper_on_older(world: World) -> None:
     world.pins.clear()
 
 
-def test_4_an_open_sample_holds_a_release_and_pages_nothing(world: World, capsys) -> None:
+def test_4_an_open_sample_takes_a_healthy_release_and_is_owed_its_replay(
+    world: World, capsys
+) -> None:
     _paper_on_older(world)
     plant_sample(world.paper)
-    world.samples_read, world.reason = True, ""
+    world.samples_read = True
+    assert world.promote() == 0
+    assert world.reports == [None] and _pin(world) == DIGEST
+    record = json.loads(world.paper.get(promotion_record_key(DIGEST)))
+    assert record["replay_owed"] == [
+        {"registration": "chan-1", "why": "it has opened and has not ended"}
+    ]
+    assert record["waited_for_shadow"] is True and record["sessions"] == {"shadow": [RUN]}
+    out = capsys.readouterr().out
+    assert "a registered sample is open on paper, chan-1, so the run takes the release" in out
+    assert "10 of 10 steps passed" in out
+
+
+def test_4_an_open_sample_waits_for_a_healthy_shadow(world: World, capsys) -> None:
+    _paper_on_older(world)
+    plant_sample(world.paper)
+    world.samples_read = True
+    world.checks.last_ping = None
     held = {key: world.paper.get(key) for key in world.paper.list("", None)}
-    # Shadow is healthy on the release, which would otherwise promote it.
     assert world.promote() == 0
     assert world.reports == [None] and _pin(world) == OLDER
     assert {key: world.paper.get(key) for key in world.paper.list("", None)} == held
     out = capsys.readouterr().out
-    assert "step 1 of 10 waits" in out and "chan-1: it has opened and has not ended" in out
-    assert "for the owner to dispatch this job with a reason" in out
-    assert "nothing pages" in out and "::error::" not in out
+    assert "step 3 of 10 waits" in out and "::error::" not in out
 
 
-def test_4_a_sample_that_ended_holds_nothing(world: World) -> None:
+def test_4_a_sample_that_ended_is_owed_nothing(world: World) -> None:
     _paper_on_older(world)
     plant_sample(world.paper, ended=True)
-    world.samples_read, world.reason = True, ""
-    assert world.promote() == 0
-    assert world.reports == [None] and _pin(world) == DIGEST
-    record = json.loads(world.paper.get(promotion_record_key(DIGEST)))
-    assert record["reason"] is None and record["replay_owed"] == [] and record["commits"] == []
-
-
-def test_a_sample_whose_record_cannot_be_read_holds_the_release_and_pages(
-    world: World, capsys
-) -> None:
-    _paper_on_older(world)
-    _put(world.paper, sample_opened_key("paper1", "chan-1"), b"{")
-    world.samples_read, world.reason = True, ""
-    assert world.promote() == 1
-    assert world.reports == [Reason.READ_FAILED] and _pin(world) == OLDER
-    assert "step 1 of 10 refused, for read-failed" in capsys.readouterr().out
-    # The owner's fix still goes on, and owes the sample a replay.
-    world.reason = "a fix to the gate"
-    assert world.promote() == 0 and _pin(world) == DIGEST
-    (owed,) = json.loads(world.paper.get(promotion_record_key(DIGEST)))["replay_owed"]
-    assert owed["registration"] == "chan-1" and "could not be read" in owed["why"]
-
-
-def test_4_a_named_fix_reaches_paper_while_a_sample_is_open(world: World, capsys) -> None:
-    _paper_on_older(world)
-    plant_sample(world.paper)
-    world.samples_read, world.reason = True, "the gate let a stale quote through"
-    fix, other = "d" * 40, "e" * 40
-    world.logged = f"{fix} fix(risk): refuse a stale quote (#1)\n{other} docs: a page (#2)\n"
-    assert world.promote() == 0
-    assert world.reports == [None] and _pin(world) == DIGEST
-    record = json.loads(world.paper.get(promotion_record_key(DIGEST)))
-    assert record["reason"] == "the gate let a stale quote through"
-    assert record["replay_owed"] == [
-        {"registration": "chan-1", "why": "it has opened and has not ended"}
-    ]
-    assert record["replaced"] == OLDER and record["commits"] == [fix, other]
-    assert world.ranges == [f"{'b' * 40}..{COMMIT}"]
-    # Shadow's health still decides, as it does for every release while a sample is open.
-    assert record["waited_for_shadow"] is True and record["sessions"] == {"shadow": [RUN]}
-    out = capsys.readouterr().out
-    assert "carries 2 commits" in out and f"  {fix} fix(risk): refuse a stale quote (#1)" in out
-
-
-def test_a_named_fix_on_an_unhealthy_shadow_waits(world: World) -> None:
-    _paper_on_older(world)
+    world.samples_read = True
     world.checks.last_ping = None
     assert world.promote() == 0
-    assert world.reports == [None] and _pin(world) == OLDER
+    assert world.reports == [None] and _pin(world) == DIGEST
+    record = json.loads(world.paper.get(promotion_record_key(DIGEST)))
+    assert record["replay_owed"] == [] and record["waited_for_shadow"] is False
 
 
-@pytest.mark.parametrize("answer", [(128, ""), (0, "--output=x a subject\n")])
-def test_commits_git_cannot_list_refuse_the_named_fix(world: World, capsys, answer) -> None:
-    _paper_on_older(world)
-    code, out = answer
-    git = world.git_or_log
-    world.git_or_log = lambda args: _done(code, out) if args[0] == "log" else git(args)
-    assert world.promote() == 1
-    assert world.reports == [Reason.READ_FAILED] and _pin(world) == OLDER
-    assert "step 4 of 10" in capsys.readouterr().out
-
-
-def test_a_commit_s_subject_never_starts_a_line_of_its_own(world: World, capsys) -> None:
-    _paper_on_older(world)
-    world.logged = f"{'d' * 40} fix\r::error::x\x0b::error::y\u2028::error::z\n"
-    world.logged += f"{'e' * 40} fix ##[stop-commands]planted\n"
-    assert world.promote() == 0
-    out = capsys.readouterr().out
-    assert f"  {'d' * 40} fix?::error::x?::error::y?::error::z\n" in out
-    # The runner reads its older form of a command anywhere in a line.
-    assert "## [stop-commands]planted" in out and "##[" not in out
-
-
-@pytest.mark.parametrize("reason", ["", "a fix to the gate"], ids=["night", "by-hand"])
-@pytest.mark.parametrize("unread", [False, True], ids=["opened", "unread"])
-def test_a_sample_that_opens_while_the_run_reads_keeps_its_release(
-    world: World, monkeypatch, capsys, reason: str, unread: bool
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside-one-that-reads"])
+def test_a_sample_whose_record_cannot_be_read_refuses_and_pages(
+    world: World, capsys, beside: bool
 ) -> None:
     _paper_on_older(world)
-    world.samples_read, world.reason = True, reason
+    if beside:
+        plant_sample(world.paper)
+    _put(world.paper, sample_opened_key("paper1", "chan-2"), b"{")
+    world.samples_read = True
+    assert world.promote() == 1
+    assert world.reports == [Reason.READ_FAILED] and _pin(world) == OLDER
+    out = capsys.readouterr().out
+    assert "step 1 of 10 refused, for read-failed" in out
+    assert "chan-2: its opening could not be read" in out and "chan-1" not in out
+
+
+@pytest.mark.parametrize("already", [False, True], ids=["none-open", "one-open"])
+@pytest.mark.parametrize("unread", [False, True], ids=["opened", "unread"])
+def test_a_sample_that_opens_while_the_run_reads_leaves_the_release_to_the_next_run(
+    world: World, monkeypatch, capsys, already: bool, unread: bool
+) -> None:
+    _paper_on_older(world)
+    world.samples_read = True
+    if already:
+        plant_sample(world.paper)
     job = world.job()
     host_files = job.host_files
 
     def read_then_open() -> None:
         host_files()
         if unread:
-            _put(world.paper, sample_opened_key("paper1", "chan-1"), b"{")
+            _put(world.paper, sample_opened_key("paper1", "chan-2"), b"{")
         else:
-            plant_sample(world.paper)
+            plant_sample(world.paper, "chan-2")
 
     monkeypatch.setattr(job, "host_files", read_then_open)
     assert job() == (1 if unread else 0)
@@ -3549,71 +3454,21 @@ def test_a_sample_that_opens_while_the_run_reads_keeps_its_release(
     with pytest.raises(BlobMissing):
         world.paper.get(promotion_record_key(DIGEST))
     out = capsys.readouterr().out
-    assert "step 8 of 10" in out and "It opened, or stopped reading, while the run read" in out
+    assert "step 8 of 10" in out and "chan-2" in out
+    if not unread:
+        assert world.promote() == 0 and _pin(world) == DIGEST
+        record = json.loads(world.paper.get(promotion_record_key(DIGEST)))
+        owed = [one["registration"] for one in record["replay_owed"]]
+        assert owed == (["chan-1", "chan-2"] if already else ["chan-2"])
+        assert record["waited_for_shadow"] is True
 
 
-def test_a_second_sample_that_opens_while_a_run_by_hand_reads_keeps_its_release(
-    world: World, monkeypatch, capsys
-) -> None:
-    _paper_on_older(world)
-    world.samples_read = True
-    plant_sample(world.paper)
-    job = world.job()
-    host_files = job.host_files
-
-    def read_then_open() -> None:
-        host_files()
-        _put(world.paper, sample_opened_key("paper1", "chan-2"), b"{")
-
-    monkeypatch.setattr(job, "host_files", read_then_open)
-    assert job() == 1
-    assert world.reports == [Reason.READ_FAILED] and _pin(world) == OLDER
-    with pytest.raises(BlobMissing):
-        world.paper.get(promotion_record_key(DIGEST))
-    out = capsys.readouterr().out
-    assert "step 8 of 10" in out and "chan-2: its opening could not be read" in out
-
-
-@pytest.mark.parametrize("changed", ["replaced", "commits"])
-def test_a_record_that_names_another_replay_refuses(world: World, capsys, changed: str) -> None:
-    # A run by hand wrote its record and its pin write failed, and paper or the list has moved.
+def test_a_release_whose_pin_write_failed_goes_on_from_its_own_record(world: World) -> None:
     _paper_on_older(world)
     world.pin_fails = True
     assert world.promote() == 1 and _pin(world) == OLDER
     world.pin_fails = False
-    if changed == "commits":
-        world.logged = f"{'d' * 40} fix: another (#3)\n"
-    else:
-        other = "sha256:" + "7" * 64
-        write_deploy(world.shadow, other, commit="b" * 40, at="2026-12-01T14:00:00Z")
-        world.put_pin((json.dumps({"digest": other}) + "\n").encode())
-    assert world.promote() == 1
-    assert world.reports[-1] is Reason.CHECK_FAILED and _pin(world) != DIGEST
-    assert "does not hold the replay" in capsys.readouterr().out
-
-
-def test_the_dispatch_s_reason_reaches_the_run(monkeypatch) -> None:
-    given = {}
-
-    class Recorded:
-        def __init__(self, *args, **named) -> None:
-            given.update(named)
-
-        def __call__(self) -> int:
-            return 0
-
-    for name, value in (("RUN", "9-1"), ("HEALTHCHECKS_READ_KEY", "k"), ("COMMIT", COMMIT)):
-        monkeypatch.setenv(name, value)
-    monkeypatch.setattr(SCRIPT, "runs_main_head", lambda repo, commit: True)
-    monkeypatch.setattr(SCRIPT, "_client", lambda name: None)
-    monkeypatch.setattr("ithildinruntime.adapters.s3.S3Store", lambda client, bucket: None)
-    monkeypatch.setattr(SCRIPT, "Promote", Recorded)
-    sunday = datetime(2026, 12, 6, 19, 40, tzinfo=UTC)
-    longest = "r" * 1_000
-    for typed, read in (("  a fix ", "a fix"), ("   ", ""), (longest, longest)):
-        monkeypatch.setenv("REASON", typed)
-        assert SCRIPT.main([REPO], now=lambda: sunday) == 0
-        assert given["reason"] == read
+    assert world.promote() == 0 and _pin(world) == DIGEST
 
 
 def test_a_record_from_before_the_sample_never_hides_a_replay_owed(world: World, capsys) -> None:
@@ -3643,21 +3498,6 @@ def test_a_kept_record_that_owes_another_sample_never_hides_this_one_s_replay(
     assert "does not hold the replay" in capsys.readouterr().out
 
 
-def test_a_named_fix_whose_pin_write_failed_goes_on_from_its_own_record(world: World) -> None:
-    _paper_on_older(world)
-    world.pin_fails = True
-    assert world.promote() == 1 and _pin(world) == OLDER
-    world.pin_fails = False
-    assert world.promote() == 0 and _pin(world) == DIGEST
-
-
-def test_a_reason_with_no_sample_open_is_kept_and_owes_nothing(world: World) -> None:
-    world.sample = False
-    assert world.promote() == 0
-    record = json.loads(world.paper.get(promotion_record_key(DIGEST)))
-    assert record["reason"] == "a fix to the gate" and record["replay_owed"] == []
-
-
 def test_a_counted_session_with_a_halt_is_printed_and_holds_nothing_back(
     world: World, capsys
 ) -> None:
@@ -3679,48 +3519,9 @@ def test_a_drilled_session_s_halts_are_never_said_to_have_no_drill(world: World,
     assert "the counts leave out" in out and "no drill record names it" not in out
 
 
-def test_a_release_taken_during_a_sample_owes_its_replay_where_paper_has_no_pin(
-    world: World,
-) -> None:
-    assert _pin(world) is None and world.promote() == 0
-    record = json.loads(world.paper.get(promotion_record_key(DIGEST)))
-    assert [one["registration"] for one in record["replay_owed"]] == [OPEN.registration]
-    assert record["replaced"] is None and record["commits"] == []
-
-
-def test_one_unread_record_beside_a_readable_one_pages(world: World, capsys) -> None:
-    _paper_on_older(world)
-    plant_sample(world.paper)
-    _put(world.paper, sample_opened_key("paper1", "chan-2"), b"{")
-    world.samples_read, world.reason = True, ""
-    assert world.promote() == 1
-    assert world.reports == [Reason.READ_FAILED] and _pin(world) == OLDER
-    out = capsys.readouterr().out
-    assert "chan-1: it has opened" in out and "chan-2: its opening could not be read" in out
-
-
-def test_a_replaced_release_whose_commit_git_cannot_read_refuses(world: World, capsys) -> None:
-    write_deploy(world.shadow, OLDER, commit="--output=x")
-    world.put_pin((json.dumps({"digest": OLDER}) + "\n").encode())
-    assert world.promote() == 1
-    assert world.reports == [Reason.READ_FAILED] and _pin(world) == OLDER and world.ranges == []
-    assert "names no commit id git reads" in capsys.readouterr().out
-
-
 def test_a_session_with_no_halt_prints_no_line(world: World, capsys) -> None:
     assert world.promote() == 0
     assert "no drill record names it" not in capsys.readouterr().out
-
-
-@pytest.mark.parametrize("reason", ["r" * 1_001, "two\nlines", "a \x1b[31m color"])
-def test_a_reason_the_record_cannot_keep_on_one_line_promotes_nothing(
-    monkeypatch, capsys, reason: str
-) -> None:
-    for name, value in (("RUN", "9-1"), ("HEALTHCHECKS_READ_KEY", "k"), ("COMMIT", COMMIT)):
-        monkeypatch.setenv(name, value)
-    monkeypatch.setenv("REASON", reason)
-    assert SCRIPT.main([REPO], now=lambda: pytest.fail("the run went on")) == 1
-    assert "one-line reason" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(

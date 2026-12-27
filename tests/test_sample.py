@@ -1,10 +1,10 @@
 """Whether a registered sample is open, which keeps or drops the promotion's wait, for #693.
 
 The promotion to paper waits for shadow to be healthy on a digest only while paper has a
-registered sample open, and holds each new release while it does. These hold when a sample counts
-as open, for #910. They also fail where code, or the path of a tracked file outside the tests and
-the docs, names a registration while `sample_open` answers without reading a store, so the hold
-cannot be left off.
+registered sample open, and records the replay a release then owes. These hold when a sample
+counts as open, for #910. They also fail where code, or the path of a tracked file outside the
+tests and the docs, names a registration while `sample_open` answers without reading a store, so
+neither can be left off.
 """
 
 from __future__ import annotations

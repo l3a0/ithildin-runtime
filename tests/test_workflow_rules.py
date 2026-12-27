@@ -19,10 +19,9 @@ rule 6, "GitHub's tokens reach a role only from one workflow file on `main`", an
    word for word.
 4. A workflow with such a job runs on nothing but `WRITER_TRIGGERS`, and a push there is
    to `main` alone. A workflow `SCHEDULED` names runs on its schedule and a dispatch with no
-   input but those `DISPATCH_INPUTS` names, and nothing else, so a dispatch can name no
-   digest. The promotion script, not the trigger, keeps a dispatch out of paper's session
-   hours. Many events run `main`'s code on a stranger's act, `discussion`, `watch` and `fork`
-   among them, so the
+   inputs, and nothing else, so a dispatch can name no digest. The promotion script, not
+   the trigger, keeps a dispatch out of paper's session hours. Many events run
+   `main`'s code on a stranger's act, `discussion`, `watch` and `fork` among them, so the
    lint lists what is allowed rather than what is not. No workflow at all runs on
    `pull_request_target`, `workflow_run`, `issues` or `issue_comment`.
 5. Every action is pinned to a full commit hash, and every job calls only a workflow in
@@ -74,18 +73,14 @@ MAIN_CONDITIONS = {
     " && github.ref == 'refs/heads/main'"
     " && needs.paper-vm-inputs.outputs.changed == 'true'",
 }
-# The workflows whose job holding a token runs on a schedule or a dispatch with no input but
-# those `DISPATCH_INPUTS` names, and the one condition that keeps it to main. GitHub runs a
-# schedule on the default branch's head, and the condition says so for a reader. A branch's
-# dispatch runs the branch's own copy of the file, which can drop the condition, so what keeps
-# it out is the environment's rule that admits main alone and the role's trust, which names the
-# file on main.
+# The workflows whose job holding a token runs on a schedule or a dispatch with no inputs, and
+# the one condition that keeps it to main. GitHub runs a schedule on the default branch's head,
+# and the condition says so for a reader. A branch's dispatch runs the branch's own copy of the
+# file, which can drop the condition, so what keeps it out is the environment's rule that
+# admits main alone and the role's trust, which names the file on main.
 # 07-deployment.md's environment rule 6 adds the promotion job and the drift check's three
 # jobs to these lists.
 SCHEDULED = {"promote.yml", "drift.yml"}
-# What a dispatch of one may give. The promotion job takes the owner's reason, which it keeps in
-# the promotion's record, and nothing that names a digest.
-DISPATCH_INPUTS = {"promote.yml": {"reason"}}
 SCHEDULE_CONDITION = (
     "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')"
     " && github.ref == 'refs/heads/main'"
@@ -285,9 +280,8 @@ def problems(name: str, loaded: dict) -> list[str]:
         triggers = _triggers(loaded)
         if set(triggers) - {"workflow_dispatch"} != {"schedule"}:
             found.append(f"{name} runs on more than its schedule and a dispatch")
-        inputs = set((triggers.get("workflow_dispatch") or {}).get("inputs") or {})
-        if extra := sorted(inputs - DISPATCH_INPUTS.get(name, set())):
-            found.append(f"{name}'s dispatch takes {extra[0]} as an input")
+        if (triggers.get("workflow_dispatch") or {}).get("inputs"):
+            found.append(f"{name}'s dispatch takes an input")
     if writes and name != "board.yml" and name not in SCHEDULED:
         extra = set(_triggers(loaded)) - WRITER_TRIGGERS
         if extra:
@@ -642,10 +636,8 @@ def test_the_promotion_job_runs_on_its_schedule_and_a_dispatch_alone() -> None:
         "promote.yml runs on more than its schedule and a dispatch"
     ]
     promote = copy.deepcopy(_workflows()["promote.yml"])
-    promote[True]["workflow_dispatch"]["inputs"]["digest"] = {"required": True}
-    assert problems("promote.yml", promote) == ["promote.yml's dispatch takes digest as an input"]
-    # The reason is the promotion job's alone.
-    assert DISPATCH_INPUTS == {"promote.yml": {"reason"}}
+    promote[True]["workflow_dispatch"] = {"inputs": {"digest": {"required": True}}}
+    assert problems("promote.yml", promote) == ["promote.yml's dispatch takes an input"]
     promote = copy.deepcopy(_workflows()["promote.yml"])
     del promote[True]["schedule"]
     assert problems("promote.yml", promote) == [

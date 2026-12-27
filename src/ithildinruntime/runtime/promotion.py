@@ -1,9 +1,8 @@
 """What paper's promotion job reads and writes: shadow's health, paper's pin, the record.
 
 docs/architecture/07-deployment.md's environment rule 1 says shadow's release promotes to
-paper, and that while paper has a registered sample open each new release is held until the
-owner starts the job by hand with a reason, and then waits for shadow to be healthy on it.
-Environment rule 2 says what healthy means. `runtime.sample.open_samples` says which samples
+paper, waiting for shadow to be healthy on it only while paper has a registered sample open,
+and environment rule 2 says what healthy means. `runtime.sample.open_samples` says which samples
 are open. `scripts/promote_paper.py` runs the job's steps in order, and this module holds
 each step that reads or writes a bucket, so the tests drive them over a folder store.
 
@@ -53,12 +52,11 @@ each step that reads or writes a bucket, so the tests drive them over a folder s
    already lists the bucket, and refuses with `Reason.PAUSED`, so the page says a person's
    pause stands. A block or pause read that fails refuses, rather than reading as neither.
 5. **The promotion record**, created only where none exists, saying whether the run waited
-   for shadow's health, which sessions a drill halted, and, where the owner took the release
-   by hand while a sample was open, the reason, the replays it owes and every commit it
-   carries. A re-run finds its own, reads it back, and goes on where it names the same digest
-   and owes the same replays.
+   for shadow's health, which sessions a drill halted, and each open sample the release owes
+   a replay. A re-run finds its own, reads it back, and goes on where it names the same digest
+   and the replays this run owes.
 
-A digest a sample holds, or one not yet healthy, is `NotYet`, which pages nothing.
+A digest not yet healthy is `NotYet`, which pages nothing, because it waits for its sessions.
 Every other refusal is `Refused` with a `Reason`, which the job reports as its metric's
 dimension, so the page's first line names it.
 """
@@ -112,7 +110,6 @@ __all__ = [
     "DECISIONS",
     "LOOK_BACK",
     "SESSIONS",
-    "ByHand",
     "Check",
     "Checks",
     "Health",
@@ -129,7 +126,6 @@ __all__ = [
     "newest_digest",
     "not_blocked",
     "not_paused",
-    "pinned",
     "promotion_record",
     "shadow_digest",
     "taken",
@@ -172,7 +168,7 @@ class Refused(Exception):
 
 
 class NotYet(Exception):
-    """A digest that waits, for an open sample or for shadow's sessions, and pages nothing."""
+    """A digest shadow is not yet healthy on, which waits for its sessions and pages nothing."""
 
     def __init__(self, why: str) -> None:
         super().__init__(why)
@@ -218,22 +214,6 @@ class Health:
     waited: bool
     drilled: Mapping[str, Mapping[str, tuple[str, ...]]]
     halted: Mapping[str, Mapping[str, int]]
-
-
-@dataclass(frozen=True)
-class ByHand:
-    """What a release the owner took by hand carries, which its promotion record keeps.
-
-    `owed` names each sample that was open, as `runtime.sample.replays_owed` gives it, and the
-    sample's verdict waits for a replay of the release over its sessions. `replaced` is the
-    digest paper's pin named, and `commits` every commit of `main` after that digest's, newest
-    first, which the replay covers. All three are empty where no sample was open.
-    """
-
-    reason: str
-    owed: Sequence[Mapping[str, str]] = ()
-    replaced: str | None = None
-    commits: tuple[str, ...] = ()
 
 
 def unwaited(digest: str) -> Health:
@@ -301,22 +281,21 @@ def _is_day(run: str) -> bool:
 
 @dataclass(frozen=True)
 class Newest:
-    """The release a run by hand judges while a sample is open.
+    """The release a run judges while a sample is open.
 
-    `session` is the finished session it came from, or None where every run was passed over, and
-    then `digest` is the newest run's. `passed` names each run passed over, and why.
+    `passed` names each run passed over to find it, and why. Where every run was passed over,
+    `digest` is the newest run's.
     """
 
     digest: str
-    session: str | None
     passed: tuple[str, ...]
 
 
 def newest_digest(shadow: BlobStore, deployments: Iterable[str], now: datetime) -> Newest:
     """The release of shadow's newest finished session, and each run passed over to find it.
 
-    A run by hand during a sample judges this one, since shadow's pin moves with every merge and
-    a release merged since the session has none to be healthy on. Two runs are passed over,
+    A run during a sample judges this one, since shadow's pin moves with every merge and a
+    release merged since the session has none to be healthy on. Two runs are passed over,
     because `healthy` counts neither, so either would keep an earlier healthy release from paper:
     a market holiday's, which holds no decision, and a session a drill halted. A run with no
     decision on a trading day, an early close included, is never passed over, because its release
@@ -342,14 +321,14 @@ def newest_digest(shadow: BlobStore, deployments: Iterable[str], now: datetime) 
             day = date.fromisoformat(run)
             closed = table.first <= day <= table.last and day not in table.sessions
             if not (closed and plan.pings):
-                return Newest(release, where, tuple(passed))
+                return Newest(release, tuple(passed))
             passed.append(f"{where} on {release}, which held no decision")
             continue
         keys = drilled(shadow, release, now).get((deployment, run))
         if keys is None:
-            return Newest(release, where, tuple(passed))
+            return Newest(release, tuple(passed))
         passed.append(f"{where} on {release}, which a drill halted, by {' and '.join(keys)}")
-    return Newest(runs[0][2], None, tuple(passed))
+    return Newest(runs[0][2], tuple(passed))
 
 
 def shadow_digest(shadow: BlobStore) -> str:
@@ -404,17 +383,6 @@ def taken(paper: BlobStore, shadow: BlobStore, digest: str) -> str | None:
             "so paper keeps it"
         )
     return None
-
-
-def pinned(paper: BlobStore) -> str | None:
-    """The digest paper's pin names, or None where paper has no pin."""
-    pin = _read(paper, release_pin_key(), "paper's pin")
-    if pin is None:
-        return None
-    digest = _field(pin, "digest")
-    if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
-        raise Refused(Reason.CHECK_FAILED, "paper's pin names no digest")
-    return digest
 
 
 def _deployed_at(shadow: BlobStore, digest: str, which: str) -> datetime:
@@ -816,15 +784,15 @@ def promotion_record(
     commit: str,
     run: str,
     now: datetime,
-    by_hand: ByHand | None = None,
+    owed: Sequence[Mapping[str, str]] = (),
 ) -> bool:
     """Create the promotion record, or read back an earlier run's. True where it is new.
 
-    One kept from before refuses where this run owes a replay and the record does not: it names
-    another open sample, another release replaced or other commits. The record is never
-    rewritten, so the sample's verdict would wait for the wrong replay, or for none.
+    `owed` names each open sample the release owes a replay, as `runtime.sample.replays_owed`
+    gives it, and the sample's verdict waits for a replay of the release over its sessions. A
+    record kept from before that leaves one out refuses, because the record is never rewritten
+    and the verdict would wait for no replay.
     """
-    owed = [dict(one) for one in by_hand.owed] if by_hand else []
     record = {
         "format": 1,
         "digest": health.digest,
@@ -835,10 +803,7 @@ def promotion_record(
             d: {run: list(keys) for run, keys in runs.items()} for d, runs in health.drilled.items()
         },
         "waited_for_shadow": health.waited,
-        "reason": by_hand.reason if by_hand else None,
-        "replay_owed": owed,
-        "replaced": by_hand.replaced if by_hand else None,
-        "commits": list(by_hand.commits) if by_hand else [],
+        "replay_owed": [dict(one) for one in owed],
         "run": run,
         "at": now.astimezone(UTC).isoformat().replace("+00:00", "Z"),
     }
@@ -866,11 +831,7 @@ def promotion_record(
         for one in (held if isinstance(held, list) else [])
         if isinstance(one, dict)
     }
-    same = by_hand is None or (
-        _field(kept, "replaced") == by_hand.replaced
-        and _field(kept, "commits") == list(by_hand.commits)
-    )
-    if owed and ({one["registration"] for one in owed} - names or not same):
+    if {one["registration"] for one in owed} - names:
         raise Refused(
             Reason.CHECK_FAILED,
             "the digest's promotion record is an earlier run's and does not hold the replay this "
