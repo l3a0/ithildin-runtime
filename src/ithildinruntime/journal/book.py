@@ -1306,7 +1306,8 @@ def _close(step: Step, record: CloseEntry, entry: JournalEntry) -> None:
     Each check is here from the first release that reads a close, because one
     added later could refuse an entry already stored. The read has to follow
     the trade, since a plan on an earlier read would size its orders on the
-    book before it. What the journal cannot show, such as the version
+    book before it, and to be the decision's own, since fills may have moved
+    the book after another's. What the journal cannot show, such as the version
     `off.json` is, stays with the send, and whether an order's side and size
     close the position stays with the gate.
     """
@@ -1326,6 +1327,11 @@ def _close(step: Step, record: CloseEntry, entry: JournalEntry) -> None:
             f"entry {seq} closes {strategy!r} for entry {record.fill} on the read at entry "
             f"{record.read}, synced through entry {record.synced}, and a close is planned on a "
             "read of the broker made after the trade it closes for"
+        )
+    if (read_for := view.reads[record.read].decision_at) != at:
+        raise Halt(
+            f"entry {seq} closes {strategy!r} at {when} on the read at entry {record.read}, "
+            f"which is of the decision at {read_for.isoformat()}"
         )
     legs: set[InstrumentId] = set()
     for place, order in enumerate(record.orders, start=1):

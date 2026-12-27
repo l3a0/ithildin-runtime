@@ -373,6 +373,7 @@ def test_a_closes_orders_are_among_the_newest_runs() -> None:
     a_run(store)
     add(journal, read())
     started_by = bring_in(journal, fill("x::1", "x-1", 4), account=NAME)
+    add(journal, read(DECISION))
     leg = planned(1, -4, at=DECISION)
     ours = close(leg, fill=started_by, at=DECISION, deployment="shadow", run=RUN)
     seq = add(journal, ours)

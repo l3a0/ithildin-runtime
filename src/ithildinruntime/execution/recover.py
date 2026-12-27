@@ -579,7 +579,8 @@ def fills_since(view: View) -> datetime:
 
     1. The newest recover read whose decision has a `decision` entry after it. A
        read alone proves nothing, because a recover that stored one and then
-       halted journaled no fill of it.
+       halted journaled no fill of it. A `close` of that decision does not count,
+       which only asks from an earlier time.
     2. The `sending` of the oldest order that has not ended.
     """
     opened = view.opened_at

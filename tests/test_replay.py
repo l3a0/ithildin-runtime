@@ -1217,7 +1217,8 @@ def test_4_a_close_only_shadow_planned_differs(made: Replaying) -> None:
     trade, _ = _brokers_trade(made)
     at = stopped_on_shadow(made)
     after = at + timedelta(minutes=1)
-    seen = journaled(made, read(after), after)
+    view = Journal(made.made.store, ACCOUNT, WRITER).view()
+    seen = view.decisions[view.decided[at]].read
     order = _intent(client_order_id=order_id(NAME, at, 1))
     changes = {"deployment": DEPLOYMENT, "run": RUN, "strategy": NAME, "at": at}
     journaled(made, close(order, fill=trade, read=seen, **changes), after)

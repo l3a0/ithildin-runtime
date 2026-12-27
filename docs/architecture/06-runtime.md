@@ -2046,7 +2046,7 @@ The read after the close runs in six steps, in the stage `execution/close`. The 
 2. It sorts nothing until the sort of [#306](https://github.com/l3a0/ithildin-runtime/issues/306) is built, which is deferred until the Live step.
 3. It journals the fills and each record as an outside entry.
 4. It reconciles, then reads the account's settings and judges them as recover does, and a difference pages and holds nothing.
-5. It stores a result naming each order of the session's decisions as settled or still open.
+5. It stores a result naming each order the session's decisions and closes planned as settled or still open.
 6. Monitoring's daily report reads that result, and the supervisor waits for it and for the comparison with a replay of the same day before it stores the stop, as it waits for every stage's.
 
 In shadow the read finds the market-on-close order open, which counts as read, because the simulator fills one only once a decision's prices hold the session's close.
