@@ -18,9 +18,9 @@ The version is one SHA-256 over five parts.
 3. **The cost model's code**: `cost/model.py`, followed the same way.
 4. **What a cost comes to**: what `_NAMED` lists in `core/records.py`, whose
    `CostSchedule.estimate` does the arithmetic. The list holds the base class and the
-   function that build every record, so an edit to either changes the version too. No order
-   depends on a cost, so a replay of a sample's orders would never show a change, though
-   the sample's measures rest on it.
+   function that build every record in that file, so an edit to either changes the version
+   too. No order depends on a cost, so a replay of a sample's orders would never show a
+   change, though the sample's measures rest on it.
 5. **How a daily result is worked out**: `core/results.py`, and what `_NAMED` lists in
    `core/exact.py`, the arithmetic it uses, and in `core/sessions.py`, which reads the
    calendar and says which session a fill counts in. A replay compares orders alone, so it

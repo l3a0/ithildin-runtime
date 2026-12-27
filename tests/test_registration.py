@@ -640,7 +640,7 @@ def test_all_a_covered_function_uses_in_its_file_is_covered_or_named_here(
                 if isinstance(n, ast.Attribute)
                 and isinstance(n.value, ast.Name)
                 and n.value.id == "self"
-                and n.attr in vars(SessionTable)
+                and hasattr(SessionTable, n.attr)
             }
         used |= {n.id for n in ast.walk(node) if isinstance(n, ast.Name)} & set(top)
     assert used - set(named) == outside
@@ -648,15 +648,30 @@ def test_all_a_covered_function_uses_in_its_file_is_covered_or_named_here(
 
 
 @pytest.mark.parametrize(
-    ("file", "name"),
-    [("sessions.py", "Session"), ("records.py", "Fill"), ("records.py", "BrokerRecord")],
+    ("file", "name", "bases"),
+    [
+        ("sessions.py", "Session", []),
+        ("records.py", "Fill", ["_Record"]),
+        ("records.py", "BrokerRecord", ["_Record"]),
+    ],
 )
-def test_a_shape_outside_the_version_does_no_arithmetic(file: str, name: str) -> None:
-    # A method there could change a price or a session with the version left as it was.
+def test_a_shape_outside_the_version_does_no_arithmetic(
+    file: str, name: str, bases: list[str]
+) -> None:
+    # A method or a base there could change a price or a session with the version unchanged.
     body = ast.parse((PACKAGE / "core" / file).read_text()).body
     (shape,) = [n for n in body if isinstance(n, ast.ClassDef) and n.name == name]
     fields = shape.body[1:] if ast.get_docstring(shape) else shape.body
     assert {type(n) for n in fields} == {ast.AnnAssign}
+    assert [ast.unparse(base) for base in shape.bases] == bases
+
+
+def test_the_calendars_table_is_built_by_no_code_outside_the_version() -> None:
+    body = ast.parse((PACKAGE / "core" / "sessions.py").read_text()).body
+    (table,) = [n for n in body if isinstance(n, ast.ClassDef) and n.name == "SessionTable"]
+    methods = [n.name for n in table.body if isinstance(n, ast.FunctionDef)]
+    assert table.bases == []
+    assert [name for name in methods if name.startswith("__")] == []
 
 
 def test_2_an_annotated_constant_can_be_covered_by_name(
