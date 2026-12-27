@@ -2258,7 +2258,7 @@ A schedule maps each instrument the strategy trades to a list of terms. Each `Co
 | `fixed` | The cost of one trade, however large |
 | `per_share` | The cost of each share |
 | `per_dollar` | The cost of each dollar traded, such as 0.0000206 for the SEC's fee of $20.60 per million dollars sold, in force from 2026-04-04 ([advisory 2026-2](https://www.sec.gov/rules-regulations/fee-rate-advisories/2026-2)) |
-| `source` | A dated published text, or `placeholder:` and the reason no such text was read |
+| `source` | A dated published text, `Assumed` and how the figure was worked out, or `placeholder:` and the reason there is neither |
 
 ##### How a trade's cost is worked out
 
@@ -2268,7 +2268,7 @@ A schedule maps each instrument the strategy trades to a list of terms. Each `Co
 
 Each strategy's terms are the `[cost]` section of its tracked file, so they are the same in backtest, shadow, paper and live, and the schedule's header names them by its `release` and `config_hashes`. That pair is the cost model's version. No simulated fill calibrates a term.
 
-`chan_bollinger.toml` holds the fees its live broker, Alpaca, passes on, at the rates published by 2026-12-26 for January 2027, and a gap. The SEC resets its rate for each fiscal year, and the consolidated audit trail's rates change about once a year. So a sample that runs longer outlives both, and a changed term closes the sample. Alpaca's own schedule still shows the audit trail's rates of 2026.
+`chan_bollinger.toml` holds the fees its live broker, Alpaca, passes on, at the rates published by 2026-12-26 for January 2027, and a gap. The rates change on their own dates, and a changed term closes a sample. The consolidated audit trail's plan expects a new rate in place of one of its three for the second half of 2027. The SEC resets its rate for each fiscal year, and none was found for fiscal 2027. So a sample still open in July 2027, or sooner for the SEC's, outlives a term. Alpaca's own schedule still shows the audit trail's rates of 2026.
 
 The gap is assumed. The strategy's orders fill in the closing auction, and no fill of one has been recorded. So half the quoted spread at close−20 stands in for it, averaged over the recorded sessions whose quotes a decision accepts, which `runtime.quoted_spread` works out ([Work out a strategy's gap terms](../what-a-person-runs.md#work-out-a-strategys-gap-terms)). The figure is exploratory. An auction crosses no quoted spread, so it is more likely too high than too low, and the market's own move over the last 20 minutes is in no term.
 

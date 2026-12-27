@@ -12,7 +12,8 @@ midpoint.
 
 The figure holds only for a strategy that decides at close−20 and whose every
 order fills in the closing auction, so a strategy whose `[execution]` section
-sends any other order is refused.
+holds anything but `order = "market_on_close"` is refused. The command does not
+check the time a strategy decides at, so whoever runs it does.
 
 It reads a folder that holds a copy of marketlake's lake, the one
 `runtime.quote_refusals` reads, so it needs no credential. How it works, in
@@ -140,8 +141,9 @@ def measure(
     """Read each session's quotes at close−20 as a decision does on a sealed day, or a `Halt`."""
     if dict(strategy.section("execution")) != AT_THE_CLOSE:
         raise Halt(
-            f"strategy {strategy.name} sends orders outside the closing auction, and half the "
-            "spread at close−20 stands in only for a fill inside it"
+            f'strategy {strategy.name} does not hold order = "market_on_close" alone under '
+            "[execution], and half the spread at close−20 stands in only for a fill in the "
+            "closing auction"
         )
     limits = data_settings([strategy]).quotes
     if set(limits) != set(strategy.instruments):

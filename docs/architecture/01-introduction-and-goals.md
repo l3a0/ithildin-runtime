@@ -171,13 +171,14 @@ changes none of them.
    The sketch, also from the blog post, shows why the divisor matters. Look
    for the days one divisor's dot crosses +1 and the other's does not.
 4. The replication charges no transaction cost, and this strategy's
-   configuration, `chan_bollinger.toml`, holds the real ones, as
+   configuration, `chan_bollinger.toml`, holds its broker's
+   fees and an assumed gap, as
    [Where the figures come from](05-building-blocks.md#where-the-figures-come-from)
    says. So test 1 reads that file with every figure of its cost terms set to
    zero and nothing else changed. A second run over the same sessions reads the
    file as it stands and sends the same orders, because no stage weighs a cost
    yet. A strategy's file is the same in every environment, so paper estimates
-   the real terms.
+   those terms.
 5. The replication drops its first 20 rows, although the regression can be
    fitted on the 20th, 2006-05-23. Without that row's spread, 2006-06-20, the
    19th row it keeps, has no z-score there. A decision on that session would

@@ -45,10 +45,13 @@ max_spread_share = 0.002
 #   three, so the terms add them.
 # - FINRA charges nothing from 2026-10-01 to 2026-12-31, so its term is the rate
 #   that returns on 2027-01-01.
-# - The audit trail's term adds the three rates filed for January 2027. Alpaca's
-#   schedule still shows 2026's sum, 0.000003.
-# - The SEC resets its rate for each fiscal year and the audit trail's rates
-#   change about once a year, so a long sample outlives both.
+# - The audit trail's term adds three rates. Two are filed for January 2027. The
+#   third, 0.000002, began in May 2026 and the plan estimates it lasts about two
+#   years. Alpaca's schedule still shows 2026's sum, 0.000003.
+# - The rates change on their own dates. The plan expects a new rate in place of
+#   0.000008 for the second half of 2027, and the SEC resets its rate for each
+#   fiscal year and has published none for 2027 that was found. So a sample that is
+#   still open in July 2027, or sooner for the SEC's, outlives a term.
 # - The gap from the midpoint to a fill is assumed and exploratory. The orders fill
 #   in the closing auction and no such fill has been recorded, so half the quoted
 #   spread at close−20 stands in for it, as a share of the midpoint. An auction
@@ -95,7 +98,7 @@ side = "both"
 fixed = 0
 per_share = 0.000031
 per_dollar = 0
-source = "Consolidated audit trail fees per share filed for January 2027, the sum of 0.000008 in fee alert 2026-3, 0.000002 in 2026-2 and 0.000021 in 2026-4, https://www.catnmsplan.com/cat-fee-alerts, read 2026-12-26"
+source = "Consolidated audit trail fees per share for January 2027, the sum of 0.000008 in fee alert 2026-3, 0.000002 in 2026-2 and 0.000021 in 2026-4, https://www.catnmsplan.com/cat-fee-alerts, read 2026-12-26"
 
 [[cost.GLD]]
 kind = "gap"
@@ -135,7 +138,7 @@ side = "both"
 fixed = 0
 per_share = 0.000031
 per_dollar = 0
-source = "Consolidated audit trail fees per share filed for January 2027, the sum of 0.000008 in fee alert 2026-3, 0.000002 in 2026-2 and 0.000021 in 2026-4, https://www.catnmsplan.com/cat-fee-alerts, read 2026-12-26"
+source = "Consolidated audit trail fees per share for January 2027, the sum of 0.000008 in fee alert 2026-3, 0.000002 in 2026-2 and 0.000021 in 2026-4, https://www.catnmsplan.com/cat-fee-alerts, read 2026-12-26"
 
 [[cost.USO]]
 kind = "gap"

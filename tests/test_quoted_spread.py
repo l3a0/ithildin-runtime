@@ -48,7 +48,8 @@ SIDES: Mapping[date, Mapping[str, tuple[float, float]]] = {
     WIDER: {"GLD": (199.84, 200.16), "USO": (24.9775, 25.0225)},
     # USO's 0.24 on 50 is 0.0048 of the midpoint, past the 0.002 the file writes.
     REFUSED: {"GLD": (99.99, 100.01), "USO": (49.88, 50.12)},
-    OLD: {"GLD": (99.99, 100.01), "USO": (49.99, 50.01)},
+    # Refused for its age and for USO's width, so one session counts under two reasons.
+    OLD: {"GLD": (99.99, 100.01), "USO": (49.88, 50.12)},
     UNSHARED: {"GLD": (99.99, 100.01), "USO": (49.99, 50.01)},
 }
 
@@ -88,7 +89,7 @@ def test_each_sessions_half_spread_is_the_hand_calculations(lake: Path, tmp_path
     assert found.halves(USO) == [d("0.0002"), d("0.0008"), d("0.0009")]
     assert found.refused == {
         REFUSED: {"too wide"},
-        OLD: {"too old"},
+        OLD: {"too old", "too wide"},
         UNSHARED: {"no capture every instrument shares"},
     }
 
@@ -110,7 +111,7 @@ PRINTED = """\
 Half the quoted spread at close−20 is an assumed stand-in for the gap from the midpoint to a fill \
 in the closing auction, which no fill has measured. 3 of 6 sessions are counted, those whose \
 sealed quotes a decision under strategies/chan_bollinger.toml accepts. Sessions refused, by \
-reason: no capture every instrument shares, 1; too old, 1; too wide, 1. The manifest's SHA-256 is \
+reason: no capture every instrument shares, 1; too old, 1; too wide, 2. The manifest's SHA-256 is \
 `{manifest}`.
 
 **Table:** Half the spread as a share of the midpoint, over the counted sessions, exploratory
@@ -192,13 +193,36 @@ def test_too_few_sessions_for_a_mean_stop_the_run(lake: Path) -> None:
     code, out, err = run(lake, last=NARROW)
     assert (code, out) == (1, "")
     assert "1 sessions hold quotes a decision accepts, and a mean needs 2" in err
+    code, out, err = run(lake, last=WIDE)
+    assert (code, err) == (0, "") and "2 of 2 sessions are counted" in out
 
 
 def test_a_strategy_with_an_order_outside_the_closing_auction_is_refused(tmp_path: Path) -> None:
     # `drill_rest` closes at the auction and opens with a market order that fills at once.
     code, out, err = run(tmp_path, "--strategy", "drill_rest")
     assert (code, out) == (1, "")
-    assert "drill_rest sends orders outside the closing auction" in err
+    assert 'drill_rest does not hold order = "market_on_close" alone under [execution]' in err
+
+
+def test_a_strategy_that_closes_outside_the_auction_is_refused(tmp_path: Path) -> None:
+    data = (STRATEGIES / "chan_bollinger.toml").read_bytes()
+    alone = b'order = "market_on_close"\n'
+    assert data.count(alone) == 1
+    more = alone + b'close_order = "market"\nclose_minutes = 20\n'
+    mixed = parse_strategy("mixed", data.replace(alone, more))
+    with pytest.raises(Halt, match="mixed does not hold"):
+        qs.measure(FolderBucket(tmp_path), tmp_path / "m", mixed, NARROW, OLD, clock=Clock())
+
+
+def test_an_error_that_names_folders_prints_none(
+    lake: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*args: object, **kwargs: object) -> None:
+        raise OSError(f"{lake}/manifest.jsonl and /elsewhere/x went missing")
+
+    monkeypatch.setattr(qs, "measure", broken)
+    said = "quoted_spread: OSError: <lake>/manifest.jsonl and <path> went missing\n"
+    assert run(lake) == (1, "", said)
 
 
 def test_a_strategy_that_writes_no_quote_limits_is_refused(tmp_path: Path) -> None:

@@ -1184,7 +1184,7 @@ In the sessions read, at each time run, a limit at or above the narrowest step i
 
 ### Work out a strategy's gap terms
 
-A gap term in a strategy's `[cost]` section says what an order pays between the quote's midpoint and its fill. `chan_bollinger`'s orders fill in the closing auction and no such fill has been recorded, so half the quoted spread at close−20 stands in for it. This command works the stand-in out from recorded quotes, so anyone holding the same copy of the lake gets the same figures. It serves only a strategy that decides at close−20 and sends every order to the closing auction, and it refuses one whose `[execution]` section sends any other order.
+A gap term in a strategy's `[cost]` section says what an order pays between the quote's midpoint and its fill. `chan_bollinger`'s orders fill in the closing auction and no such fill has been recorded, so half the quoted spread at close−20 stands in for it. This command works the stand-in out from recorded quotes, so anyone holding the same copy of the lake gets the same figures. It serves only a strategy that decides at close−20 and sends every order to the closing auction, and it refuses one whose `[execution]` section holds anything but `order = "market_on_close"`. It does not check the time the strategy decides at, so whoever runs it does.
 
 #### When to run it
 

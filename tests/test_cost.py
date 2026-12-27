@@ -545,7 +545,8 @@ def test_chans_tracked_terms_cost_what_a_hand_calculation_gives(
 def test_each_of_chans_tracked_terms_alone() -> None:
     """Each figure by what it charges, so two wrong ones cannot cancel in a sum.
 
-    Each source names its fee and its figure, so a term never cites another's text.
+    Each source names its own fee, and the gap's the sessions it rests on, so a term
+    never cites another's text or an older window.
     """
     for instrument, gap in ((GLD, "0.000026"), (USO, "0.00014")):
         terms = tracked_chan().terms[instrument]
@@ -558,7 +559,8 @@ def test_each_of_chans_tracked_terms_alone() -> None:
         ]
         said = ("No commission", "SEC fee of $20.60 per million", "FINRA trading activity fee")
         said += ("the sum of 0.000008 in fee alert 2026-3, 0.000002 in 2026-2 and 0.000021",)
-        for text, term in zip(said, terms, strict=False):
+        said += ("over 32 of the 38 sessions from 2026-11-02 to 2026-12-24",)
+        for text, term in zip(said, terms, strict=True):
             assert text in term.source
 
 
