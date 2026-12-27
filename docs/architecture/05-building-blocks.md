@@ -851,9 +851,13 @@ classDiagram
         +HardCaps caps
         +Valuation or None valuation
         +StopState stop
-        +JournalEntry or None close_entry
+        +PlannedClose or None close_entry
         +str or None stress_of
         +Book or None loss_book
+    }
+    class PlannedClose {
+        +str strategy
+        +list~OrderIntent~ orders
     }
     class StopState {
         <<enumeration>>
@@ -1036,7 +1040,8 @@ classDiagram
     SendOutcome o-- StrategySent
     SendOutcome o-- Remainder
     StrategySent --> StrategyEnd
-    GateInputs o-- JournalEntry
+    GateInputs o-- PlannedClose
+    PlannedClose o-- OrderIntent
 ```
 
 #### The records a journal entry's body holds
@@ -1342,7 +1347,6 @@ classDiagram
         +unowned(Fill) str or None
         +acknowledged(broker_order_id) OrderRecord or None
         +closing(strategy) int or None
-        +close_entry(seq) JournalEntry or None
     }
     class Account {
         -Journal journal
@@ -1358,7 +1362,7 @@ classDiagram
     }
     class Controls {
         -BlobStore store
-        +stopping(where, tries, with_stop) Stopping or None
+        +stopping(where, tries, with_stop, closing) Stopping or None
         +stop(tries) StopState
     }
     class OrderPath {
@@ -1895,7 +1899,7 @@ flowchart LR
     book --> gate
     inputs --> gate
     journal -->|"OrderPath replays it<br/>just before each check"| book
-    journal -->|"for a close, OrderPath reads its entry,<br/>never from the order or a caller"| inputs
+    journal -->|"for the close after a broker's trade,<br/>OrderPath reads the entry that plans it"| inputs
     caps -->|"core.parse_caps reads it before each check,<br/>and halts on a field it refuses"| inputs
     v -->|"OrderPath reads the file's Valuation"| inputs
     stop -->|"OrderPath reads the stop's state before each check"| inputs
@@ -1913,9 +1917,9 @@ flowchart LR
 3. The strategy's `Constraints`.
 4. `now`, the send stage's reading of the `Clock` port when it hands the order over, the history clock in a backtest, which the gate compares with the cutoff.
 5. The book, which the journal's replay gives. It names each instrument with an order in doubt, and each entry that corrected it. The order path hands the whole account's book, a contract-suite run's orders included, so every cap counts them.
-6. A `GateInputs`, which holds the hard caps, the session's `Valuation`, the loss stop's state and, for a close, its close entry. It also names the strategy whose stress record holds the caps for a contract-suite run's order, and the strategies' book alone, on which the day's loss is measured, because V values that book alone. The gate halts where that book was read through another journal entry than the book it checks, or holds an instrument the checked book's marks leave out.
+6. A `GateInputs`, which holds the hard caps, the session's `Valuation`, the loss stop's state and, for an order of the close after a broker's trade, a `PlannedClose`. That holds two fields of the `close` entry that plans the order: its strategy and its orders. `GateInputs` also names the strategy whose stress record holds the caps for a contract-suite run's order, and the strategies' book alone, on which the day's loss is measured, because V values that book alone. The gate halts where that book was read through another journal entry than the book it checks, or holds an instrument the checked book's marks leave out.
 
-`OrderPath` reads the loss stop's state and hands it to the gate, as [What happens when the stop fires](06-runtime.md#what-happens-when-the-stop-fires) says. For a close it reads the entry from the journal, never from the order or a caller, under the rule that a broker's own trade closes the whole position ([A fill is measured from the decision](../design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control)). The gate refuses every order handed a close entry until [#117](https://github.com/l3a0/ithildin-runtime/issues/117) reads one. It needs no field for the owner's confirmation, because the book already halts on an `outside_fill` the owner's record does not confirm.
+`OrderPath` reads the loss stop's state and hands it to the gate, as [What happens when the stop fires](06-runtime.md#what-happens-when-the-stop-fires) says. For an order of the close after a broker's trade it reads the `close` entry from the journal, never from the order or a caller, under the rule that a broker's own trade closes the whole position ([A fill is measured from the decision](../design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control)). [Which orders a stop refuses](06-runtime.md#which-orders-a-stop-refuses) says when that entry covers the order and what the gate then lets past. The gate needs no field for the owner's confirmation, because the book already halts on an `outside_fill` the owner's record does not confirm.
 
 Every argument of `check` is journaled with its verdict, by value, by hash, or for the book, the order and a close entry by an earlier entry, so that the verdict can be computed again. The stress records are no argument and no entry holds them, so the verdict carries `stress_move`, the one the check used. The `verdict` entry and [the view through the entry before it](#a-view-is-one-reading-of-the-journal) are that form, and `OrderPath` journals it. `rebuilt` in `tests/support/order_world.py` works a sent order's answer out again from its `verdict` entry alone, with the second implementation in `tests/support/gate_oracle.py`.
 
@@ -1925,8 +1929,8 @@ A halt says an input is absent, stale or invalid, so nothing can be concluded. A
 
 A refusal names the first of these that applies, so the same order always names the same limit.
 
-1. The stop, in any state but absent, whoever placed the order.
-2. A close entry.
+1. A close entry that does not cover the order it plans.
+2. The stop, in any state but absent, whoever placed the order. A fired one refuses no order its close entry covers, and one that could not be read refuses that order too.
 3. An order in doubt on the same instrument.
 4. An order that names no strategy, which has no position to count a worst loss against.
 5. The seven limits, in the order of the table below. A figure at its limit passes, for all seven. Between the loss stop and the market-on-close cutoff the gate reads one state, `SPLIT`: an order that adds on an instrument for which the snapshot holds a known split row whose first session is on or after the decision's, on bars that leave it unaccounted for, as the design doc's rule that [a split reads as neither a gain nor a loss](../design.md#a-backtest-names-what-it-could-not-have-traded-and-each-model-states-how-it-fails) says. It carries no figure.
@@ -1954,7 +1958,7 @@ Each instrument has a range: what the account would hold if only its open sales 
 | `max_gross` | The account's dollars, long plus short | Each instrument's further end at its mark, summed | Yes |
 | `max_open_orders` | Orders approved that have not ended | Every open order, and the one being checked | No |
 | `max_net` | A leg left alone under the stress move | Every low end summed at its mark, and every high end, signed across instruments, whichever sum is further from zero | Yes |
-| `loss_stop` | The day's loss past which every order is refused | V less the strategies' cash and each of their positions at its mark, with a contract-suite run's share left out | Yes |
+| `loss_stop` | The day's loss past which every order is refused, apart from one its close entry covers | V less the strategies' cash and each of their positions at its mark, with a contract-suite run's share left out | Yes |
 | `moc_cutoff`, in minutes before the close | A market-on-close order sent too late to cancel its partner | The instant that many minutes before the close, against `now` | No |
 
 `max_net` and the worst loss assume the stress move, as [the hold leaves it](#how-the-caps-are-held-to-the-stress-moves-record). `loss_stop` assumes nothing about a price between two decisions, so a loss can pass it by whatever the price moves in that time. The other five assume no move and bound what is sent or held.
@@ -2128,7 +2132,7 @@ The journal's entries, applied in order from the first, give the account's `Book
 | `in_doubt` | Each instrument with an order that may or may not be with the broker. A `sending` entry with nothing after it is one |
 | `corrections` | One `Correction` per entry that moved cash or a position by anything but the platform's own fill or a listed broker record, in order. No kind built so far is one, since an `outside_record` is a listed record, so it is empty until [#227](https://github.com/l3a0/ithildin-runtime/issues/227) builds a correction of a fill |
 
-The gate reads two facts from `corrections`: the newest correction's number against the valuation's, and the newest one that moved a position against the close of the valuation's session. The list tells a deposit from a broker's trade behind it, so [#117](https://github.com/l3a0/ithildin-runtime/issues/117) can excuse the trade without excusing the deposit. The book carries no realised profit, because nothing reads one.
+The gate reads two facts from `corrections`: the newest correction's number against the valuation's, and the newest one that moved a position against the close of the valuation's session. Both hold the close after a broker's trade as they hold any order. A broker's trade the owner confirmed is no correction, because its fills enter the book as fills. The book carries no realised profit, because nothing reads one.
 
 ##### A view is one reading of the journal
 

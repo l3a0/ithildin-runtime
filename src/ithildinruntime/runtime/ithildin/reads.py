@@ -113,6 +113,7 @@ from ithildinruntime.journal import (
     ClearEntry,
     Dispute,
     Journal,
+    NoFiringHeld,
     OutsideFill,
     StopClearedEntry,
     StrategyOffEntry,
@@ -515,7 +516,10 @@ def _stop(read: _Reader, account: Account, view: View | None, now: datetime) -> 
 def _stop_state(read: _Reader, account: Account, latch: Latched) -> StopState | None:
     """The loss stop's state as execution reads it, or `None` where its blob failed, said."""
     key = loss_stop_key(account.name)
-    state, error = read_stop(latch, lambda: read.store.get(key))
+    state, error = read_stop(latch, lambda: read.store.get(key), account.name)
+    if isinstance(error, NoFiringHeld):
+        # The store gave the blob, so the clear works on it, and the entry to clear is named.
+        return StopState.FIRED
     if error is not None:
         read.failed("loss stop's blob, which execution then reads as fired,", error)
         return None

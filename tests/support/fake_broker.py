@@ -44,6 +44,9 @@ from ithildinruntime.core import (
 
 __all__ = ["FakeBroker", "Refused", "check", "copy", "made", "raising", "says"]
 
+# The kinds of entry whose orders a send stage plans and sends.
+_PLANS = ("decision", "close")
+
 # Every fake broker the running test built, which conftest.py checks and clears.
 made: list[FakeBroker] = []
 
@@ -104,12 +107,12 @@ class FakeBroker:
         wrong = []
         if not any(b["kind"] == "verdict" and b["verdict"]["approved"] for b in about):
             wrong.append(f"{name} has no approval in the journal")
-        moving = [b["kind"] for b in about if b["kind"] != "decision"]
+        moving = [b["kind"] for b in about if b["kind"] not in _PLANS]
         if not moving or moving[-1] != "sending":
             wrong.append(f"{name} has no sending stored as its newest entry")
         if any(order.client_order_id == name for order in self.had):
             wrong.append(f"{name} has been here before")
-        plans = [o for b in bodies if b["kind"] == "decision" for o in b["orders"]]
+        plans = [o for b in bodies if b["kind"] in _PLANS for o in b["orders"]]
         if not any(_same(intent, plan) for plan in plans):
             wrong.append(f"{name} is not as its decision plans it")
         return wrong

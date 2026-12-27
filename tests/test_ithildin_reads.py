@@ -960,20 +960,55 @@ def run_on(store: Memory, *argv: str, accounts=None) -> tuple[int, list[str], st
     return code, out.getvalue().splitlines(), err.getvalue()
 
 
-def test_a_stop_blob_with_no_firing_in_the_journal_reads_as_fired_as_execution_reads_it() -> None:
+def test_a_stop_blob_with_no_firing_in_the_journal_reads_as_fired_and_says_how_to_clear_it() -> (
+    None
+):
     from ithildinruntime.core import StopState
     from ithildinruntime.journal import read_stop
 
     store, _ = base()
     put(store, loss_stop_key(NAME), b"{}")
     view = Journal(store, NAME).view()
-    assert read_stop(view.stop, lambda: store.get(loss_stop_key(NAME)))[0] is StopState.FIRED
+    # Execution holds a close after a broker's trade on it too, as on a blob it cannot read.
+    state, _ = read_stop(view.stop, lambda: store.get(loss_stop_key(NAME)), NAME)
+    assert state is StopState.UNREADABLE
     _, out, _ = run(store, "status")
     assert lines_of(out, "loss stop:") == [
         f"{NAME} loss stop: fired: {loss_stop_key(NAME)} stands, and the journal holds no firing "
         "of it. Its blob was stored 2026-10-01T19:40:00Z, 61 days 20 minutes ago. Clear it with "
         f"`ithildin stop clear --account {NAME} --fired <entry> --reason <why>`"
     ]
+
+
+# The bytes a stop's blob can hold that name no firing of `NAME`, which hold a close too.
+NO_FIRING = {
+    "empty": b"",
+    "no firing": b"{}",
+    "other bytes": b"\xff\x00",
+    "another account's": encode(
+        StopBlob("b" * 32, "another", None, None, None, None, "a firing", None)
+    ),
+}
+
+
+def a_firing_under(held: str) -> tuple[Memory, int]:
+    """A journal whose firing stands, and a stop's blob that holds none of the account's."""
+    store, journal = base()
+    reading = LossReading(Decimal("101"), Decimal("100"), True, NOW.date())
+    entry = StopFiredEntry("a" * 32, None, None, None, reading, "the day's loss read past it")
+    seq = add(journal, entry)
+    put(store, loss_stop_key(NAME), NO_FIRING[held])
+    return store, seq
+
+
+@pytest.mark.parametrize("held", NO_FIRING)
+def test_status_names_the_entry_to_clear_where_the_stops_blob_holds_no_firing(held: str) -> None:
+    store, seq = a_firing_under(held)
+    code, out, _ = run(store, "status")
+    (line,) = lines_of(out, "loss stop")
+    assert code == ithildin.DONE
+    assert f"entry {seq} fired it, because the day's loss read past it" in line
+    assert f"`ithildin stop clear --account {NAME} --fired {seq} --reason <why>`" in line
 
 
 def test_a_stop_blob_that_cannot_be_read_is_said_as_execution_reads_it() -> None:

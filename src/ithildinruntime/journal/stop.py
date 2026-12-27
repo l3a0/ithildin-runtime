@@ -13,10 +13,12 @@ stop, by its number, and `latched` reads them in order.
 4. A `stop_cleared` is refused unless it names the standing firing, whose
    `stop_stored` is before it. It covers that firing and its verdicts.
 
-`read_stop` reads the blob, through a callable its caller gives, and
+`read_firing` reads the blob, through a callable its caller gives, and raises
+`NoFiringHeld` where its bytes hold no firing of the account. `read_stop`
 decides the stop's state from it and the fold, for `execution.latch` and for
-`ithildin status` alike. The latch adds only the firings its process holds in
-memory, which no other reader can see.
+`ithildin status` alike, and the submit's last checks in `execution.controls`
+read the blob through it too. The latch adds only the firings its process holds
+in memory, which no other reader can see.
 
 `owed` decides the one write that completes a firing, from this state and the
 tag of the blob at `accounts/<account>/stop.json`, and `verdict_firing`,
@@ -50,11 +52,13 @@ __all__ = [
     "LATCH_KINDS",
     "Firing",
     "Latched",
+    "NoFiringHeld",
     "Owed",
     "is_latch_entry",
     "latched",
     "orphan_firing",
     "owed",
+    "read_firing",
     "read_stop",
     "refusal",
     "stop_blob",
@@ -99,19 +103,49 @@ class Latched:
         return self.standing is not None or bool(self.alone)
 
 
-def read_stop(latch: Latched, read: Callable[[], object]) -> tuple[StopState, BaseException | None]:
+class NoFiringHeld(Exception):
+    """The loss stop's blob was read, and its bytes hold no firing of the account.
+
+    `holds` says what they hold, in words with none of the blob's own text.
+    """
+
+    def __init__(self, holds: str) -> None:
+        super().__init__(f"its blob {holds}")
+        self.holds = holds
+
+
+def read_firing(read: Callable[[], bytes], account: str) -> StopBlob:
+    """The firing the blob `read` gives holds, or `NoFiringHeld` where it holds none of `account`.
+
+    An error `read` raises passes through, `BlobMissing` included.
+    """
+    try:
+        blob = decode(read(), StopBlob)
+    except CodecError as error:
+        raise NoFiringHeld(f"holds no firing this release reads: {code_of(error)}") from None
+    if blob.account != account:
+        raise NoFiringHeld("holds a firing of another account")
+    return blob
+
+
+def read_stop(
+    latch: Latched, read: Callable[[], bytes], account: str
+) -> tuple[StopState, BaseException | None]:
     """The loss stop's state from the journal and its blob, as execution and the tool read it.
 
     `read` reads the blob at `loss_stop_key`, raising `BlobMissing` where none
     is stored. The stop reads as fired where the journal holds a firing or a
     past verdict, or where the blob is stored, such as a cleared firing's blob a
     delete did not remove. A blob that cannot be read reads as unreadable
-    whatever else is found, because an unreadable stop holds the close too, and
-    the error comes back beside it. The latch adds the firings its process holds
-    in memory, which no other reader can see.
+    whatever else is found, because an unreadable stop holds the close after a
+    broker's trade too, and the error comes back beside it. So does a blob whose
+    bytes hold no firing of `account`, whose error is a `NoFiringHeld`, by which
+    a reader that says how to clear the stop tells it from a blob the store did
+    not give. The latch adds the firings its process holds in memory, which no
+    other reader can see.
     """
     try:
-        read()
+        read_firing(read, account)
     except BlobMissing:
         found = False
     except Exception as error:
@@ -282,12 +316,14 @@ def orphan_firing(
     each completer records the same reason for the same blob.
     """
     try:
-        blob = decode(read(), StopBlob)
-    except (StoreError, CodecError) as error:
-        reason = f"{key} holds no firing this release reads: {code_of(error)}"
-        return StopFiredEntry(secrets.token_hex(16), None, None, None, None, reason)
-    if blob.account != account:
-        reason = f"{key} holds a firing of another account"
+        blob = read_firing(read, account)
+    except (StoreError, NoFiringHeld) as error:
+        holds = (
+            error.holds
+            if isinstance(error, NoFiringHeld)
+            else f"holds no firing this release reads: {code_of(error)}"
+        )
+        reason = f"{key} {holds}"
         return StopFiredEntry(secrets.token_hex(16), None, None, None, None, reason)
     firing = secrets.token_hex(16) if blob.firing in taken else blob.firing
     return StopFiredEntry(

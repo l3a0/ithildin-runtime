@@ -41,6 +41,7 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.journal import (
     Journal,
+    NoFiringHeld,
     NumberTaken,
     Owed,
     Record,
@@ -163,21 +164,30 @@ class Latch:
         """The stop's state, from memory, the journal and the blob, with an error's code.
 
         A blob that cannot be read reads as unreadable whatever else is found,
-        because an unreadable stop holds the close too.
+        because an unreadable stop holds the close after a broker's trade too. So
+        does one whose bytes hold no firing of this account, which the words beside
+        the state then say.
         """
         # journal.stop.read_stop decides the state, and `ithildin status` reads it the same way.
-        state, error = read_stop(view.stop, lambda: tries(lambda: self._store.get(self._key)))
+        state, error = read_stop(
+            view.stop, lambda: tries(lambda: self._store.get(self._key)), self._account
+        )
         if error is not None:
-            return state, code_of(error)
+            return state, str(error) if isinstance(error, NoFiringHeld) else code_of(error)
         with self._lock:
             held = bool(self._pending)
         return (StopState.FIRED if held else state), ""
 
     def said(self, view: View, state: StopState, error: str) -> str:
-        """A stop that stands, in words: what fired it, its reading, and what clears it."""
-        if state is StopState.UNREADABLE:
-            return f"loss stop unreadable: {error}"
+        """A stop that stands, in words: what fired it, its reading, and what clears it.
+
+        One that cannot be read says so first, and then names the firing the
+        journal holds where one stands, since clearing that is what ends it.
+        """
         latch, held = view.stop, self.held()
+        if state is StopState.UNREADABLE and latch.standing is None:
+            return f"loss stop unreadable: {error}"
+        unread = f"loss stop unreadable: {error}. " if state is StopState.UNREADABLE else ""
         if latch.standing is not None:
             entry = latch.standing.entry
             what = f"entry {latch.standing.seq} fired it{_on(entry.reading, entry.reason)}"
@@ -200,8 +210,8 @@ class Latch:
         # stands, and otherwise the command journals one and names it.
         fired = latch.standing.seq if latch.standing is not None else "<entry>"
         return (
-            f"loss stop stands: {what}. `ithildin stop clear --account {self._account} --fired "
-            f"{fired} --reason <why>` clears it"
+            f"{unread}loss stop stands: {what}. `ithildin stop clear --account {self._account} "
+            f"--fired {fired} --reason <why>` clears it"
         )
 
     # Completing

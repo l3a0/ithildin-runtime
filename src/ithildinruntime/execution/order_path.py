@@ -15,7 +15,7 @@ per order` gives the steps.
    gate's `now`, and the gate, whose quotes can end the order's last moment
    sooner.
 6. The `verdict` entry, and the loss stop's firing where it read the day's loss
-   past its stop.
+   past its stop. For a leg of a close the firing comes first, as below.
 7. The order's last moment again, on a judged reading, then `Breakers.refusing`,
    which makes no probe, and the `sending` entry.
 8. The private submit, which takes that entry's acknowledgement and nothing
@@ -28,6 +28,18 @@ per order` gives the steps.
    since the checks began, are read last, under the lock the call is marked
    under.
 9. The entry that says what the broker answered.
+
+**A leg of the close after a broker's own trade goes out past a loss stop that
+fired.** The gate decides which orders those are, from the `close` entry the
+journal holds, so nothing a caller passes marks one. Five places here stop any
+other order on a firing: the ask, the verdict step, the last checks' read of the
+journal, their read of the stop's blob, and the test under the lock. Each stops a
+leg of a close only where this process holds a firing the journal has not taken,
+where a firing's entry or blob could not be stored, or where the blob cannot be
+read or holds no firing of this account. A leg whose own check is the first to
+read the loss past its stop pages, journals the firing and is checked again
+before its `verdict`, because an entry between the `verdict` and the `sending`
+would end the order.
 
 **Every time read here that a quote's age or an order's last moment is judged
 by comes from a judged reading of the clock.** `judged` reads the clock once
@@ -153,7 +165,6 @@ from ithildinruntime.core import (
     HardCaps,
     InstrumentId,
     JournalAck,
-    JournalEntry,
     KeyExists,
     Limit,
     LossReading,
@@ -166,6 +177,7 @@ from ithildinruntime.core import (
     OrderType,
     Outage,
     Outcome,
+    PlannedClose,
     PositionsRead,
     QuoteFault,
     RecordsRead,
@@ -997,15 +1009,19 @@ class _Planned(NamedTuple):
 
     `decision` is the entry that names the files the gate reads and the read
     the plan was made on: the plan entry itself, or the `decision` a suite run
-    names. `close` is the `close` entry as the journal stores it, which the
-    gate is handed, or `None` for an order of any other entry.
+    names.
     """
 
     seq: int
     entry: DecisionEntry | CloseEntry | SuiteEntry
     order: OrderIntent
     decision: DecisionEntry | CloseEntry
-    close: JournalEntry | None
+
+    @property
+    def close(self) -> PlannedClose | None:
+        """What the gate reads of the `close` that plans it, or `None` for any other plan."""
+        entry = self.entry
+        return PlannedClose(entry.strategy, entry.orders) if isinstance(entry, CloseEntry) else None
 
     @property
     def where(self) -> Where:
@@ -1357,7 +1373,8 @@ class OrderPath:
         no control but the loss stop, which the gate is handed, and `send`
         reads every one again. It journals no order. It settles the account
         first, and a reading past the loss stop pages and fires the stop, as
-        `Latch.fire` stores it.
+        `Latch.fire` stores it, and ends the ask. For a leg of a close it does
+        both once, where no firing stands, and keeps the gate's answer.
         """
         self._one_account()
         shared = self._shared
@@ -1367,6 +1384,8 @@ class OrderPath:
         caps, caps_sha256 = self._caps()
         answers: list[Asked] = []
         read: dict[tuple[str, str, datetime], Inputs] = {}
+        # Whether a leg of a close fired the stop here, which `view` is too old to show.
+        fired = False
         for name in client_order_ids:
             if name in view.orders:
                 raise Halt(f"the order {name} has an entry already, so its plan is not asked again")
@@ -1400,7 +1419,13 @@ class OrderPath:
                     reason += shared.hold(QUOTE_FAULT, at, reason, self._report)
                 answers.append(Asked(name, None, reason))
                 break
-            if verdict.loss.past:
+            if verdict.loss.past and planned.close is not None:
+                try:
+                    fired = fired or self._fired_first(view, planned, verdict.loss)
+                except Halt as halt:
+                    answers.append(Asked(name, None, halt.reason))
+                    break
+            elif verdict.loss.past:
                 # `loss` halts the decision on this before a plan is made. The gate read it
                 # again here, and a loss past its stop sends nothing, pages and fires the stop.
                 halt = self._fired(verdict.loss, where[1:], _CHECKED)
@@ -3048,20 +3073,33 @@ class OrderPath:
             inputs = self._inputs(planned, caps, caps_sha256)
             limits = inputs.limits(order.strategy)
             last = _last(planned, tighten(limits, caps, inputs.valuation).moc_cutoff)
-            view = self._book_view(last.at)
-            state, error = shared.latch.state(view, shared.patience.tries(self._report, last.at))
-            handed = GateInputs(
-                caps=caps,
-                valuation=inputs.valuation,
-                stop=state,
-                close_entry=planned.close,
-                stress_of=planned.stress_of,
-                loss_book=view.book,
-            )
-            # One judged reading is both the time the order's last moment is checked at and the
-            # gate's `now`, so a fault that flickers between two reads cannot pass both.
-            now, book = self._before(name, last), view.account_book
-            verdict = shared.gate.check(order, book, inputs.snapshot, limits, handed, now)
+            for _ in range(_STARTS_OVER + 1):
+                view = self._book_view(last.at)
+                tries = shared.patience.tries(self._report, last.at)
+                state, error = shared.latch.state(view, tries)
+                handed = GateInputs(
+                    caps=caps,
+                    valuation=inputs.valuation,
+                    stop=state,
+                    close_entry=planned.close,
+                    stress_of=planned.stress_of,
+                    loss_book=view.book,
+                )
+                # One judged reading is both the time the order's last moment is checked at and
+                # the gate's `now`, so a fault that flickers between two reads cannot pass both.
+                now, book = self._before(name, last), view.account_book
+                verdict = shared.gate.check(order, book, inputs.snapshot, limits, handed, now)
+                if planned.close is None or not verdict.loss.past:
+                    break
+                if not self._fired_first(view, planned, verdict.loss):
+                    break
+                # The firing is in the journal now, so the leg is checked again on the view that
+                # holds it, and nothing comes between its `verdict` and its `sending`.
+            else:
+                raise Halt(
+                    f"the loss stop fired and was cleared {_STARTS_OVER + 1} times while {name} "
+                    "was checked, and the day's loss is still past it"
+                )
             # The gate read each quote's age once, and the call comes after two appends. The
             # verdict is no send, so its own append is not cut short.
             ends = min([last, *_aged(inputs.snapshot, {*held(book), order.instrument})])
@@ -3096,7 +3134,8 @@ class OrderPath:
         )
         stop = shared.latch.said(view, state, error)
         _, view = self._recorded(name, view, entry, last.at)
-        if verdict.loss.past:
+        # A leg of a close ends on what the gate said, since its firing is journaled already.
+        if verdict.loss.past and planned.close is None:
             where = planned.where
             halt = self._fired(
                 verdict.loss, (where.deployment, where.run, where.decision_at), _CHECKED
@@ -3137,7 +3176,7 @@ class OrderPath:
         if entry is None or not 1 <= place <= len(entry.orders):
             return None
         decision = view.decisions[entry.decision] if isinstance(entry, SuiteEntry) else entry
-        return _Planned(seq, entry, entry.orders[place - 1], decision, view.close_entry(seq))
+        return _Planned(seq, entry, entry.orders[place - 1], decision)
 
     def _newest(self, view: View, planned: _Planned) -> None:
         """Halt on an order of any decision but the newest, since decisions send in order.
@@ -3355,13 +3394,14 @@ class OrderPath:
                 cleared = None
         if cleared is None:
             raise Halt("no order goes out on an acknowledgement this account is not holding")
-        order, went, fired = self._checked(cleared)
+        order, went, fired, closing = self._checked(cleared)
         found: object = None
         error = halted = None
         with shared.lock:
             # A firing counts itself under this lock as it is held, so one that another thread
-            # held, or held and stored whole, since the checks began is seen here.
-            if shared.latch.holding() or shared.latch.count() != fired:
+            # held, or held and stored whole, since the checks began is seen here. A leg of a
+            # close goes past one stored, and never past one the journal has not taken.
+            if shared.latch.holding() or (shared.latch.count() != fired and not closing):
                 raise Halt(f"the order {cleared.name} is not sent: the loss stop fired")
             shared.called.add(ack.seq)
         # What the budget held back is read from this call alone, whatever the broker.
@@ -3382,17 +3422,20 @@ class OrderPath:
             came = went
         return _Answer(order.intent, went, came, found, error, halted)
 
-    def _checked(self, cleared: _Cleared) -> tuple[OrderRecord, datetime, int]:
-        """The order with every check read again in one pass, the time read last, and a count.
+    def _checked(self, cleared: _Cleared) -> tuple[OrderRecord, datetime, int, bool]:
+        """The order with every check read again in one pass, the time, a count, and its kind.
 
         A control that was read as absent may stand by the time the last is
         read. So a pass counts only where no read had to be tried again and it
         took no longer than `_PASS`. Any other is made again whole, until one
-        counts or the deadline they share is over. The count is of the firings
-        this process had made when the pass began, which the call compares.
+        counts or the deadline they share is over. The time is read last. The
+        count is of the firings this process had made when the pass began, which
+        the call compares.
 
-        A firing stops every order here, a close after a broker's trade too,
-        until #117 says what the submit does with a valid close entry.
+        A firing stops every order here but a leg of a close, whose `close`
+        entry the last part of the answer says it has. The gate approved it past
+        a fired stop, and only a firing the journal has not taken, or a stop's
+        blob that cannot be read, stops it.
         """
         shared, name = self._shared, cleared.name
         tries = shared.patience.tries(self._report, cleared.last.at)
@@ -3406,15 +3449,16 @@ class OrderPath:
                 # so one counted before this pass is in memory here or in the view below.
                 fired, holding = shared.latch.count(), shared.latch.holding()
             view = self._book_view(tries=tries)
-            if holding:
-                raise Halt(shared.latch.said(view, StopState.FIRED, ""))
-            if shared.latch.held() or view.stop.fired:
+            _, _, place = read_order_id(name)
+            sent = view.orders.get(name)
+            planned = None if sent is None else self._plan_of(view, sent.decision, place)
+            closing = planned is not None and planned.close is not None
+            # A firing held as the pass began and journaled by the view is one a close goes past.
+            if shared.latch.held() or ((holding or view.stop.fired) and not closing):
                 raise Halt(shared.latch.said(view, StopState.FIRED, ""))
             order = self._just_sending(view, cleared, tries)
-            _, _, place = read_order_id(cleared.name)
-            planned = self._plan_of(view, order.decision, place)
             if planned is None:
-                raise Halt(f"the order {cleared.name} is in no plan the journal holds")
+                raise Halt(f"the order {name} is in no plan the journal holds")
             # The order as the journal holds it goes out, so a broker's check of the plan sees it.
             planned = planned._replace(order=order.intent)
             self._newest(view, planned)
@@ -3424,7 +3468,11 @@ class OrderPath:
                 raise Halt(f"the hard caps' limits changed since the send of {name} began")
             # The strategy's two are the last blobs read, so a switch hides no other blob's halt.
             stopping = shared.controls.stopping(
-                planned.where, tries, with_stop=True, clears=lambda seen=view: seen.clears
+                planned.where,
+                tries,
+                with_stop=True,
+                clears=lambda seen=view: seen.clears,
+                closing=closing,
             )
             if stopping is not None:
                 raise self._outage(stopping.reason) if stopping.down else _stopped(stopping)
@@ -3438,7 +3486,7 @@ class OrderPath:
                 store = stored if store is None else max(store, stored)
                 if not tries.waited and shared.clock.monotonic() - began <= _PASS:
                     try:
-                        return order, self._before(name, cleared.last), fired
+                        return order, self._before(name, cleared.last), fired, closing
                     except ClockFault:
                         # The clock, not the quote, is at fault, so it writes no `quote_aged`
                         # hold. `_sent` journals the order `abandoned` with its reason.
@@ -3761,6 +3809,27 @@ class OrderPath:
         """Alarm on a reading past its stop, fire the stop, and give the halt with both."""
         return _fired(self._shared, reading, where, reason, self._report)
 
+    def _fired_first(self, view: View, planned: _Planned, reading: LossReading) -> bool:
+        """Page and fire the stop for a leg of a close, unless a firing stands, and say whether.
+
+        The leg's check read the day's loss past its stop, which stops every
+        other order. The leg goes on, so no halt carries the words of a page the
+        channel refused, and the page is kept for a later settle to send. Where
+        this process holds a firing, or could not store this one's entry and
+        blob, it halts, because only a firing wholly stored lets the leg go.
+        """
+        shared = self._shared
+        if view.stop.standing is not None:
+            return False
+        if shared.latch.held():
+            raise Halt(shared.latch.said(view, StopState.FIRED, ""))
+        reason = _past_words(reading)
+        shared.unstored.alarm(LOSS_PAST(reason), self._report)
+        added = shared.latch.fire(reading, tuple(planned.where[1:]), _CHECKED, self._report)
+        if added:
+            raise Halt(f"{reason}{added}")
+        return True
+
 
 class StillInDoubt(Halt):
     """A lookup that leaves its order in doubt, which a later lookup may still settle.
@@ -4054,12 +4123,16 @@ def _viewed(shared: Shared, tries: Tries, *, book: bool = False) -> View:
         raise shared.outage(f"the journal could not be read: {code_of(error)}") from None
 
 
-def _past(shared: Shared, reading: LossReading) -> Halt:
-    """The halt on a reading past its stop, alarmed before the firing's writes are tried."""
-    reason = (
+def _past_words(reading: LossReading) -> str:
+    return (
         f"the day's loss of {reading.loss} is past its stop of {reading.bound}, measured from "
         f"the valuation of {reading.session.isoformat()}"
     )
+
+
+def _past(shared: Shared, reading: LossReading) -> Halt:
+    """The halt on a reading past its stop, alarmed before the firing's writes are tried."""
+    reason = _past_words(reading)
     return Halt(f"{reason}{_alarm(shared.alerts, LOSS_PAST(reason))}")
 
 

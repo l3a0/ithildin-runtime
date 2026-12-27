@@ -522,7 +522,8 @@ def test_the_state_reads_each_of_its_three_records(
     if memory:
         latch._pending.append(fired("c" * 32))
     if stored == "present":
-        world.store.put(KEY, b"{}")
+        made = StopBlob("a" * 32, ACCOUNT, None, None, None, PAST, "a firing", None)
+        world.store.put(KEY, encode(made))
     elif stored == "unreadable":
         world.store.refuse(("get", KEY))
     view = account.view(world.report)
@@ -950,7 +951,7 @@ def test_a_stop_blob_read_that_raises_any_error_reads_as_unreadable() -> None:
     def read() -> bytes:
         raise error
 
-    assert read_stop(Latched(), read) == (StopState.UNREADABLE, error)
+    assert read_stop(Latched(), read, ACCOUNT) == (StopState.UNREADABLE, error)
 
 
 # Every exit that holds a firing has tried its blob, #638

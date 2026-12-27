@@ -41,6 +41,7 @@ from ithildinruntime.core import (
     account_halt_key,
     account_halts_prefix,
     caps_key,
+    encode,
     kill_switch_key,
     loss_stop_key,
     off_switch_key,
@@ -50,6 +51,7 @@ from ithildinruntime.core import (
     strategy_halts_prefix,
 )
 from ithildinruntime.core import journal_entry_key as entry_key
+from ithildinruntime.execution.latch import StopBlob
 from ithildinruntime.journal import (
     InDoubtEntry,
     Journal,
@@ -764,9 +766,13 @@ def test_9_every_strategys_stop_is_read() -> None:
 
 
 def test_9_a_stop_that_stands_or_cannot_be_read_halts_at_each_read() -> None:
-    for spoil, why in (
-        (put(loss_stop_key(ACCOUNT), b"{}"), "loss stop stands"),
-        (unreadable("get", loss_stop_key(ACCOUNT)), "loss stop unreadable: StoreUnavailable"),
+    key = loss_stop_key(ACCOUNT)
+    firing = encode(StopBlob("a" * 32, ACCOUNT, None, None, None, None, "a firing", None))
+    for spoil, why, state in (
+        (put(key, firing), "loss stop stands", StopState.FIRED),
+        # Bytes that hold no firing of the account hold a close too, so they read as unreadable.
+        (put(key, b"{}"), "loss stop stands", StopState.UNREADABLE),
+        (unreadable("get", key), "loss stop unreadable: StoreUnavailable", StopState.UNREADABLE),
     ):
         world = World()
         spoil(world)
@@ -778,7 +784,7 @@ def test_9_a_stop_that_stands_or_cannot_be_read_halts_at_each_read() -> None:
         halted(world, why)
         (entry,) = [r for r in world.entries() if isinstance(r, VerdictEntry)]
         assert entry.verdict.limit.value == "stop"
-        assert entry.stop is (StopState.FIRED if "stands" in why else StopState.UNREADABLE)
+        assert entry.stop is state
 
 
 def test_9_a_loss_past_its_bound_is_said_even_where_the_stop_stands() -> None:

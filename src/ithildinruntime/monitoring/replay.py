@@ -76,7 +76,9 @@ carries. These explain one.
    after, so the halt can leave an order unjudged and changes nothing else.
 2. A `hold` no clear names, a kill switch pull `journal.standing_pulls` holds
    standing, a loss stop fired and not cleared, or a strategy switched off from
-   the decision on, explains a difference where shadow stopped.
+   the decision on, explains a difference where shadow stopped. The loss stop
+   explains none in the orders or verdicts of a `close`, which goes out past it.
+   So a close held because the stop could not be read pages.
 3. A strategy switched off before the decision and not back on explains a
    difference where shadow stopped in that strategy's orders or verdicts
    alone, other than those of a `close`, which goes out only while it is off.
@@ -1040,7 +1042,11 @@ def _explaining(
         _Explaining(f"{name} switched off at entry {seq}", stopped if late else _of_strategy(name))
         for (name, _), (seq, late) in off.items()
     ]
-    found += [_Explaining(f"the loss stop fired at entry {seq}", stopped) for seq in fired.values()]
+    # A fired stop lets a close out, so it hides none that shadow did not send.
+    found += [
+        _Explaining(f"the loss stop fired at entry {seq}", lambda d: stopped(d) and not d.close)
+        for seq in fired.values()
+    ]
     if ours is not None and AGED_WORDS in ours:
         said = "the quote's age that halted shadow's send stage"
         found.append(_Explaining(said, lambda d: d.side is _Side.SHADOW and d.stage == send_stage))

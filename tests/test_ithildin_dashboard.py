@@ -98,6 +98,7 @@ from tests.test_ithildin_reads import (
     DECISION,
     DIGEST,
     NAME,
+    NO_FIRING,
     NOW,
     RUN,
     SHADOW,
@@ -106,6 +107,7 @@ from tests.test_ithildin_reads import (
     Failing,
     NoGitHub,
     ReadOnly,
+    a_firing_under,
     base,
     hold,
     no_blob_needed,
@@ -530,6 +532,15 @@ def test_a_fired_stop_reads_as_halted_and_copies_status_never_its_clear() -> Non
     for need in got["needs"]:
         assert "stop clear" not in (need["command"] or "")
     assert got["tiles"]["stop"] == "halt"
+
+
+@pytest.mark.parametrize("held", NO_FIRING)
+def test_the_page_names_the_firing_where_the_stops_blob_holds_none(held: str) -> None:
+    store, seq = a_firing_under(held)
+    got = shown(store)
+    assert got["stop"]["state"] == "fired" and got["tiles"]["stop"] == "halt"
+    assert f"entry {seq} fired it" in got["needs"][0]["what"]
+    assert got["needs"][0]["command"] == f"ithildin status --account {NAME}"
 
 
 def test_a_fired_stop_with_its_journal_unread_names_no_entry_to_clear() -> None:
