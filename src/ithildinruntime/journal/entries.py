@@ -910,8 +910,8 @@ class BreakerReleaseEntry:
 class SampleOpenedEntry:
     """A registered sample opened, from which the strategy's paper run starts to count.
 
-    `ithildin sample open` is to write it, which #914 builds, and this release
-    reads it first. It moves no order and nothing in the book.
+    `ithildin sample open` writes it, before the first session it counts starts.
+    It moves no order and nothing in the book.
 
     - `registration` names the registration, and `registration_sha256` is the
       SHA-256 of its file's bytes in the release that opened it.

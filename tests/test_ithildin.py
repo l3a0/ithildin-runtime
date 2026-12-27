@@ -13,6 +13,7 @@ import ast
 import io
 import json
 import subprocess
+import tarfile
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -546,6 +547,59 @@ def test_gh_is_asked_for_the_merge_commit_and_the_compare() -> None:
     assert hub.contains(COMMIT, READER) is True
     answers["pulls"] = {"merged_at": None, "merge_commit_sha": READER}
     assert hub.merge_commit(7) is None
+
+
+def _archive(*files: str) -> bytes:
+    made = io.BytesIO()
+    with tarfile.open(fileobj=made, mode="w:gz") as archive:
+        for name in files:
+            member = tarfile.TarInfo(name)
+            member.size = 2
+            archive.addfile(member, io.BytesIO(b"a\n"))
+    return made.getvalue()
+
+
+def test_gh_hands_out_the_files_of_one_commit(tmp_path) -> None:
+    asked: list[list[str]] = []
+
+    def gh(command, **given):
+        asked.append(command)
+        assert "text" not in given
+        return subprocess.CompletedProcess(command, 0, _archive("repo-c/src/a.py"), b"")
+
+    root = GhCli(run=gh).tree(COMMIT, tmp_path)
+    assert root == tmp_path / "repo-c" and (root / "src/a.py").read_bytes() == b"a\n"
+    assert asked == [["gh", "api", f"repos/l3a0/ithildin-runtime/tarball/{COMMIT}"]]
+
+
+@pytest.mark.parametrize(
+    ("code", "data"),
+    [
+        (1, b""),
+        (0, b"no archive"),
+        (0, b""),
+        (0, _archive("one/a", "two/a")),
+        (0, _archive("../outside")),
+        (0, _archive()),
+    ],
+    ids=["refused", "no archive", "empty", "two folders", "a file outside", "no file"],
+)
+def test_an_archive_that_cannot_be_used_is_unreachable(code: int, data: bytes, tmp_path) -> None:
+    into = tmp_path / "into"
+    into.mkdir()
+    hub = GhCli(run=lambda command, **_: subprocess.CompletedProcess(command, code, data, b""))
+    with pytest.raises(Unreachable, match="archive of the repository at main"):
+        hub.tree("main", into)
+    assert [one.name for one in tmp_path.iterdir()] == ["into"]
+
+
+@pytest.mark.parametrize("ref", ["", "mainly", "main/../x", COMMIT[:-1], f"{COMMIT}/x"])
+def test_only_main_or_a_whole_commit_is_fetched(ref: str, tmp_path) -> None:
+    def never(*_: object, **__: object) -> None:
+        raise AssertionError("gh ran")
+
+    with pytest.raises(Refused, match="neither main nor a commit"):
+        GhCli(run=never).tree(ref, tmp_path)
 
 
 def test_gh_that_cannot_answer_is_unreachable() -> None:

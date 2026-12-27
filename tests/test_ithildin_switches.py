@@ -1391,7 +1391,7 @@ def test_a_strategy_on_journals_the_version_it_deletes_then_deletes_it() -> None
     assert persons(store)[-1] == StrategyOnEntry(
         CHAN, version.etag, version.stored_at, "checked", BY
     )
-    assert OFF not in store.blobs and "not checked: whether the strategy is retired" in out
+    assert OFF not in store.blobs and "not checked: whether the strategy has a close" in out
     code, out, _ = run(
         store, "strategy", "on", "--account", NAME, "--strategy", CHAN, "--reason", "again"
     )
@@ -1409,6 +1409,26 @@ def test_a_strategy_on_refuses_while_a_strategy_halt_stands() -> None:
     firing = f"{CHAN}/supervisor-unclean_stop-20261001T194000Z-1"
     assert code == ithildin.REFUSED and OFF in store.blobs and len(persons(store)) == 1
     assert f"ithildin halt clear --account {NAME} {firing} --reason <why>" in err
+
+
+def test_a_strategy_on_passes_a_retirement_and_says_what_ends_it() -> None:
+    """Only a newer opening ends a retirement, and an opening needs the strategy switched on."""
+    store = ready()
+    off(store)
+    retired = strategy_halt_key(NAME, CHAN, "supervisor", "retired", AT, 1)
+    put(store, retired, b"{}")
+    argv = ("strategy", "on", "--account", NAME, "--strategy", CHAN, "--reason", "r")
+    # Another halt beside it still refuses, and names only itself.
+    other = strategy_halt_key(NAME, CHAN, "supervisor", "unclean_stop", AT, 1)
+    put(store, other, b"{}")
+    code, _, err = run(store, *argv)
+    assert code == ithildin.REFUSED and "unclean_stop" in err and "retired" not in err
+    del store.blobs[other]
+    store._keys = sorted(store.blobs)
+    code, out, err = run(store, *argv)
+    assert (code, err) == (ithildin.DONE, "") and OFF not in store.blobs
+    assert f"{CHAN} still sends no order: {CHAN}/supervisor-retired-20261001T194000Z-1" in out
+    assert "a newer registration's opening ends that" in out
 
 
 def test_a_switch_off_that_lands_after_the_ons_read_keeps_the_strategy_off() -> None:

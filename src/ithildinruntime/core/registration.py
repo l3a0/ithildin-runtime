@@ -30,11 +30,12 @@ import dataclasses
 import hashlib
 import re
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from .codec import CodecError, from_received
@@ -44,7 +45,9 @@ from .names import is_name, is_registration_name, is_sha256
 from .sessions import load_sessions
 
 __all__ = [
+    "LIVE_GAPS",
     "NEVER_OPENED",
+    "PAPER_GAPS",
     "REGISTRATIONS",
     "REGISTRATION_FORMAT",
     "Registration",
@@ -64,6 +67,44 @@ REGISTRATIONS = Path(__file__).parents[1] / "registrations"
 REGISTRATION_FORMAT = 1
 # The cause of an end file for a registration whose sample never opened.
 NEVER_OPENED = "never_opened"
+
+# The gaps docs/design.md leaves open that a registration's `accepted_gaps` can name, each by
+# the words `gap` has to hold, with what it is. No paper sample opens until the owner has
+# accepted the first list. The second list refuses no opening, and a sample that opens with one
+# of its gaps left out can never be cited for the Live step, as docs/team-charter.md's
+# `### 5. Release` says. The owner's ruling on a reading outside its range is asked for at the
+# same moment, so it is named the same way.
+PAPER_GAPS: Mapping[str, str] = MappingProxyType(
+    {"frozen quote": "a quote that stopped updating can read as a current one"}
+)
+LIVE_GAPS: Mapping[str, str] = MappingProxyType(
+    {
+        "wrong price sells a held leg": (
+            "a wrong price that passes the data check can sell down a held leg inside the order cap"
+        ),
+        "wrong price silences the loss stop": (
+            "a wrong price can read as a gain and keep the loss stop silent"
+        ),
+        "low price buys more": (
+            "a price read low can buy more shares, bounded only by the cap that reads no price"
+        ),
+        "false split hides a move": (
+            "a false split record on an instrument not held can hide a move"
+        ),
+        "wrong split ratio in history": (
+            "a wrong split ratio in history can hide a move from the stress move"
+        ),
+        "small reverse split": (
+            "a reverse split the step check passes and Schwab does not restate reads as a move"
+        ),
+        "split in a covered span": (
+            "a split inside a span the file's covered rows say holds none reads as a move"
+        ),
+        "reading outside its range": (
+            "whether a reading outside its range stops new entries is the owner's ruling"
+        ),
+    }
+)
 
 _END = ".end.toml"
 _FILE = ".toml"
@@ -462,7 +503,10 @@ class GapsToClose:
 
 @dataclass(frozen=True)
 class AcceptedGap:
-    """One known gap the owner accepted for this sample, and the comment that says so."""
+    """One known gap the owner accepted for this sample, and the comment that says so.
+
+    A gap of `PAPER_GAPS` or `LIVE_GAPS` counts only under that list's own words.
+    """
 
     gap: str = _key(_text)
     accepted: str = _key(_comment)
@@ -532,7 +576,8 @@ def load_registrations(folder: Path) -> tuple[Registration, ...]:
     Two that declare different controls halt, because a later one could loosen the control
     after an earlier sample's result was seen. One whose end says it never opened joined no
     batch. Nothing here checks that claim against the journal, which this module cannot read,
-    so the owner's merge of the end file and #914's opening command are what hold it.
+    so the owner's merge of the end file holds it, and `ithildin sample open` refuses while
+    a registration ended that way has an opening in the journal.
     """
     found = tuple(load_registration(folder, name) for name in registration_names(folder))
     ends = {one.name: load_end(folder, one) for one in found}

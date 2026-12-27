@@ -1427,7 +1427,7 @@ def _sample_opened(step: Step, record: SampleOpenedEntry) -> None:
     """A sample's opening, which moves no order or the book. One is open at a time.
 
     A registration opens one sample, so a second opening under its name halts. The writer
-    works both out from the view its entry lands on, as `ithildin sample open` is to.
+    works both out from the view its entry lands on, as `ithildin sample open` does.
     """
     view = step.view
     if (standing := view.open_sample) is not None:

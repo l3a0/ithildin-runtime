@@ -16,6 +16,7 @@ from ithildinruntime.adapters import FolderStore
 from ithildinruntime.core import (
     SAMPLE_FORMAT,
     SampleEnded,
+    SampleNeverOpened,
     SampleOpened,
     StoreError,
     encode,
@@ -32,6 +33,7 @@ AT = datetime(2027, 1, 4, 13, 0, tzinfo=UTC)
 SHA = "a" * 64
 OPENED = SampleOpened(SAMPLE_FORMAT, ACCOUNT, NAME, SHA, AT, "arn:aws:sts::1:assumed-role/a/b")
 ENDED = SampleEnded(SAMPLE_FORMAT, ACCOUNT, NAME, SHA, 40, 90, AT)
+WITHDRAWN = SampleNeverOpened(SAMPLE_FORMAT, ACCOUNT, NAME, SHA, 40, AT, OPENED.by, "a crash")
 OPENED_KEY, ENDED_KEY = sample_opened_key(ACCOUNT, NAME), sample_ended_key(ACCOUNT, NAME)
 
 
@@ -60,6 +62,18 @@ def test_3_an_opening_alone_is_open_and_one_with_its_end_is_closed(tmp_path: Pat
     # The next registration's opening is read on its own.
     _put(store, sample_opened_key(ACCOUNT, "chan-2"), replace(OPENED, registration="chan-2"))
     assert [one.registration for one in sample.open_samples(store, ACCOUNT)] == ["chan-2"]
+
+
+def test_a_withdrawn_opening_is_closed_and_one_of_another_file_is_not(tmp_path: Path) -> None:
+    store = FolderStore(tmp_path)
+    _put(store, OPENED_KEY, OPENED)
+    _put(store, ENDED_KEY, WITHDRAWN)
+    assert sample.open_samples(store, ACCOUNT) == ()
+    for n, change in enumerate(({"registration": "chan-9"}, {"account": "p"}, {"format": 9})):
+        other = FolderStore(tmp_path / str(n))
+        _put(other, OPENED_KEY, OPENED)
+        _put(other, ENDED_KEY, replace(WITHDRAWN, **change))
+        assert [one.unread for one in sample.open_samples(other, ACCOUNT)] == [True], change
 
 
 @pytest.mark.parametrize(

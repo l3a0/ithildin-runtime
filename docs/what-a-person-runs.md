@@ -30,6 +30,7 @@ This page is for the owner and the operator. It is reference and how-to: the one
   - [Drill a restart switch on paper](#drill-a-restart-switch-on-paper)
   - [Drill the log shipper's alarms on paper](#drill-the-log-shippers-alarms-on-paper)
   - [Send paper's first order](#send-papers-first-order)
+  - [Open a registered sample on paper](#open-a-registered-sample-on-paper)
   - [Read the broker's clock offsets on paper](#read-the-brokers-clock-offsets-on-paper)
   - [Publish the runtime's image](#publish-the-runtimes-image)
   - [Deploy each merge to shadow](#deploy-each-merge-to-shadow)
@@ -262,7 +263,7 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
 
 Writing commands take more friction the more they can resume trading, so they are grouped by what they do to trading.
 
-**Table:** The seventeen writing commands, grouped by what they do to trading
+**Table:** The nineteen writing commands, grouped by what they do to trading
 
 | # | Group | Command | What it does |
 | --- | --- | --- | --- |
@@ -283,6 +284,8 @@ Writing commands take more friction the more they can resume trading, so they ar
 | 15 | Hold promotion to paper | `ithildin promotion resume` | Deletes the pause on promotion |
 | 16 | Hold a container's restarts | `ithildin restart off` | Turns one component's restart switch off, so a crash of it takes no restart |
 | 17 | Hold a container's restarts | `ithildin restart on` | Turns one component's restart switch back on, which restarts nothing |
+| 18 | Open a sample | `ithildin sample open` | Opens a registered sample on paper, or with `--check` says whether it could and writes nothing |
+| 19 | Open a sample | `ithildin sample withdraw` | Closes an opening the journal never held and can hold no more |
 
 ##### Stop trading
 
@@ -461,13 +464,14 @@ A clear brings a held cash record into the book, as the case list in design.md's
 
 ###### `ithildin strategy on --account <a> --strategy <s> --reason <why>`
 
-This journals a `strategy_on` naming the version of the off switch it deletes, then deletes it with `If-Match` on that version's tag, so a switch-off that lands after its read keeps the strategy off. A run that finds a `strategy_on` already naming the version only deletes. A delete that gets no answer is settled by reading the off switch: gone means it landed, the same version means the run deletes it again, and a later version means a switch-off landed, which the run refuses to delete. It checks that every release still running reads `strategy_on` before it writes anything, and refuses a strategy the account's `strategies` in `ACCOUNTS` does not name. It refuses three kinds of strategy.
+This journals a `strategy_on` naming the version of the off switch it deletes, then deletes it with `If-Match` on that version's tag, so a switch-off that lands after its read keeps the strategy off. A run that finds a `strategy_on` already naming the version only deletes. A delete that gets no answer is settled by reading the off switch: gone means it landed, the same version means the run deletes it again, and a later version means a switch-off landed, which the run refuses to delete. It checks that every release still running reads `strategy_on` before it writes anything, and refuses a strategy the account's `strategies` in `ACCOUNTS` does not name. It refuses two kinds of strategy.
 
-1. A strategy with an unreleased firing of a strategy halt, naming each id. `ithildin halt clear --account <a> <haltid> --reason <why>` releases each firing, which ends its sort.
-2. A strategy retired under design.md's sample rules that has no new registration.
-3. A strategy whose close after a broker's trade has an order working or in doubt, as [A fill is measured from the decision](design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control) says.
+1. A strategy with an unreleased firing of a strategy halt, naming each id, other than a halt that retired it. `ithildin halt clear --account <a> <haltid> --reason <why>` releases each firing, which ends its sort.
+2. A strategy whose close after a broker's trade has an order working or in doubt, as [A fill is measured from the decision](design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control) says.
 
-Only the first is checked today. Nothing records a retired strategy or a close still under way yet, so the command says it did not check those two.
+Only the first is checked today. Nothing records a close still under way yet, so the command says it did not check that.
+
+A strategy that its registration's retiring check retired can be switched on and still sends no order, because its halt stands until a newer registration's sample opens. `ithildin sample open` needs the strategy switched on, so refusing here would leave neither command possible. The command names that halt.
 
 On a live account only the owner may. On shadow and paper the operator may too, through a role the bucket's `off_switch_clearer_arns` names, and shadow has no operator's role until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds it.
 
@@ -627,9 +631,38 @@ This takes a default reason, like a stop, because it is flipped mid-incident. `<
 
 A blank or missing reason is a usage error, with exit code 2. Expect a line that the switch is on and that turning it on restarted nothing.
 
+##### Open a sample
+
+[Open a registered sample on paper](#open-a-registered-sample-on-paper) gives the steps around these two. A session in the operator's role may run either, because the owner's merge of the registration is the approval to open.
+
+###### `ithildin sample open --registration <name> [--check]`
+
+This opens the sample that `src/ithildinruntime/registrations/<name>.toml` registers. It asks every question first and prints one line an answer. A line starts `holds:` where nothing stands in the way, `refuses:` where the sample may not open, and `note:` where a person should know something that refuses nothing. An answer it cannot read is a refusal. With any refusal it writes nothing and exits with code 1. With `--check` it stops there in any case, so run that on any day to see what is left.
+
+It refuses unless all of these hold.
+
+1. The registration is on `main`, with no declared end, and the release paper's pin names holds the same bytes.
+2. The checkout that runs the command holds the release's own rules. Otherwise it names the commit to run from.
+3. The session the registration names is the next one, the session before it has closed, and no supervisor has started its run.
+4. Paper's account runs the strategy in that release, and the strategy is switched on.
+5. The kill switch is clear, the loss stop has not fired, and no halt holds the account or the strategy, other than one that retired it under an earlier registration.
+6. The strategy holds no position and has no working order, and no other sample is open on the account.
+7. The release's decision path is the version the registration names, and none of the strategy's cost terms is a placeholder.
+8. Every alarm the sample needs is built, and each route to the phone has a passing drill, as [What a sample's opening asks of the drills](halts-and-drills.md#what-a-samples-opening-asks-of-the-drills) says.
+9. The registration links the owner's acceptance of each gap an opening needs one for, which `PAPER_GAPS` in `core/registration.py` lists.
+10. Every release still running reads `sample_opened`, and `main` calls no registration `never_opened` that the journal opened.
+
+It also says whether a pass could be cited for the Live step, by each acceptance in `LIVE_GAPS` the registration does not link. That refuses nothing.
+
+Then it writes two records, `opened.json` and the journal's `sample_opened`, in that order. Run again, it finishes an opening that stopped between them, or says which entry already opened the sample.
+
+###### `ithildin sample withdraw --registration <name> --reason <why>`
+
+This closes an opening that stopped after `opened.json` and was not finished before its session started. Until it runs, each release paper takes owes that sample a replay. It refuses while the journal holds the opening, and until the session the registration names has closed. It stores a withdrawal at `ended.json`, create-only, and run again it says when the sample was withdrawn.
+
 #### What a command outside the stop group asks of a person
 
-Every writing command outside the stop group does these things, apart from the six that act on no live account. `account open` opens a shadow or paper account and takes no `--reason`, `drill record` takes `--note` in place of it, and `promotion pause` and `promotion resume` act on paper's promotion rather than on an account, so they take no `--account`, and `promotion resume` takes no `--reason`. `pin set` and `pin unblock` act on an environment, so they take `--environment` in place of `--account`, `pin unblock` takes no `--reason`, and `pin set` makes the person type the environment's name on shadow and paper too. `restart off` and `restart on` write a parameter rather than journal an entry. `restart off` takes a reason of its own when none is given, so a switch is never held back by a missing word, and neither prints a plan or asks to confirm before it writes.
+Every writing command outside the stop group does these things, apart from the eight that act on no live account. The two `sample` commands act on paper alone, so they take `--registration` in place of `--account`, and `sample open` takes no `--reason`, because the registration the owner merged gives it. `account open` opens a shadow or paper account and takes no `--reason`, `drill record` takes `--note` in place of it, and `promotion pause` and `promotion resume` act on paper's promotion rather than on an account, so they take no `--account`, and `promotion resume` takes no `--reason`. `pin set` and `pin unblock` act on an environment, so they take `--environment` in place of `--account`, `pin unblock` takes no `--reason`, and `pin set` makes the person type the environment's name on shadow and paper too. `restart off` and `restart on` write a parameter rather than journal an entry. `restart off` takes a reason of its own when none is given, so a switch is never held back by a missing word, and neither prints a plan or asks to confirm before it writes.
 
 - They take a required `--reason`.
 - They print what they will do and to which account.
@@ -2238,6 +2271,22 @@ The drift check runs every 15 minutes and compares `main` with each account. So 
 
 Shadow's bootstrap calls the same module as paper's and changes nothing, because no registered sample runs there and no promotion reads from it.
 
+#### Keep a sample's two records as written
+
+The bucket's policy refuses every principal a rewrite or a delete of `opened.json` and `ended.json`, as [What the bucket's policy refuses, and to whom](architecture/07-deployment.md#what-the-buckets-policy-refuses-and-to-whom) says. The owner applies it by hand, once, straight after the merge of the pull request for [#914](https://github.com/l3a0/ithildin-runtime/issues/914) and before the first sample opens. The drift check compares `main` with each account every 15 minutes, so expect it to page once on paper and once on shadow until the applies land.
+
+1. **Apply paper's bucket.** In a checkout of `main`, in a tab holding paper's keys, run the `init` of `infra/paper/bucket` that [Change a role's grant or the bucket's settings on paper](#change-a-roles-grant-or-the-buckets-settings-on-paper) gives, and steps 1 to 4 of [Check a plan before an apply](#check-a-plan-before-an-apply). Expect the bucket's policy alone to change, with `accounts/*/samples/*` added to `RefuseCreateOnlyWritesWithoutIfNoneMatch` and to `RefuseCreateOnlyDeletes`. The store check refuses that change and names it, as it names every change to the bucket's policy. Two refusals added weaken no protection of the store, so it passes on the owner's yes with the `--override` that section describes. Record the override as a dated line on [#914](https://github.com/l3a0/ithildin-runtime/issues/914), as step 5 of that section says.
+2. **Read the policy back** and expect `2`, one for each refusal that names the prefix:
+
+   ```bash
+   aws s3api get-bucket-policy --profile ithildin-paper --region us-east-1 --bucket ithildin-runtime-paper --query Policy --output text | grep -o 'accounts/\*/samples/\*' | wc -l
+   ```
+
+3. **Apply shadow's bucket** the same way from a tab holding shadow's keys, on `infra/shadow/bucket`, with `-var-file=$HOME/.config/ithildin-runtime/shadow-bucket.tfvars` on the plan, without which it removes all of paper's promotion reads. Expect the same two additions and nothing else. No sample runs on shadow, and the module is one for every environment.
+4. **Run the drift check** with `gh workflow run drift.yml --repo l3a0/ithildin-runtime`, and expect `pass: compared` for paper and for shadow in its summary.
+
+Test's bucket takes the same policy from the merge's own `tofu apply (test)` job.
+
 #### Run the promotion job now
 
 The promotion job runs on its own each night from 23:00 UTC. Dispatch it by hand to try a fix to the promotion, or to give paper a release it is waiting for, without waiting for the night. A dispatch takes no input, so it promotes only what a night's run would, once every check passes, which is the digest shadow's pin names. The owner dispatches it. No agent session does, the operator's included, because agents run on the owner's login and nothing but this instruction stops them.
@@ -3108,7 +3157,7 @@ A change to either is a pull request of its own. The timer's unit reads `SESSION
 
 ### Drill shadow before paper's gate
 
-Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. Paper's gate is read at the Live step, which leaves paper, and a registered sample's opening reads the records that page names for it. While no registered sample is open on paper, paper starts and runs without any of these records, and its runs are exploratory, so a drill that fails, or that passed on an older release, does not stop paper's sessions. The `named-pulls` record still comes before a clear by name on paper, as its row under [Record a drill](#record-a-drill) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Eight drills run from the laptop: reading the broker key, the push topic, a stored halt, the late cancel, the move flag, the day order's window, the kill switch and an order given up as lost. The dead-man check's drill runs from the laptop and healthchecks.io's web page. Eight mix steps in a session on the VM with steps from the laptop: the routes to the broker key, a supervisor restarted mid-run, the clock's halts, the sync thread's alarm, the claim with no runner, the long wait on a claim, a stale supervisor heartbeat and the restart cap. The rest run in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills inside them run then too. Each check only reads or asks, so none changes what the session does, apart from eleven that change it on purpose: the supervisor's restart, the kill switch's drill, which pulls and clears the kill switch and cancels the session's market-on-close order, the stored halt's drill, which halts the session's last decision, the late cancel's drill, which pulls the kill switch and halts the run, the clock's drill, which halts the session's last decision and then steps the host's clock before the close, the day order's window's drill, which halts the drill strategy for the rest of the session and halts the session's last decision in the send stage, the claim with no runner's drill, which restarts execution@1 twice and execution@2 where it started with no VM, the long wait's drill, which pulls and clears the kill switch, halts the session's last decision, and restarts execution@2, the stale heartbeat's drill, which freezes the supervisor once the session's last decision has sent and, until its measurement is posted, then kills it, the restart cap's drill, which stops the supervisor and halts the run once the session's last decision has sent, and the lost order's drill, which halts the run at close−35 and holds the drill strategy at the next session's start. The sync thread's drill fails the broker's fills from the blob's write until close−8, which pages and halts nothing. The move flag's drill adds one flag to one decision's snapshot and a page, and changes no price and no order.
+Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. Paper's gate is read at the Live step, which leaves paper, and a registered sample's opening reads only the newest record of each route to the phone, from any release, as [What a sample's opening asks of the drills](halts-and-drills.md#what-a-samples-opening-asks-of-the-drills) says. While no registered sample is open on paper, paper starts and runs without any of these records, and its runs are exploratory, so a drill that fails, or that passed on an older release, does not stop paper's sessions. The `named-pulls` record still comes before a clear by name on paper, as its row under [Record a drill](#record-a-drill) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Eight drills run from the laptop: reading the broker key, the push topic, a stored halt, the late cancel, the move flag, the day order's window, the kill switch and an order given up as lost. The dead-man check's drill runs from the laptop and healthchecks.io's web page. Eight mix steps in a session on the VM with steps from the laptop: the routes to the broker key, a supervisor restarted mid-run, the clock's halts, the sync thread's alarm, the claim with no runner, the long wait on a claim, a stale supervisor heartbeat and the restart cap. The rest run in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills inside them run then too. Each check only reads or asks, so none changes what the session does, apart from eleven that change it on purpose: the supervisor's restart, the kill switch's drill, which pulls and clears the kill switch and cancels the session's market-on-close order, the stored halt's drill, which halts the session's last decision, the late cancel's drill, which pulls the kill switch and halts the run, the clock's drill, which halts the session's last decision and then steps the host's clock before the close, the day order's window's drill, which halts the drill strategy for the rest of the session and halts the session's last decision in the send stage, the claim with no runner's drill, which restarts execution@1 twice and execution@2 where it started with no VM, the long wait's drill, which pulls and clears the kill switch, halts the session's last decision, and restarts execution@2, the stale heartbeat's drill, which freezes the supervisor once the session's last decision has sent and, until its measurement is posted, then kills it, the restart cap's drill, which stops the supervisor and halts the run once the session's last decision has sent, and the lost order's drill, which halts the run at close−35 and holds the drill strategy at the next session's start. The sync thread's drill fails the broker's fills from the blob's write until close−8, which pages and halts nothing. The move flag's drill adds one flag to one decision's snapshot and a page, and changes no price and no order.
 
 Before the first drill is recorded, the owner applies `infra/shadow/bucket` from a checkout of `main`, once [PR #433](https://github.com/l3a0/ithildin-runtime/pull/433), which made `drills/` create-only, has merged, with the `init` and `apply` of step 4 of [Set up the shadow environment](#set-up-the-shadow-environment). Until then nothing in the bucket refuses a rewrite or a delete of a record. Then read the policy back and expect `2`, one for each refusal that names the prefix:
 
@@ -3141,13 +3190,13 @@ Run them in this order, apart from drill 16, which runs before a session's first
 19. [Drill a restart cap on shadow](#drill-a-restart-cap-on-shadow), after the session's last decision, in a session where no other drill acts on that decision or after it but drill 18, which runs before it, since it halts the run and holds every strategy at the next session's start until `ithildin halt clear` runs.
 20. [Drill an order given up as lost on shadow](#drill-an-order-given-up-as-lost-on-shadow), over two sessions that no other drill shares, apart from the dead-man check's on the first morning, since it writes the first run's faults blob, halts that run and holds every strategy at the next session's start until step 7 clears the hold.
 
-The records of drills 7, 8, 9 and 10 also carry the push of every row that runs in test alone and whose page takes the same path, so those rows need no shadow drill of their own, as [Which shadow record carries each page's path](halts-and-drills.md#which-shadow-record-carries-each-pages-path) says. A record carries them only while shadow's VM in service is the one the drill ran on, because part of each path ships with the host's files, which reach a VM only at its first boot. Before counting such a record, check that each condition below holds. Where one does not, the drill runs again, in a session that condition 3 passes. A refresh or a replacement under way is the one exception, and condition 2 says to wait for it to end and read again.
+The records of drills 7, 8, 9, 10 and 15 also carry the push of every row that runs in test alone and whose page takes the same path, so those rows need no shadow drill of their own, as [Which shadow record carries each page's path](halts-and-drills.md#which-shadow-record-carries-each-pages-path) says. A record carries them only while shadow's VM in service is the one the drill ran on, because part of each path ships with the host's files, which reach a VM only at its first boot. Before counting such a record, check that each condition below holds. Where one does not, the drill runs again, in a session that condition 3 passes. A refresh or a replacement under way is the one exception, and condition 2 says to wait for it to end and read again.
 
 1. The record is a passing one on the digest under test, its push arrived, and it names the session it ran in. List the drill's records with `aws s3 ls --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/drills/<drill>/`, and print one's session date, digest, outcome and push with `aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/drills/<drill>/<UTC time>.json - | jq -r '.session, .digest, .held, .push'`. A passing record prints `true` for both `held` and `push`. The time in the record's key is when the record was written, which can be after the drill ran, so it does not show which VM ran the drill.
 2. Shadow's group holds one VM, and it is in service. `aws autoscaling describe-auto-scaling-groups --profile ithildin-shadow --region us-east-1 --auto-scaling-group-names ithildin-shadow-vm --query 'AutoScalingGroups[0].Instances[].[InstanceId,LifecycleState]' --output text` prints one line, ending `InService`. Two lines, or a line in another state, mean a refresh or a replacement is under way, since a refresh launches its new VM beside the old one, so read again once it ends. No line means the group holds no VM, such as while `vm_capacity` is 0, so the VM that ran the drill is gone, and the drill runs again in a session that condition 3 passes.
 3. That VM launched before the start of the record's session date, 00:00 in New York, which is 05:00 UTC while standard time runs and 04:00 UTC while daylight time runs. Read its launch time, in UTC, with `aws ec2 describe-instances --profile ithildin-shadow --region us-east-1 --instance-ids <id> --query 'Reservations[].Instances[].LaunchTime' --output text`. A VM launched on that date fails the check even where it launched before the drill, because the record cannot show which VM ran the drill.
 
-Before running drills 7, 8, 9 and 10 at all, take these three steps.
+Before running drills 7, 8, 9, 10 and 15 at all, take these three steps.
 
 1. On each date one of them runs, once any refresh or replacement under way has ended, read condition 2, check condition 3 with that date as the session date, and note the instance id condition 2 prints.
 2. Just before the drill's first step that writes to shadow or changes its session, read condition 2 again, and go ahead only where it prints the id step 1 noted that date, in service, on one line.
@@ -3188,7 +3237,7 @@ Every case has three things in common.
 
 1. The new VM pages that the machine changed, and that page is no part of the drill.
 2. Any page the drill was waiting for from the old VM may never come, so its silence shows nothing. Where the drill halted a decision, record it as [Record a drill](#record-a-drill) says. Otherwise record a run as failed only where the fault was the platform's, and leave any other run unrecorded and run it again.
-3. A drill whose record must name the VM it ran on still checks that, as the three steps above say for drills 7, 8, 9 and 10, so a replacement during one of those means running it again on a later date.
+3. A drill whose record must name the VM it ran on still checks that, as the three steps above say for drills 7, 8, 9, 10 and 15, so a replacement during one of those means running it again on a later date.
 
 [Open a session on shadow's VM](#open-a-session-on-shadows-vm) finds the VM now in service. Paper's drills follow the same rows with paper's names.
 
@@ -5146,6 +5195,54 @@ Release looks each order still unsettled up at Alpaca first, sends nothing, and 
 #### Rolling paper back after a run
 
 A release from before the contract-suite run halts every fold of a journal that holds a `suite` or `suite_end` entry, because it cannot read either kind. So once a run is journaled, roll paper back only to a release that contains this command, as [Rule 6: a rollback is a pin to an earlier digest](architecture/07-deployment.md#rule-6-a-rollback-is-a-pin-to-an-earlier-digest) says.
+
+### Open a registered sample on paper
+
+A strategy's paper run counts only from its sample's opening, so an opening that slips costs days and one made in error costs the registration. The registration is a file the owner merges, [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) says what it holds, and the command below checks everything a repository, a bucket and a journal can show.
+
+#### Before the first opening
+
+Two things no command checks. Each is done once, and its result goes as a dated line on the issue that opens the sample, [#917](https://github.com/l3a0/ithildin-runtime/issues/917) for the first.
+
+1. **See the page for an unreadable sample's record reach the phone.** It goes through a CloudWatch alarm rather than through either route the command checks. In a week with no failed promotion, set the alarm by hand and expect one push and one email on paper's own channels, whose words say a read failed. The alarm returns to `OK` by itself. No run failed, so nothing else follows.
+
+   ```bash
+   aws cloudwatch set-alarm-state --profile ithildin-paper --region us-east-1 --alarm-name ithildin-paper-promotion-read-failed --state-value ALARM --state-reason "drill: the page for a read that failed"
+   ```
+
+2. **Read the first whole comparison of a paper session with its replay**, as the third proof after the table under [Alarms on strategy samples](halts-and-drills.md#alarms-on-strategy-samples) asks. It is `runs/paper/<YYYY-MM-DD>/monitoring/replay.json` of the first session that sent an order and compared every decision.
+
+#### Open it
+
+1. **Merge the registration** as the owner, on a day that leaves a night for the promotion job before the session it names. The session is the next one after the night paper takes the release holding it.
+2. **Check it on any day** before then, from a checkout of the commit the command names, signed in as [How to run the tool](#how-to-run-the-tool) says. The command reads shadow's bucket too, so both profiles must answer.
+
+   ```bash
+   uv run --locked --extra ithildin ithildin sample open --registration <name> --check
+   ```
+
+   Each `refuses:` line names what is left. A line that a route changed names the drills that show it, and one passing run on shadow is enough.
+3. **Open it** after the session before has closed and before 09:00 New York time on the day it names, when the supervisor starts that session's run:
+
+   ```bash
+   uv run --locked --extra ithildin ithildin sample open --registration <name>
+   ```
+
+   Expect a last line naming the journal entry that opens the sample and the first session it counts.
+4. **Where it stopped partway**, run the same command again before that session starts. It finishes the opening or says it is done.
+
+#### When the session was missed
+
+An opening is journaled before its session starts, or never.
+
+1. **Nothing was written.** Nothing was spent. The owner merges a new registration naming a later session, and an end file for the old one whose cause is `never_opened`.
+2. **`opened.json` alone was written.** Do the same, and once the missed session has closed run:
+
+   ```bash
+   uv run --locked --extra ithildin ithildin sample withdraw --registration <name> --reason "<why>"
+   ```
+
+3. **The opening was journaled, and paper then did not trade that session.** The sample is open, and the session counts as one with no decision. Withdraw nothing.
 
 ### Read the broker's clock offsets on paper
 

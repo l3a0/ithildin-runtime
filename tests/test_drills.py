@@ -27,6 +27,8 @@ from ithildinruntime.core import (
     ACCOUNTS,
     DRILL_RECORD_FORMAT,
     DRILLS,
+    OPENING_ALARMS,
+    PAGE_ROUTES,
     PLAN_FORMAT,
     DrillRecord,
     Mode,
@@ -226,7 +228,7 @@ def test_the_table_of_paths_gives_each_path_its_drill_and_its_rows() -> None:
     ] == [
         (
             "Monitoring's claim under the run, `runs/<deployment>/<run>/monitoring/pages/`",
-            ["stored-halt"],
+            ["stored-halt", "claim-wait-long"],
             ["A stage stored a halt that names no earlier one"],
         ),
         (
@@ -256,7 +258,7 @@ def test_the_table_of_paths_gives_each_path_its_drill_and_its_rows() -> None:
                 "Pages a day reach 75% of the push server's daily limit",
             ],
         ),
-        ("The forwarder on the host", ["switch-cancel-late"], []),
+        ("The forwarder on the host", ["switch-cancel-late", "claim-wait-long"], []),
         (
             "The host's `OnFailure` handler",
             ["supervisor-restarted"],
@@ -275,6 +277,34 @@ def test_the_table_of_paths_gives_each_path_its_drill_and_its_rows() -> None:
             ],
         ),
     ]
+
+
+ROUTES = "**Table:** The routes to the phone, what each is made of, and the drills that show it"
+
+
+def test_the_table_of_routes_names_the_drills_an_opening_takes() -> None:
+    # The page tells a person which drill to run where a route changed, and the command reads
+    # PAGE_ROUTES. The drills of each route are also those of its path in the table below it.
+    table = DOC.read_text().split(ROUTES, 1)[1].split("\n\n", 2)[1]
+    named = [
+        tuple(re.findall(r"`([^`]+)`", line.rstrip(" |").rpartition(" | ")[2]))
+        for line in table.splitlines()[2:]
+    ]
+    assert named == [PAGE_ROUTES["monitoring"].drills, PAGE_ROUTES["forwarder"].drills]
+    paths = {path: tuple(re.findall(r"`([^`]+)`", drill)) for path, _pages, drill in _paths()}
+    run = next(path for path in paths if path.startswith("Monitoring's claim under the run"))
+    assert [paths[run], paths["The forwarder on the host"]] == named
+
+
+FIRST = "**Table:** The rows the first sample may open without, and the issue that builds each"
+
+
+def test_the_rows_the_first_sample_may_open_without_are_those_the_command_excepts() -> None:
+    table = DOC.read_text().split(FIRST, 1)[1].split("\n\n", 2)[1]
+    rows = [re.match(r"\| (.+) \| \[#(\d+)\]", line) for line in table.splitlines()[2:]]
+    assert {(row[1], int(row[2])) for row in rows if row} == {
+        (alarm.row, alarm.waits_on) for alarm in OPENING_ALARMS if alarm.first_may_open
+    }
 
 
 def test_each_drill_the_table_of_paths_names_records_a_push_the_tool_records() -> None:
@@ -2187,3 +2217,32 @@ def test_the_stale_heartbeat_row_freezes_and_sends_the_stop_to_the_restart_caps_
     assert ran.index("a_frozen_supervisor_pages_once_and_halts_nothing(push)") < ran.index(
         "a_component_past_its_cap_halts_the_run(push)"
     )
+
+
+# The alarms an opening needs, which `ithildin sample open` reads from the code.
+
+
+def _gated(heading: str) -> list[str]:
+    """The first cell of each row whose gate is `paper`, under one heading of the doc."""
+    section = DOC.read_text().split(f"\n### {heading}\n", 1)[1].split("\n### ", 1)[0]
+    cells = [line.split(" | ") for line in section.splitlines() if line.startswith("| ")]
+    return [row[0].removeprefix("| ") for row in cells if row[-1].removesuffix(" |") == "paper"]
+
+
+def test_the_alarms_an_opening_needs_are_the_docs_rows_in_the_docs_order() -> None:
+    rows = [
+        *_gated("Alarms on strategy samples"),
+        *_gated("Alarms on a fill and a quote"),
+    ]
+    assert len(rows) == len(OPENING_ALARMS)
+    for row, alarm in zip(rows, OPENING_ALARMS, strict=True):
+        # A row may go on in further sentences. The list keeps the first.
+        assert row == alarm.row or row.startswith(f"{alarm.row}. "), row
+
+
+def test_an_alarm_the_first_sample_may_lack_is_one_not_built() -> None:
+    for alarm in OPENING_ALARMS:
+        assert alarm.waits_on is not None or not alarm.first_may_open, alarm.row
+        if alarm.tests_alone:
+            assert alarm.waits_on is None and (DOCS.parent / alarm.tests_alone).is_file()
+            assert f"Tests alone, in `{alarm.tests_alone}`" in DOC.read_text()

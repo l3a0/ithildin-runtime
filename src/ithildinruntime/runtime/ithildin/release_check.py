@@ -43,16 +43,20 @@ views the journal, as any release does.
 
 `ithildin pin set` asks the same questions the other way round, of one release
 an environment may go back to. It shares the parts below: `commit_of`,
-`open_starts`, and the four things `GhCli` asks through `gh`.
+`open_starts`, and what `GhCli` asks through `gh`. `ithildin sample open` shares them too,
+and reads the repository's files at a commit through `GhCli.tree`.
 """
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import subprocess
+import tarfile
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Protocol
 
 from ithildinruntime.core import (
@@ -135,6 +139,10 @@ class GitHub(Protocol):
         """The id of each recent run of the workflow file `workflow` that has not completed."""
         ...
 
+    def tree(self, ref: str, into: Path) -> Path:
+        """The repository's files at a commit, or at the head of `main`, under the empty `into`."""
+        ...
+
 
 class GhCli:
     """GitHub through the `gh` command, under the person's own login."""
@@ -187,14 +195,46 @@ class GhCli:
                 found.append(run["id"])
         return tuple(found)
 
+    def tree(self, ref: str, into: Path) -> Path:
+        """Download and unpack GitHub's archive of the repository, whose one folder it returns.
+
+        The files are read and never run. `tarfile`'s `data` filter refuses a member that
+        would land outside `into`.
+        """
+        if ref != "main" and _COMMIT.fullmatch(ref) is None:
+            raise Refused(f"{ref!r} is neither main nor a commit")
+        try:
+            done = self._run(
+                ["gh", "api", f"repos/{self._repository}/tarball/{ref}"],
+                check=False,
+                capture_output=True,
+            )
+        except OSError as error:
+            raise self._no_gh(error) from None
+        if done.returncode != 0:
+            raise Unreachable(f"GitHub gave no archive of the repository at {ref}")
+        try:
+            with tarfile.open(fileobj=io.BytesIO(done.stdout), mode="r:gz") as archive:
+                archive.extractall(into, filter="data")
+            (folder,) = into.iterdir()
+        except (tarfile.TarError, OSError, EOFError, ValueError) as error:
+            raise Unreachable(
+                f"GitHub's archive of the repository at {ref} could not be unpacked "
+                f"({type(error).__name__})"
+            ) from None
+        return folder
+
+    def _no_gh(self, error: OSError) -> Unreachable:
+        return Unreachable(
+            f"the gh command could not run ({type(error).__name__}). Install it and sign in "
+            "with gh auth login"
+        )
+
     def _gh(self, *argv: str) -> subprocess.CompletedProcess:
         try:
             return self._run(["gh", *argv], check=False, capture_output=True, text=True)
         except OSError as error:
-            raise Unreachable(
-                f"the gh command could not run ({type(error).__name__}). Install it and sign in "
-                "with gh auth login"
-            ) from None
+            raise self._no_gh(error) from None
 
     def _api(self, path: str) -> Mapping[str, object]:
         done = self._gh("api", path)
