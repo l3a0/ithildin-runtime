@@ -1,10 +1,10 @@
 """Whether an account has a registered sample open, which the promotion to paper asks.
 
-While one is open, the promotion job waits for shadow to be healthy on a release, and the
-release then owes the sample a replay, as docs/architecture/07-deployment.md's environment
-rule 1 says. The job's role reads no journal, so the answer comes from the two records
-under `accounts/<account>/samples/` that `core/samples.py` describes and reads. Every state
-but a readable end counts as open.
+A sample holds no release back. Each release paper takes while one is open owes the sample a
+replay, as docs/architecture/07-deployment.md's environment rule 1 says, and the promotion job
+writes that debt in the release's record. The job's role reads no journal, so the answer comes
+from the two records under `accounts/<account>/samples/` that `core/samples.py` describes and
+reads. Every state but a readable end counts as open.
 """
 
 from __future__ import annotations

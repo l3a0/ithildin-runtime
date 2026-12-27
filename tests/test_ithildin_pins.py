@@ -222,7 +222,7 @@ def test_the_record_is_written_first_then_the_block_and_the_pin_last() -> None:
 def test_paper_moves_on_its_promotion_record_and_its_own_workflow_and_journal() -> None:
     store = Memory()
     put(store, PIN, {"digest": OLD})
-    assert promotion.promotion_record(store, promotion.unwaited(NEW), COMMIT, "1", NOW)
+    assert promotion.promotion_record(store, NEW, COMMIT, "1", NOW)
     store._keys = sorted(store.blobs)
     entry(store, "suite", "paper1")
     hub = Hub()
@@ -236,7 +236,7 @@ def test_paper_moves_on_its_promotion_record_and_its_own_workflow_and_journal() 
 def test_4_a_rollback_during_a_sample_records_the_replay_it_owes(record: str) -> None:
     store = Memory()
     put(store, PIN, {"digest": OLD})
-    assert promotion.promotion_record(store, promotion.unwaited(NEW), COMMIT, "1", NOW)
+    assert promotion.promotion_record(store, NEW, COMMIT, "1", NOW)
     entry(store, "suite", "paper1")
     opened = SampleOpened(SAMPLE_FORMAT, "paper1", "chan-1", "a" * 64, NOW, BY)
     data = b"{" if record == "half-written" else encode(opened)

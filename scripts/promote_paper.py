@@ -6,25 +6,19 @@ which reads shadow's records across accounts. docs/architecture/07-deployment.md
 rule 1 lists the steps, and `ithildinruntime.runtime.promotion` holds each that reads or writes
 a bucket. It takes these in this order.
 
-1. **Shadow names a digest.** While a registered sample is open on paper, which
-   `runtime.sample.open_samples` says, the digest shadow last finished a session on. A market
-   holiday's run and a session a drill halted are passed over, and the job names each. While
-   none is open, the digest shadow's pin names, which is the newest one shadow deployed, so
-   paper takes it without waiting for a session on it. One digest a run. A sample's record
-   that cannot be read refuses, for the reason `read-failed`.
+1. **Shadow names a digest**, the one its pin names, which is the newest one shadow deployed.
+   Paper takes it without waiting for a session on it, whether or not a registered sample is
+   open on paper. One digest a run.
 2. **Paper has not taken it yet.** The run ends with nothing written where paper's pin names
    it with its promotion record, or names a digest shadow deployed after it or at the same
    instant, so paper's pin never moves back. A pin naming it with no promotion record goes on
    and writes the record. `runtime.promotion.taken` says why.
-3. **Every deployment shadow's table lists is healthy on it**, by environment rule 2, while a
-   registered sample is open on paper. While none is open, the step waits for no session.
-   Either way it holds the digest where a finished session on it since its deploy has a
-   decision that no stored comparison matched, a comparison that halted or was never stored
-   included, or a run with no stop stored a comparison that does not match. A session that a halting
-   drill's record in shadow's bucket names is judged and then counts toward nothing, and a
-   line of its own names it by that record's key. A digest not
-   yet healthy, or held, ends the run with nothing written and pages nothing, since the
-   comparison pages each difference, each decision it did not compare, and its own halt.
+3. **No comparison shadow stored on it differs**, by environment rule 2. The step waits for no
+   session. It holds the digest where a finished session on it since its deploy has a decision
+   that no stored comparison matched, a comparison that halted or was never stored included, or
+   a run with no stop stored a comparison that does not match. A held digest ends the run with
+   nothing written and pages nothing, since the comparison pages each difference, each decision
+   it did not compare, and its own halt.
 4. **Shadow holds a deploy record for it**, which names its commit.
 5. **The attestation names `sign.yml` on `main`, built from that commit.**
 6. **The commit's apply to paper passed**, where the commit changes a file that starts
@@ -51,12 +45,12 @@ a bucket. It takes these in this order.
    in paper's**, and a block or pause read that fails refuses. A pause refuses every digest,
    for the reason `promotion-paused`, until a person resumes promotion.
    This is the last read before the writes, because a block or a pause can land while the run
-   reads. A sample can open then too, which ends the run with nothing written, because step 3
-   judged the digest as if none were open. One that lands after this step does not stop the run.
-9. **The promotion record exists**, created only where none exists, holding the counts,
-   whether step 3 waited for them, the drilled sessions they leave out, and each open sample
-   the release owes a replay. A re-run finds its own and goes on where it names the same
-   digest and the replays this run owes.
+   reads. One that lands after this step does not stop the run.
+9. **The promotion record exists**, created only where none exists, naming
+   each registered sample `runtime.sample.open_samples` finds open, which the release owes a
+   replay. A re-run finds its own and goes on where it names the same digest and the replays
+   this run owes. A sample's record that cannot be read counts as open and holds nothing back.
+   The run then gives paper the release and reports `read-failed` at its end, which pages.
 10. **Paper's pin names the digest.**
 
 No step reads whether paper is stopped. A halt, a hold, a set kill switch, a fired loss stop
@@ -71,7 +65,7 @@ a refusal a 1 to `Refused` with the reason as its dimension, so the page's first
 
 A public repository's logs are readable by anyone, so it prints only a pass for each step,
 or one line naming the step that refused and why in words of its own, and never what the
-AWS CLI, boto3, gh or healthchecks.io printed, which can name an account.
+AWS CLI, boto3, gh printed, which can name an account.
 
 Before the first step, two checks end a run that promotes nothing and reports nothing.
 
@@ -88,8 +82,7 @@ write of paper's record or pin inside session hours, however long its reads took
 
 Usage: `uv run --locked python scripts/promote_paper.py <owner/repo>`, from a checkout of
 `main` with its whole history, with the run's id and attempt in `RUN`, the run's commit in
-`COMMIT`, healthchecks.io's read-only key in `HEALTHCHECKS_READ_KEY`, and the event that started
-the run, `schedule` or `workflow_dispatch`, in `EVENT`.
+`COMMIT`, and the event that started the run, `schedule` or `workflow_dispatch`, in `EVENT`.
 """
 
 from __future__ import annotations
@@ -99,8 +92,6 @@ import os
 import re
 import subprocess
 import sys
-import urllib.error
-import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import NamedTuple
@@ -112,7 +103,7 @@ from deploy_shadow import APPLY_WORKFLOW, SIGNER, starts_the_apply
 from ithildinruntime.core import BlobStore, release_pin_key
 from ithildinruntime.runtime import promotion, sample
 from ithildinruntime.runtime.deployment import ENVIRONMENTS, SESSION_STOP, SESSION_TIMER
-from ithildinruntime.runtime.promotion import Check, NotYet, Reason, Refused
+from ithildinruntime.runtime.promotion import NotYet, Reason, Refused
 
 # The jobs of the push's apply run that must pass before paper takes its digest, each by its name.
 APPLY_JOBS = ("tofu apply (paper)",)
@@ -146,7 +137,6 @@ COMMIT_ID = re.compile(r"[0-9a-f]{40}")
 # The promotion check's namespace, which infra/modules/bootstrap's alarms read and the
 # promotion role alone may write.
 NAMESPACE = "Ithildin/Promotion"
-HEALTHCHECKS = "https://healthchecks.io/api/v3"
 
 SHADOW = ENVIRONMENTS["shadow"]
 PAPER = ENVIRONMENTS["paper"]
@@ -162,83 +152,6 @@ class Done(Exception):
 
 def _run(command: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(command, check=False, capture_output=True, text=True)
-
-
-def _time(value: object) -> datetime | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        found = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    return found.astimezone(UTC) if found.tzinfo else None
-
-
-class Healthchecks:
-    """healthchecks.io's read-only API, which reads a check and its status changes."""
-
-    def __init__(self, key: str, fetch: Callable[[str, str], bytes] | None = None) -> None:
-        self._key = key
-        self._fetch = fetch or self._get
-
-    def _get(self, url: str, key: str) -> bytes:
-        request = urllib.request.Request(url, headers={"X-Api-Key": key})
-        with urllib.request.urlopen(request, timeout=30) as answer:
-            return answer.read()
-
-    def _json(self, path: str, what: str) -> object:
-        try:
-            return json.loads(self._fetch(f"{HEALTHCHECKS}/{path}", self._key))
-        except (OSError, ValueError, urllib.error.URLError):
-            raise Refused(
-                Reason.READ_FAILED, f"healthchecks.io did not answer a read of {what}"
-            ) from None
-
-    def find(self, name: str) -> Check:
-        found = self._json("checks/", "the checks")
-        checks = found.get("checks") if isinstance(found, dict) else None
-        if not isinstance(checks, list):
-            raise Refused(Reason.READ_FAILED, "healthchecks.io's list of checks holds no checks")
-        named = [c for c in checks if isinstance(c, dict) and c.get("name") == name]
-        if len(named) != 1:
-            raise Refused(
-                Reason.READ_FAILED,
-                f"healthchecks.io holds {len(named)} checks named {name}, not one",
-            )
-        (check,) = named
-        key = check.get("unique_key")
-        if not isinstance(key, str) or not key.isalnum():
-            raise Refused(Reason.READ_FAILED, f"healthchecks.io gave {name} no unique key")
-        last = check.get("last_ping")
-        if last is not None and _time(last) is None:
-            raise Refused(
-                Reason.READ_FAILED, f"healthchecks.io gave {name} a last ping it cannot read"
-            )
-        return Check(name, key, _time(last))
-
-    def downs(self, check: Check, since: datetime) -> Sequence[datetime]:
-        # healthchecks.io's docs say `start` returns the changes newer than it, and its code
-        # keeps those at or after it, so one second before takes `since` in under either.
-        start = int(since.timestamp()) - 1
-        found = self._json(
-            f"checks/{check.unique_key}/flips/?start={start}", f"{check.name}'s status changes"
-        )
-        # The answer is an object whose `flips` holds the list, as healthchecks.io's code and its
-        # own tests return it. The docs' example shows a bare list, which the server never sends.
-        flips = found.get("flips") if isinstance(found, dict) else None
-        if not isinstance(flips, list):
-            raise Refused(
-                Reason.READ_FAILED,
-                f"healthchecks.io's answer of {check.name}'s status changes holds no list",
-            )
-        downs = []
-        for flip in flips:
-            at = _time(flip.get("timestamp")) if isinstance(flip, dict) else None
-            if at is None or flip.get("up") not in (0, 1):
-                raise Refused(Reason.READ_FAILED, f"a status change of {check.name} cannot be read")
-            if flip["up"] == 0 and at >= since:
-                downs.append(at)
-        return downs
 
 
 class VmBuild(NamedTuple):
@@ -436,7 +349,6 @@ class Promote:
         run_id: str,
         shadow: BlobStore,
         paper: BlobStore,
-        checks: promotion.Checks,
         put_pin: Callable[[bytes], None],
         report: Callable[[Reason | None], None],
         run: Run = _run,
@@ -447,78 +359,31 @@ class Promote:
         samples: Callable[[], Sequence[sample.OpenSample]] | None = None,
     ) -> None:
         self.repo, self.run_id = repo, run_id
-        self.shadow, self.paper, self.checks = shadow, paper, checks
+        self.shadow, self.paper = shadow, paper
         self.put_pin, self.report, self.run, self.now = put_pin, report, run, now
         # `main`'s head, which the run checked out and checked against GitHub before any step.
         self.git, self.head = git, head
         self.read_apply = read_apply or (
             lambda repo, commit: wait_for_checks.ci_jobs(repo, commit, APPLY_WORKFLOW)
         )
-        # The registered samples open on paper, which keep step 3's wait for health, and which
-        # the release owes a replay each.
+        # The registered samples open on paper, each of which the release owes a replay.
         self.samples = samples or (lambda: sample.open_samples(paper, PAPER.deployment.account))
-        self.open: Sequence[sample.OpenSample] = ()
+        self.unread: Sequence[sample.OpenSample] = ()
         self.digest = ""
         self.commit = ""
-        self.health: promotion.Health | None = None
-        self.at = now()
 
     # -- the steps --------------------------------------------------------------------
 
-    def _samples(self) -> Sequence[sample.OpenSample]:
-        """The samples open on paper, or a refusal where a record of one cannot be read."""
-        found = self.samples()
-        if unread := [one for one in found if one.unread]:
-            said = "; ".join(f"{one.registration or 'a sample'}: {one.why}" for one in unread)
-            raise Refused(
-                Reason.READ_FAILED,
-                f"a registered sample's record on paper could not be read, {said}",
-            )
-        return found
-
     def newest(self) -> None:
-        self.open = self._samples()
-        if not self.open:
-            self.digest = promotion.shadow_digest(self.shadow)
-            print("pass: no registered sample is open on paper, so the run takes shadow's pin")
-            return
-        names = [d.name for d in SHADOW.deployments]
-        newest = promotion.newest_digest(self.shadow, names, self.at)
-        self.digest = newest.digest
-        named = ", ".join(one.registration for one in self.open)
-        print(
-            f"pass: a registered sample is open on paper, {named}, so the run takes the release "
-            "shadow last finished a session on, and that release owes the sample a replay"
-        )
-        for one in newest.passed:
-            print(f"pass: it passes over {one}")
+        self.digest = promotion.shadow_digest(self.shadow)
 
     def untaken(self) -> None:
         why = promotion.taken(self.paper, self.shadow, self.digest)
         if why is not None:
             raise Done(why)
 
-    def healthy(self) -> None:
-        names = [d.name for d in SHADOW.deployments]
-        if not self.open:
-            promotion.differences(self.shadow, names, self.digest)
-            self.health = promotion.unwaited(self.digest)
-            print(
-                "pass: no registered sample is open on paper, so the run waits for no shadow "
-                "session, and no comparison shadow stored on the digest differs"
-            )
-            return
-        self.health = promotion.healthy(
-            self.shadow, SHADOW.name, names, self.digest, self.checks, self.at
-        )
-        # A run that halted or was lost has no stop, so the counts leave it out. A difference it
-        # stored holds the digest here as it does with no sample open.
-        promotion.differences(self.shadow, names, self.digest)
-        if self.health.drilled:
-            left_out = promotion.left_out_words(self.health.drilled)
-            print(f"pass: the counts leave out {left_out}")
-        for line in promotion.halted_words(self.health.halted):
-            print(f"pass: {line}")
+    def compared(self) -> None:
+        promotion.differences(self.shadow, [d.name for d in SHADOW.deployments], self.digest)
 
     def deploy_record(self) -> None:
         self.commit = promotion.deploy_commit(self.shadow, self.digest)
@@ -641,12 +506,6 @@ class Promote:
         promotion.not_blocked(self.shadow, self.digest, SHADOW.bucket)
         promotion.not_blocked(self.paper, self.digest, PAPER.bucket)
         promotion.not_paused(self.paper)
-        known = {one.registration for one in self.open}
-        if opened := [one for one in self._samples() if one.registration not in known]:
-            raise NotYet(
-                f"a registered sample, {opened[0].registration}, opened on paper while the run "
-                "read, so the next run judges the release with it open"
-            )
 
     def outside_session(self) -> None:
         """Wait, writing nothing, where paper's session hours began while the run read."""
@@ -658,16 +517,16 @@ class Promote:
 
     def record(self) -> None:
         self.outside_session()
-        assert self.health is not None
+        found = self.samples()
+        self.unread = [one for one in found if one.unread]
+        owed = sample.replays_owed(found)
         if not promotion.promotion_record(
-            self.paper,
-            self.health,
-            self.commit,
-            self.run_id,
-            self.now(),
-            sample.replays_owed(self.open),
+            self.paper, self.digest, self.commit, self.run_id, self.now(), owed
         ):
             print("pass: the promotion record a run before created names this digest")
+        for one in found:
+            named = one.registration or "a sample whose name could not be read"
+            print(f"pass: the release owes a registered sample a replay, {named}: {one.why}")
 
     def pin(self) -> None:
         self.outside_session()
@@ -683,11 +542,7 @@ class Promote:
         return [
             ("shadow names a digest", self.newest),
             ("paper has not taken the digest yet", self.untaken),
-            (
-                "shadow is healthy on the digest where a registered sample is open on paper, "
-                "and shows no difference on it otherwise",
-                self.healthy,
-            ),
+            ("no comparison shadow stored on the digest differs", self.compared),
             ("shadow holds a deploy record for the digest", self.deploy_record),
             ("the digest is attested by sign.yml on main for its commit", self.attested),
             ("the commit's apply to paper, where it has one, passed", self.apply),
@@ -747,6 +602,14 @@ class Promote:
             print(f"pass: {name}")
         else:
             print(f"{len(steps)} of {len(steps)} steps passed. Paper's pin names {self.digest}.")
+            if self.unread:
+                # An unread record holds no release back, and the page is what says it is unread.
+                print(
+                    f"::error::a registered sample's record on paper could not be read, so the "
+                    f"run reports {Reason.READ_FAILED}. Paper has the release, and its promotion "
+                    "record names the replay it may owe."
+                )
+                code, reason = 1, Reason.READ_FAILED
         try:
             self.report(reason)
         except Exception:
@@ -810,13 +673,9 @@ def main(argv: list[str], now: Callable[[], datetime] = lambda: datetime.now(UTC
         print("::error::Usage: promote_paper.py <owner/repo>")
         return 1
     run_id = os.environ.get("RUN", "")
-    key = os.environ.get("HEALTHCHECKS_READ_KEY", "")
     commit = os.environ.get("COMMIT", "")
-    if not run_id or not key or not commit:
-        print(
-            "::error::RUN, the run's id and attempt, COMMIT, the run's commit, or "
-            "HEALTHCHECKS_READ_KEY is empty."
-        )
+    if not run_id or not commit:
+        print("::error::RUN, the run's id and attempt, or COMMIT, the run's commit, is empty.")
         return 1
     if in_session_hours(now()):
         # Nothing is reported, so neither ending pages, and the night's slots run as usual.
@@ -854,7 +713,7 @@ def main(argv: list[str], now: Callable[[], datetime] = lambda: datetime.now(UTC
 
     return Promote(
         argv[0], run_id, S3Store(s3, SHADOW.bucket), S3Store(s3, PAPER.bucket),
-        Healthchecks(key), put_pin, report, now=now, head=commit,
+        put_pin, report, now=now, head=commit,
     )()  # fmt: skip
 
 

@@ -2043,16 +2043,14 @@ def paper(key: str) -> str:
 
 
 PROMOTION_ROWS = [
-    # Step 1: whether a registered sample is open on paper.
-    ("1", "s3:ListBucket", PAPER_BUCKET, True),
-    ("1", "s3:GetObject", paper(keys.sample_opened_key(PAPER_ACCOUNT, "chan-1")), True),
-    ("1", "s3:GetObject", paper(keys.sample_ended_key(PAPER_ACCOUNT, "chan-1")), True),
-    # Step 3: shadow's finished sessions and their health.
+    # Step 9: whether a registered sample is open on paper, which is owed a replay.
+    ("9", "s3:ListBucket", PAPER_BUCKET, True),
+    ("9", "s3:GetObject", paper(keys.sample_opened_key(PAPER_ACCOUNT, "chan-1")), True),
+    ("9", "s3:GetObject", paper(keys.sample_ended_key(PAPER_ACCOUNT, "chan-1")), True),
+    # Step 3: shadow's sessions and each one's comparison with a replay.
     ("3", "s3:ListBucket", BUCKET, True),
     ("3", "s3:GetObject", obj(keys.run_stop_key(DEPLOYMENT, SHADOW_RUN)), True),
-    ("3", "s3:GetObject", obj(keys.run_halt_key(DEPLOYMENT, SHADOW_RUN)), True),
     ("3", "s3:GetObject", obj(keys.plan_key(DEPLOYMENT, SHADOW_RUN)), True),
-    ("3", "s3:GetObject", obj(keys.result_key(DEPLOYMENT, SHADOW_RUN, AT, "data")), True),
     ("3", "s3:GetObject", obj(keys.result_key(DEPLOYMENT, SHADOW_RUN, AT, REPLAY_STAGE)), True),
     (
         "3",
@@ -2060,8 +2058,6 @@ PROMOTION_ROWS = [
         obj(keys.output_key(DEPLOYMENT, SHADOW_RUN, AT, REPLAY_STAGE, REPLAY_OUTPUT)),
         True,
     ),
-    # Step 3: the records of the drills that halt a session.
-    ("3", "s3:GetObject", obj(keys.drill_record_key("stored-halt", AT)), True),
     # Step 1: shadow's pin.
     ("1", "s3:GetObject", obj(keys.release_pin_key()), True),
     # Steps 2, 4 and 8: shadow's deploy records and block records.
@@ -2087,6 +2083,10 @@ PROMOTION_ROWS = [
     ("none", "s3:GetObject", paper(keys.kill_switch_key(PAPER_ACCOUNT)), False),
     ("none", "s3:GetObject", paper(keys.account_lease_key(PAPER_ACCOUNT)), False),
     ("none", "s3:GetObject", paper(f"runs/{PAPER.deployment.name}/{SHADOW_RUN}/plan.json"), False),
+    # The job reads neither a halt nor a drill record of shadow's.
+    ("none", "s3:GetObject", obj(keys.run_halt_key(DEPLOYMENT, SHADOW_RUN)), False),
+    ("none", "s3:GetObject", obj(keys.result_key(DEPLOYMENT, SHADOW_RUN, AT, "data")), False),
+    ("none", "s3:GetObject", obj(keys.drill_record_key("stored-halt", AT)), False),
     ("none", "s3:GetObject", obj(f"heartbeats/{DEPLOYMENT}/x.json"), False),
     ("none", "s3:GetObject", obj(f"journal/{ACCOUNT}/1.json"), False),
     (

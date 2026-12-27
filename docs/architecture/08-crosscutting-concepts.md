@@ -300,7 +300,7 @@ Before live, the live journal, every override, every release, every halt and eve
 
 Daily reports hold `RUN` and `REPORT`. A `REPORT` is the daily report monitoring's stage `monitoring/report` writes once a session, at its last decision, under `runs/<deployment>/<run>/<decision>/monitoring/report/`. A report of each decision is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s and deferred. A report is computed from what the read after the close stored, the account's journal and the inputs the session's stages stored, so losing one costs nothing but the peak and the journal entry it carries to the next report, which that report rebuilds from the account's opening. The run writes it to S3 for the owner to read, not as a record.
 
-A comparison with a replay of the same day is the file `replay.json` that monitoring's stage `monitoring/replay` writes once a session, at its last decision, under `runs/<deployment>/<run>/<decision>/monitoring/replay/`. Paper's promotion job reads it, through the run's `plan.json`, which names that decision, and counts it only where the stage's result at that decision lists it by its SHA-256, so a file a halted attempt left counts for nothing. It is computed from the results the run stored, so losing one costs a session that counts toward no digest and holds that digest from paper.
+A comparison with a replay of the same day is the file `replay.json` that monitoring's stage `monitoring/replay` writes once a session, at its last decision, under `runs/<deployment>/<run>/<decision>/monitoring/replay/`. Paper's promotion job reads it, through the run's `plan.json`, which names that decision, and uses it only where the stage's result at that decision lists it by its SHA-256, so a file a halted attempt left counts for nothing. It is computed from the results the run stored, so losing one from a finished session holds that session's digest from paper.
 
 #### The simulated broker's account
 
@@ -794,7 +794,7 @@ The other kinds, such as `sort`, `sort_done`, `override` and `outside_order`, ea
 
 ##### The two records of a sample
 
-A registered sample is a paper run whose hypothesis is committed in writing before it opens. The journal's `sample_opened` and `sample_ended` are the record of one. The promotion job has to know whether a sample is open, and its role reads no journal. So each sample also has two blobs beside the journal, `opened.json` and `ended.json`, which `core/samples.py` defines and reads. Each is created once and never rewritten.
+A registered sample is a paper run whose hypothesis is committed in writing before it opens. The journal's `sample_opened` and `sample_ended` are the record of one. The promotion job has to know whether a sample is open, because each release paper takes then owes the sample a replay, and its role reads no journal. So each sample also has two blobs beside the journal, `opened.json` and `ended.json`, which `core/samples.py` defines and reads. Each is created once and never rewritten.
 
 **Table:** What each state of a sample's records reads as
 
@@ -807,11 +807,11 @@ A registered sample is a paper run whose hypothesis is committed in writing befo
 | `ended.json` alone, a file of another name, or a folder whose name is no registration's | Open |
 | A listing that fails | Open |
 
-Only `opened.json` alone lets the promotion go on, because it is what an open sample looks like. The promotion refuses under `read-failed` on every other state that reads as open, which pages.
+No state holds a release from paper. The promotion records a replay owed for every state that reads as open. Where the state is any but `opened.json` alone, which is what an open sample looks like, the run that gives paper the release also reports `read-failed`, which pages.
 
 The order of the writes makes each halfway state read as open.
 
-1. **An opening** writes `opened.json` first and its journal entry second. A command that dies between the two leaves the sample open to the promotion job, and running it again finishes it while the opening can still be journaled. [#914](https://github.com/l3a0/ithildin-runtime/issues/914), which builds the command, also has to give an opening that can no longer be journaled a recorded way to close, because until then each release waits for a healthy shadow session and owes that sample a replay.
+1. **An opening** writes `opened.json` first and its journal entry second. A command that dies between the two leaves the sample open to the promotion job, and running it again finishes it while the opening can still be journaled. [#914](https://github.com/l3a0/ithildin-runtime/issues/914), which builds the command, also has to give an opening that can no longer be journaled a recorded way to close, because until then each release owes that sample a replay.
 2. **An end** writes its journal entry first and `ended.json` second, which names the entry. A supervisor that dies between the two leaves the sample open to the promotion job until it finishes the record.
 
 The price is that paper's bucket lets the owner's role rewrite or delete either blob, since its policy refuses that only to the runtime's own roles. The journal's entries stay the record a sample is judged by.
@@ -936,7 +936,7 @@ A create-only write that S3 refuses, whose stored SHA-256 differs from the write
 | A restart record | `restarts/<deployment>/<run>/<worker>/<boot>/<count>.json`, with the count padded to six digits |
 | The release pin, deploy records, block records, promotion records and pin changes | `release/pin.json`, `release/deploys/<digest>.json`, `release/blocked/<digest>.json`, `release/promotions/<digest>.json`, `release/changes/<UTC time>.json`. A block names the `digest` blocked, the one that `replaced_by` it, and `at`, `by` and `why`. A pin change is written before the pin and names the `digest` a person asked the pin to move to, the one it `replaced`, the same three, and in `replay_owed` each registered sample that was open, which the digest owes a replay |
 | A registered sample's two records | `accounts/<account>/samples/<registration>/opened.json`, `accounts/<account>/samples/<registration>/ended.json` |
-| A drill's record, which `ithildin drill record` writes create-only, one for each run of a drill. Paper's promotion job reads shadow's records of the drills that halt a session | `drills/<drill>/<UTC time>.json` |
+| A drill's record, which `ithildin drill record` writes create-only, one for each run of a drill | `drills/<drill>/<UTC time>.json` |
 
 #### What each part of a key stands for
 
