@@ -80,6 +80,8 @@ _OUTSIDE = 876
 _DAY_LOST = 881
 # #354's pull request lets a `clear` end a fill in dispute, on which an earlier book still halts.
 _ENDED_DISPUTE = 896
+# #152's first pull request reads a `close` one release before the send stage writes it.
+_CLOSE = 921
 
 READERS: Mapping[str, int] = MappingProxyType(
     {
@@ -109,6 +111,7 @@ READERS: Mapping[str, int] = MappingProxyType(
         "unmatched_record": _FIRST,
         "outside_record": _FIRST,
         "outside_fill": _OUTSIDE,
+        "close": _CLOSE,
         "hold": _FIRST,
         "pause": _FIRST,
         "breaker_release": _BREAKER,

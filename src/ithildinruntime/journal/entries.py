@@ -72,6 +72,7 @@ __all__ = [
     "CancelRefusedEntry",
     "CancelledEntry",
     "ClearEntry",
+    "CloseEntry",
     "DecisionEntry",
     "DisputedFillEntry",
     "ExpiredEntry",
@@ -131,6 +132,8 @@ REASON_LIMIT = 1_000
 _ARN = re.compile(r"arn:aws[a-z-]*:(iam|sts)::[0-9]{12}:[A-Za-z0-9+=,.@_/:-]{1,1900}")
 # A pull's random value, as a named kill switch entry keeps it: lower case hex, 1 to 64 digits.
 _NONCE = re.compile(r"[0-9a-f]{1,64}")
+# The files a `close` names, by the names a `decision` entry gives them.
+_CLOSE_INPUTS = frozenset({"snapshot", "constraints", "valuation"})
 # How much of a value from outside a halt shows, since its reason is stored and sent.
 _SHOWN = 80
 # What an answer to a `row_cancel` comes to. Only `open` leaves the cancel pending.
@@ -140,7 +143,8 @@ ROW_OUTCOMES = ("settled", "refused", "open")
 BREAKERS = ("broker", "store")
 # Who a person says made the trade of the fills an `outside_fill` brings in. Only the broker's own
 # trade starts a close.
-SOURCES = ("broker", "other")
+SOURCE_BROKER = "broker"
+SOURCES = (SOURCE_BROKER, "other")
 # The kinds of a broker's own record that move the book's cash with no halt: the closed list.
 # A kind may join it in a later release and never leave it, since every old entry still reads.
 EXPLAINING = frozenset({RecordKind.FEE, RecordKind.INTEREST, RecordKind.DIVIDEND})
@@ -193,8 +197,44 @@ class DecisionEntry:
 
 
 @dataclass(frozen=True)
+class CloseEntry:
+    """What one decision's send stage plans to close of a strategy the broker traded itself.
+
+    Such a trade has no exit of its own: its strategy is off, and what it left
+    was asked for by no decision. #152's second pull request writes one before
+    any order of it, for each such strategy that still holds a position, and
+    this release reads it first.
+
+    - `deployment`, `run` and `decision_at` name the decision whose send stage
+      plans it, whose own `decision` entry comes after it or never.
+    - `strategy` is the one strategy it closes, and `fill` the number of the
+      `outside_fill` entry that started the close.
+    - `orders` holds one order for each leg still open, the larger first. Each
+      goes out and ends on its own, so none of them is another's partner.
+    - `inputs` maps `snapshot`, `constraints` and `valuation` to their files,
+      and `read` and `synced` are what a `decision` entry's are.
+    """
+
+    deployment: str
+    run: str
+    decision_at: datetime
+    strategy: str
+    fill: int
+    orders: tuple[OrderIntent, ...]
+    inputs: Mapping[str, BlobRef]
+    read: int
+    synced: int
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "inputs", MappingProxyType(dict(self.inputs)))
+
+
+@dataclass(frozen=True)
 class IntentEntry:
-    """One planned order, under its `decision` entry's number."""
+    """One planned order, under the number of the entry that plans it.
+
+    That entry is a `decision`, a `suite` or a `close`.
+    """
 
     decision: int
     order: OrderIntent
@@ -208,8 +248,8 @@ class VerdictEntry:
     above the caps'.
 
     - `now` is the clock reading, `stop` the loss stop's state and
-      `close_entry` the number of the entry of a close after a broker's trade,
-      or `None`.
+      `close_entry` the number of the `close` entry that plans the order, or
+      `None` where another entry does.
     - `book` is the number of the entry before this one, whose view holds the
       book and the order the gate was handed.
     - `caps` is the canonical bytes of the parsed `HardCaps`, and
@@ -912,6 +952,7 @@ Record = (
     OpeningEntry
     | ReadEntry
     | DecisionEntry
+    | CloseEntry
     | IntentEntry
     | VerdictEntry
     | AbandonedEntry
@@ -997,6 +1038,7 @@ KINDS: Mapping[str, type] = MappingProxyType(
         "suite_end": SuiteEndEntry,
         "breaker_release": BreakerReleaseEntry,
         "outside_fill": OutsideFillEntry,
+        "close": CloseEntry,
     }
 )
 # The kinds only a person writes that move no book recover stored, and the one list of them. The
@@ -1138,6 +1180,17 @@ def _past_bounds(record: Record) -> Iterator[str]:
             yield from _blobs(record.ref)
         case DecisionEntry():
             yield from _shares(*record.orders)
+            yield from _blobs(*record.inputs.values())
+        case CloseEntry():
+            yield from _shares(*record.orders)
+            if not record.orders:
+                yield "it plans no order"
+            if not is_name(record.strategy) or record.strategy == SUITE:
+                yield "it names no strategy to close"
+            if record.fill < 1:
+                yield f"it names entry {record.fill}, which no journal holds"
+            if set(record.inputs) != _CLOSE_INPUTS:
+                yield "its inputs are not a snapshot, the constraints and a valuation"
             yield from _blobs(*record.inputs.values())
         case IntentEntry():
             yield from _shares(record.order)

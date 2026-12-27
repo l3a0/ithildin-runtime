@@ -26,17 +26,31 @@ from ithildinruntime.core.broker_step import leg_name
 from .book import View
 from .entries import DecisionEntry
 
-__all__ = ["lone_legs", "planned_orders"]
+__all__ = ["lone_legs", "planned_orders", "session_orders"]
 
 _ZERO = Decimal(0)
 
 
 def planned_orders(view: View, day: date) -> list[tuple[DecisionEntry, OrderIntent]]:
-    """Each order the decisions of the session of `day` planned, in the order they were planned."""
+    """Each order the `decision` entries of the session of `day` planned, in the journal's order.
+
+    An order of a `close` is not here, because its legs are no pair, so none is a lone leg.
+    """
     sessions = load_sessions()
     return [
         (entry, intent)
         for _, entry in sorted(view.decisions.items())
+        if sessions.opened_by(entry.decision_at).day == day
+        for intent in entry.orders
+    ]
+
+
+def session_orders(view: View, day: date) -> list[OrderIntent]:
+    """Each order planned at a decision of the session of `day`, a close's too, as journaled."""
+    sessions = load_sessions()
+    return [
+        intent
+        for _, entry in sorted([*view.decisions.items(), *view.closes.items()], key=lambda e: e[0])
         if sessions.opened_by(entry.decision_at).day == day
         for intent in entry.orders
     ]

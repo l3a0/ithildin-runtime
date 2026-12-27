@@ -591,7 +591,7 @@ def _judged(
     """The unclean run, from its last journaled decision or else its plan's first."""
     decided = [
         entry.decision_at
-        for entry in view.decisions.values()
+        for entry in (*view.decisions.values(), *view.closes.values())
         if (entry.deployment, entry.run) == (deployment, run)
     ]
     if decided:

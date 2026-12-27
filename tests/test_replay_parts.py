@@ -445,13 +445,13 @@ def test_a_halt_differs_where_one_side_alone_halted_or_both_halted_for_different
 def test_a_plan_differs_in_its_orders_and_then_in_its_verdicts() -> None:
     mine = (_order(ONE, "chan_bollinger", 5),)
     passed, refused = GateAnswer(ONE, True, "c"), GateAnswer(ONE, False, "c")
-    [verdict] = _plan_differs(mine, mine, (passed,), (refused,))
+    [verdict] = _plan_differs([(mine, mine)], (passed,), (refused,))
     assert verdict.orders == {ONE} and verdict.strategies == {"chan_bollinger"}
-    found = _plan_differs(mine, (_order(ONE, "chan_bollinger", 6),), (passed,), (refused,))
+    found = _plan_differs([(mine, (_order(ONE, "chan_bollinger", 6),))], (passed,), (refused,))
     assert [d.said.startswith("the gate") for d in found] == [False, True]
-    assert _plan_differs(mine, mine, (passed,), (passed,)) == []
+    assert _plan_differs([(mine, mine)], (passed,), (passed,)) == []
     # An order the replay alone planned and passed takes its strategy from the replay's plan.
-    [_, unjudged] = _plan_differs((), mine, (), (passed,))
+    [_, unjudged] = _plan_differs([((), mine)], (), (passed,))
     assert unjudged.strategies == {"chan_bollinger"}
 
 

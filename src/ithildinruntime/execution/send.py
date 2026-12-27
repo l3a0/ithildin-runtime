@@ -45,7 +45,7 @@ this order. docs/architecture/06-runtime.md's
       it names where each planned order stands and the loss. It cancels
       nothing. That view comes before any input is read, so an unreadable
       snapshot hides no order. Where the loss cannot be read and the journal
-      holds no plan of the decision, the stop fires with no reading, since the
+      holds no `decision` entry of it, the stop fires with no reading, since the
       call that claimed it may have read the loss past its stop and died
       before its firing was stored, and so does a store that does not answer
       that reading, since the latch holds a firing whose writes fail. Where an
@@ -120,8 +120,8 @@ names a reason it shares with the halt only once, and holds the account under
 `loss_unread` unless the reading read a journal with no `sending` entry, as
 `_held` says. An `Outage` and a `LeaseHeld` pass through with no reading. An
 outage during a reading fires nothing, except on the claim's halt of a decision
-the journal holds no plan of, where it fires with no reading as any input it
-cannot read does. The stop of each strategy is the smaller of its `[risk]`
+the journal holds no `decision` entry of, where it fires with no reading as any
+input it cannot read does. The stop of each strategy is the smaller of its `[risk]`
 section's `loss_stop` and the caps blob's, read alone, so a halted risk stage, a
 stress field the caps hold wrongly, or a limit the loss never uses leaves the
 loss readable. A reading after a halt of the sync can fire and never proves the
@@ -213,6 +213,7 @@ from ithildinruntime.core import (
     wait_halt_key,
 )
 from ithildinruntime.core.broker_step import (
+    CLOSE_RULE,
     LEFT_ENTRY,
     SEND_ENDS,
     SENDS_ENDED,
@@ -717,10 +718,7 @@ class SendStage:
             view = self._account.view(report)
         except Halt:
             return None
-        seq = view.decided.get(at)
-        if seq is None:
-            return None
-        found = [view.orders.get(o.client_order_id) for o in view.decisions[seq].orders]
+        found = [view.orders.get(o.client_order_id) for o in view.orders_at(at)]
         if not any(o is not None and o.state in DOUBTFUL for o in found):
             return None
         sent = [o.sent_at for o in found if o is not None and o.sent_at is not None]
@@ -801,9 +799,9 @@ class SendStage:
         view = account.view(report)
         said, doubts = _standing(view, at)
         added = ""
-        for number, doubt in enumerate(doubts):
+        for number, (doubt, rule) in enumerate(doubts):
             alarm = CLAIM_TAKEN(
-                f"{doubt}, and {key} holds another call's claim", scope=f"{key}#{number}"
+                f"{doubt}, and {key} holds another call's claim{rule}", scope=f"{key}#{number}"
             )
             added = account.alarm(alarm, report) or added
         whose = ", whose runner is gone" if ended else ""
@@ -830,7 +828,8 @@ class SendStage:
         it shares with `halted` only once. An `Outage` fires nothing, since the
         outage has already paged, except under `unread`. `after` names `halted`
         in a firing's entry, and `unread` fires the stop with no reading where an
-        input halts or a store does not answer, for the claim's halt with no plan.
+        input halts or a store does not answer, for the claim's halt with no
+        `decision` entry.
         A reading an input kept from the loss, and a firing with no reading on
         such an input, hold the account under `loss_unread` unless the reading read a
         journal with no `sending` entry. An outage holds nothing, since its store could not take
@@ -1797,6 +1796,7 @@ def _left_step(
     strategy: str,
     tried: tuple[str, ...],
     switch: Callable[[], str | None],
+    close: bool = False,
 ) -> str:
     """A person's step for what a takeover left of `strategy`'s orders, or nothing.
 
@@ -1808,7 +1808,8 @@ def _left_step(
     stops a later send before its next order. A switch that could not be read
     may not stand, so there the step has a person pull it first. The unread
     journal's page on a lone order asks for a lookup alone, and it has no
-    partner.
+    partner. `close` says the order is one a `close` plans, so the page has a
+    person leave it to fill.
     """
     if view is None:
         step = _unread_step(plan, at, strategy, tried)
@@ -1820,6 +1821,8 @@ def _left_step(
     state = switch() if unanswered else None
     if state is not None:
         return _pulled(unanswered, state, at, account)
+    if close:
+        return account.site(f"{step}. {CLOSE_RULE}")
     pair = sum(order.strategy == strategy for order in plan) > 1
     return account.site(f"{later_partner(account.name)}{step}" if pair else step)
 
@@ -1830,10 +1833,9 @@ def passed_step(account: Account, view: View, at: datetime, report: Callable[[],
     It is the step the takeover's own page gives, from the journal as it now
     stands, so the two never tell a person two things about one pair. An order
     of a strategy with no partner gets a lookup where it is in doubt or its
-    cancel has no answer, since the plan meant it to rest alone.
+    cancel has no answer, since the plan meant it to rest alone. So does each
+    order of a close, with the rule that it is left to fill.
     """
-    seq = view.decided.get(at)
-    plan = () if seq is None else view.decisions[seq].orders
     read: list[str | None] = []
 
     def switch() -> str | None:
@@ -1842,23 +1844,40 @@ def passed_step(account: Account, view: View, at: datetime, report: Callable[[],
         return read[0]
 
     steps = []
-    for strategy in sorted({order.strategy for order in plan}):
-        legs = [order for order in plan if order.strategy == strategy]
+    closing = view.close_orders(at)
+    for strategy, legs in _together(view.orders_at(at), closing):
         if len(legs) > 1:
-            steps.append(_left_step(account, plan, view, at, strategy, (), switch))
+            steps.append(_left_step(account, legs, view, at, strategy, (), switch))
             continue
         (one,) = legs
         found = view.orders.get(one.client_order_id)
         if found is None or found.state not in (OrderState.CANCEL_SENT, *DOUBTFUL):
             continue
-        unanswered = _unanswered(plan, view, strategy, ())
+        unanswered = _unanswered(legs, view, strategy, ())
         state = switch() if unanswered else None
         if state is not None:
             steps.append(_pulled(unanswered, state, at, account))
         else:
             look = f"On the broker's site, look up {_what(one, _shown(view, one))}"
-            steps.append(account.site(f"{look}, since where it stands is not known"))
+            rule = f". {CLOSE_RULE}" if one in closing else ""
+            steps.append(account.site(f"{look}, since where it stands is not known{rule}"))
     return ". ".join(dict.fromkeys(step for step in steps if step))
+
+
+def _together(
+    plan: tuple[OrderIntent, ...], closing: tuple[OrderIntent, ...]
+) -> list[tuple[str, tuple[OrderIntent, ...]]]:
+    """The orders of `plan` that stand or fall together, each group under its strategy's name.
+
+    A strategy's orders of a decision are one group, by the strategy's name.
+    Each order of `closing`, which a `close` plans, is a group of its own after
+    them, because no leg of a close is another's partner.
+    """
+    by: dict[str, tuple[OrderIntent, ...]] = {}
+    for order in plan:
+        if order not in closing:
+            by[order.strategy] = (*by.get(order.strategy, ()), order)
+    return [*sorted(by.items()), *((order.strategy, (order,)) for order in closing)]
 
 
 def _took_over(
@@ -1881,11 +1900,11 @@ def _took_over(
     view = took.view
     started = stage == START_STAGE
     if view is None:
-        standing, doubts, plan = "the journal could not be read after the takeover", [], took.plan
+        standing, doubts = "the journal could not be read after the takeover", []
+        plan, closing = took.plan, took.closing
     else:
         standing, doubts = _standing(view, at)
-        seq = view.decided.get(at)
-        plan = () if seq is None else view.decisions[seq].orders
+        plan, closing = view.orders_at(at), view.close_orders(at)
     if started:
         reason = (
             f"{key} names a runner that is gone and the stage's result is stored, so the start "
@@ -1907,21 +1926,22 @@ def _took_over(
             read.append(account.switched(report))
         return read[0]
 
-    for number, doubt in enumerate(doubts):
+    for number, (doubt, rule) in enumerate(doubts):
         alarm = TAKEN_OVER(
-            f"{doubt}, after the takeover of {key}, whose runner is gone",
+            f"{doubt}, after the takeover of {key}, whose runner is gone{rule}",
             scope=f"{key}#{number}",
         )
         added = account.alarm(alarm, report) or added
-    for strategy in sorted({order.strategy for order in plan}):
-        cancelled = [
-            o for o in plan if o.strategy == strategy and o.client_order_id in took.cancelled
-        ]
-        if said := _left_step(account, plan, view, at, strategy, took.tried, switch):
+    for strategy, legs in _together(plan, closing):
+        cancelled = [o for o in legs if o.client_order_id in took.cancelled]
+        # Two orders of one close are two pages, so each has a scope of its own.
+        close = legs[0] in closing
+        scope = legs[0].client_order_id if close else strategy
+        if said := _left_step(account, legs, view, at, strategy, took.tried, switch, close):
             alarm = TAKEN_OVER(
                 f"{said}. After the takeover of {key}, whose runner is "
                 f"gone, {strategy}'s legs stand so: {standing}",
-                scope=f"{key}#{strategy}",
+                scope=f"{key}#{scope}",
             )
             added = account.alarm(alarm, report) or added
         elif started and cancelled:
@@ -1942,6 +1962,7 @@ def _took_over(
         if started
         else f"{key} held another call's claim, whose runner is gone"
     )
+    # A `close` alone does not say the loss was read inside its stop, so it counts for nothing here.
     unread = view is not None and at not in view.decided
     loss = _loss_words(account, where, strategies, reason, after, report, unread)
     return Halt(f"{reason}{loss}{added}")
@@ -2388,17 +2409,19 @@ def _leg(name: str, order: object) -> str:
     return f"{name} is {said}, its sending stored at {sent.isoformat()}"
 
 
-def _standing(view: View, at: datetime) -> tuple[str, list[str]]:
+def _standing(view: View, at: datetime) -> tuple[str, list[tuple[str, str]]]:
     """Where each order of the decision's plan stands, in words, and each in doubt.
 
     A leg whose partner did not go is named too. The takeover of a gone
     runner's stage cancels such a leg, and a process built with no runner,
-    which halts on another call's claim, cancels nothing.
+    which halts on another call's claim, cancels nothing. A close's legs stand
+    alone, so none of them is named as another's partner. An order in doubt
+    comes with what its page ends on, the rule for an order of a close or
+    nothing.
     """
-    seq = view.decided.get(at)
-    if seq is None:
+    orders, closing = view.orders_at(at), view.close_orders(at)
+    if not orders and at not in view.decided:
         return "the journal holds no plan of this decision", []
-    orders = view.decisions[seq].orders
     said, doubts = [], []
     for order in orders:
         name = order.client_order_id
@@ -2406,9 +2429,10 @@ def _standing(view: View, at: datetime) -> tuple[str, list[str]]:
         line = _leg(name, found)
         said.append(line)
         if found is not None and found.state in DOUBTFUL:
-            doubts.append(f"the order {line}")
+            closes = f". {CLOSE_RULE}" if order in closing else ""
+            doubts.append((f"the order {line}", closes))
     by_strategy: dict[str, tuple[list[str], list[str]]] = {}
-    for order in orders:
+    for order in view.decision_orders(at):
         found = view.orders.get(order.client_order_id)
         sent, unsent = by_strategy.setdefault(order.strategy, ([], []))
         (sent if found is not None and found.sent_at is not None else unsent).append(

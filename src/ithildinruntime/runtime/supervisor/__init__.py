@@ -1028,7 +1028,10 @@ class Supervisor:
                 if order.state is OrderState.CANCEL_SENT
             }
             site = partial(site_step, self._mode)
-            late = past_deadline(doubtful, now, self._sessions, partners, self._switched, site)
+            closing = {name for name, order in view.live.items() if order.decision in view.closes}
+            late = past_deadline(
+                doubtful, now, self._sessions, partners, self._switched, site, closing
+            )
             rows = [row for row in view.pending_rows if not earlier(row.decision_at)]
             return late + rows_past_deadline(rows, now, self._sessions, self._switched, site)
         except Exception as error:
@@ -1393,10 +1396,11 @@ def _said(error: BaseException) -> str:
 def _partners(view: View, order: OrderRecord) -> list[str]:
     """Each other leg of `order`'s strategy in its decision, as the unsettled cancel names it.
 
-    A contract-suite run's orders are no strategy's legs, so one has none.
+    A contract-suite run's orders are no strategy's legs, so one has none. Nor
+    has an order of a close, each of whose legs stands alone.
     """
     legs = []
-    if order.decision in view.suites:
+    if order.decision in view.suites or order.decision in view.closes:
         return legs
     for intent in view.planned(order.decision):
         name = intent.client_order_id
