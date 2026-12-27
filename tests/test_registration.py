@@ -507,8 +507,8 @@ def test_the_version_reads_the_model_the_cost_model_and_how_a_result_is_worked_o
     name, files = decision_path_files(strategy)
     assert name == MODELS[strategy.section("alpha")["model"]].__name__
     assert "cost/model.py" in files and any(f.startswith("alpha/") for f in files)
-    # Of `core`, only how a daily result is worked out, and the arithmetic it uses.
-    assert [f for f in files if f.startswith("core/")] == ["core/exact.py", "core/results.py"]
+    # Of `core`, how a daily result is worked out is the one file read whole.
+    assert [f for f in files if f.startswith("core/")] == ["core/results.py"]
     assert decision_path_version(strategy) == decision_path_version(strategy, PACKAGE)
 
 
@@ -579,7 +579,7 @@ def test_2_a_constant_or_an_operator_changed_alone_changes_the_version(
 def test_2_the_files_of_each_tracked_strategy_s_path() -> None:
     # Written out, so a file the version stops reading fails here.
     bollinger = "alpha/bollinger.py"
-    shared = ["core/exact.py", "core/results.py", "cost/model.py"]
+    shared = ["core/results.py", "cost/model.py"]
     assert decision_path_files(TRADED) == ("BollingerSpread", [bollinger, *shared])
     (rest,) = load_strategies(STRATEGIES, ["drill_rest"])
     # Its model's file imports the other's.
@@ -592,11 +592,56 @@ def test_the_parts_of_core_a_daily_result_is_worked_out_from() -> None:
     tree = ast.parse((PACKAGE / "core" / "results.py").read_text())
     read = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.level}
     assert read == {"exact", "halt", "records", "sessions"}
-    # And each method of the calendar's table it calls is one the version covers.
+    # And what it takes from the two files it works with is in the version by name.
+    named = decision_path._NAMED
+    taken = {
+        n.module: {a.name for a in n.names} for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
+    }
+    assert taken["exact"] <= set(named["core/exact.py"])
+    # The shapes it reads, which do no arithmetic.
+    shapes = {"BrokerRecord", "Fill", "FillBasis", "InstrumentId", "RecordKind"}
+    assert taken["records"] - set(named["core/records.py"]) == shapes
+    assert taken["sessions"] <= set(named["core/sessions.py"])
     used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
     called = {name for name in vars(SessionTable) if not name.startswith("_")} & used
     assert called == {"between", "opened_by"}
-    assert called < set(decision_path._PLACED)
+    assert {f"SessionTable.{name}" for name in called} < set(named["core/sessions.py"])
+
+
+@pytest.mark.parametrize(
+    ("file", "outside"),
+    [
+        ("core/exact.py", {"Halt", "MAX_DIGITS"}),
+        # The calendar's own file, its hash, and two shapes that do no arithmetic.
+        ("core/sessions.py", {"Halt", "Session", "SessionTable", "TABLE", "TABLE_SHA256"}),
+    ],
+)
+def test_all_a_covered_function_uses_in_its_file_is_covered_or_named_here(
+    file: str, outside: set[str]
+) -> None:
+    named = decision_path._NAMED[file]
+    body = ast.parse((PACKAGE / file).read_text()).body
+    top = {n.name: n for n in body if isinstance(n, ast.ClassDef | ast.FunctionDef)}
+    top |= {t.id: n for n in body if isinstance(n, ast.Assign) for t in n.targets}
+    # What it imports from the package counts as its own.
+    top |= {a.name: n for n in body if isinstance(n, ast.ImportFrom) and n.level for a in n.names}
+    used, methods = set(), set()
+    for name in named:
+        of, _, method = name.partition(".")
+        node = top[of]
+        if method:
+            node = next(n for n in node.body if getattr(n, "name", "") == method)
+            methods |= {
+                n.func.attr
+                for n in ast.walk(node)
+                if isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Attribute)
+                and isinstance(n.func.value, ast.Name)
+                and n.func.value.id == "self"
+            }
+        used |= {n.id for n in ast.walk(node) if isinstance(n, ast.Name)} & set(top)
+    assert used - set(named) == outside
+    assert {f"SessionTable.{name}" for name in methods} <= set(named)
 
 
 @pytest.mark.parametrize(
@@ -605,6 +650,8 @@ def test_the_parts_of_core_a_daily_result_is_worked_out_from() -> None:
         ("found.open <= at", "found.close <= at"),
         ("if first <= d <= last)", "if first <= d < last)"),
         ("if not self.first <= day <= self.last:", "if not self.first < day <= self.last:"),
+        ("open=datetime.combine(day, ", "open=timedelta(minutes=9) + datetime.combine(day, "),
+        ("(-?[0-9]+)", "([0-9]+)"),
     ],
 )
 def test_2_which_session_a_fill_counts_in_is_in_the_version(
@@ -613,6 +660,14 @@ def test_2_which_session_a_fill_counts_in_is_in_the_version(
     before = version(package)
     _edit(package / "core" / "sessions.py", old, new)
     assert version(package) != before
+
+
+def test_2_rounding_that_only_a_limit_uses_is_outside_the_version(package: Path) -> None:
+    before = version(package)
+    exact = package / "core" / "exact.py"
+    _edit(exact, "return from_received(result)", "return result")
+    _edit(exact, "context.divide(dividend, divisor)", "context.divide(divisor, dividend)")
+    assert version(package) == before
 
 
 def test_2_the_rest_of_the_calendar_is_outside_the_version(package: Path) -> None:
@@ -671,7 +726,7 @@ def test_2_how_a_cost_is_worked_out_is_in_the_version(package: Path) -> None:
     _edit(records, "t.fixed + t.per_share", "t.fixed / 2 + t.per_share")
     assert version(package) != before
     _edit(records, "class CostSchedule(", "class Costs(")
-    with pytest.raises(Halt, match="core/records.py holds no class CostSchedule"):
+    with pytest.raises(Halt, match="core/records.py holds no CostSchedule"):
         version(package)
 
 
