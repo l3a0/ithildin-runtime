@@ -10,13 +10,17 @@ stand-in is assumed and never checked against a fill, so every figure this
 prints is exploratory. It prints no price, only counts and shares of the
 midpoint.
 
+The figure holds only for a strategy that decides at close−20 and whose every
+order fills in the closing auction, so a strategy whose `[execution]` section
+sends any other order is refused.
+
 It reads a folder that holds a copy of marketlake's lake, the one
 `runtime.quote_refusals` reads, so it needs no credential. How it works, in
 order.
 
 1. **Each session is read once at close−20**, through `data.sealed.read_sealed`
-   and at the maximum age and widest spread the strategy's own file writes, so
-   it holds the quotes a decision that day would have read.
+   and at the maximum age and widest spread the strategy's own file writes, the
+   read a decision takes on a sealed day.
 2. **A session a decision would refuse counts for no instrument**, because no
    order follows a refused decision. `core.quote_faults` judges each quote, and
    what this prints counts the refusals by reason. A refused wide quote is left
@@ -30,7 +34,8 @@ order.
 4. **What a round trip costs** charges the terms the strategy's file already
    holds, fees and gap together, through `CostSchedule.estimate`. It buys and
    sells the strategy's gross dollars of each leg at each session's midpoint.
-   A pair's cost lies between its legs' figures, however its gross is split.
+   The mean is printed as it is, not rounded up. A pair's cost lies between its
+   legs' figures, however its gross is split.
 
 A session the copy does not hold sealed, or holds damaged, stops the run. On any
 refusal it writes one line to stderr, nothing to stdout, and exits nonzero.
@@ -64,6 +69,7 @@ from ithildinruntime.core import (
     StrategyConfig,
     load_sessions,
     load_strategies,
+    midpoint,
     quote_faults,
 )
 from ithildinruntime.cost import LinearCostModel
@@ -74,6 +80,7 @@ from ithildinruntime.data.settings import data_settings
 from ithildinruntime.portfolio import gross
 from ithildinruntime.runtime.quote_refusals import (
     CHECKOUT,
+    MISSING,
     Parser,
     check_held,
     one_line,
@@ -88,6 +95,8 @@ __all__ = ["DECISION", "Spreads", "half_spread", "main", "measure", "round_trip"
 DECISION = BeforeClose(20)
 # The fewest sessions a mean and its standard error are read from.
 FEWEST = 2
+# The one `[execution]` section whose every order fills in the closing auction.
+AT_THE_CLOSE = {"order": "market_on_close"}
 
 
 @dataclass(frozen=True)
@@ -108,7 +117,7 @@ class Spreads:
 
 def half_spread(quote: Quote) -> Decimal:
     """Half the distance from bid to ask, as a share of their midpoint."""
-    return (quote.ask - quote.bid) / (quote.ask + quote.bid)
+    return (quote.ask - quote.bid) / 2 / midpoint(quote)
 
 
 def round_up(value: Decimal, digits: int = 2) -> Decimal:
@@ -128,7 +137,12 @@ def measure(
     clock: Clock,
     kinds: QuoteKinds | None = None,
 ) -> Spreads:
-    """Read each session's quotes at close−20 as the strategy's decision would, or a `Halt`."""
+    """Read each session's quotes at close−20 as a decision does on a sealed day, or a `Halt`."""
+    if dict(strategy.section("execution")) != AT_THE_CLOSE:
+        raise Halt(
+            f"strategy {strategy.name} sends orders outside the closing auction, and half the "
+            "spread at close−20 stands in only for a fill inside it"
+        )
     limits = data_settings([strategy]).quotes
     if set(limits) != set(strategy.instruments):
         raise Halt(f"strategy {strategy.name} writes no quote limits, so no decision reads a quote")
@@ -158,7 +172,7 @@ def measure(
             for quote in read.quotes.values():
                 reasons |= {quote_reason(fault) for fault in quote_faults(quote, when, when)}
             if not reasons and set(read.quotes) != set(strategy.instruments):
-                reasons = {"no quote"}
+                reasons = {MISSING}
             if reasons:
                 refused[day] = frozenset(reasons)
             else:
@@ -180,7 +194,7 @@ def round_trip(
 def render(found: Spreads, strategy: StrategyConfig, schedule: CostSchedule) -> str:
     n = len(found.quotes)
     if n < FEWEST:
-        raise Halt(f"{n} sessions hold quotes a decision would read, and a mean needs {FEWEST}")
+        raise Halt(f"{n} sessions hold quotes a decision accepts, and a mean needs {FEWEST}")
     dollars = gross(strategy)
     reasons = Counter(r for day in found.refused.values() for r in day)
     said = "; ".join(f"{r}, {c}" for r, c in sorted(reasons.items())) or "none"
@@ -189,8 +203,8 @@ def render(found: Spreads, strategy: StrategyConfig, schedule: CostSchedule) -> 
         "",
         "Half the quoted spread at close−20 is an assumed stand-in for the gap from the "
         "midpoint to a fill in the closing auction, which no fill has measured. "
-        f"{n} of {n + len(found.refused)} sessions are counted, those whose quotes a decision "
-        f"under {strategy.source} would have read. Sessions refused, by reason: {said}. The "
+        f"{n} of {n + len(found.refused)} sessions are counted, those whose sealed quotes a "
+        f"decision under {strategy.source} accepts. Sessions refused, by reason: {said}. The "
         f"manifest's SHA-256 is `{found.manifest}`.",
         "",
         "**Table:** Half the spread as a share of the midpoint, over the counted sessions, "
@@ -213,12 +227,9 @@ def render(found: Spreads, strategy: StrategyConfig, schedule: CostSchedule) -> 
         "| --- | --- | --- |",
     ]
     for i in strategy.instruments:
-        trips = [
-            round_trip(schedule, i, dollars, (q[i].bid + q[i].ask) / 2)
-            for q in found.quotes.values()
-        ]
-        share = round_up(statistics.mean(trips))
-        lines.append(f"| {i} | {share:f} | {share * dollars:.2f} |")
+        trips = [round_trip(schedule, i, dollars, midpoint(q[i])) for q in found.quotes.values()]
+        share = statistics.mean(trips)
+        lines.append(f"| {i} | {share:.7f} | {share * dollars:.2f} |")
     lines += ["", "A pair of these legs costs between the two, however its gross is split."]
     return "\n".join(lines) + "\n"
 

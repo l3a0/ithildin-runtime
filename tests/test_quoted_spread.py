@@ -6,8 +6,10 @@ decision would refuse it, so a hand calculation gives every figure.
 
 from __future__ import annotations
 
+import hashlib
 import io
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -27,24 +29,27 @@ from tests.test_data_source import Clock
 from tests.test_quote_refusals import at, rows
 
 FIRST = DAYS.index(DAY)
-NARROW, WIDE, REFUSED, OLD = DAYS[FIRST : FIRST + 4]
+NARROW, WIDE, WIDER, REFUSED, OLD, UNSHARED = DAYS[FIRST : FIRST + 6]
 (CHAN,) = load_strategies(STRATEGIES, ["chan_bollinger"])
 KIND = QuoteKind("a bid and ask", "a sale", "consolidated", "shares", "Normal", "a close")
-KINDS = QuoteKinds((QuoteKindRow(NARROW, QUOTE_SOURCE, NARROW, OLD, KIND, "a test"),))
+KINDS = QuoteKinds((QuoteKindRow(NARROW, QUOTE_SOURCE, NARROW, UNSHARED, KIND, "a test"),))
 
 
 def d(text: str) -> Decimal:
     return Decimal(text)
 
 
-# GLD is 99.99 to 100.01 and then 99.97 to 100.03, so half its spread is 0.0001 and 0.0003
-# of the midpoint. USO is 49.99 to 50.01 and then 49.96 to 50.04, so 0.0002 and 0.0008.
+# Half of each counted session's spread, as a share of its midpoint.
+# - GLD: 0.01 and 0.03 on 100, and 0.16 on 200, so 0.0001, 0.0003 and 0.0008.
+# - USO: 0.01 and 0.04 on 50, and 0.0225 on 25, so 0.0002, 0.0008 and 0.0009.
 SIDES: Mapping[date, Mapping[str, tuple[float, float]]] = {
     NARROW: {"GLD": (99.99, 100.01), "USO": (49.99, 50.01)},
     WIDE: {"GLD": (99.97, 100.03), "USO": (49.96, 50.04)},
+    WIDER: {"GLD": (199.84, 200.16), "USO": (24.9775, 25.0225)},
     # USO's 0.24 on 50 is 0.0048 of the midpoint, past the 0.002 the file writes.
     REFUSED: {"GLD": (99.99, 100.01), "USO": (49.88, 50.12)},
     OLD: {"GLD": (99.99, 100.01), "USO": (49.99, 50.01)},
+    UNSHARED: {"GLD": (99.99, 100.01), "USO": (49.99, 50.01)},
 }
 
 
@@ -53,14 +58,21 @@ def lake(built_lake: Path, tmp_path: Path) -> Path:
     small = lakes.copy_lake(built_lake, tmp_path / "small", kept=())
     for day, sides in SIDES.items():
         for t, (bid, ask) in sides.items():
-            # Four minutes is past the file's 180 seconds.
+            # Four minutes is past the file's 180 seconds, and no other session's newest is.
             backs = range(4, 31) if day == OLD else range(1, 31)
+            if day == UNSHARED:
+                # One leg's captures land on even minutes and the other's on odd ones.
+                backs = range(1 if t == "GLD" else 2, 31, 2)
             made = rows(t, day, backs, bid=bid, ask=ask)
+            if day == NARROW:
+                # Stamped at close−20 and captured a second later, so a decision a minute later
+                # would read this width, and one at close−20 cannot.
+                made += rows(t, day, [0], bid=bid - 0.02, ask=ask + 0.02)
             partition(small, t, *made, close_row(t, TABLE.session(day).close), day=day)
     return small
 
 
-def run(lake: Path, *args: str, last: date = OLD) -> tuple[int, str, str]:
+def run(lake: Path, *args: str, last: date = UNSHARED) -> tuple[int, str, str]:
     out, err = io.StringIO(), io.StringIO()
     given = ["--lake", str(lake), "--strategy", "chan_bollinger"]
     given += ["--from", str(NARROW), "--through", str(last), *args]
@@ -70,30 +82,78 @@ def run(lake: Path, *args: str, last: date = OLD) -> tuple[int, str, str]:
 
 def test_each_sessions_half_spread_is_the_hand_calculations(lake: Path, tmp_path: Path) -> None:
     found = qs.measure(
-        FolderBucket(lake), tmp_path / "m", CHAN, NARROW, OLD, clock=Clock(), kinds=KINDS
+        FolderBucket(lake), tmp_path / "m", CHAN, NARROW, UNSHARED, clock=Clock(), kinds=KINDS
     )
-    assert found.halves(GLD) == [d("0.0001"), d("0.0003")]
-    assert found.halves(USO) == [d("0.0002"), d("0.0008")]
-    assert found.refused[REFUSED] == {"too wide"}
-    assert set(found.refused) == {REFUSED, OLD}
+    assert found.halves(GLD) == [d("0.0001"), d("0.0003"), d("0.0008")]
+    assert found.halves(USO) == [d("0.0002"), d("0.0008"), d("0.0009")]
+    assert found.refused == {
+        REFUSED: {"too wide"},
+        OLD: {"too old"},
+        UNSHARED: {"no capture every instrument shares"},
+    }
+
+
+# GLD's mean is 0.0012 ÷ 3 = 0.0004, where the median is 0.0003. The squares of 3, 1 and 4 add up
+# to 26, so the variance is 13 and the standard error √(13 ÷ 3) = 2.0817, in ten-thousandths.
+# USO's mean is 0.0019 ÷ 3 = 0.00063333, up to 0.00064, where the median is 0.0008. Its squares
+# add up to 86 ÷ 3, so the variance is 43 ÷ 3 and the standard error √(43 ÷ 9) = 2.1858.
+#
+# A round trip of one leg pays the SEC's 0.0000206, twice the gap, and per share FINRA's 0.000195
+# and twice the audit trail's 0.000031, so 0.000257 over the price.
+# - GLD: 0.00000257 at 100 twice and 0.000001285 at 200 average 0.00000214, and
+#   0.0000206 + 0.00005 + 0.00000214 = 0.00007274, which is 0.72 on 9,936 dollars.
+# - USO: 0.00000514 at 50 twice and 0.00001028 at 25 average 0.00000685, and
+#   0.0000206 + 0.00032 + 0.00000685 = 0.00034745, which is 3.45.
+PRINTED = """\
+## Half the quoted spread of chan_bollinger, {first} to {last}, exploratory
+
+Half the quoted spread at close−20 is an assumed stand-in for the gap from the midpoint to a fill \
+in the closing auction, which no fill has measured. 3 of 6 sessions are counted, those whose \
+sealed quotes a decision under strategies/chan_bollinger.toml accepts. Sessions refused, by \
+reason: no capture every instrument shares, 1; too old, 1; too wide, 1. The manifest's SHA-256 is \
+`{manifest}`.
+
+**Table:** Half the spread as a share of the midpoint, over the counted sessions, exploratory
+
+| Instrument | Mean | Standard error | The term to write, rounded up |
+| --- | --- | --- | --- |
+| GLD | 0.0004000 | 0.0002082 | 0.00040 |
+| USO | 0.0006333 | 0.0002186 | 0.00064 |
+
+**Table:** What buying and selling 9936 dollars of one leg costs under the terms \
+strategies/chan_bollinger.toml holds, averaged over the counted sessions, exploratory
+
+| Instrument | Share of the dollars | Dollars |
+| --- | --- | --- |
+| GLD | 0.0000727 | 0.72 |
+| USO | 0.0003475 | 3.45 |
+
+A pair of these legs costs between the two, however its gross is split.
+"""
 
 
 def test_what_it_prints(lake: Path) -> None:
-    code, out, err = run(lake)
-    assert (code, err) == (0, "")
-    assert "2 of 4 sessions are counted" in out
-    assert "too wide, 1" in out
-    # The means are 0.0002 and 0.0005. With two sessions the standard error is half their gap.
-    assert "| GLD | 0.0002000 | 0.0001000 | 0.00020 |" in out
-    assert "| USO | 0.0005000 | 0.0003000 | 0.00050 |" in out
-    # A round trip of one leg pays the SEC's 0.0000206, twice the gap, and per share FINRA's
-    # 0.000195 and twice the audit trail's 0.000031, so 0.000257 over the price.
-    # GLD: 0.0000206 + 0.00005 + 0.00000257 = 0.00007317, up to 0.000074.
-    # USO: 0.0000206 + 0.00032 + 0.00000514 = 0.00034574, up to 0.00035.
-    assert "| GLD | 0.000074 | 0.74 |" in out
-    assert "| USO | 0.00035 | 3.48 |" in out
-    for price in ("99.9", "100.0", "49.9", "50.0"):
-        assert price not in out
+    """The whole output, so a price, a bid or an ask added to it fails here."""
+    manifest = hashlib.sha256((lake / "manifest.jsonl").read_bytes()).hexdigest()
+    printed = PRINTED.format(first=NARROW, last=UNSHARED, manifest=manifest)
+    assert run(lake) == (0, printed, "")
+
+
+def test_a_session_that_lacks_one_legs_quote_is_refused(
+    lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`read_sealed` gives a fault for each leg it lacks, so this guards a read that breaks that."""
+    whole = qs.read_sealed
+
+    def without_uso(*args, **named):
+        read = whole(*args, **named)
+        return replace(read, quotes={GLD: read.quotes[GLD]})
+
+    monkeypatch.setattr(qs, "read_sealed", without_uso)
+    found = qs.measure(
+        FolderBucket(lake), tmp_path / "m", CHAN, NARROW, NARROW, clock=Clock(), kinds=KINDS
+    )
+    assert (found.quotes, found.refused) == ({}, {NARROW: {"no quote"}})
 
 
 def test_a_round_trip_charges_the_buy_and_the_sale() -> None:
@@ -121,7 +181,7 @@ def test_half_the_spread_is_a_share_of_the_midpoint() -> None:
 
 
 def test_a_session_the_copy_does_not_hold_stops_the_run(lake: Path) -> None:
-    past = OLD + timedelta(days=7)
+    past = UNSHARED + timedelta(days=7)
     code, out, err = run(lake, last=past)
     assert (code, out) == (1, "")
     assert err.startswith("quoted_spread: the manifest lists no sealed quotes of GLD, USO for ")
@@ -131,7 +191,14 @@ def test_a_session_the_copy_does_not_hold_stops_the_run(lake: Path) -> None:
 def test_too_few_sessions_for_a_mean_stop_the_run(lake: Path) -> None:
     code, out, err = run(lake, last=NARROW)
     assert (code, out) == (1, "")
-    assert "1 sessions hold quotes a decision would read, and a mean needs 2" in err
+    assert "1 sessions hold quotes a decision accepts, and a mean needs 2" in err
+
+
+def test_a_strategy_with_an_order_outside_the_closing_auction_is_refused(tmp_path: Path) -> None:
+    # `drill_rest` closes at the auction and opens with a market order that fills at once.
+    code, out, err = run(tmp_path, "--strategy", "drill_rest")
+    assert (code, out) == (1, "")
+    assert "drill_rest sends orders outside the closing auction" in err
 
 
 def test_a_strategy_that_writes_no_quote_limits_is_refused(tmp_path: Path) -> None:

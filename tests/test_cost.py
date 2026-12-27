@@ -543,18 +543,23 @@ def test_chans_tracked_terms_cost_what_a_hand_calculation_gives(
 
 
 def test_each_of_chans_tracked_terms_alone() -> None:
-    """Each figure by what it charges, so two wrong ones cannot cancel in a sum."""
+    """Each figure by what it charges, so two wrong ones cannot cancel in a sum.
+
+    Each source names its fee and its figure, so a term never cites another's text.
+    """
     for instrument, gap in ((GLD, "0.000025"), (USO, "0.00016")):
-        assert [
-            (t.kind, t.side, t.fixed, t.per_share, t.per_dollar)
-            for t in tracked_chan().terms[instrument]
-        ] == [
+        terms = tracked_chan().terms[instrument]
+        assert [(t.kind, t.side, t.fixed, t.per_share, t.per_dollar) for t in terms] == [
             (CostKind.CHARGE, CostSide.BOTH, 0, 0, 0),
             (CostKind.CHARGE, CostSide.SELL, 0, 0, d("0.0000206")),
             (CostKind.CHARGE, CostSide.SELL, 0, d("0.000195"), 0),
             (CostKind.CHARGE, CostSide.BOTH, 0, d("0.000031"), 0),
             (CostKind.GAP, CostSide.BOTH, 0, 0, d(gap)),
         ]
+        said = ("No commission", "SEC fee of $20.60 per million", "FINRA trading activity fee")
+        said += ("the sum of 0.000008 in fee alert 2026-3, 0.000002 in 2026-2 and 0.000021",)
+        for text, term in zip(said, terms, strict=False):
+            assert text in term.source
 
 
 def test_each_of_chans_tracked_terms_names_a_source_and_the_day_it_was_read() -> None:
@@ -562,9 +567,9 @@ def test_each_of_chans_tracked_terms_names_a_source_and_the_day_it_was_read() ->
         for term in terms:
             assert not term.source.startswith("placeholder")
             if term.kind is CostKind.CHARGE:
-                assert re.search(r"https://\S+, read 2026-\d\d-\d\d$", term.source)
+                assert re.search(r"https://\S+, read \d{4}-\d\d-\d\d$", term.source)
             else:
-                assert term.source.startswith("Assumed: ")
+                assert term.source.startswith("Assumed, exploratory: ")
                 assert "No fill has measured it" in term.source
 
 

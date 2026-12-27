@@ -90,8 +90,8 @@ jobs:
     # Test 1 took 5.5 minutes in this job with the replication's run restored, and 10.1 with
     # it built, on #290's first two runs. The folder store lists a folder whole on each read,
     # so the run's time grows with the journal. tests/support/printout.py moves pyproject.toml's
-    # 10-minute stack printout to 21 minutes for the test that first asks for `traded` or
-    # `replicated`. The fourth test asks for `replicated` before the step ends, which took
+    # 10-minute stack printout to 21 minutes for the test that first asks for `traded`,
+    # `replicated` or `traded_at_cost`. The fourth test asks for `replicated` before the step ends, which took
     # about 660 seconds at most so far, so tests/test_printout.py bounds that ask at 12
     # minutes and a hang there prints by about 34 minutes into the job. The last test then
     # trades test 1's sessions once more at the tracked costs, and asks inside the same 12

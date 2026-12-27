@@ -34,28 +34,37 @@ USO = 2006-04-26
 max_age_seconds = 180
 max_spread_share = 0.002
 
-# What a trade is estimated to cost, at the rates a sample opened in 2027 meets.
-# `cost/model.py` holds the form, and each term's source names its text and the
-# day it was read. No stage sizes or decides from these terms, so they change no
-# order. A change to one during a registered sample closes the sample.
-# - The live broker is Alpaca. It charges no commission and passes on three fees:
-#   the SEC's and FINRA's on sales, and the consolidated audit trail's on both
-#   sides. FINRA charges nothing from 2026-10-01 to 2026-12-31, so its term is
-#   the rate that returns on 2027-01-01. The audit trail's term adds the three
-#   rates announced for January 2027. Alpaca's schedule still shows 2026's sum,
-#   0.000003.
-# - The gap from the midpoint to a fill is assumed. The orders fill in the closing
-#   auction and no such fill has been recorded, so half the quoted spread at
-#   close−20 stands in for it, as a share of the midpoint.
+# What a trade is estimated to cost, at the rates published by 2026-12-26 for
+# January 2027. `cost/model.py` holds the form, and each term's source names its
+# text and the day it was read. No stage sizes or decides from these terms, so
+# they change no order. A change to one during a registered sample closes the
+# sample.
+# - The live broker is Alpaca. It charges no commission on a retail order in a
+#   stock or an ETF, and passes on three fees: the SEC's and FINRA's on sales, and
+#   the consolidated audit trail's on both sides. Paper's fills show none of the
+#   three, so the terms add them.
+# - FINRA charges nothing from 2026-10-01 to 2026-12-31, so its term is the rate
+#   that returns on 2027-01-01.
+# - The audit trail's term adds the three rates filed for January 2027. Alpaca's
+#   schedule still shows 2026's sum, 0.000003.
+# - The SEC resets its rate for each fiscal year and the audit trail's rates
+#   change about once a year, so a long sample outlives both.
+# - The gap from the midpoint to a fill is assumed and exploratory. The orders fill
+#   in the closing auction and no such fill has been recorded, so half the quoted
+#   spread at close−20 stands in for it, as a share of the midpoint. An auction
+#   crosses no quoted spread, so the stand-in is more likely too high than too low.
+#   The market's own move over the last 20 minutes is in no term.
 # Four costs are left out.
-# - Borrowing the short leg. Alpaca's schedule charges no borrow or locate fee on
-#   an easy-to-borrow security. A leg that stops being one would cost a daily rate
-#   that varies, and no term here can hold a cost per night.
+# - Holding the position overnight. Alpaca's schedule charges no borrow or locate
+#   fee on an easy-to-borrow security. On any other it charges a locate fee per
+#   share and a borrow fee that varies by the day, and on a margin loan 6.75
+#   percent a year. Whether either leg is easy to borrow, whether the account would
+#   borrow cash, what its short proceeds earn and what a distribution costs are
+#   unknown, not zero.
 # - Rounding. Alpaca adds up each fee over the account's day and rounds it up to a
 #   cent, so a day costs up to three cents more than these terms say.
 # - The cap on FINRA's fee, which only a sale above 50,205 shares reaches.
 # - What an order moves the auction's price by, which no fill has measured.
-# Paper's fills show none of these fees, so the terms add them.
 [[cost.GLD]]
 kind = "charge"
 side = "both"
@@ -70,7 +79,7 @@ side = "sell"
 fixed = 0
 per_share = 0
 per_dollar = 0.0000206
-source = "SEC fee of $20.60 per million dollars sold, from 2026-04-04, https://www.sec.gov/rules-regulations/fee-rate-advisories/2026-2, read 2026-12-26"
+source = "SEC fee of $20.60 per million dollars sold, from 2026-04-04 until fiscal 2027's rate, https://www.sec.gov/rules-regulations/fee-rate-advisories/2026-2, read 2026-12-26"
 
 [[cost.GLD]]
 kind = "charge"
@@ -86,7 +95,7 @@ side = "both"
 fixed = 0
 per_share = 0.000031
 per_dollar = 0
-source = "Consolidated audit trail fees per share from 2027-01-01, the sum of 0.000008 in fee alert 2026-3, 0.000002 in 2026-2 and 0.000021 in 2026-4, https://www.catnmsplan.com/cat-fee-alerts, read 2026-12-26"
+source = "Consolidated audit trail fees per share filed for January 2027, the sum of 0.000008 in fee alert 2026-3, 0.000002 in 2026-2 and 0.000021 in 2026-4, https://www.catnmsplan.com/cat-fee-alerts, read 2026-12-26"
 
 [[cost.GLD]]
 kind = "gap"
@@ -94,7 +103,7 @@ side = "both"
 fixed = 0
 per_share = 0
 per_dollar = 0.000025
-source = "Assumed: mean half of the quoted spread at close-20, over 20 sessions from 2026-11-02 to 2026-12-08 of marketlake's recorded quotes, by runtime.quoted_spread on 2026-12-26. No fill has measured it"
+source = "Assumed, exploratory: mean half of the quoted spread at close-20, over 20 of the 26 sessions from 2026-11-02 to 2026-12-08 in marketlake's recorded quotes, by runtime.quoted_spread on 2026-12-26. No fill has measured it"
 
 [[cost.USO]]
 kind = "charge"
@@ -110,7 +119,7 @@ side = "sell"
 fixed = 0
 per_share = 0
 per_dollar = 0.0000206
-source = "SEC fee of $20.60 per million dollars sold, from 2026-04-04, https://www.sec.gov/rules-regulations/fee-rate-advisories/2026-2, read 2026-12-26"
+source = "SEC fee of $20.60 per million dollars sold, from 2026-04-04 until fiscal 2027's rate, https://www.sec.gov/rules-regulations/fee-rate-advisories/2026-2, read 2026-12-26"
 
 [[cost.USO]]
 kind = "charge"
@@ -126,7 +135,7 @@ side = "both"
 fixed = 0
 per_share = 0.000031
 per_dollar = 0
-source = "Consolidated audit trail fees per share from 2027-01-01, the sum of 0.000008 in fee alert 2026-3, 0.000002 in 2026-2 and 0.000021 in 2026-4, https://www.catnmsplan.com/cat-fee-alerts, read 2026-12-26"
+source = "Consolidated audit trail fees per share filed for January 2027, the sum of 0.000008 in fee alert 2026-3, 0.000002 in 2026-2 and 0.000021 in 2026-4, https://www.catnmsplan.com/cat-fee-alerts, read 2026-12-26"
 
 [[cost.USO]]
 kind = "gap"
@@ -134,7 +143,7 @@ side = "both"
 fixed = 0
 per_share = 0
 per_dollar = 0.00016
-source = "Assumed: mean half of the quoted spread at close-20, over 20 sessions from 2026-11-02 to 2026-12-08 of marketlake's recorded quotes, by runtime.quoted_spread on 2026-12-26. No fill has measured it"
+source = "Assumed, exploratory: mean half of the quoted spread at close-20, over 20 of the 26 sessions from 2026-11-02 to 2026-12-08 in marketlake's recorded quotes, by runtime.quoted_spread on 2026-12-26. No fill has measured it"
 
 # Each window counts sessions, and each threshold counts standard deviations
 # of the spread from its own mean. `alpha/bollinger.py` holds the form.

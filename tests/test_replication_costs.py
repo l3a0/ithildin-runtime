@@ -15,10 +15,13 @@ from __future__ import annotations
 import pytest
 
 from ithildinruntime.core import STRATEGIES, load_strategies
+from ithildinruntime.cost import LinearCostModel
 from tests.support.printout import printout_later
 from tests.support.replication import REPLICATION
-from tests.support.trading import NAME, Traded, table_of, trade
+from tests.support.trading import NAME, STRATEGY, Traded, schedule_of, table_of, trade
 from tests.test_replication import ORDERS, orders_of
+
+(TRACKED,) = load_strategies(STRATEGIES, [NAME])
 
 pytestmark = [pytest.mark.replication, REPLICATION]
 
@@ -28,10 +31,14 @@ def traded_at_cost(request: pytest.FixtureRequest, tmp_path_factory) -> Traded:
     """Test 1's run over the file as it is tracked, which takes minutes as test 1's does."""
     printout_later(request.config)
     every_session = request.getfixturevalue("every_session")
-    table = table_of(*load_strategies(STRATEGIES, [NAME]))
-    return trade(every_session, tmp_path_factory.mktemp("at-cost"), table=table)
+    return trade(every_session, tmp_path_factory.mktemp("at-cost"), table=table_of(TRACKED))
 
 
 def test_the_tracked_costs_change_no_order_of_test_1(traded_at_cost) -> None:
     assert len(traded_at_cost.decided) == 1461
+    # The first and last schedules the cost stage stored, so a run that read test 1's zeros
+    # by mistake cannot pass as this one.
+    terms = LinearCostModel(TRACKED).stated()
+    for made in (traded_at_cost.decided[0], traded_at_cost.decided[-1]):
+        assert schedule_of(traded_at_cost, made.at) == terms != LinearCostModel(STRATEGY).stated()
     assert orders_of(traded_at_cost) == ORDERS

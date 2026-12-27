@@ -1184,7 +1184,7 @@ In the sessions read, at each time run, a limit at or above the narrowest step i
 
 ### Work out a strategy's gap terms
 
-A gap term in a strategy's `[cost]` section says what an order pays between the quote's midpoint and its fill. `chan_bollinger`'s orders fill in the closing auction and no such fill has been recorded, so half the quoted spread at close−20 stands in for it. This command works the stand-in out from recorded quotes, so anyone holding the same copy of the lake gets the same figures.
+A gap term in a strategy's `[cost]` section says what an order pays between the quote's midpoint and its fill. `chan_bollinger`'s orders fill in the closing auction and no such fill has been recorded, so half the quoted spread at close−20 stands in for it. This command works the stand-in out from recorded quotes, so anyone holding the same copy of the lake gets the same figures. It serves only a strategy that decides at close−20 and sends every order to the closing auction, and it refuses one whose `[execution]` section sends any other order.
 
 #### When to run it
 
@@ -1206,8 +1206,8 @@ uv run python -m ithildinruntime.runtime.quoted_spread --lake <folder> --strateg
 Every figure is exploratory, and none is a price.
 
 1. **The first line** counts the sessions read and those refused, by reason. A refused session counts for no instrument, because no order follows a refused decision.
-2. **The first table** gives each instrument's mean of half the spread as a share of the midpoint, its standard error, and the term to write, which is the mean rounded up to two significant digits.
-3. **The second table** gives what buying and selling the strategy's gross dollars of one leg costs under every term its file already holds, fees and gap together. Write the new gap terms in the file first, then run the command again to read it.
+2. **The first table** gives each instrument's mean of half the spread as a share of the midpoint, its standard error, and the term to write, which is the mean rounded up to two significant digits so that it never understates.
+3. **The second table** gives what buying and selling the strategy's gross dollars of one leg costs under every term its file already holds, fees and gap together, as a mean that is not rounded up. Write the new gap terms in the file first, then run the command again to read it.
 
 ### Measure the capture lag
 

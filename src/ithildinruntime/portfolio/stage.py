@@ -14,7 +14,7 @@ Its handler does four things, in order, and the first fault decides.
 2. **It reads each file**: data's snapshot, recover's book, valuation and caps,
    risk's constraints with one entry per strategy, and each strategy's forecast
    and then its cost schedule. The schedule is read and weighs nothing, because
-   every estimate is zero in slice 1.
+   no rule here weighs a cost yet.
 3. **It sizes each strategy in turn**, through `size`. Each one's target is
    sized as if the account held nothing else.
 4. **It stores the targets, and then how each was sized**, one entry per

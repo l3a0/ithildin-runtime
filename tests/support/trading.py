@@ -1,4 +1,4 @@
-"""The replication traded through every stage, the order path and the simulated broker, once.
+"""The replication traded through every stage, the order path and the simulated broker.
 
 Test 1 of #4 runs here. Each of the 1,461 decisions of
 `tests/support/replication.py` has its snapshot cut and stored as data's result,
@@ -26,10 +26,12 @@ from pathlib import Path
 from ithildinruntime.adapters import FolderStore, HistoryClock
 from ithildinruntime.core import (
     BOOK_OUTPUT,
+    COST_COMPONENT,
     DATA_STAGE,
     PORTFOLIO_STAGE,
     RECOVER_STAGE,
     RISK_STAGE,
+    SCHEDULE_OUTPUT,
     SEND_STAGE,
     SIZING_OUTPUT,
     STRATEGIES,
@@ -37,6 +39,7 @@ from ithildinruntime.core import (
     BeforeClose,
     BlobHeader,
     Book,
+    CostSchedule,
     DecisionResult,
     HaltRecord,
     HardCaps,
@@ -377,15 +380,26 @@ def _run(storage: Storage, handler: Callable, name: str, at: datetime) -> Decisi
     return storage.put_result(result_key(DEPLOYMENT, RUN, at, name), result)
 
 
+def _entry(storage: Storage, at: datetime, stage: str, name: str, kind: type):
+    """The one entry of the file `stage` stored under `name` for the decision at `at`."""
+    key = result_key(DEPLOYMENT, RUN, at, stage)
+    result = storage.read_result(key, at)
+    assert result is not None
+    listed = output_key(DEPLOYMENT, RUN, at, stage, name)
+    (ref,) = [r for r in result.outputs if r.key == listed]
+    (entry,) = storage.read_output(key, result, ref, at, kind).entries
+    return entry
+
+
+def schedule_of(traded: Traded, at: datetime) -> CostSchedule:
+    """The terms the strategy's cost stage stored for the decision at `at`."""
+    stage = f"{COST_COMPONENT}/{NAME}"
+    return _entry(traded.storage, at, stage, SCHEDULE_OUTPUT, CostSchedule)
+
+
 def _read(storage: Storage, day: date, at: datetime) -> Decided:
     def one(stage: str, name: str, kind: type):
-        key = result_key(DEPLOYMENT, RUN, at, stage)
-        result = storage.read_result(key, at)
-        assert result is not None
-        listed = output_key(DEPLOYMENT, RUN, at, stage, name)
-        (ref,) = [r for r in result.outputs if r.key == listed]
-        (entry,) = storage.read_output(key, result, ref, at, kind).entries
-        return entry
+        return _entry(storage, at, stage, name, kind)
 
     return Decided(
         day,
@@ -424,6 +438,7 @@ __all__ = [
     "Traded",
     "execution_worker",
     "free_of_cost",
+    "schedule_of",
     "set_up",
     "stage_order",
     "table_of",

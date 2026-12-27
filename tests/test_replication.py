@@ -305,7 +305,11 @@ PINNED = (
 
 
 def test_the_runs_orders_are_pinned(traded) -> None:
-    """Every order, for `tests/test_replication_costs.py` to find again at the tracked costs."""
+    """Every order, for `tests/test_replication_costs.py` to find again at the tracked costs.
+
+    Two local runs on 2026-12-26 gave it, one at zero cost and one at the tracked costs, and
+    CI's run 52054900491 of 3bf3b64 reproduced both.
+    """
     assert orders_of(traded) == ORDERS
 
 
