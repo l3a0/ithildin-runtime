@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from ithildinruntime.core import EXPLAIN, STATUS, Clears, Kind
 from ithildinruntime.core.broker_step import CONSOLE_STEP, ON_SHADOW
+from ithildinruntime.core.runs import CANCEL_CUTOFF
 from ithildinruntime.core.switch import pull_step
 
 __all__ = [
@@ -37,9 +38,12 @@ __all__ = [
     "LOAD_PLANNING",
     "MATCH_LATE",
     "MOVE_FLAG",
+    "PAPER_DIFFERS",
+    "PAPER_UNCOMPARED",
     "REPLAY_DIFFERS",
     "REPLAY_FULL",
     "REPLAY_HALT",
+    "REPLAY_LATE",
     "REPLAY_SLOW",
     "REPLAY_UNCOMPARED",
     "REPORT_FIGURE",
@@ -163,6 +167,37 @@ REPLAY_DIFFERS = Kind("monitoring.replay-differs", _SAMPLES, "A decision differs
 REPLAY_UNCOMPARED = Kind(
     "monitoring.replay-uncompared", _SAMPLES, "A decision is not compared with the replay"
 )
+# Paper's own rows, since a found error on paper names a strategy to switch off, which a session
+# holding the operator's role does. The code switches nothing off, by the owner's ruling on #908.
+# The kill switch entry a found error's pull stands under, as the runbook names it too.
+DIFFERS_ENTRY = "replay-differs"
+PAPER_DIFFERS = Kind(
+    "monitoring.paper-differs",
+    _SAMPLES,
+    "A paper session's comparison with its replay found an error",
+    step=(
+        "Read this alarm's reason now, and run `ithildin status`. Switch off each strategy the "
+        "reason names that it shows on, with `ithildin strategy off`. For any other one, pull the "
+        "kill switch at once, because a switch-off can end its close after a broker's trade. An "
+        "order the switch-off lists as open can still fill at the close. Where one "
+        f"should not, pull the kill switch with {pull_step('<account>', DIFFERS_ENTRY)}, which "
+        f"cancels every open order in the account, before the cancel cutoff {CANCEL_CUTOFF} "
+        "minutes before the close. Past the cutoff, pull at once all the same. Where the "
+        "comparison says an order went out past a stop or a stored halt, tell the owner and pull "
+        "at once, whether or not an order is open"
+    ),
+)
+PAPER_UNCOMPARED = Kind(
+    "monitoring.paper-uncompared",
+    _SAMPLES,
+    "A paper session's comparison cannot read the session's recorded inputs, journaled orders "
+    "or fills",
+)
+REPLAY_LATE = Kind(
+    "monitoring.replay-late",
+    _SAMPLES,
+    "A session has no result of its comparison with its replay within its bound",
+)
 # A replay folder past `load.NEAR` of its limit starts the plan for a mount of its own.
 REPLAY_FULL = Kind("monitoring.replay-full", _OPERATIONS, "A replay's folder nears its limit")
 REPLAY_SLOW = Kind(
@@ -214,6 +249,6 @@ SWITCH_UNREAD = Kind(
 # The fixed step of each kind monitoring raises that has one, by its cause.
 STEPS = {
     kind.cause: kind.step
-    for kind in (SWITCH_LATE, SWITCH_UNREAD, CHECKPOINT_WRONG, JOURNAL_MOVED)
+    for kind in (SWITCH_LATE, SWITCH_UNREAD, CHECKPOINT_WRONG, JOURNAL_MOVED, PAPER_DIFFERS)
     if kind.step
 }

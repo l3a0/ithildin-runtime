@@ -361,6 +361,9 @@ def test_each_row_that_points_at_the_table_of_paths_names_its_paths_drill() -> N
         ("The forwarder's unit fails", ["supervisor-restarted"]),
         ("A decision is not compared with the replay", ["stored-halt"]),
         ("A decision differs from its replay", ["stored-halt"]),
+        ("A paper session's comparison with its replay found an error", ["stored-halt"]),
+        ("A paper session's comparison cannot read", ["stored-halt"]),
+        ("A session has no result of its comparison", ["stored-halt"]),
     ]
     assert len(rows) == len(expected)
     for (first, drills), (start, pinned) in zip(rows, expected, strict=True):
@@ -1314,6 +1317,7 @@ def test_the_lost_order_drills_steps_name_what_the_code_reads_raises_and_writes(
         "supervisor.unclean-hold",
         "execution.given-up",
         "monitoring.report-late",
+        "monitoring.replay-late",
         "execution.taken-over",
     ]
     assert not set(titles) - {kind.cause for kind in every_kind()}
