@@ -193,7 +193,10 @@ def fill_confirm(
         before = closing_of(view, strategy)
         if source != "broker" and before is not None and not before.declined:
             # A strategy is closing on its newest entry alone, so this one ends the close.
-            may = ". An order of the close the broker already took may still fill"
+            may = (
+                ". An order of the close the broker already took may still fill, and "
+                "`ithildin strategy on` refuses until it ends"
+            )
             say(
                 f"the close of what the broker's own trade left {strategy} is over, so until "
                 "another trade of the broker's own is confirmed, no decision closes anything it "

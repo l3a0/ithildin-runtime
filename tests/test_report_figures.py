@@ -405,8 +405,8 @@ def test_a_lone_leg_shows_though_an_unmatched_fill_leaves_the_journal_no_book(
         assert report.lone_legs is not None
     # With a strategy closing, what it still holds is unknown, and the figure's reason says so.
     said = [(one.why, one.pages) for one in report.missing if one.figure == LONE_LEGS]
-    shown = "it lists the lone legs it found" if paired else "the journal shows no lone leg"
-    why = f"{shown}, but what a broker's own trade left to close could not be read: "
+    shown = "it lists the lone legs it found, but " if paired else ""
+    why = f"{shown}what a broker's own trade left to close could not be read: "
     (cause,) = {one.why for one in report.missing if one.figure == FALL}
     assert said == [(why + cause, True)] * closing and "unmatched fill" in cause
 

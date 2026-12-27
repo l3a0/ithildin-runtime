@@ -1480,6 +1480,9 @@ def test_a_strategy_off_that_ends_a_close_says_nothing_closes_the_rest(working: 
     )
     assert (may in line) == working
     assert ("Leave each order of a close" in out.splitlines()[-1]) == working
+    argv = ("strategy", "on", "--account", NAME, "--strategy", CHAN, "--reason", "r")
+    if working:
+        assert run(store, *argv)[0] == ithildin.REFUSED and OFF in store.blobs
     # A second one ends nothing new, and says the same of what is still held.
     assert (
         "no decision closes GLD"

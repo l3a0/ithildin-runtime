@@ -1618,7 +1618,8 @@ def test_a_trade_that_ends_a_close_says_an_order_it_already_sent_may_still_fill(
     add(journal, IntentEntry(add(journal, entry), order))
     code, out, _ = confirm(store, kept(journal), source="other")
     assert code == ithildin.DONE
-    assert "An order of the close the broker already took may still fill" in out
+    may = "already took may still fill, and `ithildin strategy on` refuses until it ends"
+    assert may in out
 
 
 @pytest.mark.parametrize("newest", ["broker", "other"])

@@ -746,8 +746,8 @@ class _Figures:
         try:
             found += open_closes(view, self._day)
         except Halt as halt:
-            shown = "it lists the lone legs it found" if found else "the journal shows no lone leg"
-            why = f"{shown}, but what a broker's own trade left to close could not be read"
+            shown = "it lists the lone legs it found, but " if found else ""
+            why = f"{shown}what a broker's own trade left to close could not be read"
             self._gap(LONE_LEGS, f"{why}: {halt.reason}", by_construction=False)
             if not found:
                 return
