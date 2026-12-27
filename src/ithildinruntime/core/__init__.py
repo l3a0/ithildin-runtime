@@ -102,6 +102,8 @@ from .records import *  # noqa: F403
 from .records import __all__ as _records
 from .release import *  # noqa: F403
 from .release import __all__ as _release
+from .results import *  # noqa: F403
+from .results import __all__ as _results
 from .runs import *  # noqa: F403
 from .runs import __all__ as _runs
 from .sessions import (
@@ -273,6 +275,7 @@ __all__ = [
     *_runs,
     *_storage,
     *_release,
+    *_results,
     *_stress,
     *_valuing,
 ]
