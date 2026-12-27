@@ -1215,7 +1215,7 @@ Every refusal of a load comes before a price is read. A run already under way ca
 | A record cannot be read, or differs from the list | Change nothing at its key. Stop and tell the owner |
 | An earlier load is of the same strategy, configuration and written test | Name that load, and why this one follows it |
 | The folder the step copies files into is not empty | Give it a new empty folder. Leave the copy of the lake alone |
-| This load's record would not read back | Nothing was stored. Mend what it names, such as a written test whose file name holds a character that cannot be printed |
+| This load's record would not read back | Nothing was stored. Mend the cause, such as a written test whose file name holds a character that cannot be printed |
 | The lake lacks a session, or holds bars from another file than the window names | Copy the right lake, or add a window on the new file |
 | The store gave no answer to the record | Run the command above. A record that landed late counts as a load, so the next try names it, and why |
 | The lake's manifest changed, or a file of the lake is gone or damaged, since the load was recorded | The record stays and counts. Leave the folder alone during a run, and repeat the load with the reason |
@@ -1225,16 +1225,16 @@ Every refusal of a load comes before a price is read. A run already under way ca
 
 These steps are for a key that holds nothing. Where the key holds any blob, copy nothing and ask the owner, because that blob can be the record of another load. `<key>` is `ithildin-runtime/held-out/loads/` and the record's six-digit number, ending in `.json`.
 
-1. Sign in as above, which signs in as the account's root user, and list the key's versions. The newest must be a delete marker, which is what a delete leaves. If a version of the record is the newest, stop and ask the owner.
+1. Sign in as above, which signs in as the account's root user, and list the key's versions. The first list printed holds its versions, and the second its delete markers, which hold nothing. The newest entry of the two must be a delete marker, which is what a delete leaves. If a version of the record is the newest, stop and ask the owner.
 
    ```bash
    aws s3api list-object-versions --bucket <marketlake's backup bucket> --prefix <key> --query '[Versions[].[VersionId,LastModified,IsLatest],DeleteMarkers[].[VersionId,LastModified,IsLatest]]'
    ```
 
-2. Download every version step 1 lists into an empty folder, each to a file of its own, and check that each has the SHA-256 the load's entry on the list holds. Do this before anything is written. A version with another SHA-256 is another load's record, so stop and ask the owner.
+2. Download every version on the first list into an empty folder, each to a file of its own, and check that each has the SHA-256 the load's entry on the list holds. Do this before anything is written. A version with another SHA-256 is another load's record, so stop and ask the owner.
 
    ```bash
-   aws s3api get-object --bucket <marketlake's backup bucket> --key <key> --version-id <version> <folder>/load-<version>.json
+   aws s3api get-object --bucket <marketlake's backup bucket> --key <key> --version-id=<version> <folder>/load-<version>.json
    ```
 
    ```bash
