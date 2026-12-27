@@ -4169,6 +4169,7 @@ def test_an_unsettled_cancel_of_a_closes_order_asks_for_no_cancel_of_another(wor
     world.opened()
     world.ran()
     started_by = bring_in(world.journal, fill("x::1", "x-1", 5))
+    add(world.journal, read())
     seq = add(world.journal, close(*legs, fill=started_by, at=at))
     sent_at = CLOSE - timedelta(minutes=40)
     for one, broker in zip(legs, ("b1", "b2"), strict=True):
@@ -4180,8 +4181,8 @@ def test_an_unsettled_cancel_of_a_closes_order_asks_for_no_cancel_of_another(wor
     world.most_ticks = 1
     world.supervisor().run(TODAY)
     (alarm,) = [one for one in world.alarms() if "the cancel of" in one]
-    assert "On the broker's site, look up b1 to sell 5 GLD, which closes what" in alarm
-    assert "leave it to fill, since only a pulled kill switch cancels an order of a close" in alarm
+    assert "On the broker's site, look up b1 to sell 5 GLD. It closes what" in alarm
+    assert "leave it to fill unless the account's kill switch is pulled, which alone" in alarm
     assert "b2" not in alarm and "of the pair" not in alarm and "cancel each one" not in alarm
 
 

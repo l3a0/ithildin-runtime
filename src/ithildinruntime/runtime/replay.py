@@ -28,13 +28,13 @@ in a folder of its own. It works in this order.
    an `outside_fill` names, by its key, which names its SHA-256, checked against
    it. One that is not stored is skipped, since it releases or confirms nothing
    on shadow either, and one that cannot be read leaves the decision not
-   compared. An off switch for each strategy the `decision` entry
-   names as off. A free account lease, with no holder and no takeover owed, so
-   an order after shadow's first send meets a lease it can take, where an
-   absent one would halt it.
+   compared. An off switch for each strategy the `decision` entry names as off
+   and each a `close` entry of the decision closes. A free account lease, with
+   no holder and no takeover owed, so an order after shadow's first send meets
+   a lease it can take, where an absent one would halt it.
 4. **Data's result and its snapshot**, each output checked against the SHA-256
    data's result lists, and the snapshot against the one the `decision` entry
-   names where shadow wrote one.
+   names, or a `close` entry where a halt came before it, where shadow wrote either.
 5. **Each stored read of the broker that can show an order in doubt**, where the
    journal copy leaves one. Recover reads each back, and checks it against the
    SHA-256 the journal names, before it gives the order up as lost. So a file is

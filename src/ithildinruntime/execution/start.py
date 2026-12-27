@@ -531,7 +531,7 @@ class StartSettle:
             if found is None or found.state in (*NOT_SENT, *_LOOKED_UP):
                 return True
         # A close's legs are no pair, so one that works alone is nothing left to take over.
-        return bool(unhedged_legs(view, view.decided_at(at)))
+        return bool(unhedged_legs(view, view.decision_orders(at)))
 
     def _plan_left(
         self, at: datetime, runner: Runner

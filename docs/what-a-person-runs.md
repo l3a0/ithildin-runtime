@@ -463,7 +463,7 @@ This journals a `strategy_on` naming the version of the off switch it deletes, t
 
 1. A strategy with an unreleased firing of a strategy halt, naming each id. `ithildin halt clear --account <a> <haltid> --reason <why>` releases each firing, which ends its sort.
 2. A strategy retired under design.md's sample rules that has no new registration.
-3. A strategy whose close after a broker's trade is still under way, while any leg has no outcome, its order is unsettled or still working, or an entry is owed, as [A fill is measured from the decision](design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control) says.
+3. A strategy whose close after a broker's trade has an order working or in doubt, as [A fill is measured from the decision](design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control) says.
 
 Only the first is checked today. Nothing records a retired strategy or a close still under way yet, so the command says it did not check those two.
 

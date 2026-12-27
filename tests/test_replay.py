@@ -76,7 +76,7 @@ from ithildinruntime.monitoring import (
     ReplayResult,
 )
 from ithildinruntime.monitoring.replay import _orders_differ
-from tests.support.journals import BY, confirmation, fill, outside_fill, read, unmatched_fill
+from tests.support.journals import BY, close, confirmation, fill, outside_fill, read, unmatched_fill
 from tests.support.order_world import caps_blob
 from tests.support.replaying import Replaying
 from tests.support.trading import ACCOUNT, DEPLOYMENT, RUN, STRATEGY, caps_on
@@ -1177,8 +1177,11 @@ def test_6_each_release_blob_a_clear_names_is_copied(made: Replaying) -> None:
     assert copied == [body]
 
 
-def test_6_the_confirmation_an_outside_fill_names_is_copied(made: Replaying) -> None:
-    """Without the owner's blob the replay's book would halt where shadow's went on."""
+def _brokers_trade(made: Replaying) -> tuple[int, str]:
+    """Bring a trade of the broker's into the strategy's book before the session's decisions.
+
+    It returns the number of the `outside_fill` and the SHA-256 of the owner's blob.
+    """
     store = made.made.store
     at = made.made.days[made.made.first]
     now = datetime(at.year, at.month, at.day, 9, tzinfo=UTC)
@@ -1192,7 +1195,14 @@ def test_6_the_confirmation_an_outside_fill_names_is_copied(made: Replaying) -> 
     body = confirmation(kept, NAME, account=ACCOUNT)
     sha = sha256_of(body)
     store.create(release_key(ACCOUNT, sha), body, sha)
-    journaled(made, outside_fill(*kept, off=off, strategy=NAME, account=ACCOUNT), now)
+    entry = outside_fill(*kept, off=off, strategy=NAME, account=ACCOUNT)
+    return journaled(made, entry, now), sha
+
+
+def test_6_the_confirmation_an_outside_fill_names_is_copied(made: Replaying) -> None:
+    """Without the owner's blob the replay's book would halt where shadow's went on."""
+    store = made.made.store
+    _, sha = _brokers_trade(made)
     spy = Changed(made.replayer)
     when = made.decide(0)
     recovered = decode(store.get(result_key(DEPLOYMENT, RUN, when, RECOVER_STAGE)), DecisionResult)
@@ -1200,6 +1210,20 @@ def test_6_the_confirmation_an_outside_fill_names_is_copied(made: Replaying) -> 
     one = only(made.compare(when, spy))
     assert spy.seen[0].releases == (sha,)
     assert one.end is Compared.MATCHED
+
+
+def test_4_a_close_only_shadow_planned_differs(made: Replaying) -> None:
+    """A close is compared beside the decision's own plan, so one the replay did not plan shows."""
+    trade, _ = _brokers_trade(made)
+    at = stopped_on_shadow(made)
+    after = at + timedelta(minutes=1)
+    seen = journaled(made, read(after), after)
+    order = _intent(client_order_id=order_id(NAME, at, 1))
+    changes = {"deployment": DEPLOYMENT, "run": RUN, "strategy": NAME, "at": at}
+    journaled(made, close(order, fill=trade, read=seen, **changes), after)
+    one = only(made.compare(at))
+    assert one.end is Compared.DIFFERS, one.why
+    assert "shadow planned 1 orders and the replay 0" in one.why
 
 
 def test_6_each_read_that_can_show_an_order_in_doubt_is_copied(

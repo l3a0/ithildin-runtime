@@ -449,7 +449,7 @@ time is the scarce resource, so work reaches the owner already reviewed.
   loss, the account's fall from its peak and a total once positions share an account, under the design doc's
   [A result is measured against the risk it took](design.md#a-result-is-measured-against-the-risk-it-took-and-size-answers-to-what-the-owner-can-bear).
   Owns the halts on a price of unstated kind and on a quote that fails its age and status check, the written widest spread and a crossed, non-positive or missing price among it, and takes that check's
-  gap to the owner before a Paper sample opens. Each strategy writes its own maximum age and widest spread in tracked configuration, so the owner's merge gates a change. A change to the record types that start the close after a broker's trade, to who may confirm such a trade or what a confirmation names, to that close's written wait, to a written maximum age or widest spread, to the written age on a late forecast in hard limit 3, that missing input means stop, not flatten, to what that check accepts, to the lone leg's written
+  gap to the owner before a Paper sample opens. Each strategy writes its own maximum age and widest spread in tracked configuration, so the owner's merge gates a change. A change to the record types that start the close after a broker's trade, to who may confirm such a trade or what a confirmation names, to a written maximum age or widest spread, to the written age on a late forecast in hard limit 3, that missing input means stop, not flatten, to what that check accepts, to the lone leg's written
   time or to the bound on the age of the check of fills is reviewed like a change to a limit. Writes, before the board sits on the Live step, the statement of what
   a broker or a venue can do to a position, from their published text with its date, and reads its dated
   terms again before the owner raises the capital cap, under the design doc's
@@ -860,7 +860,7 @@ running, each placed where it is cheapest (AoS L6250, L6377).
   the reason. Read only, compare every component's artifact digest with the
   session's pin and capture's with marketlake's record, check the tracked
   configuration's keys against the committed list, read the risk gate's hard
-  caps, each strategy's written maximum age and widest spread on a quote and the close's written wait, verify the journal's checksums and sequence to its head and that its entries replay, check the
+  caps and each strategy's written maximum age and widest spread on a quote, verify the journal's checksums and sequence to its head and that its entries replay, check the
   journal and every protected store as the design doc's
   [A release is checked where it runs](design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault)
   says, which also says what each finding serves, read every component's

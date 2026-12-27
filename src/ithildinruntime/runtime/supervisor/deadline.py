@@ -86,7 +86,7 @@ from ithildinruntime.core import (
     cancel_cutoff,
     cancel_deadline,
 )
-from ithildinruntime.core.broker_step import leg_name, pair_step, pulled_step
+from ithildinruntime.core.broker_step import CLOSE_RULE, leg_name, pair_step, pulled_step
 
 if TYPE_CHECKING:
     from ithildinruntime.journal import RowCancel
@@ -195,7 +195,8 @@ def past_deadline(
 
     `closing` holds each client order id a `close` plans. Such an order has no
     partner, and an accepted one is meant to work until it fills, so with no
-    switch pulled its step is a look, and never a cancel.
+    switch pulled its step is a look, and never a cancel. One in doubt gets the
+    same rule.
     """
     read: list[str | None] = []
 
@@ -233,11 +234,7 @@ def past_deadline(
                 whose = f". Every order of the pair has a client order id starting {pair}"
                 if name in closing:
                     whose = ""
-                    pair_rule = site(
-                        f"On the broker's site, look up {shown}, which closes what the broker's "
-                        "own trade left. Where it still works, leave it to fill, since only a "
-                        "pulled kill switch cancels an order of a close"
-                    )
+                    pair_rule = site(f"On the broker's site, look up {shown}. {CLOSE_RULE}")
                 if state is None:
                     rule = pair_rule
                 elif state == "pulled":
@@ -264,6 +261,7 @@ def past_deadline(
                 f"{name} has been in doubt since "
                 f"{order.sent_at or decision_at:%Y-%m-%d %H:%M:%S} UTC, "
                 f"past its deadline of {deadline:%Y-%m-%d %H:%M:%S} UTC"
+                + (f". {CLOSE_RULE}" if name in closing else "")
             )
     return late
 

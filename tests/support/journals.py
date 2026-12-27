@@ -211,13 +211,17 @@ def close(
     fill: int,
     at: datetime = AT,
     strategy: str = CHAN,
-    read: int = 2,
+    read: int | None = None,
     synced: int | None = None,
     deployment: str = "paper",
     run: str | None = None,
     refs: Mapping[str, BlobRef] | None = None,
 ) -> CloseEntry:
-    """What the decision at `at` closes of `strategy` for the `outside_fill` at entry `fill`."""
+    """What the decision at `at` closes of `strategy` for the `outside_fill` at entry `fill`.
+
+    It names the read of the broker at `read`, or the entry after the fill.
+    """
+    read = fill + 1 if read is None else read
     return CloseEntry(
         deployment=deployment,
         run=run or at.date().isoformat(),

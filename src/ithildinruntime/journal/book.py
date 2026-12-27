@@ -416,6 +416,10 @@ class View:
         """
         return _Upto(self._shared.close_entries, self.through.seq).get(seq)
 
+    def close_at(self, at: datetime, strategy: str) -> int | None:
+        """The number of the `close` of `strategy` at the decision of `at`, or `None`."""
+        return _Upto(self._shared.closed, self.through.seq).get((at, strategy))
+
     def closing(self, strategy: str) -> int | None:
         """The `outside_fill` whose close of `strategy` nothing in the journal has ended, or `None`.
 
@@ -483,7 +487,7 @@ class View:
         found = self.decisions.get(seq) or self.closes.get(seq) or self.suites[seq]
         return found.orders
 
-    def closed_at(self, at: datetime) -> tuple[OrderIntent, ...]:
+    def close_orders(self, at: datetime) -> tuple[OrderIntent, ...]:
         """Each order a `close` of the decision at `at` plans, in the journal's order.
 
         Each goes out and ends on its own, so a reader that pairs a decision's
@@ -491,14 +495,14 @@ class View:
         """
         return tuple(o for one in self.closes.values() if one.decision_at == at for o in one.orders)
 
-    def decided_at(self, at: datetime) -> tuple[OrderIntent, ...]:
+    def decision_orders(self, at: datetime) -> tuple[OrderIntent, ...]:
         """Each order the `decision` entry at `at` plans, or none where there is no such entry."""
         seq = self.decided.get(at)
         return () if seq is None else self.decisions[seq].orders
 
     def orders_at(self, at: datetime) -> tuple[OrderIntent, ...]:
         """Every order planned at the decision `at`: each of its closes', then its own."""
-        return (*self.closed_at(at), *self.decided_at(at))
+        return (*self.close_orders(at), *self.decision_orders(at))
 
     @property
     def causes(self) -> Mapping[int, int]:
@@ -1269,7 +1273,7 @@ def _decision(step: Step, record: DecisionEntry) -> None:
                 f"entry {seq} plans {order.client_order_id}, an order of {order.strategy!r}, "
                 "which was off"
             )
-        if (other := _closed(step.view, at, order.strategy)) is not None:
+        if (other := step.view.close_at(at, order.strategy)) is not None:
             raise Halt(
                 f"entry {seq} plans {order.client_order_id}, an order of {order.strategy!r}, "
                 f"which entry {other} closes at the same decision"
@@ -1292,11 +1296,6 @@ def _stamped_as(seq: int, order: OrderIntent, strategy: str, at: datetime, place
         )
 
 
-def _closed(view: View, at: datetime, strategy: str) -> int | None:
-    """The number of the `close` of `strategy` at the decision of `at`, or `None`."""
-    return _Upto(view._shared.closed, view.through.seq).get((at, strategy))
-
-
 def _close_said(seq: int | None) -> str:
     return "no close" if seq is None else f"the close at entry {seq}"
 
@@ -1305,12 +1304,15 @@ def _close(step: Step, record: CloseEntry, entry: JournalEntry) -> None:
     """What one decision closes of one strategy after the broker's own trade.
 
     Each check is here from the first release that reads a close, because one
-    added later could refuse an entry already stored. What the journal cannot
-    show, such as the version `off.json` is, stays with the send.
+    added later could refuse an entry already stored. The read has to follow
+    the trade, since a plan on an earlier read would size its orders on the
+    book before it. What the journal cannot show, such as the version
+    `off.json` is, stays with the send, and whether an order's side and size
+    close the position stays with the gate.
     """
     seq, view, at, strategy = step.seq, step.view, record.decision_at, record.strategy
     when = at.isoformat()
-    if (other := _closed(view, at, strategy)) is not None:
+    if (other := view.close_at(at, strategy)) is not None:
         raise Halt(f"entry {seq} is a second close of {strategy!r} at {when}, after entry {other}")
     if (started := view.closing(strategy)) != record.fill:
         stands = "none does" if started is None else f"entry {started} does"
@@ -1319,8 +1321,12 @@ def _close(step: Step, record: CloseEntry, entry: JournalEntry) -> None:
             f"starts its close, and {stands}"
         )
     _require_read(step, record.read)
-    if not 1 <= record.synced < seq:
-        raise Halt(f"entry {seq} was synced through entry {record.synced}, no entry before it")
+    if not record.fill < record.read <= record.synced < seq:
+        raise Halt(
+            f"entry {seq} closes {strategy!r} for entry {record.fill} on the read at entry "
+            f"{record.read}, synced through entry {record.synced}, and a close is planned on a "
+            "read of the broker made after the trade it closes for"
+        )
     legs: set[InstrumentId] = set()
     for place, order in enumerate(record.orders, start=1):
         _stamped_as(seq, order, strategy, at, place)
@@ -1332,7 +1338,7 @@ def _close(step: Step, record: CloseEntry, entry: JournalEntry) -> None:
         if order.instrument in legs:
             raise Halt(f"entry {seq} plans two orders of {named(order.instrument)}")
         legs.add(order.instrument)
-    if any(order.strategy == strategy for order in view.decided_at(at)):
+    if any(order.strategy == strategy for order in view.decision_orders(at)):
         raise Halt(
             f"entry {seq} closes {strategy!r} at {when}, and entry {view.decided[at]} plans "
             "orders of it at the same decision"

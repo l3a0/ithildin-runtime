@@ -12,27 +12,42 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
 
 from ithildinruntime.core import (
     SUITE,
+    Ack,
     BlobRef,
+    BrokerState,
+    FoundOrder,
     Halt,
     Limit,
     OrderIntent,
     OrderLookup,
     OrderState,
+    Outcome,
     encode,
+    kill_switch_key,
     load_sessions,
     off_switch_key,
     order_id,
     sha256_of,
 )
-from ithildinruntime.execution.order_path import TakenOver
-from ithildinruntime.execution.send import _standing, _together, passed_step
+from ithildinruntime.core.broker_step import CLOSE_RULE
+from ithildinruntime.execution.alarms import CLAIM_TAKEN, TAKEN_OVER
+from ithildinruntime.execution.order_path import OrderPath, TakenOver
+from ithildinruntime.execution.send import (
+    SendStage,
+    _standing,
+    _together,
+    passed_step,
+    take_over,
+)
 from ithildinruntime.execution.start import StartSettle
+from ithildinruntime.execution.switch import KillSwitch
 from ithildinruntime.journal import (
     GateAnswer,
     IntentEntry,
@@ -40,10 +55,14 @@ from ithildinruntime.journal import (
     ReadEntry,
     Record,
     SendingEntry,
+    StrategyOffEntry,
     StrategyOnEntry,
     VerdictEntry,
     View,
+    lone_legs,
+    planned_orders,
     record_of,
+    session_orders,
 )
 from ithildinruntime.monitoring.replay import (
     _closes,
@@ -57,6 +76,7 @@ from ithildinruntime.runtime.supervisor import _partners
 from ithildinruntime.runtime.supervisor.deadline import past_deadline
 from ithildinruntime.runtime.supervisor.hold import _judged
 from tests.support import gates
+from tests.support.fake_broker import copy
 from tests.support.journals import (
     ACCOUNT,
     AT,
@@ -82,8 +102,9 @@ from tests.support.journals import (
     verdict,
 )
 from tests.support.order_world import DEPLOYMENT, PLANNER, RUN, World, order
-from tests.support.recover_world import RecoverWorld
+from tests.support.recover_world import RecoverWorld, Waits
 from tests.support.sim_world import close_of
+from tests.test_close import after_close, closed
 from tests.test_journal_book import accepts, refuses
 from tests.test_outside_fill import _sold, stopped
 from tests.test_recover import DAYS, doctored
@@ -98,7 +119,8 @@ LEGS = (SELL, BUY)
 def broken(source: str = "broker") -> tuple[Journal, int]:
     """A journal whose strategy holds 10 GLD and is short 3 USO after a trade from outside.
 
-    It returns the number of the `outside_fill` that starts the close.
+    It returns the number of the `outside_fill` that starts the close. The entry after it is
+    the read of the broker a close is planned on, as `close` names one.
     """
     legs = planned(1, 10), planned(2, -10, USO)
     journal = started(*legs)
@@ -106,7 +128,9 @@ def broken(source: str = "broker") -> tuple[Journal, int]:
         for made in route("Acknowledged", leg, broker=f"b{n}"):
             add(journal, made)
         add(journal, filled(fill(f"f{n}", f"b{n}", leg.qty, instrument=leg.instrument)))
-    return journal, bring_in(journal, fill("x::1", "x-1", 7, instrument=USO), source=source)
+    started_by = bring_in(journal, fill("x::1", "x-1", 7, instrument=USO), source=source)
+    add(journal, read())
+    return journal, started_by
 
 
 def closing(*orders: OrderIntent) -> tuple[Journal, int]:
@@ -124,6 +148,7 @@ def closing(*orders: OrderIntent) -> tuple[Journal, int]:
         ({"orders": ()}, "it plans no order"),
         ({"orders": (replace(SELL, qty=D(0)),)}, "zero"),
         ({"strategy": SUITE}, "names no strategy to close"),
+        ({"strategy": "not a name"}, "names no strategy to close"),
         ({"fill": 0}, "it names entry 0, which no journal holds"),
         ({"inputs": {"snapshot": REF, "constraints": REF}}, "its inputs are not a snapshot"),
         (
@@ -160,17 +185,42 @@ def test_a_close_of_the_strategy_a_brokers_trade_stopped_is_stored_and_read() ->
     assert view.close_entry(seq).seq == seq and record_of(view.close_entry(seq)) == record
     assert view.close_entry(started_by) is None and before.close_entry(seq) is None
     assert view.planned(seq) == LEGS and view.planned_at(seq) == NEXT
-    assert view.closed_at(NEXT) == LEGS == view.orders_at(NEXT) and view.decided_at(NEXT) == ()
-    assert before.closed_at(NEXT) == () and view.closed_at(AT) == ()
+    assert view.close_orders(NEXT) == LEGS == view.orders_at(NEXT)
+    assert view.decision_orders(NEXT) == ()
+    assert before.close_orders(NEXT) == () and view.close_orders(AT) == ()
     # It plans orders and moves nothing.
     assert view.book.cash == before.book.cash
     assert view.book.positions_by_strategy == before.book.positions_by_strategy
 
 
-@pytest.mark.parametrize("synced", [2, None])
-def test_a_close_holds_one_leg_and_names_an_earlier_sync(synced: int | None) -> None:
+@pytest.mark.parametrize("later", [0, 1])
+def test_a_close_holds_one_leg_and_is_planned_on_a_read_after_the_trade(later: int) -> None:
     journal, started_by = broken()
-    accepts(journal, close(SELL, fill=started_by, at=NEXT, synced=synced or started_by))
+    seen = started_by + 1
+    for _ in range(later):
+        add(journal, read())
+    accepts(journal, close(SELL, fill=started_by, at=NEXT, read=seen, synced=seen + later))
+
+
+@pytest.mark.parametrize(
+    ("read_at", "synced"),
+    [
+        (lambda fill: 2, lambda fill: fill + 1),
+        (lambda fill: fill + 1, lambda fill: 0),
+        (lambda fill: fill + 1, lambda fill: fill),
+        (lambda fill: fill + 1, lambda fill: fill + 2),
+        (lambda fill: fill + 1, lambda fill: 99),
+    ],
+)
+def test_a_close_not_planned_on_a_read_after_the_trade_is_refused(
+    read_at: Callable[[int], int], synced: Callable[[int], int]
+) -> None:
+    """An earlier read would size the orders on the book before the trade."""
+    journal, started_by = broken()
+    made = close(
+        *LEGS, fill=started_by, at=NEXT, read=read_at(started_by), synced=synced(started_by)
+    )
+    stopped(journal, made, "is planned on a read of the broker made after the trade it closes for")
 
 
 def test_a_close_names_the_newest_trade_that_started_it() -> None:
@@ -185,6 +235,7 @@ def test_a_close_names_the_newest_trade_that_started_it() -> None:
         close(*LEGS, fill=started_by, at=NEXT),
         f"for entry {started_by}, .*and entry {newer} does",
     )
+    add(journal, read())
     accepts(journal, close(*LEGS, fill=newer, at=NEXT))
 
 
@@ -226,6 +277,23 @@ def test_a_newer_trade_of_another_source_ends_the_close_before_it() -> None:
     assert journal.view().closing(CHAN) is None and earlier.closing(CHAN) == started_by
 
 
+def test_another_strategys_switch_on_ends_no_close() -> None:
+    journal, started_by = broken()
+    off = add(journal, StrategyOffEntry(OTHER, '"9"', AT, "a drill", BY))
+    version = journal.view().persons[off].off
+    add(journal, StrategyOnEntry(OTHER, version, AT, "the drill is over", BY))
+    assert journal.view().closing(CHAN) == started_by
+
+
+def test_a_close_folds_after_a_decision_that_plans_another_strategys_order_alone() -> None:
+    journal, started_by = broken()
+    other = planned(1, 1, GLD, OTHER, NEXT)
+    add(journal, decision(other, at=NEXT, off=(CHAN,)))
+    view = accepts(journal, close(*LEGS, fill=started_by, at=NEXT))
+    assert view.close_at(NEXT, CHAN) == view.through.seq and view.close_at(NEXT, OTHER) is None
+    assert view.orders_at(NEXT) == (*LEGS, other)
+
+
 def test_one_decision_closes_a_strategy_once() -> None:
     journal, seq = closing()
     started_by = journal.view().closes[seq].fill
@@ -240,8 +308,6 @@ def test_one_decision_closes_a_strategy_once() -> None:
     ("changes", "said"),
     [
         ({"read": 1}, "entry 1, which is no read"),
-        ({"synced": 0}, "was synced through entry 0, no entry before it"),
-        ({"synced": 99}, "was synced through entry 99, no entry before it"),
         ({"orders": (BUY,)}, "which is not what the id says"),
         ({"orders": (planned(1, -10, GLD, at=AT),)}, "which is not what the id says"),
         ({"orders": (planned(1, -10, GLD, OTHER, NEXT),)}, "which is not what the id says"),
@@ -266,7 +332,7 @@ def test_a_decision_and_a_close_never_both_plan_one_strategy() -> None:
     other = planned(1, 1, GLD, OTHER, NEXT)
     view = accepts(journal, decision(other, at=NEXT, off=(CHAN,)))
     assert view.orders_at(NEXT) == (*LEGS, other)
-    assert (view.decided_at(NEXT), view.closed_at(NEXT)) == ((other,), LEGS)
+    assert (view.decision_orders(NEXT), view.close_orders(NEXT)) == ((other,), LEGS)
     journal, started_by = broken()
     planning = add(journal, mine)
     said = f"and entry {planning} plans orders of it at the same decision"
@@ -301,12 +367,26 @@ def test_a_verdict_on_a_closes_order_names_that_close() -> None:
     accepts(journal, replace(verdict(name, book=seq + 1), close_entry=seq))
 
 
-def test_a_closes_order_reaches_each_end_as_a_decisions_does() -> None:
+@pytest.mark.parametrize(
+    ("end", "state"),
+    [
+        ("Refused", OrderState.REFUSED),
+        ("Abandoned", OrderState.ABANDONED),
+        ("Lost", OrderState.LOST),
+        ("Rejected", OrderState.REJECTED),
+        ("Expired unfilled", OrderState.EXPIRED),
+        ("Cancelled", OrderState.CANCELLED),
+        ("Filled", OrderState.FILLED),
+    ],
+)
+def test_a_closes_order_reaches_each_end_as_a_decisions_does(end: str, state: OrderState) -> None:
     journal, seq = closing()
-    for made in route("Filled", SELL, decided=seq, broker="b9", closing=True):
+    before = journal.view().book.positions_by_strategy[CHAN]
+    for made in route(end, SELL, decided=seq, broker="b9", closing=True):
         view = accepts(journal, made)
-    assert view.orders[SELL.client_order_id].state is OrderState.FILLED
-    assert view.book.positions_by_strategy[CHAN] == {USO: D(-3)}
+    assert view.orders[SELL.client_order_id].state is state
+    held = view.book.positions_by_strategy[CHAN]
+    assert held == ({USO: D(-3)} if end == "Filled" else before)
 
 
 # The order path
@@ -352,6 +432,12 @@ def test_the_gate_is_handed_the_close_and_refuses_its_order_until_it_reads_one()
     assert world.submits == 0
 
 
+def test_the_gate_asked_about_a_whole_plan_is_handed_the_close_too() -> None:
+    world, _ = _world()
+    (asked,) = world.path().ask([made.client_order_id for made in world.orders])
+    assert not asked.verdict.approved and asked.verdict.limit is Limit.CLOSE_ENTRY
+
+
 def test_the_gate_is_handed_no_close_on_a_decisions_order() -> None:
     world = World()
     assert world.send() is OrderState.ACKNOWLEDGED
@@ -370,7 +456,7 @@ def test_an_order_of_a_close_is_abandoned_while_its_strategy_is_off() -> None:
 
 def test_an_order_neither_a_close_nor_a_decision_plans_is_not_sent() -> None:
     world, _ = _world()
-    with pytest.raises(Halt):
+    with pytest.raises(Halt, match="is in no decision the journal holds"):
         world.path().send(order(3, 1).client_order_id)
     assert world.submits == 0
 
@@ -428,14 +514,18 @@ def test_an_order_of_a_decision_before_a_later_close_is_not_sent() -> None:
 # A takeover of a dead runner's stage, and what each page says of a close
 
 
-def _taken(world: World) -> TakenOver:
+def _keep(world: World) -> Callable[[OrderLookup], BlobRef]:
     def keep(lookup: OrderLookup) -> BlobRef:
         data = encode(lookup)
         ref = BlobRef(f"kept/{sha256_of(data)}", sha256_of(data))
         world.store.create(ref.key, data, ref.sha256)
         return ref
 
-    return world.path().take_over(gates.DECISION, keep, "execution/send", lambda took: took)
+    return keep
+
+
+def _taken(world: World) -> TakenOver:
+    return world.path().take_over(gates.DECISION, _keep(world), "execution/send", lambda took: took)
 
 
 def test_a_takeover_leaves_a_closes_accepted_leg_working_and_gives_up_the_unsent_one() -> None:
@@ -461,7 +551,7 @@ def test_a_takeover_looks_up_a_closes_order_left_in_doubt() -> None:
     _taken(world)
     assert "find_order" in world.broker.calls and world.submits == 0
     assert "in_doubt" in world.kinds()
-    assert world.reader().view().orders[first].state in (OrderState.IN_DOUBT, OrderState.LOST)
+    assert world.reader().view().orders[first].state is OrderState.IN_DOUBT
 
 
 def test_a_takeover_settles_the_close_and_the_plan_of_one_decision() -> None:
@@ -472,6 +562,139 @@ def test_a_takeover_settles_the_close_and_the_plan_of_one_decision() -> None:
     assert took.plan == (*world.orders, mine) and took.closing == world.orders
     states = {name: one.state for name, one in world.reader().view().orders.items()}
     assert states == {o.client_order_id: OrderState.ABANDONED for o in took.plan}
+
+
+def _halt(world: World) -> str:
+    """The reason of the halt the send stage's takeover of the decision ends with."""
+    account = world.account()
+    halt = take_over(
+        account,
+        world.path(account),
+        gates.DECISION,
+        key="claim",
+        keep=_keep(world),
+        stage="execution/send",
+        strategies=world.strategies(),
+        where=(DEPLOYMENT, RUN, gates.DECISION),
+        clock=world.clock,  # type: ignore[arg-type]
+        report=Waits(),
+        waited=lambda: None,
+        store=lambda halt: halt,
+    )
+    return halt.reason
+
+
+def _pages(world: World) -> dict[str, str]:
+    """The reason of each page a takeover sent, by its scope."""
+    start = f"{TAKEN_OVER.cause}:"
+    sent = [a for a in world.alarms.alarms if a.cause.startswith(start)]
+    return {a.cause.removeprefix(start).removesuffix(f":{ACCOUNT}"): a.reason for a in sent}
+
+
+def test_a_takeover_pages_nothing_of_a_close_with_one_leg_working_and_one_never_sent() -> None:
+    world, seq = _world()
+    _brought(world, seq, "Acknowledged", "none")
+    reason = _halt(world)
+    assert _pages(world) == {} and "partner" not in reason
+    assert "cancel" not in world.kinds()
+    # The same two legs under a decision are a pair, which the takeover pages.
+    other = World(orders=world.orders)
+    for record in route("Acknowledged", world.orders[0], decided=3, broker="o-1"):
+        other.record(placed(other.reader(), record))
+    assert "partner" in _halt(other) and set(_pages(other)) == {f"claim#{gates.CHAN}"}
+
+
+def test_a_takeover_pages_each_order_of_a_close_in_doubt_and_leaves_it_to_fill() -> None:
+    world, seq = _world()
+    names = _brought(world, seq, "Sending", "Sending")
+    # A list that is not whole settles nothing.
+    world.broker.reads["find_order"] = lambda: FoundOrder(Outcome.NOT_FOUND, (), False, b"")
+    _halt(world)
+    pages = _pages(world)
+    assert len(pages) == 2
+    for name, reason in zip(names, pages.values(), strict=True):
+        assert f"the order {name} is in doubt" in reason and reason.endswith(CLOSE_RULE)
+
+
+def test_a_takeover_that_cannot_read_its_journal_pages_each_order_of_a_close_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No page of one names the other or asks for its cancel, since neither is a partner."""
+    world, seq = _world()
+    names = _brought(world, seq, "Acknowledged", "Acknowledged")
+    took = OrderPath._took_over
+
+    def unread(path: OrderPath, *args: object) -> TakenOver:
+        """The steps under the lease, where no read of the journal answers."""
+
+        def fails(**changes: object) -> View:
+            raise Halt("the journal could not be read")
+
+        monkeypatch.setattr(path, "_view", fails)
+        return took(path, *args)
+
+    monkeypatch.setattr(OrderPath, "_took_over", unread)
+    _halt(world)
+    pages = _pages(world)
+    assert set(pages) == {f"claim#{name}" for name in names}
+    for name, other in (names, names[::-1]):
+        said = pages[f"claim#{name}"]
+        assert f"look up {name} to" in said and CLOSE_RULE in said
+        assert other not in said and "pair" not in said and "cancel each one" not in said
+
+
+def test_a_takeover_that_reads_no_loss_fires_the_stop_where_a_close_alone_was_planned() -> None:
+    """A `close` is journaled whether or not the stop fired, so it proves nothing of the loss."""
+    world, seq = _world()
+    _brought(world, seq, "Acknowledged", "none")
+    world.store.drop(world.refs["valuation"].key)
+    reason = _halt(world)
+    assert "the loss stop fired with no reading" in reason
+    assert "the journal holds no `decision` entry of it" in reason
+    # With the decision's own entry beside the close, the loss was read inside its stop.
+    world, seq = _world()
+    world.decide((order(1, 2, strategy=OTHER),))
+    world.store.drop(world.refs["valuation"].key)
+    assert "fired with no reading" not in _halt(world)
+
+
+def test_the_wait_on_a_live_claim_holds_its_page_for_a_closes_order_in_doubt() -> None:
+    world, seq = _world()
+    _brought(world, seq, "Acknowledged", "none")
+    waiting = SimpleNamespace(_account=world.account())
+    held = SendStage._held_until
+    assert held(waiting, gates.DECISION, lambda: None) is None  # type: ignore[arg-type]
+    world, seq = _world()
+    _brought(world, seq, "Sending", "none")
+    waiting = SimpleNamespace(_account=world.account())
+    assert held(waiting, gates.DECISION, lambda: None) is not None  # type: ignore[arg-type]
+
+
+def test_the_kill_switch_cancels_an_accepted_order_of_a_close() -> None:
+    """Only the kill switch cancels one, whatever else stops."""
+    world, seq = _world()
+    first, _ = _brought(world, seq, "Acknowledged", "none")
+    ended = copy(world.orders[0], broker_order_id="o-1", state=BrokerState.CANCELLED)
+    for call, held in (("cancel", None), ("lookup", ended)):
+        answer = Ack(Outcome.ACCEPTED, "o-1", held, b"{}", gates.DECISION)
+        world.broker.reads[call] = partial(lambda one: one, answer)
+    world.store.put(kill_switch_key(ACCOUNT), b'{"pulled": "drill"}')
+    world.plant_lease()
+    switch = KillSwitch(
+        world.account(),
+        lambda at: world.broker,
+        world.store,  # type: ignore[arg-type]
+        world.storage(),
+        world.clock,  # type: ignore[arg-type]
+        decisions=(gates.DECISION,),
+        deployment=DEPLOYMENT,
+        run=RUN,
+        release="r1",
+        config_hashes={gates.CHAN: "c" * 64},
+    )
+    switch(lambda: None)
+    assert "cancel" in world.broker.calls and "cancel" in world.kinds()
+    assert world.reader().view().orders[first].state is OrderState.CANCELLED
 
 
 def test_a_decisions_orders_stand_together_and_each_of_a_close_alone() -> None:
@@ -491,10 +714,41 @@ def test_no_page_calls_a_closes_legs_partners_or_asks_for_a_cancel() -> None:
     first, _ = _brought(world, seq, "InDoubt", "Acknowledged")
     step = passed_step(world.account(), world.reader().view(), gates.DECISION, lambda: None)
     assert step == (
-        f"On the broker's site, look up {first} to sell 10 GLD, since where it stands is not known"
+        f"On the broker's site, look up {first} to sell 10 GLD, since where it stands is not "
+        f"known. {CLOSE_RULE}"
     )
     _, doubts = _standing(world.reader().view(), gates.DECISION)
-    assert len(doubts) == 1 and first in doubts[0]
+    ((doubt, rule),) = doubts
+    assert first in doubt and rule == f". {CLOSE_RULE}"
+    # An order of the decision's own plan in doubt has no such rule.
+    world, _ = _world()
+    mine = order(1, 2, strategy=OTHER)
+    seq = world.decide((mine,))
+    for record in route("InDoubt", mine, decided=seq, broker="o-9"):
+        world.record(placed(world.reader(), record))
+    view = world.reader().view()
+    ((doubt, rule),) = _standing(view, gates.DECISION)[1]
+    assert mine.client_order_id in doubt and rule == ""
+    step = passed_step(world.account(), view, gates.DECISION, lambda: None)
+    assert mine.client_order_id in step and CLOSE_RULE not in step
+
+
+def test_a_claim_with_no_takeover_pages_a_closes_order_in_doubt_and_leaves_it_to_fill() -> None:
+    world, seq = _world()
+    first, _ = _brought(world, seq, "InDoubt", "none")
+    asked: list[dict[str, object]] = []
+
+    def loss(*args: object, **kwargs: object) -> str:
+        asked.append(kwargs)
+        return ""
+
+    waiting = SimpleNamespace(_account=world.account(), _loss_after=loss)
+    with pytest.raises(Halt, match="sends nothing"):
+        SendStage._taken(waiting, "claim", gates.DECISION, Waits(), ended=True)  # type: ignore[arg-type]
+    (said,) = [a.reason for a in world.alarms.alarms if a.cause.startswith(CLAIM_TAKEN.cause)]
+    assert first in said and said.endswith(CLOSE_RULE)
+    # A close alone does not say the loss was read inside its stop.
+    assert asked == [{"unread": True}]
 
 
 def test_a_decision_with_neither_a_close_nor_a_plan_stands_nowhere() -> None:
@@ -514,12 +768,22 @@ def test_a_decision_with_neither_a_close_nor_a_plan_stands_nowhere() -> None:
     ],
 )
 def test_executions_start_takes_over_a_close_only_where_an_order_is_unsettled(
-    states: tuple[str, str], left: bool
+    states: tuple[str, str], left: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world, seq = _world()
     _brought(world, seq, *states)
-    view = world.reader().view()
-    start = SimpleNamespace(_plan_left=lambda at, runner: (view, view.orders_at(at)))
+    # A send result is stored, and its claim names a runner that is gone.
+    start = SimpleNamespace(
+        _storage=SimpleNamespace(read_result=lambda *a: "a result", find_blob=lambda key: b"{}"),
+        _account=world.account(),
+        _deployment=DEPLOYMENT,
+        _run_name=RUN,
+        _stops=None,
+        _ended_file=None,
+    )
+    start._plan_left = lambda at, runner: StartSettle._plan_left(start, at, runner)
+    monkeypatch.setattr("ithildinruntime.execution.start.gone", lambda *a: True)
+    monkeypatch.setattr("ithildinruntime.execution.start.read_claim", lambda data: None)
     assert StartSettle._left(start, gates.DECISION, None) is left  # type: ignore[arg-type]
 
 
@@ -619,7 +883,44 @@ def test_an_unsettled_cancel_of_a_close_names_no_pair_and_asks_for_no_cancel(
     assert f"the cancel of {name}, the broker's o-1, has been unsettled since" in said
     assert "Every order of the pair" not in said and ".." not in said
     if switch is None:
-        assert "On the broker's site, look up o-1 to sell 10 GLD, which closes what" in said
+        assert "On the broker's site, look up o-1 to sell 10 GLD. It closes what" in said
         assert "leave it to fill" in said and "cancel each one still open" not in said
     else:
         assert "The account's kill switch is pulled, so on the broker's site cancel o-1" in said
+
+
+def test_an_order_of_a_close_in_doubt_past_its_deadline_is_left_to_fill() -> None:
+    world, seq = _world()
+    name, _ = _brought(world, seq, "InDoubt", "none")
+    order_ = world.reader().view().orders[name]
+    late = partial(past_deadline, [(order_, gates.DECISION)], gates.CLOSE, load_sessions(), {})
+    (said,) = late(closing={name})
+    (other,) = late()
+    assert said == f"{other}. {CLOSE_RULE}" and "has been in doubt since" in said
+
+
+# The read after the close
+
+
+def test_the_read_after_the_close_names_a_closes_order_as_settled() -> None:
+    world, name = _left_by_a_crash()
+    assert world.recover().halt is None
+    result = closed(world)
+    assert result.halt is None, result.halt.reason
+    assert after_close(world).settled == (name,)
+
+
+def test_the_sessions_orders_hold_a_closes_and_no_order_of_one_is_a_lone_leg() -> None:
+    """One leg filled and one not would be a lone leg of a decision."""
+    journal, seq = closing()
+    for made in route("Filled", SELL, decided=seq, broker="b9", closing=True):
+        add(journal, made)
+    other = planned(1, 1, GLD, OTHER, NEXT)
+    add(journal, decision(other, at=NEXT, off=(CHAN,)))
+    view = journal.view()
+    held = planned_orders(view, NEXT.date())[:2]
+    assert session_orders(view, NEXT.date()) == [*(o for _, o in held), *LEGS, other]
+    mine = planned_orders(view, NEXT.date())
+    assert [order_ for _, order_ in mine[2:]] == [other]
+    assert lone_legs(view, mine, NEXT.date()) == []
+    assert session_orders(view, NEXT.date() + timedelta(days=1)) == []

@@ -79,7 +79,7 @@ carries. These explain one.
    the decision on, explains a difference where shadow stopped.
 3. A strategy switched off before the decision and not back on explains a
    difference where shadow stopped in that strategy's orders or verdicts
-   alone.
+   alone, other than those of a `close`, which goes out only while it is off.
 4. A takeover, a broker's own trade or order the journal keeps unmatched, or an
    `outside_fill` that brings one into a book, journaled from the decision on,
    explains a difference in the orders or
@@ -350,9 +350,9 @@ class ReplayInputs:
     - `caps_sha256` holds the caps blob's SHA-256 each of the decision's
       `verdict` entries names, `releases` each blob under `releases/` a `clear`
       or an `outside_fill` in `journal` names, and `off` each strategy the `decision` entry names as
-      off.
-    - `snapshot` is the snapshot the `decision` entry names, or `None` where
-      shadow wrote no `decision` entry.
+      off and each a `close` entry of the decision closes.
+    - `snapshot` is the snapshot the `decision` entry names, or a `close` entry
+      where a halt came before it, or `None` where shadow wrote neither.
     - `doubted` names each stored read of the broker that can show an order
       `journal` leaves sending or in doubt, which the replayed recover reads
       back before it gives the order up as lost.

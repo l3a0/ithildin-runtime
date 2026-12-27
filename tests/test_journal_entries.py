@@ -1253,10 +1253,12 @@ def _committed() -> list[tuple[Record, datetime]]:
             "read at the broker as its own trade",
             BY,
         ),
-        # What a later decision closes of the strategy that entry brings the fill into, one
-        # order for each leg it holds, and the first of them, which the gate refuses until #117.
+        # What a later decision closes of the strategy that entry brings the fill into, one order
+        # for each leg it holds, on that decision's own read of the broker, and the first of the
+        # orders, which the gate refuses until #117.
         # Appended after entry 87 so no earlier entry is written again. #152's second pull
         # request writes the kind, and this release reads it first. None moves the book.
+        ReadEntry("execution/send", close_at, blob("close-broker-read"), t(88)),
         CloseEntry(
             deployment="fixture",
             run="2026-10-05",
@@ -1267,12 +1269,12 @@ def _committed() -> list[tuple[Record, datetime]]:
             inputs={
                 name: blob(f"close-{name}") for name in ("snapshot", "constraints", "valuation")
             },
-            read=62,
-            synced=87,
+            read=88,
+            synced=88,
         ),
-        IntentEntry(88, closing[0]),
+        IntentEntry(89, closing[0]),
         dataclasses.replace(
-            says(90, 1, in_close, close_entry=88), client_order_id=closing[0].client_order_id
+            says(91, 1, in_close, close_entry=89), client_order_id=closing[0].client_order_id
         ),
     ]
     return [(record, t(n)) for n, record in enumerate(records, start=1)]
@@ -1502,7 +1504,7 @@ def test_2_a_reading_taken_before_a_release_holds_no_release(tmp_path: Path) -> 
     """
     shutil.copytree(ORDERS / "journal", tmp_path / "journal")
     folder = tmp_path / "journal" / FIXED
-    for later in range(86, 91):
+    for later in range(86, 92):
         (folder / f"{later:012d}.json").unlink()
     last = folder / "000000000085.json"
     body = last.read_bytes()

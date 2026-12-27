@@ -1556,7 +1556,7 @@ def test_a_passed_stage_has_a_person_look_up_a_lone_order_in_doubt(tmp_path: Pat
     view = made.account.view(lambda: None)
     alone = SimpleNamespace(
         orders_at=lambda at: view.orders_at(at)[:1],
-        closed_at=view.closed_at,
+        close_orders=view.close_orders,
         orders=view.orders,
     )
     said = passed_step(made.account, alone, made.at, lambda: None)

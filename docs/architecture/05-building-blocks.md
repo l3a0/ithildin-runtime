@@ -1341,6 +1341,8 @@ classDiagram
         +unmatched_repeats(kind, name, held) Repeat
         +unowned(Fill) str or None
         +acknowledged(broker_order_id) OrderRecord or None
+        +closing(strategy) int or None
+        +close_entry(seq) JournalEntry or None
     }
     class Account {
         -Journal journal
@@ -1556,7 +1558,7 @@ Five rules hold whatever a step does.
 
 1. **One call sends an order.** Only the call whose `intent` the journal took goes further. An order that already has an entry is not sent again. Its state is the answer, apart from one left `Intended` or `Approved`, which halts, and the next decision's recover journals it `Abandoned`, as [How recover settles an unfinished plan](06-runtime.md#how-recover-settles-an-unfinished-plan) says.
 2. **One acknowledgement sends one order.** The account holds the acknowledgement of each `sending` entry its own journal gave, and the private submit takes it out before it does anything else. So one that was used, belongs to another order or was made up from the journal's bytes sends nothing. The journal could not tell a second use apart, because an order whose answer was not stored is still `Sending`.
-3. **No approval and no `sending` is recorded on a book that moved.** Each is the entry right after the one it was decided on. A number another writer took ends the order `abandoned` and halts the decision. After the `sending`, an entry stops the order where it moves this order, halts the book, is a newer `decision`, is an `outside_fill`, which moves the book the plan was made on, or is a fill in dispute a `clear` has since ended, because no recover has compared the book with the broker since. A contract-suite run refuses to start in the last two cases, and journals nothing. Any other does not, because the gate counted every open order at its worst case.
+3. **No approval and no `sending` is recorded on a book that moved.** Each is the entry right after the one it was decided on. A number another writer took ends the order `abandoned` and halts the decision. After the `sending`, an entry stops the order where it moves this order, halts the book, is a newer `decision` or `close`, is an `outside_fill`, which moves the book the plan was made on, or is a fill in dispute a `clear` has since ended, because no recover has compared the book with the broker since. A contract-suite run refuses to start in the last two cases, and journals nothing. Any other does not, because the gate counted every open order at its worst case.
 4. **An answer is kept until the journal takes it.** After the submit the account keeps the entry that says what became of the order, alarms where the store refuses it, and tries it again before any later send and at `Account.settle`, which recover and [#146](https://github.com/l3a0/ithildin-runtime/issues/146)'s stage call before their first view, and the worker once more as its loop ends. Nothing is sent while it still fails. An alarm about a kept entry that could not be sent is tried again at each of those too, until it goes out or the process ends, and one that fails again halts nothing. An alarm a stage or the worker sends through `Account.alarm` is kept and tried again the same way, and the worker's last error names one still owed. Any other alarm of the path is tried once, and its own halt says where it could not be sent. Where the journal has come to show something else of the order, such as another writer's rejection of one this process saw accepted, or the other way round, the entry stays kept until the process ends, and what the halt says of it is written down before a restart. One exception is an answer the journal refused and whose `in_doubt` landed in its place, with its bytes, before the journal moved on. It is done, with an alarm that says both. An order that may have a `sending` stored and was stopped before the call is kept the same way, because only that process knows nothing left. An alert channel that raises anything at all changes none of this, and neither does a clock read after the call. An error the path does not expect, such as `SystemExit` from the store, may be left to replay: an answer already given stays kept, an order not yet called is left in the state its last stored entry gives it, and the worker's own alarm says the error and names no order. Three answers are let go with no entry of their own bytes, each where another writer has since said what became of the order: an accepted order whose `ack` is already journaled under the same id, a rejection of an order already `Rejected`, and one read as a doubt that is already settled, whose alarm names both. Recover's settling of an order in doubt now writes such entries, and where those bytes go is [#877](https://github.com/l3a0/ithildin-runtime/issues/877)'s.
 5. **Every call halts unless the broker's `alias` names the journal's account.** Nothing raises while an account is built, because a worker that fails to start is restarted by the host and read by no person.
 
@@ -2184,13 +2186,14 @@ A journal with no entry halts when its book is read, because it looks the same a
 Each entry that names an order is checked against the entries before it, at `record` and again at every replay, and halts naming the entry where one of these fails.
 
 1. A `decision`'s orders each carry the stamp of that decision, of their own strategy and of their place in the plan, and none is of a strategy it names as off. Each decision time has one `decision` entry. Its `read` is an earlier `read` entry, and its `synced` any earlier entry.
-2. An `intent`'s order equals the one its `decision` entry plans.
-3. A `verdict`'s `book` is the entry before it.
-4. An `ack`'s broker's order id is no other order's.
-5. A `fill` names an earlier `read` entry and the broker's id of an acknowledged or part-filled order, in that order's instrument and on its side, under its client order id where the fill carries one, and takes its filled total no further than its quantity.
-6. An `expired`'s filled total equals the order's fills.
-7. An order moves only as [The life of an order](06-runtime.md#the-life-of-an-order) draws. `journal/orders.py` holds the one table of those moves, and a pair it does not hold halts naming the entry, the order and its state.
-8. An `abandoned` of an order that is `Sending` comes from the writer of its `sending`. No other process can know that nothing left, and after it the order is out of the book.
+2. An `intent`'s order equals the one its `decision`, `close` or suite run's entry plans.
+3. A `verdict`'s `book` is the entry before it. Its `close_entry` is the `close` that plans its order, and `None` for any other order.
+4. A `close` names its strategy's newest `outside_fill`, whose source is the broker and which no switch-on follows. Its `read` is a `read` entry after that fill, and its `synced` is that entry or a later one. Its orders are its own strategy's alone, at most one for each instrument, with the stamp a decision's orders carry. Each decision has at most one `close` for a strategy, and never both that and an order of the strategy in its `decision` entry.
+5. An `ack`'s broker's order id is no other order's.
+6. A `fill` names an earlier `read` entry and the broker's id of an acknowledged or part-filled order, in that order's instrument and on its side, under its client order id where the fill carries one, and takes its filled total no further than its quantity.
+7. An `expired`'s filled total equals the order's fills.
+8. An order moves only as [The life of an order](06-runtime.md#the-life-of-an-order) draws. `journal/orders.py` holds the one table of those moves, and a pair it does not hold halts naming the entry, the order and its state.
+9. An `abandoned` of an order that is `Sending` comes from the writer of its `sending`. No other process can know that nothing left, and after it the order is out of the book.
 
 ##### A position's initial risk comes from the journal alone
 

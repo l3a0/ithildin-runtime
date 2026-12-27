@@ -2552,7 +2552,7 @@ class OrderPath:
         plan = view.orders_at(at)
         if not plan:
             return end(TakenOver(tuple(said), view, (), ()))
-        closing = view.closed_at(at)
+        closing = view.close_orders(at)
         try:
             said += self._take(plan[0].client_order_id, cancel=True)
         except LeaseHeld:
@@ -2653,7 +2653,7 @@ class OrderPath:
             return down(halt.reason)
         tried: list[str] = []
         # A close's legs are no pair, so one left alone is no reason to cancel it.
-        for name, cause in unhedged_legs(view, view.decided_at(at)):
+        for name, cause in unhedged_legs(view, view.decision_orders(at)):
             chosen.append(name)
             try:
                 outcome = self._cancel(
@@ -3118,12 +3118,10 @@ class OrderPath:
         only one of the two plan a strategy's orders.
         """
         strategy, at, place = read_order_id(name)
-        key = (at, strategy)
         if strategy == SUITE:
             seq = next((n for n, e in view.suites.items() if e.started_at == at), None)
         else:
-            closes = (n for n, e in view.closes.items() if (e.decision_at, e.strategy) == key)
-            seq = next(closes, view.decided.get(at))
+            seq = view.close_at(at, strategy) or view.decided.get(at)
         if seq is not None:
             found = self._plan_of(view, seq, place)
             if found is not None and found.order.client_order_id == name:
@@ -3819,7 +3817,7 @@ class Unread(Halt):
 
 
 class UnreadFired(Halt):
-    """The halt on a loss stop fired with no reading, for a claim of a decision with no plan.
+    """The halt on a loss stop fired with no reading, for a claim of a decision with no entry.
 
     `outage` is true where a store that did not answer kept the loss from
     being read, so the send stage writes no hold on it, since that store could
@@ -3936,10 +3934,12 @@ def read_loss(
     entry. There a reading at the decision's own time inside its stop counts as
     read, even where the second reading halts. `unread` fires the stop with no
     reading where an input halts, for the claim halt of a decision the journal
-    holds no plan of, since only that plan proves the loss was read inside its
-    bound. It fires on an `Outage` too, since the call that claimed may have
-    read the loss past its stop and died, and the latch holds a firing whose
-    writes fail until a later settle stores it, and raises `UnreadFired`. A
+    holds no `decision` entry of, since only that entry proves the loss was
+    read inside its bound. A `close` alone does not count, because one
+    is journaled after a fired stop too. It fires on an `Outage` too, since
+    the call that claimed may have read the loss past its stop and died, and
+    the latch holds a firing whose writes fail until a later settle stores it,
+    and raises `UnreadFired`. A
     settle that halts fires nothing, as before, and neither does `unread` on a
     journal that holds no `sending` entry, which raises `Unread` or the
     `Outage` as a reading without `unread` does, since an account that never
@@ -3979,8 +3979,8 @@ def read_loss(
             raise Unread(halt.reason, sent) from None
         said = (
             f"the loss stop fired with no reading, because the day's loss of the decision at "
-            f"{decision_at.isoformat()} could not be read and the journal holds no plan of "
-            f"it: {halt.reason}"
+            f"{decision_at.isoformat()} could not be read and the journal holds no "
+            f"`decision` entry of it: {halt.reason}"
         )
         alarmed = shared.alarm(LOSS_FIRED(said))
         added = shared.latch.fire(None, where, said, report)
