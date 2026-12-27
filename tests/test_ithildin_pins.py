@@ -1037,7 +1037,7 @@ FORMATS = {
     "core/switch.py SWITCH_FORMAT": 1,
     "cost/stage.py _FORMAT": 1,
     "data/stage.py _FORMAT": 5,
-    "execution/brokers/faults.py DRILL_FORMAT": 3,
+    "execution/brokers/faults.py DRILL_FORMAT": 4,
     "execution/brokers/log.py SIM_FORMAT": 1,
     "execution/close.py _FORMAT": 2,
     "execution/holds.py HOLD_FORMAT": 1,
