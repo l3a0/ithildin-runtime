@@ -3288,8 +3288,12 @@ def test_with_a_sample_open_a_holiday_s_run_never_keeps_a_fix_from_paper(world: 
 
 
 @pytest.mark.parametrize(
-    ("day", "pinged"), [(date(2026, 11, 27), True), (CHRISTMAS, False)],
-    ids=["early-close", "holiday-with-no-ping"],
+    ("day", "pinged"),
+    [
+        (date(2026, 11, 27), True), (CHRISTMAS, False),
+        (promotion.load_sessions().last + timedelta(days=1), True),
+    ],
+    ids=["early-close", "holiday-with-no-ping", "day-past-the-session-table"],
 )  # fmt: skip
 def test_with_a_sample_open_a_run_that_may_have_lost_its_day_is_never_passed_over(
     world: World, day: date, pinged: bool
@@ -3347,6 +3351,9 @@ def test_where_every_session_was_drilled_the_newest_release_waits(world: World, 
     write_drill(world.shadow, at=DRILLED_AT + timedelta(hours=1))
     found = promotion.newest_digest(world.shadow, ["shadow"], NOW + timedelta(days=1))
     assert (found.digest, found.session, len(found.passed)) == (OLDER, None, 2)
+    assert world.promote() == 0 and _pin(world) is None
+    out = capsys.readouterr().out
+    assert "step 3 of 10 waits" in out and out.count("pass: it passes over shadow's session") == 2
 
 
 def test_with_a_sample_open_a_later_run_with_no_plan_refuses(world: World) -> None:
