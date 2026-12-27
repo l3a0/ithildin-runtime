@@ -41,6 +41,7 @@ from ithildinruntime.core import (
     OrderIntent,
     OrderState,
     OrderType,
+    PlannedClose,
     Retry,
     Snapshot,
     StageKind,
@@ -78,6 +79,7 @@ from ithildinruntime.journal import (
     ReadEntry,
     SendingEntry,
     VerdictEntry,
+    View,
     record_of,
 )
 from ithildinruntime.risk import Gate
@@ -540,7 +542,8 @@ class World:
                 for s, r in entries
                 if isinstance(r, VerdictEntry) and r.client_order_id == name and s < seq
             ]
-            book = reader.view(through=verdict.book).book
+            view = reader.view(through=verdict.book)
+            book = view.book
             snapshot = self._blob(verdict.snapshot, Snapshot)[0]
             (limits,) = [
                 c
@@ -553,7 +556,7 @@ class World:
                 caps=replace(caps, stress_move=verdict.verdict.stress_move),
                 valuation=valuation,
                 stop=StopState(verdict.stop),
-                close_entry=None,
+                close_entry=planned_close(view, verdict.close_entry),
                 stress_of=None,
                 loss_book=None,
             )
@@ -587,6 +590,14 @@ class World:
         return decode_output(data, kind).entries
 
 
+def planned_close(view: View, seq: int | None) -> PlannedClose | None:
+    """The close a `verdict` names by its number, as the gate was handed it."""
+    if seq is None:
+        return None
+    entry = view.closes[seq]
+    return PlannedClose(entry.strategy, entry.orders)
+
+
 def halted(world: World, match: str = "", call: Callable[[], object] | None = None) -> str:
     """The reason a call halts with, where nothing reached the broker."""
     with pytest.raises(Halt, match=match) as raised:
@@ -618,4 +629,5 @@ __all__ = [
     "halted",
     "last",
     "order",
+    "planned_close",
 ]

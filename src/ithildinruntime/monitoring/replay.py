@@ -76,7 +76,10 @@ carries. These explain one.
    after, so the halt can leave an order unjudged and changes nothing else.
 2. A `hold` no clear names, a kill switch pull `journal.standing_pulls` holds
    standing, a loss stop fired and not cleared, or a strategy switched off from
-   the decision on, explains a difference where shadow stopped.
+   the decision on, explains a difference where shadow stopped. The loss stop
+   explains none in the orders or verdicts of a `close`, which goes out past it.
+   So a close pages where it was held because the stop could not be read, or
+   because the store refused a firing's writes.
 3. A strategy switched off before the decision and not back on explains a
    difference where shadow stopped in that strategy's orders or verdicts
    alone, other than those of a `close`, which goes out only while it is off.
@@ -1040,7 +1043,11 @@ def _explaining(
         _Explaining(f"{name} switched off at entry {seq}", stopped if late else _of_strategy(name))
         for (name, _), (seq, late) in off.items()
     ]
-    found += [_Explaining(f"the loss stop fired at entry {seq}", stopped) for seq in fired.values()]
+    # A fired stop lets a close out, so it hides none that shadow did not send.
+    found += [
+        _Explaining(f"the loss stop fired at entry {seq}", lambda d: stopped(d) and not d.close)
+        for seq in fired.values()
+    ]
     if ours is not None and AGED_WORDS in ours:
         said = "the quote's age that halted shadow's send stage"
         found.append(_Explaining(said, lambda d: d.side is _Side.SHADOW and d.stage == send_stage))
@@ -1128,14 +1135,19 @@ def _plan_differs(
 ) -> list[_Difference]:
     """Each difference in the two sides' orders, plan by plan, then each in the gate's verdicts.
 
-    `plans` is what `_plans` gives, so every pair but the last is a close.
+    `plans` is what `_plans` gives, so every pair but the last is a close. A
+    difference in a close says so, because a person who reads the page takes
+    another step for one, which docs/halts-and-drills.md gives.
     """
     strategies = {o.client_order_id: o.strategy for both in plans for side in both for o in side}
     closing = {o.client_order_id for both in plans[:-1] for side in both for o in side}
     found = [one for mine, other in plans for one in _orders_differ(mine, other)]
+    found += _verdicts_differ(ours, theirs, strategies)
     return [
-        replace(one, close=one.orders <= closing)
-        for one in (*found, *_verdicts_differ(ours, theirs, strategies))
+        replace(one, close=True, said=f"{one.said}, in a close after a broker's trade")
+        if one.orders <= closing
+        else one
+        for one in found
     ]
 
 

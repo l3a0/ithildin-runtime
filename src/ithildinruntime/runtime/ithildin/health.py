@@ -29,11 +29,12 @@ follow, which `reads.py`'s rules for `status` carry over to a page.
    decision's result is stored, as it does on a session's morning, and does
    not tell either from a decision that never ran.
 6. **What stops trading reads as halted, as execution reads it.** A kill
-   switch or loss stop that cannot be read is read as pulled or fired, and a
-   strategy's off switch that cannot be read as halting each decision, because
-   execution reads them so. `needs` lists each, worst first, with a command that
-   only reads and never a clear, because each clear checks what the page
-   cannot see, and on live only the owner may run one.
+   switch that cannot be read is read as pulled, a loss stop that cannot be read
+   as stopping every order, and a strategy's off switch that cannot be read as
+   halting each decision, because execution reads them so. `needs` lists each,
+   worst first, with a command that only reads and never a clear, because each
+   clear checks what the page cannot see, and on live only the owner may run
+   one.
 """
 
 from __future__ import annotations
@@ -232,7 +233,7 @@ def _strategies(read: _Reader, account: Account) -> list[Json]:
 
 def _stop(read: _Reader, account: Account, view: View | None) -> Json:
     latch = view.stop if view is not None else Latched()
-    state = _stop_state(read, account, latch)
+    state, holds = _stop_state(read, account, latch)
     if state is None:
         return {"state": "unread"}
     if state is StopState.ABSENT:
@@ -241,12 +242,17 @@ def _stop(read: _Reader, account: Account, view: View | None) -> Json:
     if view is None:
         # The firing is named only by the journal, so the page names no entry to guess.
         why = "the journal could not be read, so the firing in force is not known"
-        return {"state": "fired", "why": why, "command": status}
+        return {"state": "fired", "why": f"{why}{_after(holds)}", "command": status}
     # The clear is never copied: it checks that every release still running reads
     # `stop_cleared`, which the page cannot see, and on live only the owner may run it.
     # `status` names the entry to clear and the command that clears it.
     _, what = _stop_firing(view, latch, loss_stop_key(account.name))
-    return {"state": "fired", "why": what, "command": status}
+    return {"state": "fired", "why": f"{what}{_after(holds)}", "command": status}
+
+
+def _after(holds: str) -> str:
+    """What the stop's blob holds, as a sentence after another that carries no full stop."""
+    return f".{holds.removesuffix('.')}" if holds else ""
 
 
 def _lease(read: _Reader, account: Account) -> Json:
@@ -642,7 +648,7 @@ def _verdict(shown: Mapping[str, Any]) -> Json:
     if stop == "fired":
         return {"state": "halt", "words": "Loss stop fired"}
     if stop == "unread":
-        return {"state": "halt", "words": "Loss stop not read, so execution reads it as fired"}
+        return {"state": "halt", "words": "Loss stop not read, so execution sends no order"}
     if shown["halts"]["open"]:
         return {"state": "halt", "words": "Halted"}
     if run is not None and run["ended"].startswith("halted"):
@@ -705,7 +711,7 @@ def _needs(shown: Mapping[str, Any]) -> list[Json]:
     if stop["state"] == "fired":
         halt.append(_need(f"Loss stop fired: {stop['why']}", stop["command"]))
     elif stop["state"] == "unread":
-        halt.append(_need("Loss stop not read, so execution reads it as fired", status))
+        halt.append(_need("Loss stop not read, so execution sends no order", status))
     for h in shown["halts"]["open"]:
         what = f"{h['kind']} {h['id']}: {h['reason']}. It holds because {h['holds']}"
         halt.append(_need(what, h["command"], h["at"]))
