@@ -969,13 +969,13 @@ Paper's promotion counts a shadow session toward a digest only where each decisi
 3. **It writes the result once**, under `runs/<deployment>/<run>/<decision>/monitoring/replay/`. The result names the session, the release digest the plan names, when the comparison started and ended, how long it took on the monotonic clock, which a stepped wall clock cannot shorten, how many decisions it replayed, and each decision's comparison with its reason. A redelivered event finds the first attempt's result and writes nothing new.
 4. **It pages**, once per session, the decisions it did not compare, the decisions that differ from their replay with nothing to explain it, a comparison that took longer than half the hour from the close to the supervisor's stall, `REPLAY_SLOW_AFTER`, and a replay folder that nears its limit. It also pages its own halt, since monitoring's stage never reads this row's result. It switches no strategy off and writes no block record.
 
-Only shadow compares. A backtest is its own replay, and paper's comparison, where a found error switches the strategy off, is [#57](https://github.com/l3a0/ithildin-runtime/issues/57)'s, so in every other mode the row stores an empty result at every decision and compares nothing.
+Shadow and paper both compare, with the same row, the same replay and the same result. They ask different questions of it. Shadow's asks whether a release may reach paper, so it compares plans, verdicts and halts, as [What the comparison reads](#what-the-comparison-reads) says. Paper's asks whether the orders paper sent are the ones the strategies give, so it compares orders, as [How paper's decisions are judged](#how-papers-decisions-are-judged) says. A backtest is its own replay, and live compares nothing until the Live step decides whether it should, so in those two modes the row stores an empty result at every decision.
 
 A comparison that hangs, or a halt the store will not take, leaves the run with no stop, as a daily report's does.
 
 #### How a decision is replayed
 
-The replay runs the decision's stages again on what shadow recorded, so a difference it finds is most often one in code rather than in the market. `runtime/replay.py` holds it, because it runs every stage and only `runtime` may put the modules together. The figure below is a C4 dynamic diagram of one replay.
+The replay runs the decision's stages again on what the run recorded, so a difference it finds is most often one in code rather than in the market. This section describes a shadow run. A replay of a paper run works the same way on paper's records, bucket and account. `runtime/replay.py` holds it, because it runs every stage and only `runtime` may put the modules together. The figure below is a C4 dynamic diagram of one replay.
 
 ```mermaid
 sequenceDiagram
@@ -1012,7 +1012,7 @@ The replayer works in eight steps.
 6. **What recover reads of the session's valuation.** A later decision of a session copies the valuation of the session's earliest decision that stored one, as [When the session's valuation is built](#when-the-sessions-valuation-is-built) says. So the replay copies, from shadow's run, each earlier decision's recover result up to that source, halted ones included, then the source's `valuation.json`, data's result and its snapshot. Storage reads a file only through the result that lists it, so each file goes with its result and is checked against the SHA-256 that result lists. The comparison lists the earlier decisions from the journal copy, by the rule recover reads. On shadow's run of 2026-12-07 a snapshot was 177,717 bytes and recover's result 1,490, so at the 18th of the 18 decisions a full session that [#578](https://github.com/l3a0/ithildin-runtime/issues/578) sets for the drill strategy, these copies take at most about 250 KiB in whole 4 KiB pages, under half of one percent of the folder's limit.
 7. **The stages.** The replay runs the send stage and every stage it reads, at any remove: each model's stage, then recover, risk, portfolio construction and send, in the stage table's order. The table refuses a row listed before a stage it reads, so each stage runs after its inputs are stored, as it does on shadow. It skips any other stage, and a stage the send stage reads that the replay has no handler for leaves the decision not compared.
    1. They run on the history clock with no time server, as test 1 of [#4](https://github.com/l3a0/ithildin-runtime/issues/4) runs them. That test is the replication of a known strategy traded through every stage, in `tests/support/trading.py`. So each stage reads the decision's own time and waits for nothing.
-   2. The execution worker keeps shadow's mode, so each owner step its stages write names shadow's. It takes its broker through an explicit argument, `StoredBrokers`, which it accepts on shadow alone.
+   2. The execution worker keeps the run's own mode, so each owner step its stages write names that environment's, and the check of the account's settings expects that environment's answers. It takes its broker through an explicit argument, `StoredBrokers`, which it accepts on shadow and paper alone. A backtest and live refuse it.
    3. That broker answers recover's five reads from the `account.json` its `read` entry names, its read of the account's settings from recover's `settings.json`, or with no settings where recover's result is of a format before the account check, the send stage's from the `broker-read-<n>.json` its sync used, and each lookup from the stage's `lookup-<n>.json`. It acknowledges each order it is sent and fills none. A call with no stored answer halts the stage that made it, and the replayer keeps the call beside that stage's name for the judgement.
    4. Each stage gets the row's own `report`, and the copies report between their reads, because the receive loop stops the heartbeat once a handler goes 30 seconds without reporting.
 8. **The judgement.** The replayer hands the comparison the folder, each stage's halt, and each broker call no stored answer met, by stage, while the folder still exists. The comparison decides what an unanswered call means, as [Where shadow's send stage stopped before the broker answered it](#where-shadows-send-stage-stopped-before-the-broker-answered-it) says. The replayer hands it over so the comparison can read the replay's journal, and removes the folder after.
@@ -1021,7 +1021,7 @@ Nothing in the replay writes to shadow's bucket. The replayer reads that bucket 
 
 #### What the comparison reads
 
-The comparison reads each side's `decision` entry and `close` entries for the decision, and each order's `verdict` entry, since a plan is written before the gate is asked. It compares the orders of each strategy's close beside each other, and the decision's own orders apart from them. So a close on one side alone moves no order of the decision's plan to another place.
+This section and the next give shadow's rules. The comparison reads each side's `decision` entry and `close` entries for the decision, and each order's `verdict` entry, since a plan is written before the gate is asked. It compares the orders of each strategy's close beside each other, and the decision's own orders apart from them. So a close on one side alone moves no order of the decision's plan to another place.
 
 1. **The orders**, on all six of `OrderIntent`'s fields: `client_order_id`, `strategy`, `instrument`, the signed `qty`, `type` and `time_in_force`. Broker ids, times and sequence numbers are not compared.
 2. **Each order's verdict**, passed or refused.
@@ -1077,6 +1077,73 @@ Every send halt shadow stored before its send stage stored any answer from the b
 - A store fault before the sync, or a broker that could not be built.
 
 The replay still runs every stage, and each stage's halt other than the send stage's is compared as usual, so a halt on the replay alone in recover, risk or portfolio construction still reads as `differs`. The replay's own send halt, on the call it could not answer, is set aside. Shadow's send halt becomes a difference on shadow's side at the send stage, and its reason says shadow's send stage stored no answer from the broker at that decision. Only a record that stops shadow explains it: a hold, a standing pull, a loss stop fired, a strategy switched off from the decision on, or a takeover or a broker's own record journaled from the decision on. With none standing, the decision reads as `differs`, so a send stage that dies at its claim every session still fails shadow. The long wait's page tells a person to clear its pull once the send of each decision already due has ended. Paper and live need that quick clear, and on shadow a pull cleared before the earlier of the next decision and the close explains nothing, so a real takeover then reads as `differs` and holds the digest. At the session's last decision that limit is the close, and a clear after the comparison's one read of the journal goes unseen.
+
+#### How paper's decisions are judged
+
+Paper's comparison, in `monitoring/paper.py`, asks one question of each decision: did paper send the orders the strategies give? It matches orders by `client_order_id`, so a strategy held back on one side moves no other strategy's order. A decision's orders are those of its `decision` entry and of each `close` entry it journaled. A contract suite's orders belong to no decision, so they are left out. A contract suite is the set of test orders that checks a broker's adapter.
+
+1. **An order paper sent** has a `sending` entry in the journal, and no `abandoned` entry by the end of the decision's send stage. A gate's pass is not enough, because an order can pass the gate and never leave.
+2. **An order the replay emitted** is one the replay planned and its gate passed.
+3. **The end of the send stage** is the time the store gives the stage's result, plus `CLOCK_BOUND`, the one second by which the VM's clock may differ from the store's.
+
+**Table:** How each paper decision ends
+
+| What the two sides show | How the decision ends |
+| --- | --- |
+| Paper sent every order the replay emitted, and no other | `matched` |
+| A stage before the send stage halted, and paper sent nothing | `matched`, with no replay. The journal is read first, so an order sent past the halt is still found |
+| Paper sent an order the replay did not emit | `differs`, whatever record stands |
+| Both hold an order, and its instrument, quantity, type or time in force differs | `differs`, whatever record stands |
+| The replay emitted an order paper did not send, and a record explains it | `explained` |
+| The replay emitted an order paper did not send, and no record explains it | `differs` |
+| A stage halted on the replay alone, other than its send stage on a broker call paper's never made | `differs` |
+| A stage halted on paper, and no order differs | `explained`, with the halt named. A broker's fault can halt a send, and the halt pages by itself |
+| An input, the journal or the time of the send stage's result cannot be read | `not compared` |
+
+A decision that `differs` is a found error. A bug that halts paper before its send stage reads as a match here, since neither side holds an order. That halt pages by itself, and `replay.json` counts the decisions replayed, so a reader can tell a session that matched from one that never traded.
+
+#### Which records explain an order paper did not send
+
+A record explains a missing order only where it stood when paper's send stage ended. A later record does not count, and a later clear does not erase one.
+
+**Table:** Each kind of record, and the missing orders it explains on paper
+
+| Record | Orders it explains |
+| --- | --- |
+| A `hold`, a kill switch pull or a fired loss stop, standing | Every order of the decision |
+| A `strategy_off`, standing | That strategy's orders, other than those of a close after a broker's trade, which goes out only while its strategy is off |
+| A `takeover`, an order, fill or record of the broker's that the journal keeps unmatched, or an `outside_fill`, journaled from the decision on | Every order of the decision |
+| An `abandoned` for the order | That order, unless paper's gate refused it |
+| A halt paper's send stage stored at the decision | Every order of the decision, other than one paper's gate refused |
+
+The last two rows leave out a refused order because a refusal leaves both records itself: an `abandoned` for the refused order's partners, and the stage's halt. Without the exception, a gate that wrongly refuses on paper would explain itself.
+
+The price of the last row is that a bug which halts only paper's send stage reads as explained. That halt pages by itself. The row covers a send stage that takes over from a lost runner, which halts and can leave no `takeover` entry.
+
+A `hold` or a stop cleared between a decision's time and its send makes a false found error, because the replay starts from the journal as it stood at the decision's time and so halts where paper went on.
+
+#### What paper's comparison pages
+
+Five pages go out, each once a session.
+
+1. **The found error.** Its reason names the session, the count of decisions that differ, the first one's time, the strategies, the command that switches one off, and where to read the result. It names each strategy with an order that differs, or every strategy the decision ran where only a halt differs.
+2. **A decision that could not be compared.** Its reason names the session, the count and the first input that could not be read. The session never reads as a match.
+3. **The comparison's own halt.**
+4. **A slow comparison.**
+5. **A replay's folder near its limit.**
+
+None names an order, a quantity or a position, in the page or in its reason. `replay.json` holds that detail in paper's own bucket. [When a comparison with a replay pages on paper](../what-a-person-runs.md#when-a-comparison-with-a-replay-pages-on-paper) gives the steps that follow.
+
+### What a missing comparison pages
+
+A comparison that never ran pages nothing itself, so monitoring checks for its result from outside, on shadow and on paper, at each decision and each ping-only entry, in `monitoring/jobs.py`.
+
+1. **Which sessions it checks.** It walks back day by day to the newest earlier run in which monitoring stored a result or a ping-only record, that run included. So the next run in which monitoring works checks each session, and a session skipped between two compared ones still pages. The walk goes back 31 days at most, and it stops once three plans could not be read.
+2. **What owes a result.** Each run whose `plan.json` holds a decision owes one. A session with every strategy off stores a result that matches with no orders, so it raises nothing. A day with no plan held no run.
+3. **What reads as missing.** A result that is absent, empty, halted or unreadable, or whose file is gone or holds other bytes.
+4. **How it pages.** Once in a run for each session that owes a result, and once for each plan that cannot be read, which never reads as no session. Neither halts monitoring's stage.
+
+The first session after a release that turns the comparison on for paper pages once, because the older release stored an empty result for the session before it.
 
 ### The outcome match and the retiring check
 

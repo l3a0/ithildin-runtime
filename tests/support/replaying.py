@@ -11,9 +11,10 @@ decision of the run is followed at once by the comparison's stage, `monitoring/r
 shadow session. So the replay is tested on real stage output with no shadow
 data.
 
-The run trades as a backtest and the replay as shadow, which is the mode its
-worker keeps. The comparison's stage writes its result into the run's store,
-under a row the run's table does not hold, which no handler of the run reads.
+The run trades as a backtest and the replay as shadow, or as paper where `mode`
+says so, which is the mode its worker keeps and whose rules judge it. The
+comparison's stage writes its result into the run's store, under a row the run's
+table does not hold, which no handler of the run reads.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 from ithildinruntime.adapters import FolderStore, PipeQueue
@@ -42,7 +44,7 @@ from ithildinruntime.core import (
     result_key,
 )
 from ithildinruntime.execution.brokers.faults import Faults
-from ithildinruntime.monitoring import Pages, ReplayResult, ReplayStage
+from ithildinruntime.monitoring import Pages, PaperReplayStage, ReplayResult, ReplayStage
 from ithildinruntime.runtime.loop import Item, ReceiveLoop, Table, routes
 from ithildinruntime.runtime.replay import REPLAY_LIMIT, Replayer, read_by_send
 from tests.support import queues
@@ -82,7 +84,8 @@ class Replaying:
     `table` is the stage table the run, its replay and the comparison use, test
     1's own unless given. `pipes` is the queue folder `receive` needs, where the
     store announces each write to the components that read it. `faults`, where
-    given, are the run's broker faults, which its replay never sees.
+    given, are the run's broker faults, which its replay never sees. `mode` is
+    the run the comparison judges, shadow's or paper's.
     """
 
     def __init__(
@@ -94,8 +97,11 @@ class Replaying:
         table: Table = TABLE,
         pipes: Path | None = None,
         faults: Faults | None = None,
+        mode: Mode = Mode.SHADOW,
     ) -> None:
         self.every_session = every_session
+        self.mode = mode
+        self.account = ACCOUNT
         self.table = table
         self.pipes = pipes
         # The folder `set_up` makes the run's store in.
@@ -107,6 +113,10 @@ class Replaying:
         # The execution worker's alarms, which `receive` expects none of.
         self.worker_alarms = Alarms()
         self.worker = execution_worker(self.made, self.worker_alarms, faults)
+        if mode is Mode.PAPER:
+            # The run's own worker trades as a backtest, whose broker holds no settings, and
+            # paper's holds them, so recover checks and stores them as it does on paper.
+            self.worker.recover._holds_settings = True
         self.handlers = {
             **self.made.handlers,
             RECOVER_STAGE: self.worker.recover,
@@ -124,6 +134,7 @@ class Replaying:
             now=self.timer.now,
         )
         self.replayer = Replayer(
+            mode=mode,
             source=self.made.store,
             root=self.folder,
             account=ACCOUNT,
@@ -250,7 +261,12 @@ class Replaying:
 
     def compare(self, at: datetime, replayer: Callable | None = None) -> ReplayResult:
         """Run the comparison's stage at `at`, its session's one decision, and read its result."""
-        stage = ReplayStage(
+        made = (
+            partial(PaperReplayStage, ran={at: tuple(s.name for s in self.table.strategies)})
+            if self.mode is Mode.PAPER
+            else ReplayStage
+        )
+        stage = made(
             self.made.storage,
             pages=self.pages,
             stage=REPLAY_STAGE,

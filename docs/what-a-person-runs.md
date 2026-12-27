@@ -667,6 +667,34 @@ The price is that a page no longer says which leg to cancel or which key failed.
 
 Monitoring's report after each decision, which [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds and has not built, is to end with the same summary `ithildin status` prints.
 
+#### When a comparison with a replay pages on paper
+
+After each paper session, monitoring replays the session's decisions and compares the orders paper sent with the ones the replay emits, as [How paper's decisions are judged](architecture/06-runtime.md#how-papers-decisions-are-judged) says. Three alarms ask for a step.
+
+**The comparison found an error.** Paper sent an order its strategy would not give, or did not send one it would, and nothing on record says why. So the strategy stops until somebody knows the cause.
+
+1. Read the alarm's reason with `uv run --locked --extra ithildin ithildin alarm explain --account paper1 --since "<the phone's time in UTC>"`. It names each strategy and the key of the session's `replay.json`.
+2. Switch each named strategy off before the next session's first decision, with `uv run --locked --extra ithildin ithildin strategy off --account paper1 --strategy <s>`. A session holding the operator's role on paper does this. Nothing is flattened, and the strategy's positions stay as they are.
+3. Sign in with `aws login --profile ithildin-owner`, then read the comparison with `aws s3 cp s3://ithildin-runtime-paper/<key> - --profile ithildin-paper`. Each decision whose `end` is `differs` says why. The file holds order ids and quantities, so it stays on the laptop.
+4. Look for a clear made between the decision's time and its send. Where the reason says a stage halted on the replay alone, and a hold or a stop was cleared in those minutes, the clear is the cause and no code differs. The strategy can go back on.
+5. Otherwise file an issue that names the session, the decision and the kind of difference, with no order id, quantity or position, since issues are public.
+6. Switch the strategy back on with `uv run --locked --extra ithildin ithildin strategy on --account paper1 --strategy <s>` once the fix runs on paper, or once the cause is known not to be in code.
+
+**The comparison could not read an input.** The session does not read as a match, and no strategy is switched off.
+
+1. Read the reason as in step 1 above. It names the blob or the kind of input that could not be read.
+2. Read that decision with `uv run --locked --extra ithildin ithildin status --account paper1`. Where a stage of it halted, follow the row of that halt in [Every alarm and its drill](halts-and-drills.md#every-alarm-and-its-drill).
+3. Where the input is `caps.json` or a blob under `releases/` on every session, paper's monitoring role lacks the read, so apply paper's bootstrap as [Grant monitoring the replay's reads](#grant-monitoring-the-replays-reads) says.
+4. Where the reason names the caps file on one session alone, somebody rewrote it before the session's last decision, and no step follows.
+5. Where it names the replay's own folder, read the VM's memory as [Read the VM after a memory or CPU page](#read-the-vm-after-a-memory-or-cpu-page) says, and file an issue where it recurs.
+
+**A session has no result.** The comparison never ran, or its result cannot be read, so nothing says that session's orders match.
+
+1. Read the reason as in step 1 above. It names the session and what is missing.
+2. On the first session after the release that turned the comparison on for paper, expect this page once for the session before, and do nothing.
+3. Otherwise read that session with `uv run --locked --extra ithildin ithildin halt explain --account paper1`. Where the comparison halted, or monitoring's unit stopped before the close, follow that halt's or that unit's own row.
+4. Where neither explains it, file an issue that names the session. No later run compares that session again.
+
 #### When a writing command is needed
 
 Most alarms on shadow and paper need no writing command at all. A missing bar that has since arrived, most gate refusals or a pair leg left open clear themselves at the next decision, which plans again from the book, and the person's job is to read the reason and decide whether something larger is wrong. A refusal repeats while what caused it stands. Examples are a fired stop, which `ithildin stop clear` ends, an order past `max_order_qty` or a `max_position` it adds to, an order that adds where a limit it counts toward is already past, and a pair's exit that would take net past its cap and further from zero, as [What may go out while a limit is past](design.md#rule-9-what-may-go-out-while-a-limit-is-past) says. On live, every halt holds the account until the owner clears it, and today only the halts that write a hold carry that out, as [Rule 7: a halt is final for its decision](design.md#rule-7-a-halt-is-final-for-its-decision) says.
@@ -1649,7 +1677,7 @@ Run these steps once, after that merge and before shadow's next session.
 2. Run step 3's `init` and `apply` of shadow's [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it-1), as [Change a role's grant or the bucket's settings](#change-a-roles-grant-or-the-buckets-settings) says. Expect the plan to change only the monitoring role's policy, by the statement `ReadTheCapsAndReleases` that `infra/modules/bootstrap/roles.tf` adds. Where the bootstrap has not been applied since it moved into that module, the plan also lists the moves `moved.tf` names, which change no resource. A plan that changes anything else stops the step at step 2 of [Check a plan before an apply](#check-a-plan-before-an-apply), with nothing applied. Find which merge the other change comes from.
 3. After shadow's next session, expect no page that a decision is not compared because the replay could not read the caps blob or a release blob.
 
-Paper runs no replay, and its daily report needs the same reads, because the report works out the book, which halts on an `outside_fill` whose owner's record it cannot read. [PR #876](https://github.com/l3a0/ithildin-runtime/pull/876) gives paper the grant. So apply paper's bootstrap once, after that pull request merges and before the first `ithildin fill confirm` on paper, as [Change a role's grant or the bucket's settings on paper](#change-a-roles-grant-or-the-buckets-settings-on-paper) says. Expect the plan to change only monitoring's policy on paper, by that one statement. Until the apply, the report on a day whose journal holds an unmatched entry or a fill in dispute a `clear` released, or an `outside_fill`, gives no account value, worst loss, fall, position past its window or closed result, and pages for each missing figure. Trading does not change.
+Paper's comparison needs the same reads, and so does its daily report, because the report works out the book, which halts on an `outside_fill` whose owner's record it cannot read. [PR #876](https://github.com/l3a0/ithildin-runtime/pull/876) gives paper the grant. So apply paper's bootstrap once, after that pull request merges and before the first `ithildin fill confirm` on paper, as [Change a role's grant or the bucket's settings on paper](#change-a-roles-grant-or-the-buckets-settings-on-paper) says. Expect the plan to change only monitoring's policy on paper, by that one statement. Until the apply, the report on a day whose journal holds an unmatched entry or a fill in dispute a `clear` released, or an `outside_fill`, gives no account value, worst loss, fall, position past its window or closed result, and pages for each missing figure. Each decision the comparison replays reads as not compared too. Trading does not change.
 
 #### Clear a lock a failed apply leaves on shadow
 

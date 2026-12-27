@@ -168,6 +168,11 @@ ALLOWED: dict[tuple[str, str], frozenset[str] | None] = {
     ("src/ithildinruntime/monitoring/replay.py", "entry"): frozenset(
         {"SendingEntry", "AbandonedEntry"}
     ),
+    # Monitoring's read of which orders paper sent and which it abandoned, which the comparison
+    # with a replay judges. It matches on the entries' kinds, and builds and records none (#908).
+    ("src/ithildinruntime/monitoring/paper.py", "entry"): frozenset(
+        {"SendingEntry", "AbandonedEntry"}
+    ),
     # `ithildin status`'s `head` of the newest clear's entry, for the time the store stored it.
     # The command only reads, and its tests run it on a store whose every write raises (#368).
     ("src/ithildinruntime/runtime/ithildin/reads.py", "entry"): frozenset({"journal_entry_key"}),

@@ -1,9 +1,11 @@
-"""The replay of one shadow decision: its stages run again on what shadow recorded.
+"""The replay of one decision of shadow or paper: its stages run again on what the run recorded.
 
 The comparison with a replay of the same day, `monitoring/replay.py`, hands
-this replayer what shadow recorded for one decision, and the replayer runs
+this replayer what the run recorded for one decision, and the replayer runs
 that decision's stages again, as test 1 runs them in `tests/support/trading.py`,
-in a folder of its own. It works in this order.
+in a folder of its own. The stages run in the run's own mode, since recover's
+check of the account's settings reads paper's and shadow's by different answers.
+It works in this order.
 
 1. **A folder of its own**, made empty for each attempt under monitoring's
    state directory, with any folder an earlier attempt left removed first. The
@@ -14,27 +16,27 @@ in a folder of its own. It works in this order.
    compared, as does any other fault of the folder itself. The folder is
    removed when the replay returns or raises, and a process killed before then
    leaves it for the next attempt to remove.
-2. **Shadow's journal as it stood at the decision.** The folder takes every
+2. **The run's journal as it stood at the decision.** The folder takes every
    entry up to the first one built at or after the decision's time, as the
    entries' own bytes, which is every entry built before it while each entry's
    time follows the one before. Recover
    writes nothing before then, and every view folds from entry 1. So a
-   decision starts from what shadow held, and neither a difference nor the
+   decision starts from what the run held, and neither a difference nor the
    replay's own acknowledgements carry into the next decision.
-3. **The account's own blobs.** The owner's caps blob, read from shadow's
+3. **The account's own blobs.** The owner's caps blob, read from the run's
    bucket and checked against the SHA-256 each of the decision's `verdict`
    entries names, so a blob rewritten since leaves the decision not compared.
    Each release blob a `clear` in the journal copy names, and each confirmation
    an `outside_fill` names, by its key, which names its SHA-256, checked against
    it. One that is not stored is skipped, since it releases or confirms nothing
-   on shadow either, and one that cannot be read leaves the decision not
+   in the run either, and one that cannot be read leaves the decision not
    compared. An off switch for each strategy the `decision` entry names as off
    and each a `close` entry of the decision closes. A free account lease, with
-   no holder and no takeover owed, so an order after shadow's first send meets
+   no holder and no takeover owed, so an order after the run's first send meets
    a lease it can take, where an absent one would halt it.
 4. **Data's result and its snapshot**, each output checked against the SHA-256
    data's result lists, and the snapshot against the one the `decision` entry
-   names, or a `close` entry where a halt came before it, where shadow wrote either.
+   names, or a `close` entry where a halt came before it, where the run wrote either.
 5. **Each stored read of the broker that can show an order in doubt**, where the
    journal copy leaves one. Recover reads each back, and checks it against the
    SHA-256 the journal names, before it gives the order up as lost. So a file is
@@ -49,12 +51,12 @@ in a folder of its own. It works in this order.
 7. **The stages**: the send stage and every stage it reads, at any remove,
    which are each model's, recover, risk and portfolio construction, in the
    table's order. The table lists each stage after every stage it reads, so
-   each one runs after its inputs are stored, as shadow runs it (#565). Any
+   each one runs after its inputs are stored, as the run ran it (#565). Any
    other stage is skipped, and a stage the send stage reads
    with no handler here leaves the decision not compared. They run on the
    history clock with no time server, so each reads the decision's own time
    and waits for nothing.
-   The broker answers each call from what shadow stored, through
+   The broker answers each call from what the run stored, through
    `StoredBrokers`. A call it has no answer for halts the stage that made it,
    and the replayer keeps the call beside that stage's name. Each stage is
    handed the row's own `report`, and the copies above report between their
@@ -63,11 +65,12 @@ in a folder of its own. It works in this order.
 8. **The comparison's `judge`**, handed the folder, each stage's halt and each
    broker call no stored answer met, by stage, while the folder still exists.
    The judge decides what an unanswered call means: in most cases the decision
-   is not compared, and where shadow's send stage stopped before the broker
+   is not compared, and where the run's send stage stopped before the broker
    answered it, the replay's send halt on that call is set aside.
 
-Nothing here writes to shadow's bucket. The replayer reads it through the
-store it is handed, and builds every writer over its own folder alone.
+Nothing here writes to the run's bucket, and no call reaches a broker. The
+replayer reads that bucket through the store it is handed, and builds every
+writer over its own folder alone.
 Monitoring's role reads `runs/<deployment>/*` and `journal/<account>/*`, and
 the account's `caps.json` and `releases/*`, and nothing else of the account.
 """
@@ -154,11 +157,10 @@ REPLAY_LIMIT = 64 * 1024 * 1024
 PAGE = 4096
 # How long a read of the replay's own folder is tried again, which a folder never needs.
 _RETRY = Retry(deadline=timedelta(seconds=1), pause=0.1, longest_pause=0.1)
-_OWNER_STEP = "none: the replay of a shadow decision sends nothing to any broker"
 
 
 class Reads(Protocol):
-    """The one call the replayer makes on shadow's bucket. The worker hands it a whole store,
+    """The one call the replayer makes on the run's bucket. The worker hands it a whole store,
     so this states what the replayer calls rather than what it could. Monitoring's role may
     write there only its own stage's blobs, its heartbeats, flags and load records."""
 
@@ -166,9 +168,10 @@ class Reads(Protocol):
 
 
 class Replayer:
-    """Runs one shadow decision's stages again, in a folder under `root`, on what shadow stored.
+    """Runs one decision's stages again, in a folder under `root`, on what its run stored.
 
-    `source` reads shadow's bucket through `Reads`, its one call. `table` and
+    `mode` is the run's, shadow or paper, and the execution worker refuses any other.
+    `source` reads the run's bucket through `Reads`, its one call. `table` and
     `stress_moves` are the run's, and `deployment`, `run` and `release` name
     it. `limit` is the most bytes the folder may take.
     """
@@ -176,6 +179,7 @@ class Replayer:
     def __init__(
         self,
         *,
+        mode: Mode,
         source: Reads,
         root: Path,
         account: str,
@@ -187,6 +191,7 @@ class Replayer:
         timer: Timer,
         limit: int = REPLAY_LIMIT,
     ) -> None:
+        self._mode = Mode(mode)
         self._source = source
         self._root = root
         self._account = account
@@ -266,7 +271,7 @@ class Replayer:
             raise ReplayUnreadable(
                 f"{caps_key(account)} has the SHA-256 {found}, not the "
                 f"{', '.join(sorted(inputs.caps_sha256))} the decision's verdicts name, so the "
-                "owner rewrote the caps since and the gate cannot read what shadow's read"
+                f"owner rewrote the caps since and the gate cannot read what {self._mode}'s read"
             )
         store.create(caps_key(account), caps, found)
         for sha256 in inputs.releases:
@@ -275,7 +280,7 @@ class Replayer:
                 data = self._source.get(key)
             except BlobMissing:
                 # A clear or an `outside_fill` naming a blob that is not stored counts for nothing
-                # on shadow too.
+                # in the run too.
                 continue
             except StoreError as error:
                 raise ReplayUnreadable(f"{key} could not be read: {type(error).__name__}") from None
@@ -297,8 +302,8 @@ class Replayer:
         """Copy each earlier recover result up to the session's source of V, and the source's files.
 
         It reads what recover's search reads, in its order, so a replayed later
-        decision copies the same V shadow's did. A decision with no source copies
-        the results alone, and its recover then builds V or halts as shadow's did.
+        decision copies the same V the run's did. A decision with no source copies
+        the results alone, and its recover then builds V or halts as the run's did.
         """
         for at in earlier:
             key = result_key(self._deployment, self._run, at, RECOVER_STAGE)
@@ -314,7 +319,7 @@ class Replayer:
             value = output_key(self._deployment, self._run, at, RECOVER_STAGE, VALUATION_OUTPUT)
             listed = [ref for ref in result.outputs if ref.key == value]
             if len(listed) != 1:
-                # The replayed recover halts on it, as shadow's did.
+                # The replayed recover halts on it, as the run's did.
                 return
             (ref,) = listed
             data = self._read(ref.key)
@@ -341,7 +346,8 @@ class Replayer:
         if snapshot is not None and snapshot not in listed:
             raise ReplayUnreadable(
                 f"{key} lists no snapshot with the SHA-256 {snapshot.sha256} that the decision "
-                "entry names, so the replay would read another snapshot than shadow's send did"
+                f"entry names, so the replay would read another snapshot than {self._mode}'s "
+                "send did"
             )
         for ref in result.outputs:
             data = self._read(ref.key)
@@ -354,7 +360,7 @@ class Replayer:
         store.create(key, raw, sha256_of(raw))
 
     def _answers(self, inputs: ReplayInputs, report: Progress) -> StoredAnswers:
-        """What shadow's broker answered at the decision, each file checked as it is read."""
+        """What the run's broker answered at the decision, each file checked as it is read."""
         reads = tuple(self._file(ref, AccountRead) for ref in inputs.captures)
         report()
         lookups = tuple(self._file(ref, OrderLookup) for ref in inputs.lookups)
@@ -395,7 +401,7 @@ class Replayer:
             pause=lambda seconds: None,
             retry=_RETRY,
             alerts=_Quiet(),
-            owner_step=_OWNER_STEP,
+            owner_step=f"none: the replay of a {self._mode} decision sends nothing to any broker",
         )
         clock = HistoryClock(readings=None)
         brokers = StoredBrokers(answers, clock)
@@ -407,7 +413,7 @@ class Replayer:
             "table": self._table,
         }
         worker = ExecutionWorker(
-            mode=Mode.SHADOW,
+            mode=self._mode,
             store=store,
             storage=storage,
             account=self._account,

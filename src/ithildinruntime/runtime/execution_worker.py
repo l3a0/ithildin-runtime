@@ -17,13 +17,14 @@ a backtest's or shadow's account lives in `runtime/opening.py`, so the
    blob shaped names it by its SHA-256 in every header it writes. A shadow run
    handed faults through the constructor halts instead, so a fault meant for a
    test never reaches shadow by that route.
-3. The replay of a shadow decision, `runtime/replay.py`, hands the worker its
+3. The replay of a decision of shadow or paper, `runtime/replay.py`, hands the worker its
    broker through `brokers`, an explicit argument that no mode chooses. That
-   broker, `StoredBrokers`, answers each call from what shadow stored for the
+   broker, `StoredBrokers`, answers each call from what the run stored for the
    decision and acknowledges each order it is sent, filling none. The worker
-   keeps the run's mode, so each owner step its stages write names shadow's.
+   keeps the run's mode, so its stages judge the account's
+   settings, and name each owner step, as the run's did.
    The argument takes a `StoredBrokers` alone, and a worker built with it in
-   any mode but shadow raises, so it never stands in for live's refusal.
+   any mode but those two raises, so it never stands in for live's refusal.
 4. Paper trades through Alpaca's adapter, `execution.brokers.alpaca`, at
    `PAPER_URL`, which is fixed here so a key pasted from a live account reaches
    no live account. It reads the broker key at each build of the broker, so a
@@ -259,9 +260,9 @@ class ExecutionWorker:
         executions: int | None = None,
     ) -> None:
         if brokers is not None and (
-            Mode(mode) is not Mode.SHADOW or type(brokers) is not StoredBrokers
+            Mode(mode) not in (Mode.SHADOW, Mode.PAPER) or type(brokers) is not StoredBrokers
         ):
-            raise ValueError("a replay's stored broker is built on shadow alone")
+            raise ValueError("a replay's stored broker is built on shadow and paper alone")
         self._owner_step = storage.owner_step
         self._name = account
         self.storage = storage
@@ -319,7 +320,7 @@ class ExecutionWorker:
         self._stops = stops
         self._ended_file = ended
         made = (store, storage, account, clock, deployment, run, faults or Faults())
-        # The replay's broker is chosen by this argument alone, on shadow alone.
+        # The replay's broker is chosen by this argument alone, on shadow and paper alone.
         built: Callable[[datetime], Broker] | Halt = (
             _brokers(mode, *made, key=key, alarm=self._key_alarm, budget=self.budget)
             if brokers is None
@@ -1379,9 +1380,9 @@ def _drilled(storage: Storage, key: str) -> tuple[BlobRef | None, Faults]:
 
 @dataclass(frozen=True)
 class StoredAnswers:
-    """What shadow's broker answered at one decision, as shadow stored it.
+    """What a run's broker answered at one decision, as the run stored it.
 
-    - `reads` holds the five reads of each capture shadow's stages made, in the
+    - `reads` holds the five reads of each capture the run's stages made, in the
       order the stages read the broker: recover's `account.json`, then the
       `broker-read-<n>.json` the send stage's sync used.
     - `lookups` holds each `lookup-<n>.json` either stage stored, in the order
@@ -1424,8 +1425,8 @@ class StoredBrokers:
     for its id from the same time. A read of the clock answers from the first
     stored read not yet used, in the order the orders were read, which is the
     order of the plan's sends. Past the last, it answers the replay's own
-    clock: monitoring replays a decision only where every order shadow sent
-    has its read, so a later read is for an order shadow never sent, which the
+    clock: monitoring replays a decision only where every order the run sent
+    has its read, so a later read is for an order the run never sent, which the
     comparison already reads as a difference. For a decision whose send stage
     compared no clock, it answers the replay's own clock throughout.
 
@@ -1433,7 +1434,7 @@ class StoredBrokers:
     fills it. A call with no stored answer fails as an unanswered call,
     which the order path turns into a halt, and `missing` names it. The
     replayer keeps each one beside the stage that made it, and the comparison
-    decides what it means: a decision it could not replay, or, where shadow's
+    decides what it means: a decision it could not replay, or, where the run's
     send stage stopped before the broker answered it, a halt set aside.
     """
 

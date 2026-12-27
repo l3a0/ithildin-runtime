@@ -34,10 +34,12 @@ from ithildinruntime.core import (
     sha256_of,
 )
 from ithildinruntime.monitoring import (
+    PAPER_UNCOMPARED,
     REPLAY_HALT,
     REPLAY_SLOW,
     REPLAY_UNCOMPARED,
     Compared,
+    PaperReplayStage,
     ReplayResult,
     ReplayStage,
 )
@@ -394,9 +396,9 @@ class _SlowTimer(Timer):
 
 @pytest.mark.parametrize(
     ("mode", "compares"),
-    [(Mode.SHADOW, True), (Mode.BACKTEST, False), (Mode.PAPER, False), (Mode.LIVE, False)],
+    [(Mode.SHADOW, True), (Mode.PAPER, True), (Mode.BACKTEST, False), (Mode.LIVE, False)],
 )
-def test_the_worker_runs_the_comparison_on_shadow_alone(
+def test_the_worker_runs_the_comparison_on_shadow_and_paper_alone(
     world: World, mode: Mode, compares: bool
 ) -> None:
     from ithildinruntime.runtime.monitoring_worker import MonitoringWorker
@@ -414,9 +416,11 @@ def test_the_worker_runs_the_comparison_on_shadow_alone(
         deployment=DEPLOYMENT,
         table=TABLE,
         record=world.lines.append,
+        account="an-account",
     )
     handler = made.handlers[REPLAY_STAGE]
     assert isinstance(handler, ReplayStage)
+    assert isinstance(handler, PaperReplayStage) is (mode is Mode.PAPER)
     day.halted_at_recover(day.early)
     day.read_everything(day.last)
     early = handler(_Item(day.early), lambda: None)
@@ -431,7 +435,8 @@ def test_the_worker_runs_the_comparison_on_shadow_alone(
     assert [d.decision_at for d in written.decisions] == [day.early, day.last]
     assert [d.end for d in written.decisions] == [Compared.MATCHED, Compared.UNCOMPARED]
     assert written.release == day.plan.release and written.seconds == 29 * 60
-    assert pages(world) == [REPLAY_UNCOMPARED.row]
+    row = PAPER_UNCOMPARED if mode is Mode.PAPER else REPLAY_UNCOMPARED
+    assert pages(world) == [row.row]
 
 
 @pytest.mark.parametrize(
@@ -440,11 +445,13 @@ def test_the_worker_runs_the_comparison_on_shadow_alone(
         (Mode.SHADOW, "shadow1", True, True),
         (Mode.SHADOW, None, True, False),
         (Mode.SHADOW, "shadow1", False, False),
-        (Mode.PAPER, "paper1", True, False),
+        (Mode.PAPER, "paper1", True, True),
+        (Mode.PAPER, None, True, False),
+        (Mode.LIVE, "live1", True, False),
         (Mode.BACKTEST, "shadow1", True, False),
     ],
 )
-def test_the_worker_builds_a_replayer_on_shadow_with_an_account_and_a_folder(
+def test_the_worker_builds_a_replayer_on_shadow_and_paper_with_an_account_and_a_folder(
     world: World, tmp_path: Path, mode: Mode, account: str | None, root: bool, replays: bool
 ) -> None:
     from ithildinruntime.runtime.monitoring_worker import MonitoringWorker
