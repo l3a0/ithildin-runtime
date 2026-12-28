@@ -35,6 +35,7 @@
         "arn:aws:s3:::ithildin-runtime-test/sim/*",
         "arn:aws:s3:::ithildin-runtime-test/release/deploys/*",
         "arn:aws:s3:::ithildin-runtime-test/accounts/*/halts/*",
+        "arn:aws:s3:::ithildin-runtime-test/accounts/*/samples/*",
         "arn:aws:s3:::ithildin-runtime-test/drills/*"
       ],
       "Sid": "RefuseCreateOnlyWritesWithoutIfNoneMatch"
@@ -51,6 +52,7 @@
         "arn:aws:s3:::ithildin-runtime-test/sim/*",
         "arn:aws:s3:::ithildin-runtime-test/release/deploys/*",
         "arn:aws:s3:::ithildin-runtime-test/accounts/*/halts/*",
+        "arn:aws:s3:::ithildin-runtime-test/accounts/*/samples/*",
         "arn:aws:s3:::ithildin-runtime-test/drills/*"
       ],
       "Sid": "RefuseCreateOnlyDeletes"
