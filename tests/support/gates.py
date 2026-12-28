@@ -2,6 +2,8 @@
 
 Every figure is made up. A test names what it changes and the rest is loose
 enough to pass, so a refusal or a halt has the one cause the test gives it.
+`research/` sizes its targets under the same figures, so one tight enough to cut
+a target would change what the research log says.
 
 The decision is at close−20 on 2026-11-03 and `snapshot` already holds a bar for
 that session, which ends at the decision. No real close−20 snapshot holds one, so

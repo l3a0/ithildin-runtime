@@ -824,9 +824,12 @@ dev = [
     { name = "flask-cors" },
     { name = "ithildincore", extra = ["whiteboard"] },
     { name = "moto", extra = ["s3"] },
+    { name = "numpy" },
     { name = "pytest" },
     { name = "pytest-xdist" },
     { name = "ruff" },
+    { name = "scipy" },
+    { name = "statsmodels" },
 ]
 
 [package.metadata]
@@ -850,9 +853,12 @@ dev = [
     { name = "flask-cors", specifier = ">=5" },
     { name = "ithildincore", extras = ["whiteboard"], git = "https://github.com/l3a0/ithildin-core?rev=a4094dbac15b4b605d83cb1859a02d705b4cf469" },
     { name = "moto", extras = ["s3"], specifier = ">=5.2.5" },
+    { name = "numpy", specifier = ">=2" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-xdist", specifier = "==3.9.0" },
     { name = "ruff", specifier = ">=0.8" },
+    { name = "scipy", specifier = ">=1.15" },
+    { name = "statsmodels", specifier = "==0.15.0" },
 ]
 
 [[package]]
