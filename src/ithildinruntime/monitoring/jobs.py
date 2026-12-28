@@ -365,8 +365,7 @@ class LoneLegJob:
             return Late(
                 "none",
                 f"execution's timed lone-leg check has stored no record of {self._run} by the "
-                f"entry of {at:%Y-%m-%dT%H:%M}Z, so nothing pages a lone leg before the read "
-                "after the close",
+                f"entry of {at:%Y-%m-%dT%H:%M}Z",
             )
         if isinstance(found, Late):
             return found

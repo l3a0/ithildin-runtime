@@ -365,7 +365,7 @@ def lone_leg_prefix(deployment: str, run: str) -> str:
 
 
 def lone_leg_key(deployment: str, run: str, at: datetime) -> str:
-    """Execution's record of one run of the timed lone-leg check, finished at `at`."""
+    """Execution's record of one run of the timed lone-leg check, begun at `at`."""
     return f"{lone_leg_prefix(deployment, run)}{utc_time_part(at)}.json"
 
 

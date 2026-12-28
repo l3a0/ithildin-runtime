@@ -583,7 +583,11 @@ def test_monitoring_pages_a_last_run_past_its_bound_and_none_inside_it() -> None
 def test_monitoring_pages_a_check_that_never_ran_and_one_whose_record_is_no_record() -> None:
     store = Memory()
     late = owed(store, AT)
-    assert late is not None and late.name == "none" and "stored no record" in late.reason
+    assert late is not None and late.name == "none"
+    # It says what the store holds, and not what paged, since a run can page and then store nothing.
+    assert late.reason.endswith(
+        f"has stored no record of {RUN} by the entry of {AT:%Y-%m-%dT%H:%M}Z"
+    )
     store.create(lone_leg_key("paper", RUN, AT), b"not a record", "")
     late = owed(store, AT)
     assert late is not None and late.name == "unreadable"
