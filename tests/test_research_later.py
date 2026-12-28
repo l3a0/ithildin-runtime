@@ -557,6 +557,17 @@ def test_5_a_run_that_never_traded_has_no_interval(ran) -> None:
     assert later_figures._intervals(idle) == {"interval": None, "a_year_interval": None}
 
 
+def test_5_a_run_whose_only_position_is_open_has_no_interval(ran) -> None:
+    saved = later.read(ran[0].saved().read_bytes())
+    entry = load_sessions().opened_by(saved.fills[0].at)
+    fills = tuple(f for f in saved.fills if load_sessions().opened_by(f.at) == entry)
+    held = {f.instrument: f.qty for f in fills}
+    assert set(held) == {GLD, USO} and len(fills) == 2
+    run, _ = later_figures.run_of(replace(saved, fills=fills, held=held), rehearsing.short_record())
+    assert [p.closed for p in run.result.positions] == [None]
+    assert later_figures._intervals(run) == {"interval": None, "a_year_interval": None}
+
+
 @pytest.mark.parametrize(
     ("times", "day", "counted"),
     [
@@ -928,10 +939,34 @@ def test_a_run_is_made_from_the_written_tests_commit_after_main_moved(
     assert code == 1 and "load 1 is recorded" in out and "the run began" in err
 
 
-def test_the_code_that_runs_is_the_checkouts(tmp_path: Path) -> None:
+def test_the_code_that_runs_is_the_checkouts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     later._refuse_other_code(later.step.CHECKOUT)
     with pytest.raises(engine.Halt, match="is not this checkout's"):
         later._refuse_other_code(tmp_path)
+    # The command's own file alone, from somewhere else.
+    monkeypatch.setattr(later, "__file__", str(tmp_path / "later.py"))
+    with pytest.raises(engine.Halt, match="is not this checkout's"):
+        later._refuse_other_code(later.step.CHECKOUT)
+
+
+def test_the_command_opens_the_bucket_and_the_lake_it_was_given(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opened: dict[str, tuple[str, ...]] = {}
+
+    def run(*_: object, **__: object) -> Path:
+        raise engine.Halt("a stand-in loads nothing")
+
+    signed_in = SimpleNamespace(method=lambda: "login", s3=lambda: None)
+    monkeypatch.setattr(later, "AwsClients", lambda region: signed_in)
+    monkeypatch.setattr(later, "S3Store", lambda _, *given: opened.update(store=given))
+    monkeypatch.setattr(later, "S3Bucket", lambda _, *given: opened.update(lake=given))
+    monkeypatch.setattr(later, "run", run)
+    argv = ("--bucket", "b", "--prefix", "p", "--work", "w", "--by", "x")
+    assert later.main(argv, err=io.StringIO()) == 1
+    assert opened == {"store": ("b",), "lake": ("b", "p")}
 
 
 def test_the_command_checks_whose_code_runs_before_it_loads(
@@ -1433,6 +1468,20 @@ def test_a_read_that_got_no_answer_is_asked_again_and_the_manifest_is_read_once(
     assert (len(slow.asked), len(waits)) == (3, 2)
     assert steady.read("bars/a", "3").version == "3"
     assert slow.asked[-1] == "bars/a"
+
+
+def test_a_lake_that_never_answers_is_asked_six_times_over_most_of_a_minute() -> None:
+    asked: list[str] = []
+
+    class Shut:
+        def read(self, key: str, version: str | None = None) -> BucketObject:
+            asked.append(key)
+            raise StoreUnavailable(key, "no answer")
+
+    waits: list[float] = []
+    with pytest.raises(StoreUnavailable):
+        later.Steady(Shut(), waits.append).read("bars/a")
+    assert (len(asked), waits) == (6, [10.0] * 5)
 
 
 # The bar
