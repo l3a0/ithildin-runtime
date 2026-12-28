@@ -1478,7 +1478,8 @@ class OrderPath:
         """What stops the close the `outside_fill` at entry `fill` started, or `None`.
 
         That is an off switch other than the one the entry names, which ends the
-        close, or one of the strategy's halts, which holds it. Either that
+        close, or one of the strategy's halts other than the retiring check's
+        at its limit, or a match record too old, each of which holds it. One that
         cannot be read halts the decision, as `off` does.
         """
         self._one_account()

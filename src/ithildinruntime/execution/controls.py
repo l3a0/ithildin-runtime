@@ -35,7 +35,9 @@ That leg also goes out while its strategy's off switch stands, since the trade
 switched the strategy off. It goes only while `off.json` is the version the
 confirmed trade names, so a later switch-off ends the close. The strategy's
 halts are read for it too, though for any other order the off switch ends the
-read before them.
+read before them. A halt the retiring check raised at its limit is passed over
+there, since the leg only reduces what a retired strategy holds, and every other
+halt of the strategy holds it.
 """
 
 from __future__ import annotations
@@ -51,6 +53,8 @@ from ithildinruntime.core import (
     ReleaseTest,
     StoreError,
     account_halts_prefix,
+    firing_of,
+    is_retired_firing,
     kill_switch_key,
     loss_stop_key,
     off_switch_key,
@@ -183,8 +187,9 @@ class Controls:
         not the decision. One that cannot be read halts the decision. Given
         `closing`, the off switch stops the order only where it is not that
         version, an absent one included. The halts and the match record are read
-        after it all the same. `margin` is how much longer the match record has to
-        stay fresh.
+        after it all the same, and a halt the retiring check raised at its limit is
+        passed over, since a close only reduces what the strategy holds. `margin`
+        is how much longer the match record has to stay fresh.
         """
         account = self._account
         for name, key, folder in (
@@ -196,7 +201,7 @@ class Controls:
                 if read.found is not None:
                     return Stopping(f"the close is over: {read.found}", False, declined=True)
             else:
-                read = self._read(key, folder, tries, clears)
+                read = self._read(key, folder, tries, clears, closing=closing is not None)
             if read.error is not None:
                 return Stopping(f"{name} unreadable: {read.error}", True, read.down)
             if read.found is not None:
@@ -238,7 +243,13 @@ class Controls:
         return _Read("", None)
 
     def _read(
-        self, key: str, folder: bool, tries: Tries, clears: Clears, held: bool = False
+        self,
+        key: str,
+        folder: bool,
+        tries: Tries,
+        clears: Clears,
+        held: bool = False,
+        closing: bool = False,
     ) -> _Read:
         try:
             if not folder:
@@ -249,6 +260,8 @@ class Controls:
                 return _Read(None, type(keys).__name__)
             if held:
                 keys = [*keys, *(k for k in self._held() if k not in keys)]
+            if closing:
+                keys = [k for k in keys if not self._retired(k)]
             if not keys:
                 return _Read(None, None)
             return self._unreleased(key, keys, tries, clears)
@@ -260,6 +273,12 @@ class Controls:
             return _Read(None, code_of(error), True)
         except Exception as error:
             return _Read(None, code_of(error))
+
+    def _retired(self, key: str) -> bool:
+        """Whether a key of a strategy's halts folder is a halt the retiring check raised at its
+        limit, which holds no leg of a close."""
+        firing = firing_of(str(key), self._account)
+        return firing is not None and is_retired_firing(firing)
 
     def _unreleased(self, prefix: str, keys: list | tuple, tries: Tries, clears: Clears) -> _Read:
         """The first halt in a folder's listing that the release test does not release.

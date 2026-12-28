@@ -291,9 +291,10 @@ CLOSE_LEG_OPEN = Kind(
     step=(
         f"{READ_REASON}. {_CLOSE_STEP}. Then act on the cause it names. For a cap that refuses "
         "the leg at every decision, only the owner raising that cap lets it out. For a halt of the "
-        "strategy, clear it once its cause has ended. For the kill switch or a hold of the "
-        "account, the close waits for its clear. For a loss stop nobody could read, find why the "
-        "read failed. For a rejection, tell the owner which journal entry holds the broker's "
+        "strategy, clear it once its cause has ended. For a match record too old, find why the "
+        "supervisor runs no match. For the kill switch or a hold of the account, the close "
+        "waits for its clear. For a loss stop nobody could read, find why the read failed. For a "
+        "rejection, tell the owner which journal entry holds the broker's "
         "answer. Where `ithildin status` says no decision closes what is left, tell the owner that"
     ),
 )

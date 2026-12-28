@@ -1153,7 +1153,7 @@ A loss stop cleared between a decision's time and its send makes a false found e
 
 A close after a broker's trade that paper never planned makes a false found error too, because no entry of the journal says why it was not planned. The replay starts from the journal as it stood at the decision's time and reads no halt of a strategy, so it emits the close. Two things do this.
 
-1. **A halt of the strategy that stands as its close would be planned.** The page that a leg of the close stays open names it.
+1. **A halt of the strategy, other than the retiring check's at its limit, or an old match record that stands as its close would be planned.** The page that a leg of the close stays open names it.
 2. **A switch-off or a switch-on of the strategy between the decision's time and that plan.** Either ends the close, and no page goes out. `ithildin status` says a later switch-off ended it, and the journal holds each switch.
 
 Where either comes after the close is planned, each leg not yet sent ends `abandoned`, which explains it.
@@ -1321,7 +1321,7 @@ Only the first session of a newer registration's sample does. `ithildin halt cle
 
 1. The rest of what [#919](https://github.com/l3a0/ithildin-runtime/issues/919) lists for a registration: the largest share of decisions scored by replay, the longest total pause and the most overrides. The check reads none of the three.
 2. No halt cancels a working order, until [#306](https://github.com/l3a0/ithildin-runtime/issues/306) builds that.
-3. A retired strategy keeps its position until a person closes it, which [#738](https://github.com/l3a0/ithildin-runtime/issues/738) builds. The check goes on measuring that position.
+3. A retired strategy keeps its position until a broker's own trade starts a close of it, which the check's halt does not hold, or a person closes it, which [#738](https://github.com/l3a0/ithildin-runtime/issues/738) builds. The check goes on measuring that position.
 4. A release that adds a field to the hard caps cannot read the caps an older opening kept. The check then stops for the whole account, every strategy's included, and says so under [When the match cannot run](#when-the-match-cannot-run).
 
 ##### When execution refuses orders on an old record
@@ -1338,7 +1338,7 @@ The supervisor runs both checks, so a supervisor that died leaves nothing to sto
 | Stamped more than a minute ahead of this machine's clock | Refuses each strategy's new orders | Refuses the order |
 | One that cannot be read | Halts the decision | Halts the decision |
 
-The plan asks for five minutes more, `PLAN_MARGIN`, because a pair's second order can go minutes after its first. Without them a record could go stale between the two and leave half a pair. A record stamped ahead says that one of two clocks is wrong, so its age is not known. The decision's stored result says why each order was refused.
+The table's first row and its last three hold for a close after a broker's trade too, and a refused leg of one is planned again at the next decision. Its second does not, because each leg of a close stands alone, so execution plans one on a record up to thirty minutes old. For the decision's own orders the plan asks for five minutes more, `PLAN_MARGIN`, because a pair's second order can go minutes after its first. Without them a record could go stale between the two and leave half a pair. A record stamped ahead says that one of two clocks is wrong, so its age is not known. The decision's stored result says why each order was refused.
 
 Execution pages once for each record that goes stale. It stores no halt and cancels nothing, so orders go again as soon as the supervisor records a run, or, after a record stamped ahead, once this machine's clock passes that stamp. Until then a correct record of the same run does not replace the one stamped ahead, because the newest is the one stamped last. So a supervisor whose clock ran three hours fast stops orders for up to three hours after it is put right, and execution's page says so at the start. From that stamp the record stands for thirty minutes, even where the supervisor has died since. A limit on how many times a session that may happen waits, because it has never happened yet. The price is that a dead supervisor also refuses an order that would close a position. A backtest and a replay read no record, because no supervisor runs beside them.
 

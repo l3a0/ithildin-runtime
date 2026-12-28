@@ -20,6 +20,7 @@ from ithildinruntime.core import (
     DecisionResult,
     Halt,
     Limit,
+    MatchRecord,
     OrderIntent,
     OrderState,
     OrderType,
@@ -35,6 +36,7 @@ from ithildinruntime.core import (
     order_id,
     release_key,
     sha256_of,
+    strategy_halt_key,
     strategy_halts_prefix,
 )
 from ithildinruntime.core.broker_step import CLOSE_RULE
@@ -732,6 +734,88 @@ def test_a_kill_switch_between_two_legs_holds_the_second_and_pages() -> None:
     assert made.states()[second] == "Abandoned"
     (page,) = pages(made, OPEN)
     assert "kill switch" in page and second not in page
+
+
+# The retiring check's halt
+
+
+def halted_by(made: SendWorld, cause: str, count: int = 1) -> None:
+    """Store a halt of Chan's strategy as the supervisor names one."""
+    at = made.clock.now()
+    key = strategy_halt_key(ACCOUNT, CHAN, "supervisor", cause, at, count)
+    body = encode({"why": cause})
+    made.store.create(key, body, sha256_of(body))
+
+
+# Each is the journal entry of the first leg the halt lands after, or no entry.
+LANDS = {"before the plan": None, "before the gate": b'"intent"', "before the call": b'"sending"'}
+
+
+@pytest.mark.parametrize("lands", LANDS)
+def test_a_retired_strategys_halt_holds_no_leg_of_its_close(lands: str) -> None:
+    made = world()
+    done: list[str] = []
+
+    def on(number: int, op: str, key: str) -> None:
+        if op == "create" and not done and LANDS[lands] in made.store.blobs.get(key, b""):
+            done.append(key)
+            halted_by(made, "retired")
+
+    if LANDS[lands] is None:
+        halted_by(made, "retired")
+        done.append("already")
+    else:
+        made.store.after = on
+    assert made.send_stage().halt is None
+    assert done and made.store.list(strategy_halts_prefix(ACCOUNT, CHAN), None)
+    assert len(closes(made)) == 1 and pages(made, OPEN) == []
+    assert [made.states()[one] for one in ids(made)] == ["Acknowledged"] * 2
+
+
+def test_a_retired_strategys_halt_still_holds_every_order_that_is_not_of_a_close() -> None:
+    made = SendWorld(CLOSES)
+    made.ready(close_of(FULL), {CHAN: HELD})
+    halted_by(made, "retired")
+    assert made.send_stage().halt is None
+    assert made.submits() == []
+
+
+def record_aged(made: SendWorld, minutes: int) -> None:
+    """Have execution read a match record this old from here on."""
+    ran = made.clock.now() - timedelta(minutes=minutes)
+    made.matched = lambda day: MatchRecord(1, "shadow", "2026-12-01", 1, 0, 0, "nothing", ran)
+    made.account = made.fresh_account()
+
+
+@pytest.mark.parametrize("stop", ["an earlier halt", "a later halt", "kill switch", "old record"])
+def test_another_stop_beside_a_retired_halt_still_holds_the_close(stop: str) -> None:
+    made = world()
+    sent = len(made.submits())
+    halted_by(made, "retired")
+    said = "strategy halt stands"
+    # A folder lists its halts by name, so one other halt comes before the retired one.
+    if stop == "an earlier halt":
+        halted_by(made, "outcome_match")
+    elif stop == "a later halt":
+        halted_by(made, "unclean_stop")
+    elif stop == "kill switch":
+        made.store.put(kill_switch_key(ACCOUNT), encode({"pulls": {}}))
+        said = "kill switch"
+    else:
+        record_aged(made, 31)
+        said = "match"
+    made.send_stage()
+    assert len(made.submits()) == sent
+    found = pages(made, OPEN)
+    assert found and all(said in page and "supervisor-retired" not in page for page in found)
+
+
+def test_a_close_is_planned_on_a_record_too_old_for_the_plan_of_a_pair() -> None:
+    made = world()
+    record_aged(made, 27)
+    assert made.send_stage().halt is None
+    assert len(closes(made)) == 1 and pages(made, OPEN) == []
+    assert [made.states()[one] for one in ids(made)] == ["Acknowledged"] * 2
 
 
 # An order in doubt, a rerun and a kill

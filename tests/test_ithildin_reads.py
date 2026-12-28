@@ -403,6 +403,19 @@ def test_status_shows_an_ended_sample_with_its_cause_and_never_as_interim() -> N
     assert "interim" not in line
 
 
+def test_status_says_a_retired_halt_holds_no_close_and_says_it_of_no_other() -> None:
+    store, _ = base()
+    for cause in ("retired", "retiring_unmeasured"):
+        key = strategy_halt_key(NAME, "drill_rest", "supervisor", cause, STORED, 1)
+        halt = StrategyHalt(1, NAME, "drill_rest", cause, "lost", "2026-09-30", STORED)
+        put(store, key, encode(halt))
+    lines = lines_of(run(store, "status")[1], "open halt ")
+    (retired,) = [line for line in lines if "supervisor-retired-" in line]
+    (other,) = [line for line in lines if "supervisor-retiring_unmeasured-" in line]
+    assert "It holds no order of a close after a broker's own trade. Read it with" in retired
+    assert "of a close" not in other
+
+
 def test_explain_of_a_retired_halt_names_the_clear_only_after_the_supervisors() -> None:
     store, journal = base()
     key = strategy_halt_key(NAME, "drill_rest", "supervisor", "retired", STORED, 1)

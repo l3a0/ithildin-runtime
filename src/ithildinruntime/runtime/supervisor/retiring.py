@@ -988,9 +988,10 @@ class Retiring:
                     "unless the account's caps ask for the owner's release"
                 )
         return (
-            f"{reached}. A halt holds {strategy}, so it sends no new order, "
-            f"and it keeps its position. {self._book(strategy)}. `ithildin halt clear` refuses "
-            "this halt, and only the first session of a newer registration's sample ends it"
+            f"{reached}. A halt holds {strategy}, so it sends no new order but those of a close "
+            f"after a broker's own trade, and it keeps its position. {self._book(strategy)}. "
+            "`ithildin halt clear` refuses this halt, and only the first session of a newer "
+            "registration's sample ends it"
         )
 
     # A newer sample's release of an earlier one's retired halt

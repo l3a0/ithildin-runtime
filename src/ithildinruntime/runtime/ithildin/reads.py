@@ -56,6 +56,7 @@ from datetime import UTC, datetime, timedelta
 
 from ithildinruntime.core import (
     NO_CLEAR,
+    RETIRED_HOLDS_NO_CLOSE,
     RETIRED_STANDS,
     RETIRING_MISSES,
     WAIT_HALT_ID,
@@ -820,8 +821,10 @@ def _firing(
         )
         return
     named = firing.firing or firing.key
+    retired = firing.firing is not None and is_retired_firing(firing.firing)
+    passed = f"{RETIRED_HOLDS_NO_CLOSE}. " if retired else ""
     read.say(
-        f"open halt {named}: {reason}. Stored {age}. It holds because {firing.why}. "
+        f"open halt {named}: {reason}. Stored {age}. It holds because {firing.why}. {passed}"
         f"Read it with {explain}"
     )
 
