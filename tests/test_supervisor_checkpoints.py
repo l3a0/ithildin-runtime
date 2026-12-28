@@ -8,6 +8,7 @@ order, and how it ended.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -96,7 +97,7 @@ def test_the_checkpoints_are_written_once_the_stop_is_stored(world: World, mode:
 
 
 @pytest.mark.parametrize("halted", [False, True])
-def test_a_start_reads_the_journal_four_times_before_its_first_heartbeat(
+def test_a_restart_reads_the_journal_four_times_before_its_first_heartbeat(
     world: World, halted: bool
 ) -> None:
     # The wait a killed supervisor gets rests on this count, as 08-crosscutting-concepts.md's
@@ -106,7 +107,22 @@ def test_a_start_reads_the_journal_four_times_before_its_first_heartbeat(
     if halted:
         at = DECIDED[TODAY]
         world.put(strategy_halt_key(ACCOUNT, CHAN, "test", "cause", at, 1), b"{}")
+
+    class Killed(BaseException):
+        pass
+
+    def kill(world: World) -> None:
+        raise Killed
+
+    # The run waits for its decision's results, so its first wait comes after a heartbeat.
+    world.on_tick = kill
+    with pytest.raises(Killed):
+        world.supervisor().run(TODAY)
+    world.on_tick = lambda world: None
+    assert any(key.startswith("heartbeats/") for key in world.store.created)
+    world.timer.at += timedelta(seconds=15)
     world.store.read.clear()
+    world.store.created.clear()
     world.results()
     world.supervisor().run(TODAY)
     beats = [key for key in world.store.created if key.startswith("heartbeats/")]
