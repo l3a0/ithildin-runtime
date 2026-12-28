@@ -2325,7 +2325,7 @@ The price is that each strategy states the broker's fees in its own file, so a c
 
 ##### A strategy's daily result comes from one function
 
-Three readers need the same number, what a strategy made each session after costs. The check that retires a strategy is to read it each day, the research behind a registered sample on past data, and the sample's verdict at the end. Three separate calculations could judge a sample by a figure its limits were never set on. So `core/results.py` holds the one calculation, and [the version of a strategy's decision path](../design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) covers it, so a change to its code closes an open sample. None of the three readers is built yet, so nothing calls it today. Its `strategy_result` takes five inputs.
+Three readers need the same number, what a strategy made each session after costs. The check that retires a strategy is to read it each day, the research behind a registered sample on past data, and the sample's verdict at the end. Three separate calculations could judge a sample by a figure its limits were never set on. So `core/results.py` holds the one calculation, and [the version of a strategy's decision path](../design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) covers it, so a change to its code closes an open sample. The research calls it from `research/`, which no release ships. Nothing under `src/` calls it yet. Its `strategy_result` takes five inputs.
 
 1. The strategy's own fills.
 2. A price, called a mark, for each instrument held after each session's fills.
