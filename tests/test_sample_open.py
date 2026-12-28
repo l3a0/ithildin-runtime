@@ -758,7 +758,8 @@ def test_1_a_github_that_does_not_answer_is_a_refusal(world: World) -> None:
     ]
 
 
-@pytest.mark.parametrize("halted", ["other", CHAN])
+# The third name starts with the strategy's own.
+@pytest.mark.parametrize("halted", ["other", CHAN, f"{CHAN}2"])
 def test_another_strategys_halt_and_a_retirement_refuse_nothing(halted: str, world: World) -> None:
     _strategy_halt(world, "retired" if halted == CHAN else "unclean_stop", halted)
     code, out, _ = world.open()
@@ -1474,7 +1475,8 @@ def retired(
     """`chan-1` opened in October, and retired by the supervisor's check on this world's paper.
 
     A newer registration, `chan-2`, is on main and in paper's release. The strategy sold what
-    it held in the session that retired it, or keeps the share a test's parameter names.
+    it held in the session that retired it, or keeps the share a test's parameter names. As
+    `world` says, every alarm reads as built, which a second sample on paper waits for.
     """
     monkeypatch.setattr(retiring, "ACCOUNT", PAPER)
     monkeypatch.setattr(retiring, "opening", lambda: opening(account=PAPER))

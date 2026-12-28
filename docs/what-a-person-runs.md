@@ -478,7 +478,7 @@ This journals a `strategy_on` naming the version of the off switch it deletes, t
 
 Where any other strategy is still closing and no order of the close may still fill, the switch-on ends the close, and the command says so. Once nothing else stops the account, the next decision then trades from what the strategy still holds to its full target. So to close the whole position, leave the strategy off until `ithildin status` says the close is done.
 
-A strategy that its registration's retiring check retired can be switched on and still sends no order, because its halt stands until a newer registration's sample opens. `ithildin sample open` needs the strategy switched on, so refusing here would leave neither command possible. The command names that halt, and says it did not check whether `main` holds a newer registration.
+A strategy that its registration's retiring check retired can be switched on and still sends no order, because its halt stands until the first session of a newer registration's sample. `ithildin sample open` needs the strategy switched on, so refusing here would leave neither command possible. The command names that halt, and says it did not check whether `main` holds a newer registration.
 
 On a live account only the owner may. On shadow and paper the operator may too, through a role the bucket's `off_switch_clearer_arns` names, and shadow has no operator's role until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds it.
 
@@ -5259,7 +5259,7 @@ A route that changes during the sample asks for no drill, so its next page is th
 
 An opening is journaled before 09:00 New York time on the day it names, or never.
 
-1. **If the strategy is on, switch it off** before that session's first decision, unless step 4's command above prints `nothing to do: entry <n> opened the sample` and names no entry that ended it. One left on can enter a position, and the next opening then waits until it is flat. Once that decision has passed, switch the strategy off only if it holds no position and has no working order, because a switch-off closes no position. One already off stays as it is, because a second switch-off ends a close after a broker's own trade.
+1. **If the strategy is on and flat, switch it off**, before that session's first decision where that is still possible, unless step 4's command above prints `nothing to do: entry <n> opened the sample` and names no entry that ended it. One left on can enter a position, and the next opening then waits until it is flat. Leave on a strategy that holds a position or has a working order until it has neither, because a switch-off closes no position. One already off stays as it is, because a second switch-off ends a close after a broker's own trade.
 2. **Once that session has closed, run the withdrawal.** It reads the journal, closes an opening that was begun and never journaled, and says so where there is none to close:
 
    ```bash
@@ -5269,7 +5269,7 @@ An opening is journaled before 09:00 New York time on the day it names, or never
 3. **Do what its last line calls for.**
    - `withdrew the opening`, `was withdrawn` or `no opening of <name> was begun`: the sample never opened. The owner merges a new registration naming a later session, and an end file for the old one whose cause is `never_opened`.
    - `ended another way`: the sample ended, so the next one needs a new registration. A strategy that is off stays off. One that is on is switched off once it holds no position and has no working order, and until then it trades on with its numbers exploratory, unless its sample ended because it was retired, whose halt lets it send no new order. Where step 4's check names no entry that ended it, tell the owner.
-   - `entry <n> opened the sample`: the sample opened, and paper then did not trade that session. Switch the strategy on again if a step here switched it off, unless step 4's check names an entry that ended the sample. What stopped the session decides how it counts, as the table on what pauses a sample says in [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it).
+   - `entry <n> opened the sample`: the sample opened, and paper then did not trade that session. Switch the strategy on again if a step here switched it off, unless step 4's check names an entry that ended the sample, in which case do what `ended another way` says. What stopped the session decides how it counts, as the table on what pauses a sample says in [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it).
    - Any other line: merge nothing until what it says is settled, and run it again.
 
 ### Read the broker's clock offsets on paper

@@ -31,7 +31,7 @@ command's own checks are what stand between a merged file and a counted run.
    `sample withdraw` closes it with a `SampleNeverOpened`, once that session has closed.
 
 A halt that retired the strategy under an earlier registration refuses no opening. The
-supervisor ends it once the journal holds the newer opening, so nothing here clears it.
+supervisor ends it at the first session of the newer sample, so nothing here clears it.
 
 What this cannot see is a VM whose files are older than its release's commit, which #505
 records.

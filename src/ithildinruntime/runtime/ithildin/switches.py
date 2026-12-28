@@ -809,12 +809,13 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
     """Journal `strategy_on` naming the `off.json` it deletes, then delete it on its tag.
 
     It refuses a strategy with an unreleased firing of a strategy halt, naming
-    each, other than a halt that retired it. Only a newer registration's opening
-    ends that one, and the opening needs the strategy switched on, so refusing
-    here would leave neither possible. It refuses one with an order of a close at
-    the broker or unanswered too, since its fill would land in the target the next
-    decision reopens, and a retired one still closing, since nothing would then
-    sell what is left. Otherwise it ends a close still under way, and says so.
+    each, other than a halt that retired it. Only the first session of a newer
+    registration's sample ends that one, and its opening needs the strategy
+    switched on, so refusing here would leave neither possible. It refuses one
+    with an order of a close at the broker or unanswered too, since its fill
+    would land in the target the next decision reopens, and a retired one still
+    closing, since nothing would then sell what is left. Otherwise it ends a
+    close still under way, and says so.
     """
     _named(account, strategy, stopping=False)
     by = _caller(tools)
@@ -879,8 +880,9 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
             )
         if retired:
             say(
-                f"{strategy} still sends no order: {', '.join(retired)} retired it, and only a "
-                "newer registration's opening ends that. Not checked: whether main holds one"
+                f"{strategy} still sends no order: {', '.join(retired)} retired it, and only the "
+                "first session of a newer registration's sample ends that. Not checked: whether "
+                "main holds one"
             )
         _delete(
             tools.store,

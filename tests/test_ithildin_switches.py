@@ -1621,7 +1621,7 @@ def test_a_strategy_on_passes_a_retirement_and_says_what_ends_it() -> None:
     code, out, err = run(store, *argv)
     assert (code, err) == (ithildin.DONE, "") and OFF not in store.blobs
     assert f"{CHAN} still sends no order: {CHAN}/supervisor-retired-20261001T194000Z-1" in out
-    assert "a newer registration's opening ends that" in out
+    assert "the first session of a newer registration's sample ends that" in out
     assert "Not checked: whether main holds one" in out
 
 

@@ -369,7 +369,7 @@ def test_each_row_that_points_at_the_table_of_paths_names_its_paths_drill() -> N
         ("The forwarder's unit fails", ["supervisor-restarted"]),
         ("A strategy's retiring result was reached, or its measure cou", ["switch-cancel-late"]),
         ("A session's retiring check could not be measured, which alon", ["switch-cancel-late"]),
-        ("An invalid stress move, or a lost registration", ["switch-cancel-late"]),
+        ("An invalid stress move, or a lost registration", ["switch-cancel-late", "stored-halt"]),
         ("A strategy's registered sample ended", ["switch-cancel-late"]),
         ("The journal and the stored records name different open sampl", ["switch-cancel-late"]),
         ("A decision is not compared with the replay", ["stored-halt"]),
@@ -2261,3 +2261,15 @@ def test_an_alarm_the_first_sample_may_lack_is_one_not_built() -> None:
         if alarm.tests_alone:
             assert alarm.waits_on is None and (DOCS.parent / alarm.tests_alone).is_file()
             assert f"Tests alone, in `{alarm.tests_alone}`" in DOC.read_text()
+
+
+def test_each_row_an_opening_needs_that_no_drill_fires_names_its_tests_in_the_list() -> None:
+    listed = {alarm.row: alarm.tests_alone for alarm in OPENING_ALARMS if alarm.tests_alone}
+    cells = [line.split(" | ") for line in DOC.read_text().splitlines() if line.startswith("| ")]
+    alone = {
+        row[0].removeprefix("| "): found[1]
+        for row in cells
+        if len(row) == 5 and row[0].removeprefix("| ") in {one.row for one in OPENING_ALARMS}
+        if (found := re.match(r"Tests alone, in `([^`]+)`", row[2]))
+    }
+    assert alone == listed
