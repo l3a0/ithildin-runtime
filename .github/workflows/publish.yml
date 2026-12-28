@@ -167,7 +167,7 @@ jobs:
   # their ceilings.
   checks:
     runs-on: ubuntu-26.04-arm
-    # Above the slowest of ci.yml's jobs, replication's 35-minute ceiling, since they start
+    # Above the slowest of ci.yml's jobs, replication's 38-minute ceiling, since they start
     # with this run.
     timeout-minutes: 50
     permissions:

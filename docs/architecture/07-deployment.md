@@ -1169,11 +1169,11 @@ digest that fails.
   carries. The build is the one the Dockerfile's uv picks for arm64. The
   `replication` job runs on arm64 too, so it runs that same build, from the
   checkout rather than inside the image. The `test` and `slow-data` jobs run the
-  x86_64 build the same uv picks. So the `aws` suite and the image check are what
-  run inside the image. A patch release moves
-  only by a pull request that changes that file, which a person opens when a
-  rescan names CPython or a 3.12 security release is announced. It moves the
-  `Dockerfile`'s uv too when that uv does not know the release yet.
+  x86_64 build the same uv picks. Three checks run inside the image: the `aws`
+  suite, the image check and the `units` check. A patch release moves only by a
+  pull request that changes that file, which a person opens when a rescan names
+  CPython or a 3.12 security release is announced. It moves the `Dockerfile`'s uv
+  too when that uv does not know the release yet.
 - `.dockerignore` lets in `dist/image` alone, the wheels and lists the wheels job
   writes, so `.git`, `.venv`, every `.env` file and `.claude/` stay out. The
   Dockerfile copies nothing and mounts that folder only for the install, so no

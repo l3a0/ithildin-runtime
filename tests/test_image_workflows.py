@@ -486,7 +486,8 @@ def test_the_replication_runs_on_the_vms_architecture_and_restores_only_its_own(
     jobs = _load("ci.yml")["jobs"]
     assert jobs["replication"]["runs-on"] == f"ubuntu-{_release()}-arm"
     for name in ("test", "replication"):
-        (cache,) = [s for s in jobs[name]["steps"] if "actions/cache@" in s.get("uses", "")]
+        caches = [s for s in jobs[name]["steps"] if "actions/cache@" in s.get("uses", "")]
+        (cache,) = [s for s in caches if s["with"]["path"] == ".pytest_cache/d/replication"]
         prefix = "replication-${{ runner.arch }}-"
         assert cache["with"]["key"].startswith(prefix), name
         assert cache["with"]["restore-keys"] == prefix, name
