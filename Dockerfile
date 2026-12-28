@@ -17,8 +17,8 @@
 # Its Python is the exact release .python-version pins, the release the runner jobs in
 # ci.yml run the suite on, which image.yml passes in as PYTHON_VERSION. The build of it is
 # the one this uv picks for arm64. Every workflow job that runs uv copies it out of this
-# same image with scripts/install_uv.sh, so ci.yml's `replication` job, on arm64, runs that
-# same build, and its `test` and `slow-data` jobs run the x86_64 build this uv picks.
+# same image with scripts/install_uv.sh, so ci.yml's `test`, `replication` and `slow-data`
+# jobs, on arm64, run that same build.
 #
 # It installs every Python package from a wheel. scripts/image_wheels.py builds the
 # three that have none on PyPI, in a job that holds no token, and writes the hashed
