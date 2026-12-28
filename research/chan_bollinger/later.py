@@ -63,6 +63,8 @@ _REGION = "us-east-1"
 # How often a read of the lake that got no answer is asked again, and the seconds between.
 _ASKS, _PAUSE = 6, 10.0
 _LOG = "log.txt"
+# What the file beside a saved result ends in, which holds the result's SHA-256.
+_HASH = ".sha256"
 
 
 @dataclass(frozen=True)
@@ -97,6 +99,7 @@ class Saved:
     fills: tuple[Fill, ...]
     held: Mapping[InstrumentId, Decimal]
     events: tuple[engine.Event, ...]
+    flagged: tuple[engine.Flagged, ...]
 
 
 class Steady:
@@ -237,10 +240,13 @@ def _load_and_trade(
             fills=traded.fills,
             held=traded.held,
             events=tuple(traded.events),
+            flagged=tuple(traded.flagged.values()),
         )
     )
     decode(data, Saved)
     path = work / Path(loaded.stored.key).name
+    # First, so that a result under its own name always has its hash beside it.
+    _write_whole(path.with_suffix(_HASH), sha256_of(data).encode())
     _write_whole(path, data)
     return path
 
@@ -276,15 +282,14 @@ def _mark(number: int) -> str:
 def _refuse_a_saved_result(repeats: int, after: Path | None) -> None:
     """Halt on a repeat of a load whose own folder holds a result, which is sent instead.
 
-    A record the store gave no answer to can land late, and leaves a folder with no mark.
+    The step takes only the newest load, so no other folder can hold a later result.
     """
-    if after is None or not (after / _LOG).is_file():
+    if after is None or [p.name for p in after.glob("load-*")] != [_mark(repeats)]:
         raise Halt(
-            "a repeat names with --after the work folder of the load it follows, so a result "
-            "saved there is not loaded again. Where that folder is lost, the owner rules"
+            f"a repeat names with --after the work folder of the load it follows, which holds "
+            f"the file {_mark(repeats)}, so a result saved there is not loaded again. Where no "
+            "folder holds it, the owner rules"
         )
-    if (marks := sorted(p.name for p in after.glob("load-*"))) and marks != [_mark(repeats)]:
-        raise Halt(f"that folder is of {marks[0]}, and this repeats load {repeats}")
     if saved := sorted(after.glob("*.json")):
         raise Halt(f"that folder holds the result {saved[0].name}. Send it with --saved instead")
 
@@ -332,9 +337,13 @@ def send(path: Path, store: BlobStore) -> bytes:
     saved = read(data)
     if sha256_of(store.get(saved.load)) != saved.load_sha256:
         raise Halt(f"the bucket's {saved.load} is not the record this result came from")
-    key = RESULTS + Path(saved.load).name
-    if others := [held for held in store.list(RESULTS, None) if held != key]:
+    key, held = RESULTS + Path(saved.load).name, list(store.list(RESULTS, None))
+    if others := [other for other in held if other != key]:
         raise Halt(f"the bucket holds the result {others[0]} of another load. The owner rules")
+    beside = path.with_suffix(_HASH)
+    # A file fetched back from the bucket has none, and is compared with the bucket's below.
+    if not held and not (beside.is_file() and beside.read_text() == sha256_of(data)):
+        raise Halt("the saved file is not the one its run wrote, by the SHA-256 beside it")
     try:
         store.create(key, data, sha256_of(data))
     except KeyExists:
@@ -407,6 +416,8 @@ def main(
                 _refuse_other_code(step.CHECKOUT)
                 lake = S3Bucket(clients.s3(), asked.bucket, asked.prefix)
         path = asked.saved
+        if path is not None and _tracked(path.parent):
+            raise Halt("the saved file is inside a git checkout, and the result stays out of one")
         if path is None:
             assert lake is not None
             path = run(
@@ -421,16 +432,26 @@ def main(
                 progress=say,
                 **given,
             )
-            say(f"the result is saved in the work folder as {path.name}")
+            held = path.with_suffix(_HASH).read_text()
+            say(f"the result is saved in the work folder as {path.name}, at SHA-256 {held}")
         data = send(path, store)
         say(f"the bucket holds the result, at SHA-256 {sha256_of(data)}")
         here = given.get("checkout", step.CHECKOUT)
         worked = {"commit": step.commit_of(here), "uncommitted": step.uncommitted(here)}
-        figures = later_figures.work_out(read(data), sha256_of(data), worked, given.get("splits"))
+        try:
+            figures = later_figures.work_out(
+                read(data), sha256_of(data), worked, given.get("splits")
+            )
+        except Halt as halt:
+            # Its words can hold a price, and it stops the report before any figure is out.
+            raise Halt(engine.hidden(halt.reason)) from None
         say(json.dumps(figures, indent=1))
         say("\n\n".join(later_figures.tables(figures).values()))
     except Exception as error:
         print(f"later: {_said(error, asked)}", file=err or sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("later: stopped by hand", file=err or sys.stderr)
         return 1
     return 0
 
@@ -448,9 +469,12 @@ def _said(error: Exception, asked: argparse.Namespace | None) -> str:
             # An error's own words can hold a value the run worked with.
             said = f"{type(error).__name__}"
     named = (asked.bucket, asked.work, asked.saved, asked.after) if asked is not None else ()
-    for text in map(str, filter(None, named)):
-        said = said.replace(text, "<given>")
-    return " ".join(said.replace(str(Path.home()), "~").split())
+    # The longest first, since one folder's path can start another's. A void run's words have
+    # their digits hidden already, so each name is also looked for in that form.
+    for text in (*sorted(map(str, filter(None, named)), key=len, reverse=True), str(Path.home())):
+        put = "~" if text == str(Path.home()) else "<given>"
+        said = said.replace(text, put).replace(engine.hidden(text), put)
+    return " ".join(said.split())
 
 
 if __name__ == "__main__":

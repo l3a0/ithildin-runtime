@@ -262,8 +262,8 @@ class LoadRecord:
     `core.vintage_of` the partitions loaded, the form a stress record's vintage
     takes, and confirms later whether a set of bars is the one loaded. `sources`
     names each instrument's files as the manifest does. `by` is a GitHub login.
-    `repeats` is an earlier load of the same strategy and written test, whatever
-    its span, and `reason` says why this one follows it.
+    `repeats` is the newest earlier load of the same strategy and written test,
+    whatever its span, and `reason` says why this one follows it.
     `run_clock` is the run's own clock. `id` tells the run's own record from an
     equal one.
     """
@@ -607,7 +607,7 @@ def load(
 
     `strategy` names the tracked strategy that will run, `test` the written test
     by its path in the repository, and `by` the GitHub login of who runs it.
-    `repeats` and `reason` name an earlier load of the same strategy and written
+    `repeats` and `reason` name the newest load of the same strategy and written
     test, over this span or another, and why it is loaded again. `by` and
     `reason` stay in the record for good, so neither holds a path or anything
     private. `mirror` is an empty folder of the caller's, where the lake's files
@@ -738,7 +738,11 @@ def _settings(
 def _refuse_unnamed_repeat(
     loads: Sequence[StoredLoad], strategy: str, test: str, sha256: str, repeats: int | None
 ) -> None:
-    """Halt on a run already loaded that does not say so, and on one that names another run."""
+    """Halt on a run already loaded that does not say so, and on one that names another load.
+
+    A repeat names the newest load of its run, since an older one says nothing of whether the
+    newest left a result.
+    """
     same = [
         s.record.number
         for s in loads
@@ -754,6 +758,11 @@ def _refuse_unnamed_repeat(
         raise Halt(
             f"no load {repeats} of the same strategy and written test is stored, so this one is "
             "no second load"
+        )
+    if repeats is not None and repeats != same[-1]:
+        raise Halt(
+            f"load {same[-1]} is the newest of the same strategy and written test, so this one "
+            f"names that load and not load {repeats}"
         )
 
 

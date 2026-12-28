@@ -68,13 +68,12 @@ from ithildinruntime.journal import Journal, StopClearedEntry
 # account, in the form the journal takes.
 CLEARED_BY = "arn:aws:iam::000000000000:user/modelled-by-the-run"
 # What a session's trading met, in the words the report uses. The first four leave the
-# decision not made, and the last two do not.
+# decision not made, and the last does not.
 UNDECIDED = "the model could not tell which unit it holds"
 BAD_BAR = "data refused a bar whose prices contradict each other"
 STOP = "the loss stop fired"
 GATE = "the gate refused an order past a limit on shares or dollars"
 CUT = "a limit cut the target"
-FLAG = "a spike flag"
 NOT_MADE = (UNDECIDED, BAD_BAR, STOP, GATE)
 # The only halts besides the loss stop's that the run goes on from, by the family of the stage
 # and the words its reason holds. Any other can be a fault of the run's own set-up.
@@ -90,6 +89,12 @@ _GATE = re.compile(
     r"nothing is sent: the gate refused \S+ on "
     f"({'|'.join((Limit.MAX_ORDER_QTY, Limit.MAX_POSITION, Limit.MAX_GROSS, Limit.MAX_NET))}), "
     r"at \S+ against its bound of [\d.E+-]*\d"
+)
+# How send's halt ends where the loss stop fired. It starts with the halt it was read after,
+# where another stage had halted, and one that adds a fault after it is no plain firing.
+_STOP = re.compile(
+    r"(?:(?P<after>.+)\. )?the day's loss of -?[\d.E+-]+ is past its stop of [\d.E+-]+, "
+    r"measured from the valuation of \d{4}-\d\d-\d\d"
 )
 _NUMBER = re.compile(r"\d[\d,.]*")
 
@@ -116,15 +121,33 @@ class Event:
     why: str
 
 
+@dataclass(frozen=True)
+class Flagged:
+    """One price data flagged, as `core.SpikeFlag` gives it, and each decision it was flagged in.
+
+    The move rule weighs a move against the rest of a decision's own lookback, so a later
+    decision can be the first to flag it, or no longer do so.
+    """
+
+    leg: InstrumentId
+    session: date
+    rule: str
+    field: str
+    price: Decimal
+    against: Decimal
+    read_on: tuple[date, ...]
+
+
 @dataclass
 class Traded:
-    """What the run leaves: every session's closes, the fills, the events and the shares held."""
+    """What the run leaves: each session's closes, the fills, the shares held and what it met."""
 
     sessions: tuple[date, ...]
     closes: dict[date, dict[InstrumentId, Decimal]] = field(default_factory=dict)
     fills: tuple[Fill, ...] = ()
     held: dict[InstrumentId, Decimal] = field(default_factory=dict)
     events: list[Event] = field(default_factory=list)
+    flagged: dict[tuple, Flagged] = field(default_factory=dict)
     # The date of each instrument's price file, which says which splits it is adjusted for.
     as_of: dict[InstrumentId, date] = field(default_factory=dict)
 
@@ -257,16 +280,15 @@ def _judge(
 ) -> None:
     """Record what stopped or changed the decision, clear a fired stop, or void the run."""
 
-    def add(kind: str, why: str, on: date = day) -> None:
-        traded.events.append(Event(on, kind, why))
+    def add(kind: str, why: str) -> None:
+        traded.events.append(Event(day, kind, why))
 
-    if snapshot is not None:
-        for leg, flags in snapshot.flags.items():
-            for flag in flags:
-                # The first decision also reads the sessions before it, which no other reports.
-                if flag.session == day or not done:
-                    said = f"{leg} {flag.rule}: {flag.field} {flag.price} against {flag.against}"
-                    add(FLAG, said, flag.session)
+    for leg, flags in snapshot.flags.items() if snapshot is not None else ():
+        for flag in flags:
+            key = (leg, flag.session, flag.rule, flag.field)
+            new = Flagged(*key, flag.price, flag.against, ())
+            seen = traded.flagged.get(key, new)
+            traded.flagged[key] = replace(seen, read_on=(*seen.read_on, day))
     # The first stage to halt is the cause, and each later one that reads it halts on it.
     cause = next(iter(halts), None)
     if cause not in (None, SEND_STAGE):
@@ -281,6 +303,12 @@ def _judge(
         # Send judges the day's loss on a decision the model could not make as well.
         if fired.stored is None or SEND_STAGE not in halts:
             raise Void("the loss stop fired and was not stored", done)
+        said = _STOP.fullmatch(halts[SEND_STAGE])
+        # Send reads the loss after an earlier stage's halt too, and names that halt first.
+        after = None if cause == SEND_STAGE else halts.get(PORTFOLIO_STAGE)
+        named = said and said["after"] and said["after"].partition(" holds a halt: ")[2]
+        if said is None or named != after:
+            raise Void(f"{SEND_STAGE} halted: {halts[SEND_STAGE]}", done)
         add(STOP, halts[SEND_STAGE])
         journal.record(
             journal.view(),

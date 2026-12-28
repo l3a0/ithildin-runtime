@@ -1255,20 +1255,20 @@ A run reaches a window only through `load` in `runtime.held_out_load`, and [the 
 
 A run decides from the first session the step names, the first whose lookback fits the span. It saves what its figures are computed from, with the load's key, because reading the prices again is another load. It reports no figure where the step says a read was refused, because the receive loop turns a refused read into one halted decision and goes on.
 
-A second load by the same strategy and written test names the earlier one and the reason, whatever its span. The written test is told by its path or its bytes, so a repeat after a mend to it, or after a rename, still names the earlier load. It may be a repeat after a fault, or another span of the window, and the reason says which. It gets a record of its own, and the first one stays. Sign out as above once the loads are done.
+A second load by the same strategy and written test names the newest earlier one and the reason, whatever its span. The written test is told by its path or its bytes, so a repeat after a mend to it, or after a rename, still names the earlier load. It may be a repeat after a fault, or another span of the window, and the reason says which. It gets a record of its own, and the first one stays. Sign out as above once the loads are done.
 
 #### Run the one test of chan_bollinger on later years
 
 [The written test](../research/chan_bollinger/later_years.md) says what this run decides and what follows. The run spends the window, so it is made once.
 
-1. Check that the pull request holding the written test has merged. Its merge is the approval. From then until the last repeat, merge nothing that changes `src/ithildinruntime/data/held_out.toml`, because the run refuses a list that differs from `main`'s.
+1. Check that the pull request holding the written test has merged. Its merge is the approval. From then until the last repeat, merge nothing that changes `src/ithildinruntime/data/held_out.toml` without a dated line in the written test beside it, because the run refuses a list that differs from `main`'s.
 2. Make a clean checkout at the commit of `main` that last changed the written test, which this command names. The run refuses any other.
 
    ```bash
    gh api "repos/l3a0/ithildin-runtime/commits?path=research/chan_bollinger/later_years.md&sha=main&per_page=1" --jq '.[0].sha'
    ```
 
-3. Sign in as above, and run this from that checkout, without updating it. Go on only if it prints no stored load, or, for a repeat, only the loads that failed.
+3. Sign in as above, and run this from that checkout, without updating it. Go on only if it prints no stored load of this test, or, for a repeat, only the loads that failed.
 
    ```bash
    uv run --locked --extra save-answer python -m ithildinruntime.runtime.held_out --bucket <marketlake's backup bucket> --instruments GLD,USO --first 2012-04-10 --last 2026-09-03 --strategy chan_bollinger
@@ -1281,8 +1281,8 @@ A second load by the same strategy and written test names the earlier one and th
    caffeinate -i uv run --locked --all-extras --all-groups python -m research.chan_bollinger.later --bucket <marketlake's backup bucket> --prefix <the lake's prefix> --work <new folder> --by <GitHub login>
    ```
 
-6. Sign out with `aws logout --profile <the profile>` once the report is printed.
-7. [List every load](#list-a-load), a failed one included, in the pull request that reports the result.
+6. Sign out with `aws logout --profile <the profile>` once the report is printed, and whenever the run stops for more than a retry.
+7. After the last repeat, never before one, [list every load](#list-a-load), a failed one included, in the pull request that reports the result.
 8. Keep each work folder until that pull request has merged. It holds the vendor's prices and `log.txt`, whose lines can hold paths and prices, so nothing in it goes in this repository, an issue or a pull request.
 
 The last line the run printed says whether the window was loaded and whether it may be loaded again.
@@ -1292,7 +1292,7 @@ The last line the run printed says whether the window was loaded and whether it 
 | The last line printed | Was the window loaded? | May it be loaded again? |
 | --- | --- | --- |
 | None, or only a refusal | No, unless the message says a record may still land | Yes, once the refusal is mended |
-| `load <number> is recorded, and the run begins` | Yes | Look in the work folder first. Where it holds `<number>.json`, no. Send that file. Otherwise yes, as a repeat |
+| `load <number> is recorded, and the run begins`, or any later line before `the result is saved`, such as a count of decisions or a void run | Yes | Look in the work folder first. Where it holds `<number>.json`, no. Send that file. Otherwise yes, as a repeat |
 | `the result is saved in the work folder` or any line after it | Yes | No. Send the saved file |
 
 **Table:** What the run says when it stops, and what to do
@@ -1300,24 +1300,29 @@ The last line the run printed says whether the window was loaded and whether it 
 | What it says | What to do |
 | --- | --- |
 | The checkout is at another commit, the work folder is not empty or is inside a git checkout, or no AWS login was found | Mend it, and run again. Nothing was loaded |
+| Uncommitted changes | Make a fresh checkout at the commit step 2 names. Committing them would leave the commit the merge approved |
+| The list or the written test differs from GitHub's `main` | A merge changed one of them. Where it was the list, a pull request adds a dated line under `## Mends` of the written test. Then start again at step 2 |
 | Any other refusal before `load <number> is recorded` | [When a load is refused](#when-a-load-is-refused) says what each asks |
-| The run is void, or an error's name alone, such as `OSError` for a full disk | The load counts. Find the fault under [the rules for a void run](../research/chan_bollinger/later_years.md#what-is-saved-and-what-may-be-repeated), which bar working out a result from its folder. Where the cause is the machine or the network, mend it and repeat. Where it is in the code, a pull request mends it and adds a dated line under `## Mends` of the written test. After its merge start again at step 2, whose command then names the mended commit. Where it is neither, stop and tell the owner |
+| The run is void, or an error's name alone, such as `OSError` for a full disk, before `the result is saved` | The load counts. Find the fault under [the rules for a void run](../research/chan_bollinger/later_years.md#what-is-saved-and-what-may-be-repeated), which bar working out a result from its folder. Where the cause is the machine or the network, mend it and repeat. Where it is in the code, a pull request mends it and adds a dated line under `## Mends` of the written test. After its merge start again at step 2, whose command then names the mended commit. Where it is neither, stop and tell the owner |
 | Nothing, because the machine stopped | Read the table above |
-| A repeat names the work folder of the load it follows, or that folder is of another load | Name that load's own folder with `--after` |
+| Another load is the newest of this test | Look in that load's work folder first. Where it holds a result, load nothing and send that file. Otherwise repeat that load |
+| A repeat names the work folder of the load it follows | Name with `--after` the folder that holds the load's mark, a file such as `load-000001`. Where no folder holds it, stop and tell the owner |
 | That folder holds the result | Load nothing. Send that file with the command below |
 | The bucket did not answer, after `the result is saved in the work folder` | Load nothing. Sign in again, and send the saved file with the command below |
+| The saved file is not the one its run wrote | Load nothing, and change nothing in the folder. Stop and tell the owner |
+| Any other refusal, or an error's name alone, after `the result is saved` | Load nothing. A pull request mends the code that works the figures out and adds a dated line under `## Mends`. After its merge run the command below from the mended commit. Where the first code printed figures too, report both sets |
 | The bucket already holds the result | The test has been run. Work its figures out again with the command below |
 | The bucket holds another result, or another load's | Change nothing. Stop and tell the owner |
 
-A repeat is step 5's command with a new work folder and `--repeats <number> --reason <text> --after <the failed load's work folder>` added.
+A repeat is step 5's command with a new work folder and `--repeats <number> --reason <text> --after <that load's work folder>` added. The number is the newest load's.
 
-This command sends a saved file the bucket lacks and works the figures out from it. It reads no price of the lake.
+This command sends a saved file the bucket lacks and works the figures out from it. It reads no price of the lake. The file stays in its work folder, beside the `.sha256` file the run wrote with it.
 
 ```bash
-uv run --locked --all-extras --all-groups python -m research.chan_bollinger.later --bucket <marketlake's backup bucket> --saved <new folder>/<number>.json
+uv run --locked --all-extras --all-groups python -m research.chan_bollinger.later --bucket <marketlake's backup bucket> --saved <folder>/<number>.json
 ```
 
-`<number>` has six digits, such as `000001`. Where the folder is gone and the bucket holds the result, this fetches it first.
+`<number>` has six digits, such as `000001`. Where the folder is gone and the bucket holds the result, this fetches it first, into a new folder outside every git checkout.
 
 ```bash
 aws s3api get-object --bucket <marketlake's backup bucket> --key ithildin-runtime/held-out/results/<number>.json <new folder>/<number>.json
@@ -1347,7 +1352,7 @@ Every refusal of a load comes before a price is read. A run already under way ca
 | The store is not the place, or holds other bytes than are listed | Check the bucket's name and the login. If both are right, stop and tell the owner |
 | A record is missing | Put it back, as the next section says |
 | A record cannot be read, or differs from the list | Change nothing at its key. Stop and tell the owner |
-| An earlier load is of the same strategy and written test | Name that load, and why this one follows it |
+| An earlier load is of the same strategy and written test, or another is the newest of them | Name the newest, and why this one follows it |
 | The folder the step copies files into is not empty | Give it a new empty folder. Leave the copy of the lake alone |
 | This load's record would not read back | Nothing was stored. Mend the cause, such as a written test whose file name holds a character that cannot be printed |
 | The lake lacks a session, or holds bars from another file than the window names | Copy the right lake, or add a window on the new file |

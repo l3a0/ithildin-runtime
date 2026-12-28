@@ -378,6 +378,24 @@ def test_3_a_repeat_names_a_load_of_the_same_run(folder: World) -> None:
     assert [s.record.repeats for s in folder.stored()] == [None] * 3
 
 
+def test_3_a_repeat_names_the_newest_load_even_as_another_lands_first(folder: World) -> None:
+    """An older load says nothing of whether the newest one left a result."""
+    folder.load()
+    folder.load(repeats=1, reason="a fault")
+    with pytest.raises(Halt, match="load 2 is the newest"):
+        folder.load(repeats=1, reason="a fault")
+    raced: list[step.Loaded] = []
+
+    def another_first(inner: BlobStore, key: str, data: bytes, sha256: str) -> None:
+        if not raced:
+            raced.append(folder.load(repeats=2, reason="a fault"))
+        inner.create(key, data, sha256)
+
+    with pytest.raises(Halt, match="load 3 is the newest"):
+        folder.load(repeats=2, reason="a fault", store=Wrapped(folder.store, another_first))
+    assert [s.record.repeats for s in folder.stored()] == [None, 1, 2]
+
+
 @pytest.mark.parametrize("changed", ["the written test", "its name", "the configuration"])
 def test_3_a_repeat_after_a_mend_names_the_earlier_load(folder: World, changed: str) -> None:
     """A mend adds a line to the written test, which must not make the repeat look like a first."""
