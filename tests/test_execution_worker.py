@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -50,6 +51,7 @@ from ithildinruntime.core import (
     drill_faults_key,
     encode,
     encode_output,
+    lone_leg_prefix,
     loss_stop_key,
     order_id,
     output_key,
@@ -61,6 +63,7 @@ from ithildinruntime.core.budget import instance_share
 from ithildinruntime.execution.breaker import CANCEL_STEP
 from ithildinruntime.execution.brokers.faults import EditCash, Faults
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
+from ithildinruntime.execution.lone_leg import LoneLegCheck
 from ithildinruntime.journal import Journal, OpeningEntry, StopFiredEntry, record_of
 from ithildinruntime.runtime import execution_worker
 from ithildinruntime.runtime.data_worker import DATA_ROW
@@ -74,6 +77,9 @@ from tests.support.send_world import ONE
 from tests.support.sim_world import ACCOUNT as SIM_ACCOUNT
 from tests.support.sim_world import CASH, SimWorld, after, close_of
 from tests.support.sim_world import DEPLOYMENT as SIM_DEPLOYMENT
+from tests.test_lone_leg import AFTER as LONE_LEG_AFTER
+from tests.test_lone_leg import config as lone_leg_config
+from tests.test_lone_leg import first_fill, half_filled
 from tests.test_risk import CHAN, MOVES
 
 ACCOUNT, DEPLOYMENT, RELEASE = "bt-1", "ci", "sha256:release"
@@ -735,6 +741,83 @@ def test_the_worker_hands_its_account_the_mode_that_sets_a_pages_step_at_the_bro
         assert worker.account.site(step) == NO_SITE[0].upper() + NO_SITE[1:]
     else:
         assert worker.account.site(step) == step
+
+
+class _Loop:
+    """A loop that has started, and whose `run` waits until a test's own end."""
+
+    def __init__(self, until: Callable[[], bool]) -> None:
+        self._until = until
+
+    def wait_started(self, seconds: float) -> bool:
+        return True
+
+    def run(self) -> None:
+        end = time.monotonic() + 10
+        while not self._until() and time.monotonic() < end:
+            time.sleep(0.01)
+
+
+def test_the_worker_runs_the_lone_leg_check_on_its_own_run_and_a_backtest_runs_none(
+    case: Case,
+) -> None:
+    """Its thread pages the pair the journal holds, and stores its record under the run."""
+    case.opened()
+    for mode, kind in ((Mode.SHADOW, True), (Mode.PAPER, True), (Mode.BACKTEST, False)):
+        assert isinstance(case.worker(mode)._lone_leg, LoneLegCheck) is kind
+    world = half_filled()
+    world.clock.at = first_fill(world) + LONE_LEG_AFTER
+    paged = len(world.alarms.alarms)
+    timed, untimed = lone_leg_config(), lone_leg_config("", name="untimed")
+    worker = case.worker(
+        Mode.SHADOW,
+        account=SIM_ACCOUNT,
+        deployment=SIM_DEPLOYMENT,
+        run=world.run,
+        store=world.store,
+        storage=world.storage(),
+        clock=world.clock,
+        alerts=world.alarms,
+        table=Table(stages=ROWS, strategies=(timed, untimed)),
+        decisions=(world.at,),
+    )
+    # The other two threads have nothing to do here.
+    worker._start = worker._sync = lambda *_: None  # type: ignore[method-assign]
+    prefix = lone_leg_prefix(SIM_DEPLOYMENT, world.run)
+    worker.run(_Loop(lambda: any(k.startswith(prefix) for k in world.store.blobs)))  # type: ignore[arg-type]
+    causes = [a.cause.partition(":")[0] for a in world.alarms.alarms[paged:]]
+    assert causes == ["execution.lone-leg-untimed", "execution.lone-leg-stands"]
+    assert [k for k in world.store.blobs if k.startswith(prefix)]
+
+
+def test_the_lone_leg_check_waits_for_the_loop_and_stops_with_the_process(case: Case) -> None:
+    case.opened()
+    worker = case.worker(Mode.SHADOW)
+    ran = list[Callable[[float], bool]]()
+
+    class _Check:
+        def run(self, wait: Callable[[float], bool]) -> None:
+            ran.append(wait)
+
+    worker._lone_leg = _Check()  # type: ignore[assignment]
+    ending, asked = threading.Event(), list[float]()
+
+    class _Slow:
+        def wait_started(self, seconds: float) -> bool:
+            asked.append(seconds)
+            assert ran == []
+            return len(asked) == 3
+
+    worker._lone_legs(_Slow(), ending)  # type: ignore[arg-type]
+    (wait,) = ran
+    assert len(asked) == 3 and not wait(0)
+    # A process that ends before its loop started runs no check.
+    asked.clear()
+    ran.clear()
+    ending.set()
+    assert wait(0)
+    worker._lone_legs(_Slow(), ending)  # type: ignore[arg-type]
+    assert (len(asked), ran) == (1, [])
 
 
 def test_the_shadow_worker_hands_only_its_kill_switch_a_builder_no_drill_blob_halts(

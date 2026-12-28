@@ -58,7 +58,7 @@ from ithildinruntime.journal import (
     View,
 )
 from ithildinruntime.journal.initial_risk import positions, result_before_cost
-from ithildinruntime.journal.lone_legs import _exposure
+from ithildinruntime.journal.lone_legs import _exposure, _leg_fills
 from ithildinruntime.risk import Gate
 from tests import test_suite_run as suites
 from tests import test_sync_thread as syncs
@@ -1400,4 +1400,4 @@ def test_7_a_lone_leg_reads_its_orders_own_fills() -> None:
     account, buy = _traded()
     bring_in(account.journal, fill("late", broker(buy), 5, "200", GLD))
     view = account.journal.view()
-    assert _exposure(view, [view.orders[buy.client_order_id]]) == 2_000
+    assert _exposure(_leg_fills(view, [view.orders[buy.client_order_id]])) == 2_000

@@ -193,15 +193,12 @@ class OpeningAlarm:
     - `row` is the alarm's row in docs/halts-and-drills.md, word for word.
     - `waits_on` is the issue that has yet to build it, or `None` once it is built. The pull
       request that builds it takes the number out.
-    - `first_may_open` is true for an alarm not built that the owner let the first sample
-      open without. A later sample waits for it.
     - `tests_alone` names the test file of an alarm no drill can fire, which passes at every
       opening on its tests, since CI runs them on each release. It is empty for the rest.
     """
 
     row: str
     waits_on: int | None = None
-    first_may_open: bool = False
     tests_alone: str = ""
 
 
@@ -241,14 +238,14 @@ OPENING_ALARMS: tuple[OpeningAlarm, ...] = (
         "than the one stored, or the stored constraints hold none of the order's strategy or two"
     ),
     OpeningAlarm("A write of a snapshot or a halt failed"),
-    OpeningAlarm("A lone leg", waits_on=920, first_may_open=True),
+    OpeningAlarm("A lone leg a written time after its pair's first fill"),
     OpeningAlarm(
         "A lone leg after the close, which the read after the close finds where the legs of one "
         "strategy's decision have not each filled the same share of what they asked"
     ),
-    OpeningAlarm("A lone-leg time or bound is missing", waits_on=920, first_may_open=True),
+    OpeningAlarm("A lone-leg time or bound is missing"),
     OpeningAlarm("A report figure is missing"),
-    OpeningAlarm("The check of fills went silent", waits_on=920, first_may_open=True),
+    OpeningAlarm("The check of fills went silent"),
     OpeningAlarm("Execution's sync thread has finished no pass for 6 minutes"),
     OpeningAlarm("A close after a broker's trade is first planned"),
     OpeningAlarm("A close under a fired loss stop", tests_alone="tests/test_close_past_stop.py"),

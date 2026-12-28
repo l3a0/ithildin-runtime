@@ -344,6 +344,16 @@ class Account:
         except StoreError as error:
             raise shared.outage(f"the journal could not be read: {code_of(error)}") from None
 
+    def glance(self) -> View:
+        """One reading of the journal for a check that runs beside the stages and may stop none.
+
+        It is tried as `view` is. A store that does not answer raises its own
+        `StoreError`, counts on no breaker and sends no alarm, and an answer
+        clears no count.
+        """
+        shared = self._held()
+        return shared.patience.uncounted().tries(lambda: None)(shared.journal.view)
+
     def booked(self, view: View, report: Callable[[], None]) -> View:
         """`view`, or a new one where the store left an owner's blob its book waits on unread."""
         return view if view.unread is None else self.view(report, book=True)

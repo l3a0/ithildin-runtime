@@ -34,6 +34,11 @@ ROWS = [
         core.match_key("paper", RUN, datetime(2026, 11, 2, 21, 30, 1, 5, tzinfo=UTC)),
         "runs/paper/2026-11-02/match/20261102T213001.000005Z.json",
     ),
+    (core.lone_leg_prefix("paper", RUN), "runs/paper/2026-11-02/execution/lone-legs/"),
+    (
+        core.lone_leg_key("paper", RUN, datetime(2026, 11, 2, 21, 30, 1, 5, tzinfo=UTC)),
+        "runs/paper/2026-11-02/execution/lone-legs/20261102T213001.000005Z.json",
+    ),
     (core.starts_prefix("paper", RUN), "runs/paper/2026-11-02/starts/"),
     (
         core.supervisor_start_key("paper", RUN, "b00t-1", 7),

@@ -10,7 +10,7 @@ tries, and never past the moment its caller gives.
 call, where its tries give up or where the store answers, so the breaker
 counts a call and never a try. A `Conflict`, the race of two conditional
 writes, is an answer and counts nowhere, since two instances write one journal
-all day.
+all day. Neither do the lone-leg check's reads, through `Patience.uncounted`.
 """
 
 from __future__ import annotations
@@ -45,6 +45,10 @@ class Patience:
         self._retry = retry
         self._pause = pause
         self._count = count
+
+    def uncounted(self) -> Patience:
+        """The same patience on no breaker's count, for a reader that may stop no stage."""
+        return Patience(self._clock, self._retry, self._pause)
 
     def tries(self, report: Callable[[], None], until: datetime | None = None) -> Tries:
         """Tries that end at the retry's deadline, or at `until` where that comes first."""
