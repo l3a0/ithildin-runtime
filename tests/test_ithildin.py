@@ -31,6 +31,7 @@ from ithildinruntime.core import (
     LossReading,
     MatchRecord,
     Mode,
+    ReleaseTest,
     StopBlob,
     StoreUnavailable,
     StrategyHalt,
@@ -42,6 +43,7 @@ from ithildinruntime.core import (
     deploy_record_key,
     drill_faults_key,
     encode,
+    find_in,
     loss_stop_key,
     match_key,
     promotion_record_key,
@@ -810,6 +812,34 @@ def test_a_strategy_halts_clear_names_its_strategy() -> None:
     code, _, err = run(store, "halt", "clear", "--account", NAME, firing, "--reason", "confirmed")
     assert (code, err) == (ithildin.DONE, "")
     assert entries(store) == [ClearEntry(firing, None, "confirmed", BY)]
+
+
+def test_a_retired_strategys_halt_is_refused_and_nothing_is_written() -> None:
+    store = store_with_halt()
+    _held(store, through=2)
+    key = strategy_halt_key(NAME, "chan_bollinger", "supervisor", "retired", WRITTEN, 1)
+    halt = StrategyHalt(1, NAME, "chan_bollinger", "retired", "lost", "2026-11-30", WRITTEN)
+    put(store, key, encode(halt))
+    before = dict(store.blobs)
+    firing = "chan_bollinger/supervisor-retired-20261201T150000Z-1"
+    code, out, err = run(store, "halt", "clear", "--account", NAME, firing, "--reason", "why not")
+    assert code == ithildin.REFUSED and out == ""
+    assert "chan_bollinger is retired" in err and "newer registration" in err
+    assert store.blobs == before
+
+
+def test_a_retired_halt_the_supervisor_cleared_takes_the_owners_release() -> None:
+    """The supervisor's clear names no release blob, and on such an account it releases nothing."""
+    store = store_with_halt(release_needs_blob=True)
+    key = strategy_halt_key(NAME, "chan_bollinger", "supervisor", "retired", WRITTEN, 1)
+    halt = StrategyHalt(1, NAME, "chan_bollinger", "retired", "lost", "2026-11-30", WRITTEN)
+    put(store, key, encode(halt))
+    firing = "chan_bollinger/supervisor-retired-20261201T150000Z-1"
+    add(Journal(store, NAME, WRITER), ClearEntry(firing, None, "a newer sample opened", BY))
+    code, _, err = run(store, "halt", "clear", "--account", NAME, firing, "--reason", "read it")
+    assert (code, err) == (ithildin.DONE, "")
+    test = ReleaseTest(find_in(store.get), NAME, Journal(store, NAME).view().clears)
+    assert test.released(firing)
 
 
 def test_a_hold_no_pause_names_clears_once_a_match_has_run_since_it_was_written() -> None:

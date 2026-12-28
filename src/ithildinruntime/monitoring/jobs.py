@@ -39,10 +39,10 @@ The daily report's check takes four steps.
 
 The outcome match's check reads the newest record the supervisor stored under
 the entry's own run, which it writes at its start, each time the match's
-position moves and at least every `MATCH_EVERY`. A record older than
-`MATCH_BOUND` at the entry's time, none at all, or one that is no record this
-release reads, is late. The retiring check runs in the same pass and the same
-record, so the one job watches both.
+position or what the retiring check found moves and at least every
+`MATCH_EVERY`. A record older than `MATCH_BOUND` at the entry's time, none at
+all, or one that is no record this release reads, is late. The retiring check
+runs in the same pass and the same record, so the one job watches both.
 
 The comparison's check runs on shadow and on paper, outside the comparison
 itself, which pages nothing where it never ran. It takes four steps.

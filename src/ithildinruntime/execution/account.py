@@ -76,6 +76,7 @@ from .controls import Controls
 from .holds import held, holding_keys, journal_holds
 from .latch import Latch
 from .lease import AccountLease, Holder
+from .matched import MatchAge, NewestMatch
 from .order_path import (
     UNSENT,
     Named,
@@ -190,7 +191,9 @@ class Account:
     handed in every fact of it. `caller` gives the ARN STS names the process's
     login by, and only an `Account` given one pulls the kill switch for an
     order or fill it did not send, as `outside_pull` says. A backtest and a
-    replay pass none, since neither stores a switch any process reads.
+    replay pass none, since neither stores a switch any process reads. `matched`
+    gives the newest match record, whose age stops every new order past its
+    bound, and is `None` where no supervisor keeps one.
     """
 
     def __init__(
@@ -211,6 +214,7 @@ class Account:
         runner: Runner | None = None,
         breakers: Breakers | None = None,
         caller: Callable[[], str] | None = None,
+        matched: NewestMatch | None = None,
     ) -> None:
         self.alias = account
         self._mode = mode
@@ -240,7 +244,14 @@ class Account:
                 clock=clock,
                 alerts=named,
                 patience=patience,
-                controls=Controls(store, account, holding_keys(storage, account)),
+                controls=Controls(
+                    store,
+                    account,
+                    holding_keys(storage, account),
+                    None
+                    if matched is None
+                    else MatchAge(matched, clock, lambda a: alarm_of(named, a)),
+                ),
                 unstored=Unstored(journal, named, patience, storage.owner_step),
                 latch=Latch(account, journal, store, storage, patience, clock, lock),
                 lease=lease,

@@ -76,8 +76,8 @@ the judging of every later decision until it leaves flight.
    matched or not, so a halt a person cleared is never raised again for the
    same request.
 4. It records the position, the count it judged and what the retiring check
-   measured, in a `MatchRecord` at a key of its own under the run. It writes one
-   each time the position moves and at least every `MATCH_EVERY`, so monitoring
+   found, in a `MatchRecord` at a key of its own under the run. It writes one
+   each time either changes and at least every `MATCH_EVERY`, so monitoring
    can read the newest one's age.
 
 **Where a run starts.** The first run of a process reads the newest record of
@@ -87,8 +87,12 @@ match, it starts at the journal's head and judges nothing before it, since a
 request made before any check asked for its outcome is not one it can hold a
 strategy on.
 
-**The retiring check.** No registration exists yet, and #915 builds the check that
-reads one, so it records that it measured nothing, and halts nothing.
+**The retiring check.** `retiring.py` beside this module holds it. It runs after the
+match in the same pass, and its text goes in the same record, so one age says both
+ran. A check that could not run leaves no record, and the match's position is then
+recorded by the next pass that finishes. So a process that dies before that pass
+leaves the next to judge the same requests again, and a mismatch whose halt a
+person cleared in between is raised once more.
 """
 
 from __future__ import annotations
@@ -97,16 +101,19 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
+from pathlib import Path
 
 from ithildinruntime.core import (
     MATCH_EVERY,
     PORTFOLIO_STAGE,
+    REGISTRATIONS,
     RUN_RECORD_FORMAT,
     SEND_STAGE,
     TARGET_OUTPUT,
     BlobMissing,
     BlobStore,
     CodecError,
+    CostSchedule,
     Kind,
     MatchRecord,
     Mode,
@@ -114,6 +121,7 @@ from ithildinruntime.core import (
     SessionTable,
     Storage,
     StoredBlob,
+    StrategyConfig,
     TargetPortfolio,
     TimeInForce,
     decode_output,
@@ -129,10 +137,10 @@ from ithildinruntime.journal import DOUBTFUL, ENDED, DecisionEntry, Journal, Vie
 from .alarms import OUTCOME_MISMATCH
 from .deadline import DAY_ORDER_WINDOW, IN_DOUBT_LIMIT, IN_FLIGHT_AFTER_CLOSE
 from .hold import book_steps, who, write_halts
+from .retiring import Retiring
 
 __all__ = [
     "MATCH_CAUSE",
-    "RETIRING",
     "Match",
     "Unmatched",
     "in_flight_until",
@@ -142,8 +150,6 @@ __all__ = [
 
 # The cause a strategy's halt on a mismatch names, in its key and its blob.
 MATCH_CAUSE = "outcome_match"
-# What the retiring check records while no strategy has a registration.
-RETIRING = "nothing: no strategy has a registration, and #915 builds the check, so it halts nothing"
 # The states an order waits in under the supervisor's own deadline, so its request stays in flight.
 _PENDING = DOUBTFUL | {OrderState.CANCEL_SENT}
 # The states of an order the broker acknowledged and holds working, whose request on the close stays
@@ -352,7 +358,11 @@ def _why(
 
 
 class Match:
-    """The outcome match and the retiring check of one deployment's account, for one run."""
+    """The outcome match and the retiring check of one deployment's account, for one run.
+
+    `strategies` are the deployment's, and `costs` gives one's cost terms by its name, which
+    the retiring check charges. `registrations` is the folder of the release's registrations.
+    """
 
     def __init__(
         self,
@@ -367,7 +377,9 @@ class Match:
         sessions: SessionTable,
         now: Callable[[], datetime],
         alarm: Callable[[Kind, str, str], None],
-        strategies: Sequence[str],
+        strategies: Sequence[StrategyConfig],
+        costs: Callable[[str], CostSchedule],
+        registrations: Path = REGISTRATIONS,
     ) -> None:
         self._store = store
         self._storage = storage
@@ -379,15 +391,37 @@ class Match:
         self._sessions = sessions
         self._now = now
         self._alarm = alarm
-        self._strategies = tuple(strategies)
+        self._strategies = tuple(one.name for one in strategies)
         self._journal = Journal(store, account)
         # The journal position judged through, read once from the newest record.
         self._through: int | None = None
         self._recorded_at: datetime | None = None
+        # The position and the retiring check's text the last record held.
+        self._recorded: tuple[int, str] | None = None
+        self._retiring = Retiring(
+            store=store,
+            storage=storage,
+            mode=mode,
+            deployment=deployment,
+            account=account,
+            run=run,
+            today=today,
+            sessions=sessions,
+            now=now,
+            alarm=alarm,
+            strategies=strategies,
+            costs=costs,
+            folder=registrations,
+        )
 
     @property
     def through(self) -> int | None:
         return self._through
+
+    @property
+    def owes(self) -> bool:
+        """Whether the retiring check has still to judge today, which the run's stop waits on."""
+        return self._retiring.owes
 
     def run(self, *, record: bool = False) -> datetime:
         """Judge every request past the position that has left flight, then record where due.
@@ -422,9 +456,15 @@ class Match:
             self._halt(view, unmatched, now)
             checked += count
             found += unmatched
-        moved = through != self._through
         self._through = through
-        due = record or moved or self._recorded_at is None or now - self._recorded_at >= MATCH_EVERY
+        self._retiring.run()
+        reached = (through, self._retiring.text)
+        due = (
+            record
+            or reached != self._recorded
+            or self._recorded_at is None
+            or now - self._recorded_at >= MATCH_EVERY
+        )
         if due:
             done = MatchRecord(
                 format=RUN_RECORD_FORMAT,
@@ -433,16 +473,19 @@ class Match:
                 through=through,
                 checked=checked,
                 unmatched=len(found),
-                retiring=RETIRING,
+                retiring=self._retiring.text,
                 ran_at=now,
             )
             self._storage.keep(match_key(self._deployment, self._run, now), encode(done))
-            self._recorded_at = now
+            self._recorded_at, self._recorded = now, reached
         return now
 
     def _started(self, view: View) -> int:
-        """The position the newest record names, of this run or one before it, or the head."""
+        """The position the newest record names, of this run or one before it, or the head.
+
+        The retiring check goes on from the same record."""
         found = newest_match(self._store, self._deployment, self._mode, self._today)
+        self._retiring.start("" if found is None else found.retiring)
         return view.through.seq if found is None else found.through
 
     def _halt(self, view: View, unmatched: Sequence[Unmatched], now: datetime) -> None:

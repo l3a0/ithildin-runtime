@@ -209,16 +209,15 @@ class OpeningAlarm:
 # `### Alarms on a fill and a quote`, in the page's order.
 OPENING_ALARMS: tuple[OpeningAlarm, ...] = (
     OpeningAlarm("A strategy's outcome match found a dropped or duplicated outcome"),
-    OpeningAlarm(
-        "A strategy's retiring result was reached, or its measure could not be computed",
-        waits_on=915,
-    ),
+    OpeningAlarm("A strategy's retiring result was reached, or its measure could not be computed"),
+    OpeningAlarm("A session's retiring check could not be measured, which alone halts nothing"),
     OpeningAlarm(
         "A retiring check, an outcome match, or the check of orders back to their causes has "
-        "stopped",
-        waits_on=915,
+        "stopped"
     ),
-    OpeningAlarm("An invalid stress move, or a lost registration", waits_on=915),
+    OpeningAlarm("An invalid stress move, or a lost registration"),
+    OpeningAlarm("A strategy's registered sample ended"),
+    OpeningAlarm("The journal and the stored records name different open samples"),
     OpeningAlarm(
         "An adding order the gate passed has no finite positive worst loss journaled",
         tests_alone="tests/test_journal_initial_risk.py",
@@ -254,7 +253,7 @@ OPENING_ALARMS: tuple[OpeningAlarm, ...] = (
     OpeningAlarm("A close after a broker's trade is first planned"),
     OpeningAlarm("A close under a fired loss stop", tests_alone="tests/test_close_past_stop.py"),
     OpeningAlarm(
-        "A close of a strategy its retiring check switched off", waits_on=33, first_may_open=True
+        "A close of a strategy its retiring check halted", tests_alone="tests/test_send_close.py"
     ),
     OpeningAlarm("A leg of a close stays open"),
 )

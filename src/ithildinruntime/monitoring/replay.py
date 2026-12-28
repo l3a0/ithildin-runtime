@@ -80,7 +80,8 @@ carries. These explain one.
    explains none in the orders or verdicts of a `close`, which goes out past it.
    So a close pages where it was held because the stop could not be read,
    because the store refused a firing's writes, or because a halt of its
-   strategy stood, which the replay does not read. So does one a switch-on
+   strategy, other than the retiring check's at its limit, or an old match
+   record stood, which the replay does not read. So does one a switch-on
    between the decision's time and its close ended.
 3. A strategy switched off before the decision and not back on explains a
    difference where shadow stopped in that strategy's orders or verdicts

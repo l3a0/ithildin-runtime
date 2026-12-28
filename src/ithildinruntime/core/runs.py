@@ -74,13 +74,14 @@ contract-suite run started on the run's day before the open is the run's own.
 
 `MATCH_EVERY` is how often the supervisor records a run of the outcome match
 while nothing new moves its position, and `MATCH_BOUND` how old the newest record
-may be when monitoring reads it at a decision or a ping-only entry. Six records
-fit inside the bound, so one write the store refused pages nothing.
+may be when monitoring reads it at a decision or a ping-only entry, and when
+execution reads it before an order. Six records fit inside the bound, so one
+write the store refused pages nothing.
 
 `newest_match` finds the newest such record of a deployment, in the run of a
 given day or one up to `MATCH_LOOK_BACK` before it. The supervisor's first match
-run of a process starts from it, and `ithildin halt clear` reads it before it
-clears a hold.
+run of a process starts from it, execution asks its age before an order, `ithildin
+halt clear` reads it before it clears a hold, and `ithildin status` shows it.
 
 `KILL_SWITCH_CANCELS` is how many cancels the kill switch's pass sends one order
 in one pull, a cancel the broker refused counting as one, before it leaves the
@@ -353,8 +354,9 @@ class MatchRecord(_Record):
       none past it has. A request still in flight holds it below its entry.
     - `checked` is how many requests this run judged, and `unmatched` how many
       of those it found with no outcome, whose strategies it halted.
-    - `retiring` says what the retiring check measured. While no registration
-      exists it measured nothing, and it halts nothing.
+    - `retiring` says where the retiring check left the sample it judges for
+      each strategy, in the text `core.retiring` writes and reads. An older
+      release's text reads as no place.
     - `ran_at` is when the run finished.
     """
 

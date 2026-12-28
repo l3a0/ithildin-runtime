@@ -40,6 +40,8 @@ then the row moves to that one. Five rows did. PR #363 added `by` to `clear` and
 `cancel` repeat a refused or lost one, PR #881 widened the orders a `lost` may
 name, and PR #896 let a `clear` end a `disputed_fill`, and in all three the entry
 does not say which case it is.
+The two sample kinds moved as well, to the release that first holds a strategy to its
+registration's limit, since the one before it reads both and checks nothing.
 Otherwise a kind whose fields change is a new kind with a row of its own.
 
 The table does not cover an account's caps, whose fields an older release may
@@ -82,9 +84,10 @@ _DAY_LOST = 881
 _ENDED_DISPUTE = 896
 # #152's first pull request reads a `close` one release before the send stage writes it.
 _CLOSE = 921
-# #910's pull request reads a registered sample's opening and its end one release before
-# `ithildin sample open` writes the one and #915's supervisor the other.
-_SAMPLE = 924
+# #910's pull request reads a registered sample's opening and its end, and #915's builds the
+# retiring check. A release between the two reads both kinds and holds no strategy to its limit, so
+# a journal that holds either asks for the later one.
+_SAMPLE = 936
 
 READERS: Mapping[str, int] = MappingProxyType(
     {
