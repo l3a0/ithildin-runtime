@@ -686,8 +686,7 @@ def _account(
                 "a new registration with a new date"
             )
         mine = _opened(store, account, name)
-        # The runbook tells a missed session's cases apart by the two lines below, so they do not
-        # wait for `main` to be read.
+        # Said even where `main` could not be read, since the bucket alone answers it.
         if mine is None:
             answers.holds(f"no opening of {name} was begun")
         elif registration is not None and mine.registration_sha256 != registration.sha256:

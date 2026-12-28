@@ -5251,16 +5251,19 @@ A route that changes during the sample asks for no drill, so its next page is th
 
 #### When the session was missed
 
-An opening is journaled before 09:00 New York time on the day it names, or never. Run step 4's command, which prints the line that names the case below. Where it prints none of the three, merge and withdraw nothing until what it says is settled. Unless the third case holds, switch the strategy off again before that session's first decision. One left on can enter a position, and the next opening then waits until it is flat.
+An opening is journaled before 09:00 New York time on the day it names, or never.
 
-1. **`no opening of <name> was begun`.** Nothing was spent. The owner merges a new registration naming a later session, and an end file for the old one whose cause is `never_opened`.
-2. **`an opening of <name> was begun`, and has no entry.** Do the same, and once the missed session has closed run:
+1. **Switch the strategy off** before that session's first decision, unless step 4's command above prints `nothing to do: entry <n> opened the sample`. One left on can enter a position, and the next opening then waits until it is flat.
+2. **Once that session has closed, run the withdrawal.** It reads the journal, closes an opening that was begun and never journaled, and says so where there is none to close:
 
    ```bash
    uv run --locked --extra ithildin ithildin sample withdraw --registration <name> --reason "<why>"
    ```
 
-3. **`nothing to do: entry <n> opened the sample`.** The sample is open, unless the line names an entry that ended it, and paper then did not trade that session. Switch the strategy on again if a step here switched it off. What stopped the session decides how it counts, as the table on what pauses a sample says in [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it). Withdraw nothing.
+3. **Do what its last line calls for.**
+   - `withdrew the opening`, `was withdrawn` or `no opening of <name> was begun`: the sample never opened. The owner merges a new registration naming a later session, and an end file for the old one whose cause is `never_opened`.
+   - `entry <n> opened the sample`: the sample opened, and paper then did not trade that session. Unless it has ended, switch the strategy on again if a step here switched it off. What stopped the session decides how it counts, as the table on what pauses a sample says in [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it).
+   - Any other line: merge nothing until what it says is settled, and run it again.
 
 ### Read the broker's clock offsets on paper
 

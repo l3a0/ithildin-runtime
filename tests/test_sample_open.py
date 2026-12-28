@@ -585,20 +585,21 @@ def test_a_refusal_names_the_command_that_goes_with_it(
     assert command in line
 
 
-def test_a_check_after_a_missed_session_tells_the_three_cases_apart(world: World) -> None:
+def test_a_withdrawal_after_a_missed_session_says_whether_the_sample_opened(world: World) -> None:
     """docs/what-a-person-runs.md's `#### When the session was missed` reads these lines."""
-    lines = (
-        "holds: no opening of chan-1 was begun",
-        "note: an opening of chan-1 was begun",
-        "nothing to do: entry 2 opened the sample",
-    )
-    said = []
-    for step in (lambda: None, lambda: _begun(world), lambda: add(world.journal(), _entry(NAME))):
-        step()
-        world.now = LATE
-        out = world.open("--check")[1]
-        said.append([one in out for one in lines])
-    assert said == [[True, False, False], [False, True, False], [False, False, True]]
+
+    def last_line() -> str:
+        _, out, err = world.withdraw()
+        return (out + err).splitlines()[-1]
+
+    world.now = LATE
+    assert "no opening of chan-1 was begun" in last_line()
+    _begun(world)
+    assert "withdrew the opening of chan-1" in last_line()
+    assert "chan-1 was withdrawn" in last_line()
+    del world.paper.blobs[ENDED_KEY]
+    add(world.journal(), _entry(NAME))
+    assert "entry 2 opened the sample chan-1" in last_line()
 
 
 @pytest.mark.parametrize("begun", [False, True])
