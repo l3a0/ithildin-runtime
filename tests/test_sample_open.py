@@ -28,6 +28,7 @@ from ithildinruntime.core import (
     PAPER_GAPS,
     DrillRecord,
     Halt,
+    KeyExists,
     OpeningAlarm,
     SampleNeverOpened,
     SampleOpened,
@@ -595,11 +596,13 @@ def test_a_withdrawal_after_a_missed_session_says_whether_the_sample_opened(worl
     world.now = LATE
     assert "no opening of chan-1 was begun" in last_line()
     _begun(world)
+    assert "an opening of chan-1 was begun" in world.open("--check")[1]
     assert "withdrew the opening of chan-1" in last_line()
     assert "chan-1 was withdrawn" in last_line()
     del world.paper.blobs[ENDED_KEY]
     add(world.journal(), _entry(NAME))
     assert "entry 2 opened the sample chan-1" in last_line()
+    assert "nothing to do: entry 2 opened the sample chan-1" in world.open("--check")[1]
 
 
 @pytest.mark.parametrize("begun", [False, True])
@@ -1378,6 +1381,36 @@ def test_a_withdrawal_that_would_hide_a_sample_is_refused(
     stood = dict(world.paper.blobs)
     code, _, err = world.withdraw()
     assert code == ithildin.REFUSED and words in err and world.paper.blobs == stood
+
+
+@pytest.mark.parametrize(
+    ("error", "code", "words"),
+    [
+        (KeyExists(ENDED_KEY, "412"), ithildin.REFUSED, "was stored by another writer just now"),
+        (
+            StoreUnavailable(ENDED_KEY, "503 SlowDown"),
+            ithildin.UNREACHABLE,
+            f"{ENDED_KEY} may not have been stored",
+        ),
+        (
+            StoreUnavailable(ENDED_KEY, "403 AccessDenied"),
+            ithildin.REFUSED,
+            f"{ENDED_KEY} was not stored",
+        ),
+    ],
+)
+def test_a_withdrawal_the_store_did_not_take_never_says_it_was_made(
+    error: Exception, code: int, words: str, world: World
+) -> None:
+    class Deaf(Memory):
+        def create(self, key: str, data: bytes, sha256: str) -> str:
+            raise error
+
+    _begun(world)
+    world.now = LATE
+    world.paper = Deaf(world.paper.blobs)
+    got, out, err = world.withdraw()
+    assert got == code and words in err and "withdrew" not in out + err
 
 
 @pytest.mark.parametrize("name", ["", "Chan", "chan.end", "../chan"])

@@ -2240,6 +2240,22 @@ def test_the_alarms_an_opening_needs_are_the_docs_rows_in_the_docs_order() -> No
         assert row == alarm.row or row.startswith(f"{alarm.row}. "), row
 
 
+def test_the_alarms_that_hold_every_sample_are_those_915_builds() -> None:
+    # An alarm marked built with nothing behind it would let a sample open that no one watches.
+    # The pull request that builds one takes it off this list.
+    waits = {
+        alarm.row: alarm.waits_on
+        for alarm in OPENING_ALARMS
+        if alarm.waits_on is not None and not alarm.first_may_open
+    }
+    assert waits == {
+        "A strategy's retiring result was reached, or its measure could not be computed": 915,
+        "A retiring check, an outcome match, or the check of orders back to their causes has "
+        "stopped": 915,
+        "An invalid stress move, or a lost registration": 915,
+    }
+
+
 def test_an_alarm_the_first_sample_may_lack_is_one_not_built() -> None:
     for alarm in OPENING_ALARMS:
         assert alarm.waits_on is not None or not alarm.first_may_open, alarm.row

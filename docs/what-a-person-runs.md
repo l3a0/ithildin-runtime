@@ -475,7 +475,7 @@ This journals a `strategy_on` naming the version of the off switch it deletes, t
 
 Where the strategy is still closing and no order of the close may still fill, the switch-on ends the close, and the command says so. Once nothing else stops the account, the next decision then trades from what the strategy still holds to its full target. So to close the whole position, leave the strategy off until `ithildin status` says the close is done.
 
-A strategy that its registration's retiring check retired can be switched on and still sends no order, because its halt stands until a newer registration's sample opens. `ithildin sample open` needs the strategy switched on, so refusing here would leave neither command possible. The command names that halt, and says it did not check whether `main` holds a newer registration.
+A strategy that its registration's retiring check retired can be switched on and still sends no order, because its halt stands until a newer registration's sample opens. The command refuses while such a strategy is still closing what a broker's own trade left it, because ending that close would leave the position with no exit. `ithildin sample open` needs the strategy switched on, so refusing here would leave neither command possible. The command names that halt, and says it did not check whether `main` holds a newer registration.
 
 On a live account only the owner may. On shadow and paper the operator may too, through a role the bucket's `off_switch_clearer_arns` names, and shadow has no operator's role until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds it.
 
@@ -5222,7 +5222,7 @@ Two things no command checks. Each is done once, and its result goes as a dated 
 #### Open it
 
 1. **Check the comments the registration links**, before the merge. Each has to be on [#46](https://github.com/l3a0/ithildin-runtime/issues/46), written by the owner for this strategy and sample, dated before the day the sample opens, and not edited since. The command reads that a link is there and not what it says.
-2. **Switch the strategy off once it is flat.** A sample opens from flat, and a strategy left on can enter a position on any day before the opening. A switch-off closes no position, so wait until Alpaca's site shows no position and no open order in its instruments. `ithildin status` prints neither. Where another strategy trades the same instrument, the site cannot tell the two apart. Step 4's check can, once the registration is on `main`, so its date must then leave time for this one to become flat. Then run:
+2. **Switch the strategy off once it is flat.** A sample opens from flat, and a strategy left on can enter a position on any day before the opening. A switch-off closes no position, so wait until Alpaca's site shows no position and no open order in its instruments. `ithildin status` prints neither, apart from what a close after a broker's own trade has left. Where another strategy trades the same instrument, the site cannot tell the two apart. Step 4's check can, once the registration is on `main`, so its date must then leave time for this one to become flat. Then run:
 
    ```bash
    uv run --locked --extra ithildin ithildin strategy off --account paper1 --strategy <strategy> --reason "a registered sample opens from flat"
@@ -5256,7 +5256,7 @@ A route that changes during the sample asks for no drill, so its next page is th
 
 An opening is journaled before 09:00 New York time on the day it names, or never.
 
-1. **Switch the strategy off** before that session's first decision, unless step 4's command above prints `nothing to do: entry <n> opened the sample`. One left on can enter a position, and the next opening then waits until it is flat.
+1. **If the strategy is on, switch it off** before that session's first decision, unless step 4's command above prints `nothing to do: entry <n> opened the sample`. One left on can enter a position, and the next opening then waits until it is flat. One already off stays as it is, because a second switch-off ends a close after a broker's own trade.
 2. **Once that session has closed, run the withdrawal.** It reads the journal, closes an opening that was begun and never journaled, and says so where there is none to close:
 
    ```bash
@@ -5265,7 +5265,7 @@ An opening is journaled before 09:00 New York time on the day it names, or never
 
 3. **Do what its last line calls for.**
    - `withdrew the opening`, `was withdrawn` or `no opening of <name> was begun`: the sample never opened. The owner merges a new registration naming a later session, and an end file for the old one whose cause is `never_opened`.
-   - `entry <n> opened the sample`: the sample opened, and paper then did not trade that session. Unless it has ended, switch the strategy on again if a step here switched it off. What stopped the session decides how it counts, as the table on what pauses a sample says in [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it).
+   - `entry <n> opened the sample`, or `ended another way`: the sample opened, and paper then did not trade that session. Step 4's check names the entry that ended it, if one has. Where none has, switch the strategy on again if a step here switched it off. What stopped the session decides how it counts, as the table on what pauses a sample says in [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it).
    - Any other line: merge nothing until what it says is settled, and run it again.
 
 ### Read the broker's clock offsets on paper

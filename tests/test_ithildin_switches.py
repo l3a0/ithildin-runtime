@@ -1625,6 +1625,19 @@ def test_a_strategy_on_passes_a_retirement_and_says_what_ends_it() -> None:
     assert "Not checked: whether main holds one" in out
 
 
+def test_a_strategy_on_never_ends_the_close_of_a_retired_strategy() -> None:
+    """Its halt stops every later order, so what the close left would have no exit."""
+    store = ready()
+    _closing(store)
+    put(store, strategy_halt_key(NAME, CHAN, "supervisor", "retired", AT, 1), b"{}")
+    stood = dict(store.blobs)
+    code, _, err = run(
+        store, "strategy", "on", "--account", NAME, "--strategy", CHAN, "--reason", "r"
+    )
+    assert code == ithildin.REFUSED and store.blobs == stood
+    assert "is closing what the broker's own trade left it" in err and "supervisor-retired" in err
+
+
 def test_a_switch_off_that_lands_after_the_ons_read_keeps_the_strategy_off() -> None:
     store = NoDelete(ready().blobs)
     store.answer = None

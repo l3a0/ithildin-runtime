@@ -813,7 +813,8 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
     ends that one, and the opening needs the strategy switched on, so refusing
     here would leave neither possible. It refuses one with an order of a close at
     the broker or unanswered too, since its fill would land in the target the next
-    decision reopens. Otherwise it ends a close still under way, and says so.
+    decision reopens, and a retired one still closing, since nothing would then
+    sell what is left. Otherwise it ends a close still under way, and says so.
     """
     _named(account, strategy, stopping=False)
     by = _caller(tools)
@@ -837,6 +838,14 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
         ends = closing is not None and closing.left != () and not closing.declined
         if done is None:
             _no_close_order(account, strategy, view)
+            if retired and ends:
+                raise Refused(
+                    f"{strategy} is closing what the broker's own trade left it, and "
+                    f"{', '.join(retired)} retired it. A switch-on would end the close, and that "
+                    "halt then stops every order, so nothing would sell what is left. Leave the "
+                    f"strategy off. `ithildin status --account {account.name}` says when the "
+                    "close is done"
+                )
             record = StrategyOnEntry(strategy, stored.etag, stored.stored_at, reason, by)
             _bounds(record)
             try:

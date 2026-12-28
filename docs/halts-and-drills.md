@@ -834,7 +834,7 @@ A registered sample is a paper run whose hypothesis is committed in writing befo
 | The check of fills went silent | [#920](https://github.com/l3a0/ithildin-runtime/issues/920) |
 | A close of a strategy its retiring check switched off | [#33](https://github.com/l3a0/ithildin-runtime/issues/33) |
 
-The price of opening without them is that nobody is told of a lone leg until the read after that session's close, and that no page says a retired strategy's position is being closed.
+The price of opening without them is that one trade the broker makes itself ends the first sample with no verdict, and every session before it is lost.
 
 The price of one drill for a route is that a page's own words reach a phone for the first time when its alarm fires for real, and that a permission only one alarm needs can be missed. The comparison also sees the repository and not the files on a VM, which [#505](https://github.com/l3a0/ithildin-runtime/issues/505) records. And it leaves out what every process of the image or the host shares, such as the `Dockerfile` and its packages, the host's users, folders and firewall, its signed calls to AWS, and the settings of the bucket and of the store that holds the address. A change to one of those can break a route with no drill asked for.
 
