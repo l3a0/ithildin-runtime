@@ -1285,13 +1285,14 @@ A second load by the same strategy and written test names the newest earlier one
 7. After the last repeat, never before one, [list every load](#list-a-load), a failed one included, in the pull request that reports the result.
 8. Keep each work folder until that pull request has merged. It holds the vendor's prices and `log.txt`, whose lines can hold paths and prices, so nothing in it goes in this repository, an issue or a pull request.
 
-When the run stops, whatever it printed, run step 3's command and look in the newest load's work folder. The table below alone says whether the window may be loaded again. Once the bucket holds a result it never may. The command that sends a saved file loads nothing, whatever it prints.
+Once a run has printed `the result is saved`, or the bucket holds a result, the window is never loaded again, wherever the saved file is now. After any other stop, run step 3's command and look in the work folder of every try. The table below then says whether the window may be loaded again. The command that sends a saved file loads nothing, whatever it prints.
 
 **Table:** Whether the window may be loaded again
 
 | The newest load step 3's command lists | What the work folders hold | May it be loaded again? |
 | --- | --- | --- |
-| None | Anything | Yes, once what stopped the run is mended. Where the run said a record may still land, run step 3's command once more first |
+| None | No folder holds a load's mark, a file such as `load-000001` | Yes, once what stopped the run is mended. Where the run said a record may still land, run step 3's command once more first |
+| None | A folder holds a load's mark | No. A record is gone from the bucket, so stop and tell the owner |
 | A load, such as number 1 | A folder holds its mark, `load-000001`, and no file whose name starts with `000001` | Yes, as a repeat, once its run has ended and the fault is mended |
 | A load, such as number 1 | The folder with its mark also holds a file whose name starts with `000001` | No. Send `000001.json`. Where there is none, stop and tell the owner |
 | A load, such as number 1 | No folder holds its mark | No. Stop and tell the owner |
@@ -1303,7 +1304,7 @@ When the run stops, whatever it printed, run step 3's command and look in the ne
 | The checkout is at another commit, the work folder is not empty or is inside a git checkout, or no AWS login was found | Mend it, and run again |
 | Uncommitted changes | Make a fresh checkout at the commit step 2 names. Committing them would leave the commit the merge approved |
 | The list or the written test differs from GitHub's `main` | A merge changed one of them. Where it was the list, a pull request adds a dated line under `## Mends` of the written test. Then start again at step 2 |
-| Any other refusal before `load <number> is recorded` | [When a load is refused](#when-a-load-is-refused) says what each asks |
+| Any other refusal before `load <number> is recorded` | [When a load is refused](#when-a-load-is-refused) says what each asks. Where a row there asks for a repeat, the table above decides instead |
 | The run is void, or an error's name alone, such as `OSError` for a full disk, before `the result is saved` | Find the fault under [the rules for a void run](../research/chan_bollinger/later_years.md#what-is-saved-and-what-may-be-repeated), which bar working out a result from its folder. Where the cause is the machine or the network, mend it. Where the cause is in the code, a pull request mends it and adds a dated line under `## Mends` of the written test. After its merge start again at step 2, whose command then names the mended commit. Where it is neither, stop and tell the owner |
 | Nothing, because the machine stopped, or `stopped by hand` | Read the table above |
 | The load it follows is still running | Let that run end |
@@ -1362,7 +1363,7 @@ Every refusal of a load comes before a price is read. A run already under way ca
 | The folder the step copies files into is not empty | Give it a new empty folder. Leave the copy of the lake alone |
 | This load's record would not read back | Nothing was stored. Mend the cause, such as a written test whose file name holds a character that cannot be printed |
 | The lake lacks a session, or holds bars from another file than the window names | Copy the right lake, or add a window on the new file |
-| The store gave no answer to the record | Run the command above. A record that landed late counts as a load, so the next try names it, and why. The one test of chan_bollinger goes by [its own table](#run-the-one-test-of-chan_bollinger-on-later-years) instead |
+| The store gave no answer to the record | Run the command above. A record that landed late counts as a load, so the next try names it, and why |
 | The lake's manifest changed, or a file of the lake is gone or damaged, since the load was recorded | The record stays and counts. Leave the folder alone during a run, and repeat the load with the reason. The one test of chan_bollinger reads the manifest once, so it meets a change only where a file it still has to read is gone or differs |
 | A read is outside the record, or would open quotes | The run asked for a session, an instrument or a file the record does not name, or `data/splits.csv` has no row covering a pair of raw bars, which data would check against a day's quotes. Report no figure, and mend the cause |
 
