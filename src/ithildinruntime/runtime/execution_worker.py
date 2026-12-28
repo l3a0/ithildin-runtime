@@ -139,6 +139,7 @@ from ithildinruntime.execution.brokers.prices import StoredPrices
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.close import CloseStage
 from ithildinruntime.execution.lease import MARGIN, PERIOD
+from ithildinruntime.execution.lone_leg import LoneLegCheck
 from ithildinruntime.execution.recover import RecoverStage
 from ithildinruntime.execution.runner import Runner
 from ithildinruntime.execution.send import SendStage
@@ -444,6 +445,19 @@ class ExecutionWorker:
             release=release,
             config_hashes=dict(hashes),
         )
+        # The timed lone-leg check, in the sync thread's loop. A backtest's clock jumps from one
+        # decision to the next, and monitoring reads no job's age there, so it runs none.
+        self._lone_leg: Callable[[], object] = lambda: None
+        if mode != Mode.BACKTEST:
+            self._lone_leg = LoneLegCheck(
+                self.account,
+                storage,
+                clock,
+                strategies=table.strategies,
+                decisions=decisions,
+                deployment=deployment,
+                run=run,
+            )
         self._watch = SyncWatch(
             lambda alarm: self.account.alarm(alarm, lambda: None),
             process,
@@ -611,7 +625,9 @@ class ExecutionWorker:
             self._wake.clear()
             return ending.is_set()
 
-        SyncThread(self.sync, self._watch, wait=wait, ending=ending.is_set).run()
+        SyncThread(
+            self.sync, self._watch, wait=wait, ending=ending.is_set, check=self._lone_leg
+        ).run()
 
     def _start(self, loop: ReceiveLoop, ending: threading.Event) -> None:
         """Run the start's lookups once the loop has started, and page any fault they meet."""

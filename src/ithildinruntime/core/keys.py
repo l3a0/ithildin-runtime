@@ -79,6 +79,8 @@ __all__ = [
     "pin_change_key",
     "ping_entry_key",
     "plan_key",
+    "lone_leg_key",
+    "lone_leg_prefix",
     "match_key",
     "match_keys",
     "match_prefix",
@@ -294,12 +296,13 @@ def match_key(deployment: str, run: str, at: datetime) -> str:
     return f"{match_prefix(deployment, run)}{utc_time_part(at)}.json"
 
 
-# The name `match_key` and `drill_record_key` give a record under its folder.
+# The name `match_key`, `lone_leg_key` and `drill_record_key` give a record under its folder.
 _MATCH_NAME = re.compile(r"[0-9]{8}T[0-9]{6}\.[0-9]{6}Z\.json")
 
 
 def match_keys(keys: list[str], prefix: str) -> list[str]:
-    """The keys under `prefix` that `match_key` or `drill_record_key` builds, in order.
+    """The keys under `prefix` that `match_key`, `lone_leg_key` or `drill_record_key` builds,
+    in order.
 
     Another role's grant on a stage's folder can reach a deeper key under
     `match/`, since a wildcard in a resource crosses `/`, so a reader takes only
@@ -353,6 +356,17 @@ def supervisor_start_key(deployment: str, run: str, boot: str, count: int) -> st
 def execution_instance_prefix(deployment: str, run: str, instance: str) -> str:
     """The folder of one execution instance's records in a run, named by its container."""
     return f"{_run_prefix(deployment, run)}/execution/instances/{_name(instance, 'instance')}/"
+
+
+def lone_leg_prefix(deployment: str, run: str) -> str:
+    """The folder of a run's records of the timed lone-leg check, which a reader lists for the
+    newest. It sits under `execution/`, where execution's role may already create."""
+    return f"{_run_prefix(deployment, run)}/execution/lone-legs/"
+
+
+def lone_leg_key(deployment: str, run: str, at: datetime) -> str:
+    """Execution's record of one run of the timed lone-leg check, finished at `at`."""
+    return f"{lone_leg_prefix(deployment, run)}{utc_time_part(at)}.json"
 
 
 def execution_start_key(deployment: str, run: str, instance: str, at: datetime) -> str:

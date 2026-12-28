@@ -61,6 +61,7 @@ from ithildinruntime.core.budget import instance_share
 from ithildinruntime.execution.breaker import CANCEL_STEP
 from ithildinruntime.execution.brokers.faults import EditCash, Faults
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
+from ithildinruntime.execution.lone_leg import LoneLegCheck
 from ithildinruntime.journal import Journal, OpeningEntry, StopFiredEntry, record_of
 from ithildinruntime.runtime import execution_worker
 from ithildinruntime.runtime.data_worker import DATA_ROW
@@ -735,6 +736,28 @@ def test_the_worker_hands_its_account_the_mode_that_sets_a_pages_step_at_the_bro
         assert worker.account.site(step) == NO_SITE[0].upper() + NO_SITE[1:]
     else:
         assert worker.account.site(step) == step
+
+
+def test_the_sync_threads_loop_runs_the_lone_leg_check_and_a_backtest_runs_none(
+    case: Case,
+) -> None:
+    case.opened()
+    for mode, kind in ((Mode.SHADOW, True), (Mode.PAPER, True), (Mode.BACKTEST, False)):
+        worker = case.worker(mode)
+        assert isinstance(worker._lone_leg, LoneLegCheck) is kind
+    worker = case.worker(Mode.SHADOW)
+    ending, ran = threading.Event(), []
+    worker._lone_leg = lambda: ran.append(1)
+
+    class _Started:
+        def wait_started(self, seconds: float) -> bool:
+            # The process ends as the first pass starts, so the loop runs its check once.
+            worker.sync = lambda _: ending.set()  # type: ignore[assignment]
+            worker._wake.set()
+            return True
+
+    worker._sync(_Started(), ending)  # type: ignore[arg-type]
+    assert ran == [1]
 
 
 def test_the_shadow_worker_hands_only_its_kill_switch_a_builder_no_drill_blob_halts(

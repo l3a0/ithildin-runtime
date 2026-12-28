@@ -884,6 +884,7 @@ A create-only write that S3 refuses, whose stored SHA-256 differs from the write
 | A component's restart cap record, which the host's failure handler alone creates, under the VM's own role, beside the run's halt | `runs/<deployment>/<run>/caps/<component>.json` |
 | A supervisor's start record, one per start of the supervisor on a boot of its machine whose hold finished | `runs/<deployment>/<run>/starts/<boot>/<count>.json`, with the count padded to six digits |
 | An execution start's record, an `ExecutionStart`, naming its count of restarts, whether it came up halted and how long it took from the unit's start to serving the kill switch | `runs/<deployment>/<run>/execution/instances/<container>/starts/<UTC time>.json` |
+| Execution's record of one run of the check for a lone leg, a `LoneLegRun`, naming the journal entry it read through and how many pairs were lone past their written time | `runs/<deployment>/<run>/execution/lone-legs/<UTC time>.json` |
 | The supervisor's record of one run of the outcome match and the retiring check, which only its role may create | `runs/<deployment>/<run>/match/<UTC time>.json` |
 | A stage's decision result, which holds its halt when it has one | `runs/<deployment>/<run>/<decision>/<stage>/result.json` |
 | A stage's output file, including data's snapshot, alpha's forecast and its signal records, risk's constraints, portfolio construction's target and the record of how it was sized, and monitoring's report | `runs/<deployment>/<run>/<decision>/<stage>/<name>.json` |

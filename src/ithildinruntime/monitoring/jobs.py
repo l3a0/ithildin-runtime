@@ -5,8 +5,9 @@ it runs` asks monitoring to read the age of each such job and page one past its
 bound, because a ping says only that a decision finished. `JobAges` runs each
 job's check at every decision and every ping-only entry, before the ping, and
 pages what it finds. The daily report is the first job, the outcome match
-with the retiring check the second, as `MatchJob` says, and the comparison with
-a replay the third, as `ReplayJob` says.
+with the retiring check the second, as `MatchJob` says, the timed lone-leg check
+the third, as `LoneLegJob` says, and the comparison with a replay the fourth, as
+`ReplayJob` says.
 
 1. **A job says what it owes at an entry's time.** Its `late` gives `None`
    where nothing is owed or what is owed has run, a `Late` where it has not,
@@ -44,6 +45,12 @@ position moves and at least every `MATCH_EVERY`. A record older than
 release reads, is late. The retiring check runs in the same pass and the same
 record, so the one job watches both.
 
+The timed lone-leg check's works the same way, over the records execution stores
+under the entry's own run at least every `LONE_LEG_EVERY`, held to
+`LONE_LEG_BOUND`. The check stores no record of a run that could not read the
+journal, so such a run counts as none. A record the store does not give, or a
+folder it does not list, is late too, rather than one monitoring cannot tell of.
+
 The comparison's check runs on shadow and on paper, outside the comparison
 itself, which pages nothing where it never ran. It takes four steps.
 
@@ -76,6 +83,7 @@ from datetime import date, datetime, timedelta
 from typing import NamedTuple, Protocol
 
 from ithildinruntime.core import (
+    LONE_LEG_BOUND,
     MATCH_BOUND,
     MONITORING_STAGE,
     REPLAY_OUTPUT,
@@ -88,6 +96,7 @@ from ithildinruntime.core import (
     DecisionResult,
     Halt,
     Kind,
+    LoneLegRun,
     MatchRecord,
     Mode,
     Plan,
@@ -96,6 +105,7 @@ from ithildinruntime.core import (
     code_of,
     decode,
     load_sessions,
+    lone_leg_prefix,
     match_keys,
     match_prefix,
     output_key,
@@ -107,7 +117,7 @@ from ithildinruntime.core import (
     sha256_of,
 )
 
-from .alarms import JOB_UNREAD, MATCH_LATE, REPLAY_LATE, REPORT_LATE
+from .alarms import JOB_UNREAD, LONE_LEG_CHECK_LATE, MATCH_LATE, REPLAY_LATE, REPORT_LATE
 from .pages import Pages
 
 __all__ = [
@@ -115,6 +125,7 @@ __all__ = [
     "Job",
     "JobAges",
     "Late",
+    "LoneLegJob",
     "MatchJob",
     "Owed",
     "ReplayJob",
@@ -283,28 +294,16 @@ class MatchJob:
         self._run = run
 
     def late(self, at: datetime) -> Late | None:
-        prefix = match_prefix(self._deployment, self._run)
-        try:
-            keys = match_keys(self._store.list(prefix, None), prefix)
-        except StoreError as error:
-            raise Unread("records", f"{prefix} could not be listed: {code_of(error)}") from None
-        if not keys:
+        record = _newest(self._store, match_prefix(self._deployment, self._run), MatchRecord)
+        if record is None:
             return Late(
                 "none",
                 f"the outcome match has stored no record of {self._run} by the entry of "
                 f"{at:%Y-%m-%dT%H:%M}Z, so nothing judges whether each request ended in an "
                 "outcome, and the retiring check has not run",
             )
-        key = keys[-1]
-        try:
-            record = decode(self._store.get(key), MatchRecord)
-        except BlobMissing:
-            # A listed record no read finds is gone or not yet readable, which the next entry reads.
-            raise Unread("record", f"{key} was listed and could not be read") from None
-        except StoreError as error:
-            raise Unread("record", f"{key} could not be read: {code_of(error)}") from None
-        except CodecError as error:
-            return Late("unreadable", f"{key} is no match record this release reads: {error}")
+        if isinstance(record, Late):
+            return record
         if at - record.ran_at <= MATCH_BOUND:
             return None
         minutes = int((at - record.ran_at).total_seconds() // 60)
@@ -315,6 +314,74 @@ class MatchJob:
             f"{at:%Y-%m-%dT%H:%M}Z, past their bound of {int(MATCH_BOUND.total_seconds() // 60)} "
             f"minutes, having judged through journal entry {record.through}",
         )
+
+
+class LoneLegJob:
+    """Execution's timed lone-leg check, whose newest record of the run is owed."""
+
+    name = "lone-leg"
+    kind = LONE_LEG_CHECK_LATE
+
+    def __init__(self, store: BlobStore, *, deployment: str, run: str) -> None:
+        self._store = store
+        self._deployment = deployment
+        self._run = run
+
+    def late(self, at: datetime) -> Late | None:
+        prefix = lone_leg_prefix(self._deployment, self._run)
+        try:
+            found = _newest(self._store, prefix, LoneLegRun)
+        except Unread as unread:
+            # design.md reads a last run nobody can read as past the bound, so this alarm says so
+            # rather than the one on a job monitoring cannot tell of.
+            return Late(
+                unread.name,
+                "the last run of execution's timed lone-leg check cannot be read, so it reads as "
+                f"past its bound: {unread.reason}",
+            )
+        if found is None:
+            return Late(
+                "none",
+                f"execution's timed lone-leg check has stored no record of {self._run} by the "
+                f"entry of {at:%Y-%m-%dT%H:%M}Z, so nothing pages a lone leg before the read "
+                "after the close",
+            )
+        if isinstance(found, Late):
+            return found
+        if at - found.ran_at <= LONE_LEG_BOUND:
+            return None
+        minutes = int((at - found.ran_at).total_seconds() // 60)
+        return Late(
+            found.ran_at.strftime("%Y%m%dT%H%M%SZ"),
+            f"execution's timed lone-leg check last ran at {found.ran_at:%Y-%m-%dT%H:%M}Z, "
+            f"{minutes} minutes before the entry of {at:%Y-%m-%dT%H:%M}Z, past its bound of "
+            f"{int(LONE_LEG_BOUND.total_seconds() // 60)} minutes",
+        )
+
+
+def _newest[T: (MatchRecord, LoneLegRun)](
+    store: BlobStore, prefix: str, kind: type[T]
+) -> T | Late | None:
+    """The newest record of `kind` under `prefix`, `None` for none, or why it is no record.
+
+    It raises `Unread` where the store does not say.
+    """
+    try:
+        keys = match_keys(store.list(prefix, None), prefix)
+    except StoreError as error:
+        raise Unread("records", f"{prefix} could not be listed: {code_of(error)}") from None
+    if not keys:
+        return None
+    key = keys[-1]
+    try:
+        return decode(store.get(key), kind)
+    except BlobMissing:
+        # A listed record no read finds is gone or not yet readable, which the next entry reads.
+        raise Unread("record", f"{key} was listed and could not be read") from None
+    except StoreError as error:
+        raise Unread("record", f"{key} could not be read: {code_of(error)}") from None
+    except CodecError as error:
+        return Late("unreadable", f"{key} is no record this release reads: {error}")
 
 
 class ReplayJob:

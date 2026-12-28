@@ -33,8 +33,10 @@ from .entries import *  # noqa: F403
 from .entries import __all__ as _entries
 from .lone_legs import (
     Closing,
+    LonePair,
     closing_of,
     lone_legs,
+    lone_pairs,
     open_closes,
     planned_orders,
     session_orders,
@@ -66,6 +68,7 @@ __all__ = [
     "JOURNAL_FORMAT",
     "Dispute",
     "Journal",
+    "LonePair",
     "NOT_SENT",
     "NoFiringHeld",
     "NumberTaken",
@@ -83,6 +86,7 @@ __all__ = [
     "Closing",
     "closing_of",
     "lone_legs",
+    "lone_pairs",
     "open_closes",
     "working_closes",
     "lost_from",

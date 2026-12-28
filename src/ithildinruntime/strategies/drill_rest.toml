@@ -95,6 +95,13 @@ order = "market"
 close_order = "market_on_close"
 close_minutes = 20
 
+# The minutes after a pair's first fill at which a lone leg pages,
+# chan_bollinger's value. This strategy lists two instruments, so it writes one,
+# though it orders one and so never has a pair. `execution/lone_leg.py` holds
+# the form.
+[lone_leg]
+page_after_minutes = 15
+
 # G, the gross dollars a position is sized to. It is set above one share of GLD
 # with room, so that max_position's one share is the limit that cuts every
 # target. `portfolio/sizing.py` holds the form.

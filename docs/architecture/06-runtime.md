@@ -909,6 +909,27 @@ A hung process is the host's watchdog's, which kills a worker whose heartbeat is
 
 The window [#585](https://github.com/l3a0/ithildin-runtime/issues/585) gives the outcome match counts 5 minutes from the later of the decision's last acknowledgement and the time the store stored its send result, so it starts no earlier than the stored result. The thread wakes once its worker's write of that result returns, and every fill is journaled before any lookup, so a pass journals the fill within its 4 minutes, inside the window. `tests/test_sync_thread.py` pins that the pass's limit stays under the window.
 
+#### The check for a lone leg
+
+A pair whose first leg filled and whose second did not leaves an exposure its decision never asked for. The read after the close looks for one, but it judges none where it halts. So the thread's loop runs a second check beside each pass, `LoneLegCheck` in `execution/lone_leg.py`. It runs whether the pass finished, skipped or halted, because an order on the close fills when every pass skips. It reads the journal and asks the broker nothing, so it halts nothing and sends no order.
+
+1. **It pages a strategy with no written time.** Each strategy that lists two or more instruments writes how long a lone leg may stand, as `page_after_minutes` under `[lone_leg]` in its file. One without it pages at each decision.
+2. **It reads the session's decisions from the journal**, and finds each pair whose legs have not filled the same share of what they asked.
+3. **It pages a pair still lone at its written time**, counted from the broker's own time of the first fill. A restart or a later fill does not start that time again. Each instance pages a pair once while it runs.
+4. **It stores a `LoneLegRun`** under the run about every 5 minutes, `LONE_LEG_EVERY`. A run that could not read the journal stores none.
+
+Monitoring reads the newest record at each decision and ping-only entry, and pages once it is older than 15 minutes, `LONE_LEG_BOUND`, or is missing or unreadable. That is longer than the thread's own late alarm of 6 minutes, so a stuck thread pages first as the thread.
+
+**Table:** What bounds the written time
+
+| Bound | Minutes | What sets it |
+| --- | --- | --- |
+| A fill at the close reaches the journal, at the latest | a little over 10 | The standby instance reads after the close 10 minutes past it |
+| The time each tracked strategy writes | 15 | This page proposes it, for [#920](https://github.com/l3a0/ithildin-runtime/issues/920) |
+| The longest time a strategy may write | 20 | It comes due before the run can stop, 30 minutes past the close |
+
+The price is that a lone leg stands up to about 16 minutes before this check pages, and pages twice where the read after the close found it too.
+
 ### After the close
 
 Once the send stage has a result for a session's last decision, the day ends in five steps. Execution's stage `execution/close` takes the first two, monitoring's stage `monitoring/report` the third, and the supervisor the last two.
@@ -920,7 +941,7 @@ Once the send stage has a result for a session's last decision, the day ends in 
    3. It reconciles, with each late order a takeover of the lease named.
    4. It reads the account's settings, stores them as `settings.json`, and judges them as recover does. A difference halts and pages, and holds nothing, as every halt of this read does.
 
-   It sorts nothing, because the sort waits for [#306](https://github.com/l3a0/ithildin-runtime/issues/306), which is deferred until the Live step. A lone leg in one decision's legs pages and halts nothing, and a read that halts judges none and says so. Each closing strategy that still holds something pages too, and halts nothing. That is one check at the close, and the check a written time after a first fill, which alerts whether or not a halt holds, is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s, as [#50](https://github.com/l3a0/ithildin-runtime/issues/50) asks. A difference halts and pages with its reason, and holds nothing there, as the owner ruled on 2026-12-01, because the next recover reads the same fills before any order and holds the account where the difference still stands.
+   It sorts nothing, because the sort waits for [#306](https://github.com/l3a0/ithildin-runtime/issues/306), which is deferred until the Live step. A lone leg in one decision's legs pages and halts nothing, and a read that halts judges none and says so. Each closing strategy that still holds something pages too, and halts nothing. That is one check at the close. [The check for a lone leg](#the-check-for-a-lone-leg) is the other, which pages whether or not a halt holds. A difference halts and pages with its reason, and holds nothing there, as the owner ruled on 2026-12-01, because the next recover reads the same fills before any order and holds the account where the difference still stands.
 
 2. Execution stores `after_close.json`, naming each order the session's decisions and closes planned as settled or still open, and then the stage's result.
 3. Monitoring reads that result, a halt included, and writes the session's daily report once, under `monitoring/report/`. It shows the reconciliation the read found, or the reason the read halted, and five figures it reads from the account's journal and the session's last decision's stored inputs, as `monitoring/report.py` lists them. A part it cannot read shows as missing and pages, except a figure missing by construction on a backtest or shadow, and its own halt pages too, since monitoring's stage never reads this row's result. It also compares the journal's checkpoints with the entries, and pages what differs, as [How the daily report checks each checkpoint](08-crosscutting-concepts.md#how-the-daily-report-checks-each-checkpoint) says. Each later entry reads whether the report was written, as [What a missing daily report pages](#what-a-missing-daily-report-pages) says.

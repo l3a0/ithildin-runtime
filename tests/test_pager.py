@@ -346,6 +346,8 @@ STEPPED = {
     "execution.held",
     "execution.in-doubt",
     "execution.legs-stand",
+    "execution.lone-leg-stands",
+    "execution.lone-leg-untimed",
     "execution.nothing-sent",
     "execution.outside-lost",
     "execution.outside-pull",

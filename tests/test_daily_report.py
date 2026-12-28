@@ -46,6 +46,7 @@ from ithildinruntime.core import (
 from ithildinruntime.core import OutputFile as File
 from ithildinruntime.monitoring import (
     JOB_UNREAD,
+    LONE_LEG_CHECK_LATE,
     MATCH_LATE,
     REPLAY_LATE,
     REPORT_FIGURE,
@@ -599,10 +600,12 @@ def test_a_shadow_worker_runs_the_report_and_pages_a_late_one(world: World) -> N
     result = world.decide(plan.decisions[-1].at)
     assert result.halt is None and world.channel.pings == 1
     # No supervisor stored a match record of this run either, and no comparison of Friday's
-    # session with its replay, so the outcome match and the comparison page too.
+    # session with its replay, so the outcome match and the comparison page too. Neither did
+    # execution store a run of its lone-leg check.
     assert [a.row for a in world.channel.alarms] == [
         REPORT_LATE.row,
         MATCH_LATE.row,
+        LONE_LEG_CHECK_LATE.row,
         REPLAY_LATE.row,
     ]
 
@@ -630,6 +633,7 @@ def test_a_shadow_workers_ping_only_entry_pages_a_late_report(world: World) -> N
     assert [a.row for a in world.channel.alarms] == [
         REPORT_LATE.row,
         MATCH_LATE.row,
+        LONE_LEG_CHECK_LATE.row,
         REPLAY_LATE.row,
     ]
     assert world.channel.pings == 1

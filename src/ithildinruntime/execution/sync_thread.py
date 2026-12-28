@@ -104,6 +104,12 @@ pass's halt, the thread's death among them, or says no pass is running. Every
 page carries one restart step for a stuck pass or a dead thread, taken only
 before the close and while no send can run.
 
+The timed lone-leg check of `execution/lone_leg.py` runs before each pass, in the
+same loop. It reads the journal alone and writes no entry, so it runs where a
+pass skips or halts, and goes on after the close until the process ends. What it
+could not finish goes to the host's journal and stops no pass, and monitoring
+pages once its last record is too old.
+
 Two instances of execution run all day on shadow and paper, so two threads run
 at once. They journal nothing twice, because a writer that finds an entry's
 number taken views the journal again, and a lookup that finds its answer held
@@ -475,6 +481,12 @@ _RESTART = (
 )
 
 
+def _write_halt(reason: str) -> None:
+    """Write why the lone-leg check halted to the host's journal, on a line behind a mark."""
+    with suppress(OSError, ValueError):
+        sys.stderr.write(f"| the timed lone-leg check halted: {' '.join(reason.split())}\n")
+
+
 def _write_traceback(error: BaseException) -> None:
     """Write `error`'s traceback to the host's journal, each line behind a mark, as the kill
     switch's is, since a page carries no error's own words. A journal that cannot be written
@@ -582,7 +594,8 @@ class SyncThread:
     `wait` waits up to its seconds, or until `wake` is called or the process
     ends, and says whether the process is ending. `ending` says the process is
     ending, which the pass checks between its steps. So a test drives the
-    thread with no real wait.
+    thread with no real wait. `check` runs before each pass, and an error of its
+    own stops no pass.
     """
 
     def __init__(
@@ -593,8 +606,10 @@ class SyncThread:
         wait: Callable[[float], bool],
         ending: Callable[[], bool],
         interval: float = INTERVAL,
+        check: Callable[[], object] = _quiet,
     ) -> None:
         self._sync = sync
+        self._check = check
         self._watch = watch
         self._wait = wait
         self._ending = ending
@@ -605,6 +620,7 @@ class SyncThread:
         while not self._ending():
             self._watch.started()
             try:
+                self._checked()
                 self._sync(self._ending)
             except _Stopping:
                 return
@@ -627,3 +643,11 @@ class SyncThread:
                 self._watch.finished()
             if self._wait(self._interval):
                 return
+
+    def _checked(self) -> None:
+        try:
+            self._check()
+        except Halt as halt:
+            _write_halt(halt.reason)
+        except Exception as error:
+            _write_traceback(error)

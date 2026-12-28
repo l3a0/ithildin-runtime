@@ -40,6 +40,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 
 - [When a pass of the sync thread runs](06-runtime.md#when-a-pass-runs)
 - [What one pass of the sync thread does](06-runtime.md#what-one-pass-does)
+- [The check for a lone leg](06-runtime.md#the-check-for-a-lone-leg)
 - [After the sweep, on shadow](06-runtime.md#after-the-sweep-on-shadow)
 - [What a missing daily report pages](06-runtime.md#what-a-missing-daily-report-pages)
 - [The comparison with a replay of the same day](06-runtime.md#the-comparison-with-a-replay-of-the-same-day)
@@ -193,4 +194,5 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [2026-12-25](../design.md#2026-12-25)
 - [2026-12-26](../design.md#2026-12-26)
 - [2026-12-27](../design.md#2026-12-27)
+- [2026-12-28](../design.md#2026-12-28)
 - [Considered and rejected](../design.md#considered-and-rejected)

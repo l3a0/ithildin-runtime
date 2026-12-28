@@ -2,9 +2,10 @@
 
 docs/design.md's `### A fill is measured from the decision, and a position
 depends on a market it does not control` asks for an alarm on a pair left with
-one leg, and for the daily report to name it with its net exposure. Execution's
-read after the close raises the alarm, and monitoring's report shows the same
-finding, so both read this one function rather than two copies of the rule.
+one leg, and for the daily report to name it with its net exposure. Execution
+raises two alarms, one at the read after the close and one a written time after
+a pair's first fill, and monitoring's report shows what the first finds. So all
+three read `lone_pairs` rather than copies of the rule.
 It reads only a view of the journal, the session table and `core`.
 """
 
@@ -16,6 +17,7 @@ from decimal import Decimal
 from typing import NamedTuple
 
 from ithildinruntime.core import (
+    Fill,
     Halt,
     OrderIntent,
     OrderRecord,
@@ -31,8 +33,10 @@ from .entries import DecisionEntry, StrategyOffEntry
 
 __all__ = [
     "Closing",
+    "LonePair",
     "closing_of",
     "lone_legs",
+    "lone_pairs",
     "open_closes",
     "working_closes",
     "planned_orders",
@@ -67,23 +71,50 @@ def session_orders(view: View, day: date) -> list[OrderIntent]:
     ]
 
 
+class LonePair(NamedTuple):
+    """One decision's legs of one strategy that have not each filled the same share.
+
+    `first_order` is the client order id of its first leg. `first_fill` is the
+    broker's own time of the earliest fill of any leg, or `None` where the
+    journal holds no fill row of one. `said` names each leg, its filled and
+    asked shares and its state, and the net exposure.
+    """
+
+    strategy: str
+    decision_at: datetime
+    first_order: str
+    first_fill: datetime | None
+    said: str
+
+
 def lone_legs(
     view: View, planned: Iterable[tuple[DecisionEntry, OrderIntent]], day: date
 ) -> list[tuple[str, str]]:
     """Each lone leg the session of `day` left, as the alarm's scope and its reason.
 
-    A strategy's orders in one decision are its legs, and a pair is two or more.
-    It is a lone leg where after the close the legs have not each filled the
-    same share of what they asked, so the fills leave a net exposure the
-    decision did not ask for. A pair filled at its own ratio, in part or whole,
-    or not at all, is none. The reason names each leg, its filled and asked
-    shares and its state, and the net exposure, the sum of its legs' fills at
-    their prices, a buy above zero.
-
     Its alarm is one check, at the read after the close, which a read that halts
     never reaches. The daily report reads it again over the journal as it stands
     then, and shows what it finds without paging. The check a written time after
-    a first fill, which alerts whether or not a halt holds, is #11's, as #50 asks.
+    a first fill, which pages whether or not a halt holds, is
+    `execution.lone_leg`'s.
+    """
+    return [
+        (
+            pair.first_order,
+            f"the pair of {pair.strategy} decided at {pair.decision_at.isoformat()} has a lone "
+            f"leg after the close of {day.isoformat()}: {pair.said}",
+        )
+        for pair in lone_pairs(view, planned)
+    ]
+
+
+def lone_pairs(view: View, planned: Iterable[tuple[DecisionEntry, OrderIntent]]) -> list[LonePair]:
+    """Each pair of `planned` whose legs have not each filled the same share of what they asked.
+
+    A strategy's orders in one decision are its legs, and a pair is two or more.
+    Different shares leave a net exposure the decision did not ask for. A pair
+    filled at its own ratio, in part or whole, or not at all, is not here. The
+    net exposure is the sum of its legs' fills at their prices, a buy above zero.
     """
     pairs: dict[tuple[datetime, str], list[OrderIntent]] = {}
     for entry, intent in planned:
@@ -107,12 +138,16 @@ def lone_legs(
             f"{order.state if order is not None else 'with no entry'}"
             for (leg, order), f in zip(held, filled, strict=True)
         ]
-        net = _exposure(view, [order for _, order in held if order is not None])
-        reason = (
-            f"the pair of {strategy} decided at {at.isoformat()} has a lone leg after the close "
-            f"of {day.isoformat()}: {'; '.join(said)}, a net exposure of {net} at its fill prices"
+        fills = _leg_fills(view, [order for _, order in held if order is not None])
+        found.append(
+            LonePair(
+                strategy=strategy,
+                decision_at=at,
+                first_order=legs[0].client_order_id,
+                first_fill=min((fill.at for fill in fills), default=None),
+                said=f"{'; '.join(said)}, a net exposure of {_exposure(fills)} at its fill prices",
+            )
         )
-        found.append((legs[0].client_order_id, reason))
     return found
 
 
@@ -250,16 +285,17 @@ def _shown(leg: OrderIntent, order: OrderRecord | None) -> str:
     return leg.client_order_id
 
 
-def _exposure(view: View, orders: list[OrderRecord]) -> Decimal:
-    """The sum of each fill the journal gave `orders`, at its price, a buy above zero.
+def _leg_fills(view: View, orders: list[OrderRecord]) -> list[Fill]:
+    """Each fill the journal gave `orders`.
 
     A fill an `outside_fill` brought in is left out, as each order's own count
     of its fills leaves it out.
     """
     brokers = {o.broker_order_id for o in orders if o.broker_order_id is not None}
-    moves = [
-        exact_product("a fill's worth", f.qty, f.price)
-        for f in view.order_fills
-        if f.broker_order_id in brokers
-    ]
+    return [f for f in view.order_fills if f.broker_order_id in brokers]
+
+
+def _exposure(fills: list[Fill]) -> Decimal:
+    """The sum of `fills`, each at its price, a buy above zero."""
+    moves = [exact_product("a fill's worth", f.qty, f.price) for f in fills]
     return exact_total("the net exposure", (_ZERO, *moves))

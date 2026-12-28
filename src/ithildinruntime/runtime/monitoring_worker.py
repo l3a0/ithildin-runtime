@@ -62,6 +62,7 @@ from ithildinruntime.monitoring import (
     Job,
     JobAges,
     LoadFinding,
+    LoneLegJob,
     MatchJob,
     MonitoringStage,
     Pages,
@@ -160,12 +161,13 @@ class MonitoringWorker:
             else None
         )
         compares = Mode(mode) in (Mode.SHADOW, Mode.PAPER)
-        # The jobs whose age monitoring reads at each entry: the daily report, the match, and
-        # the comparison with a replay where the mode runs one.
+        # The jobs whose age monitoring reads at each entry: the daily report, the match, the timed
+        # lone-leg check, and the comparison with a replay where the mode runs one.
         aged: list[Job] = (
             [
                 ReportJob(store, deployment=deployment, mode=mode),
                 MatchJob(store, deployment=deployment, run=plan.run),
+                LoneLegJob(store, deployment=deployment, run=plan.run),
             ]
             if trading
             else []

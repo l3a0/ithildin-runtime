@@ -296,7 +296,7 @@ def test_the_table_of_routes_names_the_drills_an_opening_takes() -> None:
     assert [paths[run], paths["The forwarder on the host"]] == named
 
 
-FIRST = "**Table:** The rows the first sample may open without, and the issue that builds each"
+FIRST = "**Table:** The row the first sample may open without, and the issue that builds it"
 
 
 def test_the_rows_the_first_sample_may_open_without_are_those_the_command_excepts() -> None:
