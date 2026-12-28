@@ -1109,11 +1109,20 @@ digest that fails.
   pulls from Docker Hub, which refused GitHub's runners on 2026-12-16 and stopped
   every merge. `tests/test_docker_hub.py` fails when one does, and its docstring
   says which pulls it cannot see. The digest fixes the bytes, so the registry
-  cannot change what is built. The price is that the build rests on Amazon's
-  public registry, which also limits pulls with no login, to
+  cannot change what is built. Amazon limits pulls with no login to
   [1 a second and 500 GB a month](https://docs.aws.amazon.com/AmazonECR/latest/public/public-service-quotas.html),
-  and [counts them by address](https://aws.amazon.com/ecr/pricing/). A digest new
-  on Docker Hub may also reach the copy late.
+  and [counts them by address](https://aws.amazon.com/ecr/pricing/), so it
+  refuses a runner whose address is past either limit. That runner then takes the
+  same digest from Google's public copy of the same images, `mirror.gcr.io`,
+  which asks for no login. `scripts/base_fallback.sh` does this for the build and
+  `scripts/units_check.py` for its registry. Only a refusal for too many requests
+  (HTTP status 429) from Amazon's registry does it. Every other error fails the
+  job at once, and the second copy is tried once. A warning on the run says when
+  it was used. The price is that the build rests on two outside services with no
+  promise to either. Google
+  [does not guarantee](https://docs.cloud.google.com/artifact-registry/docs/pull-cached-dockerhub-images)
+  that its copy keeps an image, so a refusal can still fail the job. A digest new
+  on Docker Hub may also reach either copy late.
 - That base and the uv image it installs with are each pinned by digest in the
   `Dockerfile`, and Dependabot's `docker` entry proposes each new digest. That
   entry ignores a new Ubuntu release, such as 26.10, because the base follows the
