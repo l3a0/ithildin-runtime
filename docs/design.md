@@ -1284,8 +1284,8 @@ is stored, execution checks eight things. Each is read again there, after a firs
 
 Any one failing journals the
 order `Abandoned`, sends nothing, and halts the decision, except the
-second when it finds the off switch, which abandons only that
-strategy's orders and leaves the account's other strategies sending, since a strategy's off switch,
+second when it finds the off switch, a halt of the strategy or a match record too old, which
+abandons that strategy's orders and halts the decision only where an order of its plan has already reached the broker. A switch-off or a halt leaves the account's other strategies sending, and an old record stops each of them in turn. A strategy's off switch,
 `accounts/<account>/strategies/<strategy>/off.json`, stops one
 strategy without a deploy and never reads as a target of zero, as [Every
 change can be undone or switched off](#every-change-can-be-undone-or-switched-off) asks. Live runs only once both leases are read, and until then [the execution worker](architecture/06-runtime.md#which-modes-build-a-broker) builds no broker there. A backtest, shadow and paper run before the plan's lease is read, because shadow and paper wait only on the release test and the account's hold. So a run the

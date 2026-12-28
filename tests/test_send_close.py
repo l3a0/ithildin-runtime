@@ -497,6 +497,28 @@ def test_a_refusal_the_journal_cannot_show_halts_the_decision() -> None:
     assert len(made.submits()) == before and ids(made, 1, OTHER)[0] not in made.states()
 
 
+def test_a_held_leg_whose_reason_the_journal_cannot_show_halts_the_decision() -> None:
+    made = _both()
+    before = len(made.submits())
+    real, held, lost = type(made.store).get, [], []
+
+    def on(number: int, op: str, key: str) -> None:
+        if op == "create" and not held and b'"intent"' in made.store.blobs.get(key, b""):
+            held.append(key)
+            halted_by(made, "outcome_match")
+
+    def get(key: str) -> bytes:
+        if b'"kind":"abandoned"' in made.store.blobs.get(key, b""):
+            lost.append(key)
+            raise StoreUnavailable(key, "no answer")
+        return real(made.store, key)
+
+    made.store.after, made.store.get = on, get
+    result = made.send_stage()
+    assert lost and "the journal could not be read" in reason_of(result)
+    assert len(made.submits()) == before and ids(made, 1, OTHER)[0] not in made.states()
+
+
 def test_a_strategy_halt_between_two_legs_holds_the_second_and_pages_why() -> None:
     made = world()
     first, second = ids(made)
@@ -849,7 +871,8 @@ def test_a_stop_that_lands_once_a_close_is_planned_holds_each_leg_not_yet_called
     assert found and all(said in page for page in found)
 
 
-def test_a_leg_an_old_record_held_pages_though_a_fresh_one_has_landed_since() -> None:
+@pytest.mark.parametrize("since", ["nothing", "another halt"])
+def test_a_leg_an_old_record_held_pages_that_whatever_stands_since(since: str) -> None:
     made = world()
     ran = record_aged(made, ALMOST)
     first, second = ids(made)
@@ -860,6 +883,8 @@ def test_a_leg_an_old_record_held_pages_though_a_fresh_one_has_landed_since() ->
             made.clock.at += timedelta(seconds=3)
         elif op == "create" and b'"abandoned"' in body:
             ran.append(made.clock.at)
+            if since == "another halt":
+                halted_by(made, "outcome_match")
 
     made.store.after = on
     assert made.send_stage().halt is None
