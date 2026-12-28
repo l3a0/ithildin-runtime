@@ -5219,7 +5219,7 @@ Two things no command checks. Each is done once, and its result goes as a dated 
 #### Open it
 
 1. **Check the comments the registration links**, before the merge. Each has to be on [#46](https://github.com/l3a0/ithildin-runtime/issues/46), written by the owner for this strategy and sample, dated before the day the sample opens, and not edited since. The command reads that a link is there and not what it says.
-2. **Switch the strategy off once it is flat.** A sample opens from flat, and a strategy left on can enter a position on any day before the opening. A switch-off closes no position, so wait until Alpaca's site shows no position and no open order in its instruments. `ithildin status` prints neither. Where another strategy trades the same instrument, step 4's check says whether this one is flat, and one that is not is switched on again until it is. Then run:
+2. **Switch the strategy off once it is flat.** A sample opens from flat, and a strategy left on can enter a position on any day before the opening. A switch-off closes no position, so wait until Alpaca's site shows no position and no open order in its instruments. `ithildin status` prints neither. Where another strategy trades the same instrument, the site cannot tell the two apart. Step 4's check can, once the registration is on `main`, so its date must then leave time for this one to become flat. Then run:
 
    ```bash
    uv run --locked --extra ithildin ithildin strategy off --account paper1 --strategy <strategy> --reason "a registered sample opens from flat"
@@ -5251,7 +5251,7 @@ A route that changes during the sample asks for no drill, so its next page is th
 
 #### When the session was missed
 
-An opening is journaled before 09:00 New York time on the day it names, or never. Run step 4's command, which prints the line that names the case below. Where it prints none of the three, change nothing, mend what it names and run it again. In the first two cases, switch the strategy off again before that session's first decision. One left on can enter a position, and the next opening then waits until it is flat.
+An opening is journaled before 09:00 New York time on the day it names, or never. Run step 4's command, which prints the line that names the case below. Where it prints none of the three, merge and withdraw nothing until what it says is settled. Unless the third case holds, switch the strategy off again before that session's first decision. One left on can enter a position, and the next opening then waits until it is flat.
 
 1. **`no opening of <name> was begun`.** Nothing was spent. The owner merges a new registration naming a later session, and an end file for the old one whose cause is `never_opened`.
 2. **`an opening of <name> was begun`, and has no entry.** Do the same, and once the missed session has closed run:
@@ -5260,7 +5260,7 @@ An opening is journaled before 09:00 New York time on the day it names, or never
    uv run --locked --extra ithildin ithildin sample withdraw --registration <name> --reason "<why>"
    ```
 
-3. **`nothing to do: entry <n> opened the sample`.** The sample is open, and paper then did not trade that session. Switch the strategy on again if it was switched off. What stopped the session decides how it counts, as the table on what pauses a sample says in [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it). Withdraw nothing.
+3. **`nothing to do: entry <n> opened the sample`.** The sample is open, unless the line names an entry that ended it, and paper then did not trade that session. Switch the strategy on again if a step here switched it off. What stopped the session decides how it counts, as the table on what pauses a sample says in [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it). Withdraw nothing.
 
 ### Read the broker's clock offsets on paper
 

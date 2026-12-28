@@ -686,21 +686,21 @@ def _account(
                 "a new registration with a new date"
             )
         mine = _opened(store, account, name)
-        # The runbook tells a missed session's cases apart by these two lines, so each one is
-        # said only where the read answered, whatever else could not be read.
+        # The runbook tells a missed session's cases apart by the two lines below, so they do not
+        # wait for `main` to be read.
         if mine is None:
             answers.holds(f"no opening of {name} was begun")
+        elif registration is not None and mine.registration_sha256 != registration.sha256:
+            raise Refused(
+                f"an opening of {name} was begun from another file than main's, which neither "
+                "this command nor a withdrawal can settle. Tell the owner"
+            )
         else:
             answers.note(
                 f"an opening of {name} was begun at {mine.at:%Y-%m-%dT%H:%M}Z and has no entry. "
                 f"This command finishes it before that session's run starts, or {_withdraw(name)} "
                 "closes it"
             )
-            if registration is not None and mine.registration_sha256 != registration.sha256:
-                raise Refused(
-                    f"the opening of {name} was begun from another file than main's, so only a "
-                    "withdrawal closes it"
-                )
         if not others and standing is None:
             answers.holds(f"no other sample is open on {account.name}")
 

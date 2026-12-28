@@ -712,6 +712,8 @@ def test_1_every_refusal_is_said_in_one_run(world: World) -> None:
         (caps_key(PAPER), "the hard caps"),
         (f"accounts/{PAPER}/halts/", "the halts"),
         (f"accounts/{PAPER}/samples/", "the samples could not be listed"),
+        (OPENED_KEY, "the open samples"),
+        (ENDED_KEY, "the open samples"),
         (f"runs/paper/{DAY}/starts/", "the session it opens on"),
         ("drills/claim-wait-long/", "the forwarder route"),
         ("drills/push-topic/", "paper's own push topic"),
@@ -739,6 +741,7 @@ def test_1_an_answer_that_cannot_be_read_is_a_refusal(key: str, words: str, worl
     code, out, _ = world.open()
     assert code == ithildin.REFUSED and OPENED_KEY not in world.paper.blobs
     assert any(words in line for line in refusals(out)), refusals(out)
+    assert ("no opening of chan-1 was begun" in out) == (key not in (OPENED_KEY, ENDED_KEY))
 
 
 def test_1_a_github_that_does_not_answer_is_a_refusal(world: World) -> None:
@@ -1071,6 +1074,7 @@ def test_4_an_opening_begun_from_another_file_is_never_finished(world: World) ->
     code, out, _ = world.open()
     assert code == ithildin.REFUSED and world.opened() == []
     assert "was begun from another file than main's" in refusals(out)[0]
+    assert "Tell the owner" in refusals(out)[0] and "note: an opening of chan-1" not in out
 
 
 def _races(
