@@ -75,12 +75,13 @@ jobs:
           path: dist/image
 
       # The build context is dist/image alone, so the Python release comes in as an
-      # argument.
+      # argument. When Amazon's public registry refuses this runner, base_fallback.sh builds
+      # again with the base from Google's copy, by the same digest.
       - name: Build the runtime and test images
         run: |
           python="$(cat .python-version)"
-          docker build --platform linux/arm64 --build-arg "PYTHON_VERSION=$python" --target runtime --tag ithildin-runtime:build .
-          docker build --platform linux/arm64 --build-arg "PYTHON_VERSION=$python" --target test --tag ithildin-runtime:test .
+          scripts/base_fallback.sh docker build --platform linux/arm64 --build-arg "PYTHON_VERSION=$python" --target runtime --tag ithildin-runtime:build .
+          scripts/base_fallback.sh docker build --platform linux/arm64 --build-arg "PYTHON_VERSION=$python" --target test --tag ithildin-runtime:test .
 
       # With no network, so a check that passes cannot have fetched anything. The commit's
       # own source is mounted, so the check compares the installed runtime with it. It

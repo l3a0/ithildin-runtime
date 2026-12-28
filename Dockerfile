@@ -40,7 +40,9 @@
 # The Ubuntu base is Docker's official image, pulled from Amazon's public copy of those
 # images, which asks for no login. Docker Hub, where `FROM ubuntu` pulls from, refused
 # GitHub's runners on 2026-12-16 (#792). tests/test_docker_hub.py fails when a base
-# here, or an image a workflow or a script names, comes from Docker Hub.
+# here, or an image a workflow or a script names, comes from Docker Hub. When Amazon's
+# registry refuses a runner, scripts/base_fallback.sh takes the same digest from Google's
+# copy, so this file names one base either way (#946).
 #
 # Both bases are pinned by digest. Dependabot's `docker` entry in .github/dependabot.yml
 # proposes each new one, and .github/workflows/rescan.yml rescans the published image
