@@ -70,10 +70,11 @@ from ithildinruntime.execution.sync_thread import (
 from ithildinruntime.journal import DecisionEntry, ReadEntry, SwitchDoneEntry, record_of
 from ithildinruntime.runtime import execution_worker
 from ithildinruntime.runtime.supervisor.deadline import DAY_ORDER_WINDOW
-from ithildinruntime.runtime.supervisor.match import RETIRING, Match
+from ithildinruntime.runtime.supervisor.match import Match
+from ithildinruntime.runtime.supervisor.retiring import NOTHING
 from tests.support import gates
 from tests.support.order_world import order
-from tests.support.send_world import CHAN, SendWorld, strategy
+from tests.support.send_world import CHAN, SendWorld, no_costs, strategy
 from tests.support.sim_world import (
     ACCOUNT,
     DEPLOYMENT,
@@ -895,7 +896,7 @@ def test_the_window_drill_pages_once_the_rested_orders_window_runs_out(
     made.store.put(
         match_key(DEPLOYMENT, made.run, WINDOW_DECIDED),
         encode(
-            MatchRecord(RUN_RECORD_FORMAT, DEPLOYMENT, made.run, decided - 1, 0, 0, RETIRING, acked)
+            MatchRecord(RUN_RECORD_FORMAT, DEPLOYMENT, made.run, decided - 1, 0, 0, NOTHING, acked)
         ),
     )
     raised: list[str] = []
@@ -913,7 +914,8 @@ def test_the_window_drill_pages_once_the_rested_orders_window_runs_out(
             sessions=TABLE,
             now=lambda: made.clock.at,
             alarm=lambda kind, reason, scope="": raised.append(reason),
-            strategies=(gates.CHAN,),
+            strategies=(strategy(),),
+            costs=no_costs,
         )
         match.run()
         return match

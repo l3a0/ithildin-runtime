@@ -142,6 +142,8 @@ def _built(out: Any) -> tuple[Suite, Any]:
     clock = parts.clock
     if clock is None or parts.key is None or worker.mode is not Mode.PAPER:
         raise ValueError(f"a contract-suite run is the paper account's, not {worker.mode}'s")
+    # No `matched`, so no age is read here. Every strategy is switched off for the run, and its
+    # orders are no strategy's, so neither check the record's age speaks for judges them.
     account = Account(
         store=worker.store,
         storage=worker.storage,

@@ -1052,7 +1052,7 @@ def test_the_readers_that_decide_a_pin_back_past_option_2_are_these() -> None:
         881: {"lost"},
         896: {"disputed_fill"},
         921: {"close"},
-        924: {"sample_opened", "sample_ended"},
+        936: {"sample_opened", "sample_ended"},
     }
 
 
@@ -1096,6 +1096,8 @@ FORMATS = {
     # A registration ships in the image, so each release reads the files it holds itself.
     "core/registration.py REGISTRATION_FORMAT": 1,
     "core/samples.py SAMPLE_FORMAT": 1,
+    # An older release keeps this text as it stands and reads none of it.
+    "core/retiring.py RETIRING_FORMAT": 1,
     "core/runs.py RUN_RECORD_FORMAT": 1,
     "core/runs.py SUPERVISOR_START_FORMAT": 2,
     "core/stages.py _CLAIM_FORMAT": 1,

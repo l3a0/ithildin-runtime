@@ -9,7 +9,6 @@ call, before it lands or after, and `refuse` answers as a store that is down.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
@@ -87,7 +86,7 @@ from tests.support import gates
 from tests.support.broker_clocks import Clocks
 from tests.support.fake_broker import FakeBroker
 from tests.support.gate_oracle import answer
-from tests.support.journals import Memory, ack, fill
+from tests.support.journals import Memory, ack, fill, tag_of
 from tests.support.journals import verdict as planted
 
 # The run is a backtest's two dates and the deployment no part of the alias, so a key built from
@@ -108,9 +107,8 @@ class Kill(BaseException):
 class Wired(Memory):
     """A store whose every call a test can hook, by its number, its operation and its key.
 
-    Each blob a create or a `put` makes gets the MD5 of its bytes as its tag,
-    which `head` answers with, as S3 does for a blob stored in one part. `head`
-    is hooked as the other calls are.
+    Each blob a create or a `put` makes gets its tag from its bytes, by `tag_of`,
+    which `head` answers with. `head` is hooked as the other calls are.
     """
 
     def __init__(self, blobs: Mapping[str, bytes] | None = None) -> None:
@@ -142,8 +140,7 @@ class Wired(Memory):
         return self._hooked("create", key, made)
 
     def _tagged(self, key: str) -> str:
-        # S3 gives a blob stored in one part the MD5 of its bytes as its tag.
-        self.tags[key] = f'"{hashlib.md5(self.blobs[key]).hexdigest()}"'
+        self.tags[key] = tag_of(self.blobs[key])
         return self.tags[key]
 
     def get(self, key: str) -> bytes:

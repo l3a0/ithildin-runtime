@@ -66,6 +66,7 @@ from ithildinruntime.runtime.deployment import SESSION_TIMER
 from ithildinruntime.runtime.ithildin import samples
 from ithildinruntime.runtime.ithildin.clears import Tools
 from ithildinruntime.runtime.ithildin.release_check import Unreachable
+from tests import test_retiring_check as retiring
 from tests.support import gates, journals
 from tests.support.journals import BY, CHAN, Memory, add, cancel, opening, planned, started
 from tests.support.order_world import caps_blob
@@ -651,7 +652,7 @@ def test_no_line_holds_the_account_number_of_the_login(world: World) -> None:
     "file",
     [
         "core/decision_path.py", "core/drills.py", "core/page_routes.py", "core/registration.py",
-        "core/samples.py", "runtime/ithildin/samples.py",
+        "core/retiring.py", "core/samples.py", "runtime/ithildin/samples.py",
     ],
 )  # fmt: skip
 def test_1_a_checkout_that_is_not_the_releases_names_the_commit_to_run_from(
@@ -757,17 +758,18 @@ def test_1_a_github_that_does_not_answer_is_a_refusal(world: World) -> None:
     ]
 
 
-@pytest.mark.parametrize("halted", ["other", CHAN])
+# The third name starts with the strategy's own.
+@pytest.mark.parametrize("halted", ["other", CHAN, f"{CHAN}2"])
 def test_another_strategys_halt_and_a_retirement_refuse_nothing(halted: str, world: World) -> None:
     _strategy_halt(world, "retired" if halted == CHAN else "unclean_stop", halted)
     code, out, _ = world.open()
     assert code == ithildin.DONE and refusals(out) == []
 
 
-def test_a_retirement_of_a_strategy_whose_name_starts_the_same_way_still_refuses() -> None:
-    assert samples.is_retirement(f"{CHAN}/supervisor-retired-20261221T210000Z-1", CHAN)
-    assert not samples.is_retirement(f"{CHAN}/supervisor-retired_early-20261221T210000Z-1", CHAN)
-    assert not samples.is_retirement(f"{CHAN}2/supervisor-retired-20261221T210000Z-1", CHAN)
+def test_a_halt_whose_cause_only_starts_like_a_retirement_still_refuses(world: World) -> None:
+    _strategy_halt(world, "retired_early", CHAN)
+    code, out, _ = world.open()
+    assert code == ithildin.REFUSED and "retired_early" in "".join(refusals(out))
 
 
 def test_3_a_registration_said_never_to_have_opened_that_did_refuses(world: World) -> None:
@@ -1348,6 +1350,11 @@ def _journaled(world: World) -> None:
     add(world.journal(), _entry(NAME), NOW)
 
 
+def _journaled_with_its_record_lost(world: World) -> None:
+    _journaled(world)
+    del world.paper.blobs[OPENED_KEY]
+
+
 def _ended_otherwise(world: World) -> None:
     _begun(world)
     put(world.paper, ENDED_KEY, b"{}")
@@ -1369,6 +1376,11 @@ def _another_file(world: World) -> None:
         ),
         (_begun, datetime(2026, 12, 29, 20, 59, tzinfo=UTC), "has not closed"),
         (_journaled, LATE, "entry 2 opened the sample chan-1"),
+        (
+            _journaled_with_its_record_lost,
+            LATE,
+            f"entry 2 opened the sample chan-1, and {OPENED_KEY} is not stored",
+        ),
         (
             _ended_otherwise,
             LATE,
@@ -1461,3 +1473,85 @@ def test_5_an_order_or_cancel_with_no_cause_halts_every_reader(
     for reader in (journal, Journal(journal._store, journals.ACCOUNT, "9" * 32)):
         with pytest.raises(Halt, match=words):
             reader.view()
+
+
+# The opening beside the retiring check, on what the check itself wrote.
+
+
+@pytest.fixture
+def retired(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> retiring.Sample:
+    """`chan-1` opened in October, and retired by the supervisor's check on this world's paper.
+
+    A newer registration, `chan-2`, is on main and in paper's release. The strategy sold what
+    it held in the session that retired it, or keeps the share a test's parameter names. As
+    `world` says, every alarm reads as built, which a second sample on paper waits for.
+    """
+    monkeypatch.setattr(retiring, "ACCOUNT", PAPER)
+    monkeypatch.setattr(retiring, "opening", lambda: opening(account=PAPER))
+    # The switches read this checkout's table, where paper does not run the strategy.
+    runs = replace(ithildin.account(PAPER), strategies=(CHAN, "drill_rest"))
+    monkeypatch.setattr(ithildin, "account", lambda name: runs)
+    folder = tmp_path / "registrations"
+    folder.mkdir()
+    made = retiring.Sample(folder)
+    made.play(retiring.DAYS[0], 1000, 1)
+    made.play(retiring.DAYS[1], 1000 - retiring.LIMIT, getattr(request, "param", 0) - 1)
+    (end,) = made.ends()
+    assert end.cause == "retired" and len(made.halts("retired")) == 1
+    for key, data in world.paper.blobs.items():
+        if not key.startswith("journal/") and key not in made.store.blobs:
+            put(made.store, key, data)
+    world.paper = made.store
+    world.register("main", RELEASE, name="chan-2")
+    root = world.hub.trees["main"]
+    shutil.copy(folder / f"{NAME}.toml", root / FILES)
+    shutil.copy(root / FILES / "chan-2.toml", folder)
+    return made
+
+
+def _switch(world: World, way: str) -> str:
+    code, out, err = world.run(
+        "strategy", way, "--account", PAPER, "--strategy", CHAN, "--reason", "a newer sample"
+    )
+    assert (code, err) == (ithildin.DONE, "")
+    return out
+
+
+def test_a_strategy_the_check_retired_opens_again_only_under_a_newer_registration(
+    world: World, retired: retiring.Sample
+) -> None:
+    code, out, _ = world.open()
+    assert code == ithildin.DONE and "nothing to do: entry" in out and "ended it" in out
+    _switch(world, "off")
+    assert "still sends no order" in _switch(world, "on")
+    code, out, err = world.open(name="chan-2")
+    assert (code, err, refusals(out)) == (ithildin.DONE, "", [])
+
+    # The halt stands through the opening, and the check ends it at the first session counted.
+    assert retired.journal.view().clears == {}
+    retired.at = retiring.SESSIONS.session(DAY).close - timedelta(hours=6)
+    retired.start(DAY)
+    (firing,) = retired.journal.view().clears
+    assert firing.startswith(f"{CHAN}/supervisor-retired-")
+
+
+@pytest.mark.parametrize("retired", [1], indirect=True)
+def test_a_retired_strategy_that_kept_its_position_opens_nothing_and_the_line_says_why(
+    world: World, retired: retiring.Sample
+) -> None:
+    code, out, _ = world.open(name="chan-2")
+    (said,) = refusals(out)
+    assert code == ithildin.REFUSED and f"{CHAN} holds a position in" in said
+
+
+def test_an_end_the_check_journaled_and_has_not_stored_still_holds_the_next_opening(
+    world: World, retired: retiring.Sample
+) -> None:
+    # A supervisor that dies between the two writes leaves this, and its next pass stores the end.
+    del world.paper.blobs[ENDED_KEY]
+    world.paper._keys = sorted(world.paper.blobs)
+    code, out, _ = world.open(name="chan-2")
+    (said,) = refusals(out)
+    assert code == ithildin.REFUSED and f"the sample {NAME} counts as open" in said

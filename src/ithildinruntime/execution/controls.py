@@ -17,6 +17,10 @@ A hold this process wrote and S3 has not stored stands in the account's halts
 folder as if listed, since `core.Storage.hold_create` holds it until S3 takes
 it, and nothing else would stop the next decision in this process.
 
+The last control is no blob of the strategy's own. `matched.py` beside this
+module gives the age of the record the outcome match and the retiring check
+share, and past its bound every strategy reads as off.
+
 A control that halts the decision is read before the strategy's, so a strategy
 that is off never hides the run's halt. The plan's lease is read here too once
 #11 builds it. The account's lease is not read here: the order path renews it
@@ -31,13 +35,15 @@ That leg also goes out while its strategy's off switch stands, since the trade
 switched the strategy off. It goes only while `off.json` is the version the
 confirmed trade names, so a later switch-off ends the close. The strategy's
 halts are read for it too, though for any other order the off switch ends the
-read before them.
+read before them. A halt the retiring check raised at its limit is passed over
+there, since the leg only reduces what a retired strategy holds, and every other
+halt of the strategy holds it.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import NamedTuple
 
 from ithildinruntime.core import (
@@ -47,6 +53,8 @@ from ithildinruntime.core import (
     ReleaseTest,
     StoreError,
     account_halts_prefix,
+    firing_of,
+    is_retired_firing,
     kill_switch_key,
     loss_stop_key,
     off_switch_key,
@@ -56,6 +64,7 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.journal import NoFiringHeld, read_firing
 
+from .matched import MatchAge
 from .patience import Tries, code_of
 
 __all__ = ["Clears", "Controls", "OffVersion", "Stopping", "Where"]
@@ -107,15 +116,22 @@ class Controls:
     """The controls of one account, read afresh at each call.
 
     `held` gives the key of each hold this process holds that S3 has not
-    stored, which the account's halts folder reads as listed.
+    stored, which the account's halts folder reads as listed. `matched` reads
+    the age of the newest match record, or is `None` where no supervisor keeps
+    one, as in a backtest and a replay.
     """
 
     def __init__(
-        self, store: BlobStore, account: str, held: Callable[[], Iterable[str]] = tuple
+        self,
+        store: BlobStore,
+        account: str,
+        held: Callable[[], Iterable[str]] = tuple,
+        matched: MatchAge | None = None,
     ) -> None:
         self._store = store
         self._account = account
         self._held = held
+        self._matched = matched
         self._stop_key = loss_stop_key(account)
 
     def stopping(
@@ -158,14 +174,22 @@ class Controls:
         return self.strategy(strategy, tries, clears, closing)
 
     def strategy(
-        self, strategy: str, tries: Tries, clears: Clears, closing: OffVersion | None = None
+        self,
+        strategy: str,
+        tries: Tries,
+        clears: Clears,
+        closing: OffVersion | None = None,
+        margin: timedelta = timedelta(0),
     ) -> Stopping | None:
-        """The strategy's own control that stops its orders, or `None` where neither stands.
+        """The strategy's own control that stops its orders, or `None` where none stands.
 
-        Its off switch and its halts stop the strategy and not the decision. One
-        that cannot be read halts the decision. Given `closing`, the off switch
-        stops the order only where it is not that version, an absent one
-        included, and the halts are read after it all the same.
+        Its off switch, its halts and a stale match record stop the strategy and
+        not the decision. One that cannot be read halts the decision. Given
+        `closing`, the off switch stops the order only where it is not that
+        version, an absent one included. The halts and the match record are read
+        after it all the same, and a halt the retiring check raised at its limit is
+        passed over, since a close only reduces what the strategy holds. `margin`
+        is how much longer the match record has to stay fresh.
         """
         account = self._account
         for name, key, folder in (
@@ -177,12 +201,19 @@ class Controls:
                 if read.found is not None:
                     return Stopping(f"the close is over: {read.found}", False, declined=True)
             else:
-                read = self._read(key, folder, tries, clears)
+                read = self._read(key, folder, tries, clears, closing=closing is not None)
             if read.error is not None:
                 return Stopping(f"{name} unreadable: {read.error}", True, read.down)
             if read.found is not None:
                 return Stopping(f"strategy off: {name} stands{read.found}", False)
-        return None
+        if self._matched is None:
+            return None
+        try:
+            stale = self._matched.stale(tries, margin)
+        except Exception as error:
+            down = isinstance(error, StoreError)
+            return Stopping(f"match record unreadable: {code_of(error)}", True, down)
+        return None if stale is None else Stopping(f"strategy off: {stale}", False)
 
     def _version(self, key: str, tries: Tries, closing: OffVersion) -> _Read:
         """Why the off switch at `key` ends a close under `closing`, or nothing found."""
@@ -212,7 +243,13 @@ class Controls:
         return _Read("", None)
 
     def _read(
-        self, key: str, folder: bool, tries: Tries, clears: Clears, held: bool = False
+        self,
+        key: str,
+        folder: bool,
+        tries: Tries,
+        clears: Clears,
+        held: bool = False,
+        closing: bool = False,
     ) -> _Read:
         try:
             if not folder:
@@ -223,6 +260,8 @@ class Controls:
                 return _Read(None, type(keys).__name__)
             if held:
                 keys = [*keys, *(k for k in self._held() if k not in keys)]
+            if closing:
+                keys = [k for k in keys if not self._retired(k)]
             if not keys:
                 return _Read(None, None)
             return self._unreleased(key, keys, tries, clears)
@@ -234,6 +273,12 @@ class Controls:
             return _Read(None, code_of(error), True)
         except Exception as error:
             return _Read(None, code_of(error))
+
+    def _retired(self, key: str) -> bool:
+        """Whether a key of a strategy's halts folder is a halt the retiring check raised at its
+        limit, which holds no leg of a close."""
+        firing = firing_of(str(key), self._account)
+        return firing is not None and is_retired_firing(firing)
 
     def _unreleased(self, prefix: str, keys: list | tuple, tries: Tries, clears: Clears) -> _Read:
         """The first halt in a folder's listing that the release test does not release.
