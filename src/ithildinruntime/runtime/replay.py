@@ -31,7 +31,8 @@ It works in this order.
    it. One that is not stored is skipped, since it releases or confirms nothing
    in the run either, and one that cannot be read leaves the decision not
    compared. An off switch for each strategy the `decision` entry names as off
-   and each a `close` entry of the decision closes. A free account lease, with
+   and each a `close` entry of the decision closes, which reads under the tag
+   and the stored time the journal gives that switch-off. A free account lease, with
    no holder and no takeover owed, so an order after the run's first send meets
    a lease it can take, where an absent one would halt it.
 4. **Data's result and its snapshot**, each output checked against the SHA-256
@@ -80,7 +81,7 @@ from __future__ import annotations
 import secrets
 import shutil
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Protocol
@@ -291,6 +292,8 @@ class Replayer:
         for strategy in inputs.off:
             data = encode({"replay": True, "strategy": strategy})
             store.create(off_switch_key(account, strategy), data, sha256_of(data))
+            if strategy in inputs.off_versions:
+                store.versions[off_switch_key(account, strategy)] = inputs.off_versions[strategy]
         lease = encode(free_lease(1, False))
         store.create(account_lease_key(account), lease, sha256_of(lease))
         self._data(store, at, inputs.snapshot, report)
@@ -519,6 +522,8 @@ class _Bounded:
     never falls below what the mount holds. A folder of exactly `limit` bytes is
     allowed. `fault` keeps the first fault of the folder itself, such as a full
     mount, so the decision reads as not compared rather than as a stage's halt.
+    `versions` holds the tag and the stored time `head` gives a key in place of
+    the folder's own, which a new file never shares with the blob it stands for.
     """
 
     store: FolderStore
@@ -526,6 +531,7 @@ class _Bounded:
     used: int = 0
     past: bool = False
     fault: str | None = None
+    versions: dict[str, tuple[str, datetime]] = field(default_factory=dict)
 
     def _count(self, key: str, data: bytes) -> None:
         pages = -(-len(data) // PAGE) * PAGE
@@ -554,7 +560,9 @@ class _Bounded:
         return self._kept(lambda: self.store.get(key))
 
     def head(self, key: str) -> StoredBlob:
-        return self._kept(lambda: self.store.head(key))
+        found = self._kept(lambda: self.store.head(key))
+        etag, stored_at = self.versions.get(key, (found.etag, found.stored_at))
+        return replace(found, etag=etag, stored_at=stored_at)
 
     def list(self, prefix: str, after: str | None) -> Sequence[str]:
         return self._kept(lambda: self.store.list(prefix, after))

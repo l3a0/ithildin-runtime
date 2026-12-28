@@ -69,6 +69,7 @@ from ithildinruntime.journal import (
     StrategyOffEntry,
     StrategyOnEntry,
     View,
+    closing_of,
     stamped,
     taken_in,
 )
@@ -189,6 +190,18 @@ def fill_confirm(
             f"entry {ack.seq} brings the {_fills(entries)} into {strategy}'s book as "
             f"{_whose(source)}, by {_who(by)}"
         )
+        before = closing_of(view, strategy)
+        if source != "broker" and before is not None and not before.declined:
+            # A strategy is closing on its newest entry alone, so this one ends the close.
+            may = (
+                ". An order of the close the broker already took may still fill, and "
+                "`ithildin strategy on` refuses until it ends"
+            )
+            say(
+                f"the close of what the broker's own trade left {strategy} is over, so until "
+                "another trade of the broker's own is confirmed, no decision closes anything it "
+                f"still holds{may if before.working else ''}"
+            )
         _left(tools, account, (ack.seq,), say)
         return
     raise Unreachable(
@@ -479,15 +492,41 @@ def _wait(tools: Tools, account: Account, newest: int) -> str:
 
 
 def _switch_off(tools: Tools, account: Account, view: View, one: OutsideFill, say: Say) -> None:
-    """Say whether the switch-off the entry names is still the one that stands."""
+    """Say whether the switch-off the entry names still stands, and what the next decision does.
+
+    A strategy is closing on its newest entry alone, which a rerun need not
+    name, so whether a close goes out is asked of the strategy and not of `one`.
+    """
     strategy = one.entry.strategy
     named = view.persons[one.entry.off]
     assert isinstance(named, StrategyOffEntry)
     stands = _stored(tools.store, off_switch_key(account.name, strategy))
+    closing = closing_of(view, strategy)
+    left = closing is not None and closing.left != ()
     if stands is None:
-        say(f"{strategy} is not off: the switch-off entry {one.seq} names no longer stands")
+        said = (
+            ", so no decision closes what is left, and once nothing else stops the account the "
+            "next one trades to its full target, which `ithildin strategy off "
+            f"--account {account.name} --strategy {strategy} --reason <why>` stops"
+            if left
+            else ""
+        )
+        say(f"{strategy} is not off: the switch-off entry {one.seq} names no longer stands{said}")
         return
-    if (stands.etag, stands.stored_at) == (named.off, named.stored_at):
+    standing = (stands.etag, stands.stored_at)
+    if closing is not None and left and closing.off == standing:
+        by = view.outside_fills[closing.fill].entry.off
+        switch = view.persons[by]
+        assert isinstance(switch, StrategyOffEntry)
+        say(
+            f"{strategy} is off, by entry {by}, for the reason {switch.reason!r}. Once nothing "
+            f"else stops the account, the next decision closes what {strategy} still holds, even "
+            "where an earlier close was declined, and each later one closes what is left. Leave "
+            f"{strategy} off until it holds nothing, since switching it on ends the close. Close "
+            "nothing by hand at the broker's console"
+        )
+        return
+    if standing == (named.off, named.stored_at):
         say(
             f"{strategy} is off, by entry {one.entry.off}, for the reason {named.reason!r}. Switch "
             f"it on last with `ithildin strategy on --account {account.name} --strategy {strategy} "
@@ -497,8 +536,9 @@ def _switch_off(tools: Tools, account: Account, view: View, one: OutsideFill, sa
         return
     # #152's close of what the broker left reads the standing version, so it would not start.
     declined = (
-        ". A close of what the broker left reads that as declined, so none starts from this entry"
-        if one.entry.source == "broker"
+        ". A close of what the broker left reads that as declined, so no decision closes it "
+        "until another trade of the broker's own is confirmed"
+        if left
         else ""
     )
     say(
