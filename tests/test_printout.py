@@ -83,10 +83,10 @@ LATEST_SETUP = {
     # `test_the_units_are_the_replications` asks for `replicated`, and the job's last test,
     # in `tests/test_replication_costs.py`, asks for `traded_at_cost`, so the last ask is the
     # one to bound. The job passes `-v`, so each run's log shows when each test ended, which
-    # is when the next one asked. In run 52378682554, the first on arm64, the last asked 655
-    # seconds into the step. On x64, over the 25 successful runs before it, the last asked
-    # 820 seconds in at most, on run 52327937152. One arm64 run gives no spread, so the
-    # bound sits above the slowest of the 26.
+    # is when the next one asked. On arm64 the last asked 655 seconds into the step on run
+    # 52378682554, the first there, and 526 on run 52383707299. On x64, over the 25
+    # successful runs before those, it asked 820 seconds in at most, on run 52327937152.
+    # Two arm64 runs give little spread, so the bound sits above the slowest of the 27.
     "replication": 15 * 60,
 }
 
