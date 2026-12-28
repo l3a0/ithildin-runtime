@@ -563,7 +563,7 @@ How many Chan ran while choosing the rule is unknown, so the true count is unkno
 2. **No setting changed**, and no other setting was run on these years.
 3. **The run and its figures came from one commit**, `7e03b20e538adec413a34e4a38c16e359b8cbf2a`, the merge of the written test.
 4. **The saved run stays private**, because it holds the price vendor's closes. Its SHA-256 is `9946cc402e3e36f5933e9c110b81dc66ce5261f179bddc7aea90f1b4658193fd`. [Work the one test's figures out again](what-a-person-runs.md#work-the-one-tests-figures-out-again) says how to check these figures against it.
-5. **The figures here are the ones the command printed.** `research/chan_bollinger/later_figures.json` holds them, and `tests/test_research_later_result.py` compares the tables and the quoted figures with that file, or with `figures.json` where a figure comes from Entry 1. No test holds what this entry says in words alone, such as that nothing was repeated, what the earlier reads covered, and the two facts [read by hand](#where-the-strategy-did-not-simply-trade). No check on a pull request can work them out again, because the saved run is private.
+5. **The figures here are the ones the command printed.** `research/chan_bollinger/later_figures.json` holds them, and `tests/test_research_later_result.py` compares the tables and most quoted figures with the files they come from. No test holds what this entry says in words alone, such as that nothing was repeated, what the earlier reads covered, and the two facts [read by hand](#where-the-strategy-did-not-simply-trade). No check on a pull request can work them out again, because the saved run is private.
 
 ### The outcome
 
