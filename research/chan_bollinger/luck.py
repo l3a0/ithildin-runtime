@@ -80,7 +80,7 @@ def p_value(
 
 @dataclass(frozen=True)
 class Pieces:
-    """The run cut at each opening, the last position left out.
+    """The run cut at each opening, with a position still open as the window ends left out.
 
     `starts` and `lengths` place each piece in `results`. `closes` counts the sessions from a
     piece's opening to its position's close, `held` marks each session a position was held
@@ -100,8 +100,10 @@ def cut(run: Run) -> Pieces:
     row = {day: n for n, day in enumerate(run.sessions)}
     edges = openings(run)
     closed = [p for p in run.result.positions if p.closed is not None]
-    if len(closed) != len(edges) - 1:
-        raise ValueError("the window does not end inside its last position")
+    if len(closed) == len(edges):
+        # The last position closed, so its piece runs to the window's end, as each other one
+        # runs to the next opening.
+        edges = np.append(edges, len(run.sessions))
     starts, lengths = edges[:-1], np.diff(edges)
     held = (run.dollars != 0).any(axis=1)
     return Pieces(

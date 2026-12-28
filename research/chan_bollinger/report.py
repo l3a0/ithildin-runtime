@@ -231,6 +231,7 @@ def _once(base: Run, pieces: Pieces, full: float, half: float) -> dict[str, Any]
             name: sample.power(sample.with_edge(joined, added(pieces, edge)), at_least, None)
             for name, edge in (("full", full), ("half", half))
         },
+        "smallest": sample.smallest_effect(pieces, joined, at_least, None, 0.80),
     }
 
 

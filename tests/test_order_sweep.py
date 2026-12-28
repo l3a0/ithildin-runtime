@@ -19,6 +19,7 @@ IN_RUNTIME = "src/ithildinruntime/runtime/execution_worker.py"
 IN_MONITORING = "src/ithildinruntime/monitoring/report.py"
 IN_TESTS = "tests/test_send.py"
 IN_SCRIPTS = "scripts/flatten.py"
+IN_RESEARCH = "research/chan_bollinger/engine.py"
 
 # One call to the broker, in the ways it could be written.
 WAYS: dict[str, tuple[str, str]] = {
@@ -31,6 +32,11 @@ WAYS: dict[str, tuple[str, str]] = {
     ),
     "a broker called in a test": (IN_TESTS, "broker.submit(intent)"),
     "a broker called in a script": (IN_SCRIPTS, "Broker().submit(intent)"),
+    "a real broker's adapter imported in research": (
+        IN_RESEARCH,
+        "from ithildinruntime.execution.brokers.alpaca import AlpacaBroker",
+    ),
+    "a path that resizes in research": (IN_RESEARCH, "class Resized(OrderPath): ..."),
     "the private submit": (IN_TESTS, "path._submit(ack)"),
     "a path's broker": (IN_TESTS, "path._broker"),
     "a bound method kept": (IN_EXECUTION, "go = broker.submit\ngo(intent)"),
@@ -115,6 +121,14 @@ WAYS: dict[str, tuple[str, str]] = {
 def test_3_nothing_in_the_tree_reaches_a_broker_around_the_path() -> None:
     hits = [hit for hit in sweep(REPO) if exemption(hit) is None]
     assert not hits, "\n".join(f"{h.path}:{h.line}: {h.kind} {h.what}" for h in hits)
+
+
+@pytest.mark.parametrize("folder", ["src", "tests", "scripts", "research"])
+def test_3_a_call_planted_in_any_folder_of_code_is_caught(tmp_path: Path, folder: str) -> None:
+    planted = tmp_path / folder / "deep" / "planted.py"
+    planted.parent.mkdir(parents=True)
+    planted.write_text("def go(broker, order):\n    return broker.submit(order)\n")
+    assert [hit.path for hit in sweep(tmp_path)] == [f"{folder}/deep/planted.py"]
 
 
 def test_3_every_exemption_is_used_and_so_is_each_name_in_it() -> None:

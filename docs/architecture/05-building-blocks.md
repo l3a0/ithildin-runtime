@@ -2091,7 +2091,7 @@ sequenceDiagram
     participant S as runtime.held_out_load
     participant G as GitHub
     participant B as marketlake's<br/>backup bucket
-    participant L as The lake folder
+    participant L as The lake
     R->>S: asks for a span and<br/>names its written test
     S->>G: checks the list and the<br/>written test against main
     S->>B: checks it is the right place and reads the stored records
@@ -2111,9 +2111,9 @@ The figure leaves out four cases.
 1. A check drawn above the create that fails refuses the load, before a record is stored or a price is read.
 2. Another load can take the number first. The step then reads the records again and tries the next number.
 3. The bucket can give no answer to the record. The step then reads the number back, and hands nothing over unless it finds its own bytes there.
-4. A manifest that changed after the record, or a read the record does not cover, is refused. The record stays and counts as a load.
+4. A manifest that changed after the record, or a read the record does not cover, is refused. The record stays and counts as a load. A run can hold the manifest it was handed and read it once, as the one test of `chan_bollinger` does. It then does not see a later change, and each price file is still checked against the manifest the record names.
 
-The record names its bars by one SHA-256, `core.vintage_of`, the form a stress record's vintage takes. `LoadRecord` in that module holds each of its fields. [Hold out a window, and load one](../what-a-person-runs.md#hold-out-a-window-and-load-one) holds what a person does before a load and after a refusal, and what it costs.
+The record names its bars by one SHA-256, `core.vintage_of`, the form a stress record's vintage takes. `LoadRecord` in that module holds each of its fields. The one test of `chan_bollinger` saves its result beside the record, under `ithildin-runtime/held-out/results/`, before it works out a figure, as [its written test](../../research/chan_bollinger/later_years.md#what-is-saved-and-what-may-be-repeated) says. [Hold out a window, and load one](../what-a-person-runs.md#hold-out-a-window-and-load-one) holds what a person does before a load and after a refusal, and what it costs.
 
 #### The risk model writes each decision's limits
 
@@ -2329,7 +2329,7 @@ Three readers need the same number, what a strategy made each session after cost
 
 1. The strategy's own fills.
 2. A price, called a mark, for each instrument held after each session's fills.
-3. The strategy's cost schedule. The supervisor, monitoring and a backtest may not import the cost model, so a caller in `runtime` reads the schedule and hands it in.
+3. The strategy's cost schedule. The supervisor, monitoring and a backtest may not import the cost model, so a caller in `runtime` reads the schedule and hands it in. A caller can also name a session another schedule takes over on. A backtest on prices adjusted for a split does, because before the split one share in the file stands for another count of real ones, and a cost per share is charged on the real ones.
 4. The shares the strategy's book holds after the last fill, which show a fill left out.
 5. The broker's own records over the same span.
 
