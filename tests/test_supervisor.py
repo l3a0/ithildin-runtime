@@ -1768,7 +1768,8 @@ def test_the_hold_page_after_the_cutoff_says_it_passed(world: World) -> None:
     _names_no_book(hold, orders)
     assert (
         f"Today's cancel cutoff passed at 19:50 UTC. Confirm at the broker's site that no "
-        f"working order of {CHAN} rests into the next session, and cancel any that does. "
+        f"working order of {CHAN} rests into the next session, and cancel any that does, "
+        "other than an order of a close after a broker's own trade. "
         "`ithildin halt explain` lists them with their broker ids"
     ) in hold
     assert "Before 19:50" not in hold

@@ -93,7 +93,7 @@ from ithildinruntime.core import (
     error_name,
     execution_start_key,
 )
-from ithildinruntime.core.broker_step import SEND_ENDS, SENDS_ENDED
+from ithildinruntime.core.broker_step import RESTS_ALONE, SEND_ENDS, SENDS_ENDED
 from ithildinruntime.execution.runner import Runner
 
 from .units import EXECUTION_HALTED_PAST, EXECUTION_MAX_DELAY
@@ -215,7 +215,7 @@ def halted_words(scope: str, runner: Runner, reason: str, account: str | None = 
         "result is left to the send handler of an instance still trading, and a stage another "
         f"VM left reads as gone only once the Auto Scaling group has ended that VM. {when}, first "
         "pull the kill switch with "
-        f"{pull}, then look each planned order up at the broker's site. Once "
+        f"{pull}. {RESTS_ALONE}. Then look each planned order up at the broker's site. Once "
         f"{SENDS_ENDED}, the broker shows no leg resting unhedged and no other VM still runs the "
         "session, clear the entry"
         f"{'' if account else ', for each account pulled,'} with "

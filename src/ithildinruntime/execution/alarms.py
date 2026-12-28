@@ -17,6 +17,7 @@ from ithildinruntime.core.broker_step import (
     PULL_ASKED,
     PULL_OWED,
     READ_REASON,
+    RESTS_ALONE,
     pull_named,
 )
 
@@ -28,6 +29,8 @@ __all__ = [
     "CLAIM_NO_RUNNER",
     "CLAIM_TAKEN",
     "CLAIM_WAIT_LONG",
+    "CLOSE_LEG_OPEN",
+    "CLOSE_PLANNED",
     "CLOSE_READ",
     "GIVEN_UP",
     "HELD",
@@ -201,7 +204,7 @@ CLAIM_WAIT_LONG = Kind(
     # `execution.send.CLAIM_ENTRY` names the entry, which a test holds equal.
     "If a planned leg may rest unhedged, pull the account's kill switch at once, whatever the "
     f"time, with {pull_step('<account>', 'claim-wait')} for the account `ithildin status` names. "
-    f"Then look each planned order up in the broker's console. {ON_SHADOW}",
+    f"{RESTS_ALONE}. Then look each planned order up in the broker's console. {ON_SHADOW}",
 )
 CLAIM_NO_RUNNER = Kind(
     "execution.claim-no-runner",
@@ -264,6 +267,35 @@ CLOSE_READ = Kind(
     EXPLAIN,
     Clears.BY_MODE,
     step=PULL_ASKED,
+)
+# The step both pages on a close give, which no order or quantity is named in.
+_CLOSE_STEP = (
+    "Each decision plans again what the close has left, so cancel no order of it, and close "
+    "nothing by hand at the broker's console"
+)
+CLOSE_PLANNED = Kind(
+    "execution.close-planned",
+    _FILL,
+    "A close after a broker's trade is first planned",
+    STATUS,
+    Clears.NOBODY,
+    step=f"{READ_REASON}. {_CLOSE_STEP}. Leave the strategy off until `ithildin status` says the "
+    "close is done",
+)
+CLOSE_LEG_OPEN = Kind(
+    "execution.close-leg-open",
+    _FILL,
+    "A leg of a close stays open",
+    STATUS,
+    Clears.NOBODY,
+    step=(
+        f"{READ_REASON}. {_CLOSE_STEP}. Then act on the cause it names. For a cap that refuses "
+        "the leg at every decision, only the owner raising that cap lets it out. For a halt of the "
+        "strategy, clear it once its cause has ended. For the kill switch or a hold of the "
+        "account, the close waits for its clear. For a loss stop nobody could read, find why the "
+        "read failed. For a rejection, tell the owner which journal entry holds the broker's "
+        "answer. Where `ithildin status` says no decision closes what is left, tell the owner that"
+    ),
 )
 LONE_LEG = Kind("execution.lone-leg", _FILL, "A lone leg after the close", STATUS, Clears.BY_MODE)
 # The page before the process's last tries, and the one after them, are two kinds, so a

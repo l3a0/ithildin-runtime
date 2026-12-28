@@ -206,9 +206,8 @@ class CloseEntry:
     """What one decision's send stage plans to close of a strategy the broker traded itself.
 
     Such a trade has no exit of its own: its strategy is off, and what it left
-    was asked for by no decision. #152's second pull request writes one before
-    any order of it, for each such strategy that still holds a position, and
-    this release reads it first.
+    was asked for by no decision. The send stage writes one before any order of
+    it, for each such strategy that still holds a position.
 
     - `deployment`, `run` and `decision_at` name the decision whose send stage
       plans it, whose own `decision` entry comes after it or never.
@@ -870,8 +869,8 @@ class BreakerReleaseEntry:
     """A breaker on the order path closed, and released the halt it stored, in one session.
 
     `execution/breaker.py` writes it, from #511's second release, and the
-    release before it reads it first, so a pin back still reads what the
-    journal holds. It moves no order and nothing in the book. The breaker's own
+    release before it reads it first, so a pin back to that one still reads what
+    the journal holds. It moves no order and nothing in the book. The breaker's own
     halt is what stops new work, and this entry is the record
     each release is counted by, since a breaker's count of failures lives in
     its process and a restart forgets it.

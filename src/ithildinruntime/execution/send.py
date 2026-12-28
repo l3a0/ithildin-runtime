@@ -75,7 +75,14 @@ this order. docs/architecture/06-runtime.md's
    needed. A loss it cannot read halts, and holds the account under
    `loss_unread` unless the reading read a journal with no `sending` entry.
    Inside its stop it halts on caps an order could not use, the whole blob and
-   its stress age, before the plan.
+   its stress age, before the plan. A loss past its stop halts the decision only
+   once the closes below have gone, and only where its firing is wholly stored.
+   An order whose cancel the broker has not answered halts the stage here too.
+   1. **The closes.** Each strategy a broker's own trade stopped, and that still
+      holds something, gets one `close` entry and one order for each leg, as
+      `SendStage._closes` says. Each leg goes through `OrderPath.send` alone,
+      before the decision's own plan, and no end of it cancels another. A
+      refused or held one pages, and `_leg` says which ends halt the stage.
 6. `plan_orders`, and then the `decision` entry, which names every file the plan
    was made from, before anything is asked or sent. A plan of this decision the
    journal already holds that is not this one halts, with an alarm naming both.
@@ -108,7 +115,8 @@ this order. docs/architecture/06-runtime.md's
    order not yet sent, from the one that failed on, abandoned, the pair kept
    whole, and an alarm naming every leg, with the step at the broker first
    where one is owed.
-9. `outcome.json`, and then the result.
+9. `outcome.json`, naming each close's orders before the plan's, and then the
+   result.
 
 A halt of steps 2 to 4, and the halt of a run with no broker, reads the day's
 loss before it ends the decision, through `Account.loss`, which touches no
@@ -139,7 +147,7 @@ import re
 import secrets
 import sys
 from collections.abc import Callable, Mapping
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple, NoReturn, Protocol
 
@@ -175,6 +183,7 @@ from ithildinruntime.core import (
     Halt,
     HardCaps,
     InstrumentId,
+    Limit,
     OrderIntent,
     OrderLookup,
     OrderState,
@@ -203,6 +212,7 @@ from ithildinruntime.core import (
     error_name,
     held,
     load_sessions,
+    mark,
     output_key,
     pull_step,
     reconcile,
@@ -215,6 +225,7 @@ from ithildinruntime.core import (
 from ithildinruntime.core.broker_step import (
     CLOSE_RULE,
     LEFT_ENTRY,
+    RESTS_ALONE,
     SEND_ENDS,
     SENDS_ENDED,
     later_partner,
@@ -224,13 +235,15 @@ from ithildinruntime.core.broker_step import (
     pulled_step,
 )
 from ithildinruntime.core.budget import reserving
-from ithildinruntime.journal import DOUBTFUL, NOT_SENT, DecisionEntry, View
+from ithildinruntime.journal import DOUBTFUL, NOT_SENT, CloseEntry, DecisionEntry, View
 
 from .account import Account, broker_at
 from .alarms import (
     CLAIM_NO_RUNNER,
     CLAIM_TAKEN,
     CLAIM_WAIT_LONG,
+    CLOSE_LEG_OPEN,
+    CLOSE_PLANNED,
     IN_DOUBT,
     LEGS_STAND,
     NOTHING_SENT,
@@ -246,13 +259,14 @@ from .order_path import (
     LookupUnstored,
     OrderPath,
     Outage,
+    PastStop,
     StillInDoubt,
     TakenOver,
     Unread,
     UnreadFired,
     unhedged_legs,
 )
-from .orders import order_type, plan_orders
+from .orders import order_type, plan_close, plan_orders
 from .recover import fills_since
 from .retrying import BOUND, INTERVAL, PAUSE, TRIES, window_end
 from .retrying import MARGIN as RETRY_MARGIN
@@ -302,6 +316,7 @@ class _Ready(NamedTuple):
     targets: tuple[TargetPortfolio, ...]
     caps: HardCaps
     snapshot: Snapshot
+    valuation: Valuation
 
 
 class SendStage:
@@ -350,6 +365,8 @@ class SendStage:
         self._storage = storage
         self._clock = clock
         self._strategies = strategies
+        # Each session, strategy and reason a page on an open leg of a close has gone for.
+        self._open: set[tuple[date, str, str]] = set()
         self._writer = writer
         self._inputs = {name: dict(hashes) for name, hashes in inputs.items()}
         self._deployment = deployment
@@ -397,14 +414,28 @@ class SendStage:
         path, view, off, targets = ready.path, ready.view, ready.off, ready.targets
 
         # Step 5
+        past: PastStop | None = None
         try:
             path.loss(self._deployment, self._run.run, at, self._strategies)
         except Unread as unreadable:
             said = f"{unreadable.reason}. The day's loss could not be read"
             raise Halt(f"{said}{_held(account, at, unreadable.sent, said, report)}") from None
+        except PastStop as fired:
+            # The firing is stored, and it halts the decision once the close has gone.
+            past = fired
+        keep = keeper(decision, self._deployment, self._run.run, self._run.stage, at)
+        pair, tries = _Pair(keep, self._run.stage, at), _Tries()
+        try:
+            # A cancel the broker has not answered may leave its order working or gone, so
+            # neither a close nor a plan is sized beside one.
+            _no_cancel_pending(view)
+            view, closed = self._closes(ready, pair, tries, report)
+        except Halt as halt:
+            raise halt if past is None else Halt(f"{past.reason}. {halt.reason}") from None
+        if past is not None:
+            raise past
 
         # Step 6
-        _no_cancel_pending(view)
         plan = plan_orders(
             targets,
             view.book,
@@ -412,6 +443,7 @@ class SendStage:
             share_step=ready.caps.share_step,
             decision_at=at,
             off=off,
+            closes={name for name, order in view.live.items() if order.decision in view.closes},
         )
         entry = DecisionEntry(
             deployment=self._deployment,
@@ -441,12 +473,10 @@ class SendStage:
             self._asked(path, names, report)
 
         # Step 8
-        keep = keeper(decision, self._deployment, self._run.run, self._run.stage, at)
-        ended = self._sends(
-            path, plan.orders, report, _Pair(keep, self._run.stage, at), ready.snapshot
-        )
+        ended = self._sends(path, plan.orders, report, pair, ready.snapshot, tries)
         view = account.view(report)
-        return _outcome(view, at, plan.orders, off, ended, plan.remainders, self._strategies)
+        orders = (*closed, *plan.orders)
+        return _outcome(view, at, orders, off, ended, plan.remainders, self._strategies)
 
     def _before_loss(
         self,
@@ -465,7 +495,7 @@ class SendStage:
         decision.entries(RISK_STAGE, CONSTRAINTS_OUTPUT, Constraints)
         targets = decision.entries(PORTFOLIO_STAGE, TARGET_OUTPUT, TargetPortfolio)
         recovered = decision.entry(RECOVER_STAGE, BOOK_OUTPUT, Book).replayed_through
-        decision.entry(RECOVER_STAGE, VALUATION_OUTPUT, Valuation)
+        valuation = decision.entry(RECOVER_STAGE, VALUATION_OUTPUT, Valuation)
         caps = decision.entry(RECOVER_STAGE, CAPS_OUTPUT, HardCaps)
         named = self._named(decision, at, report)
         types = {s.name: order_type(s, at) for s in self._strategies}
@@ -504,7 +534,7 @@ class SendStage:
 
         # Step 4
         off = {s.name: why for s in self._strategies if (why := path.off(s.name)) is not None}
-        return _Ready(path, view, seq, off, named, types, targets, caps, snapshot)
+        return _Ready(path, view, seq, off, named, types, targets, caps, snapshot, valuation)
 
     def _clock_fault(self, report: Callable[[], None]) -> ClockFault | None:
         """Wait for both time servers' first answers, then judge one reading of the clock.
@@ -865,6 +895,233 @@ class SendStage:
                 named[f"{name}/{strategy}"] = BlobRef(key, sha256)
         return named
 
+    # Step 5's close
+
+    def _closes(
+        self, ready: _Ready, pair: _Pair, tries: _Tries, report: Progress
+    ) -> tuple[View, tuple[OrderIntent, ...]]:
+        """Close what each strategy a broker's own trade stopped still holds, and return its orders.
+
+        A strategy is closing while its newest `outside_fill` is the broker's own
+        trade, no switch-on follows it, and `off.json` is still the version that
+        entry names. Each one that still holds something gets one `close` entry at
+        this decision, stored before any order of it, and then each leg goes out
+        and ends on its own, as `_leg` says. A decision that already holds the
+        entry sends nothing new.
+
+        The page that a close is first planned goes before the first `close` of
+        its trade is recorded. So a process killed between the two leaves no
+        `close` entry, and the next decision pages again, where the other order
+        would leave a close nobody was told of.
+
+        A leg refused on a cap, or held, stops no other strategy, unless its cause
+        holds the account, as a quote too old can. An off switch or a strategy's
+        halt nobody can read halts the stage before the plan of a close, and
+        `_leg` says what halts it after.
+        """
+        account, path, at = self._account, ready.path, pair.at
+        view = ready.view
+        gone: list[OrderIntent] = []
+        for strategy in sorted(ready.types):
+            view = account.booked(view, report)
+            fill = view.closing(strategy)
+            # A strategy whose off switch was absent as the stage read it is not closing.
+            if fill is None or strategy not in ready.off:
+                continue
+            if view.close_at(at, strategy) is not None:
+                continue
+            type_, time_in_force = ready.types[strategy]
+            orders = plan_close(
+                strategy,
+                view.book,
+                type=type_,
+                time_in_force=time_in_force,
+                share_step=ready.caps.share_step,
+                decision_at=at,
+                mark=lambda i: mark(ready.snapshot, i, ready.valuation.session, at),
+            )
+            if not orders:
+                continue
+            stopping = path.close_held(view, strategy, fill)
+            if stopping is not None:
+                if not stopping.declined:
+                    self._leg_open(strategy, at, "strategy-halt", stopping.reason, report)
+                continue
+            if all(entry.fill != fill for entry in view.closes.values()):
+                account.alarm(
+                    CLOSE_PLANNED(
+                        f"the close of what {strategy} still holds after the broker's own trade, "
+                        f"which entry {fill} confirmed, is first planned at the decision of "
+                        f"{at.isoformat()}. Each later decision plans again what is left. Leave "
+                        f"{strategy} off until it holds nothing, since `ithildin strategy on` ends "
+                        "the close",
+                        scope=f"{strategy}:{fill}",
+                    ),
+                    report,
+                )
+            entry = CloseEntry(
+                deployment=self._deployment,
+                run=self._run.run,
+                decision_at=at,
+                strategy=strategy,
+                fill=fill,
+                orders=orders,
+                inputs={name: ready.named[name] for name in _CLOSE_INPUTS},
+                read=ready.seq,
+                synced=view.through.seq,
+            )
+            view = recorded(account, view, lambda v, e=entry: _close_planned(v, e), report)
+            planned = view.close_at(at, strategy)
+            if planned is None or view.closes[planned] != entry:
+                # A switch-on ended it first, or another writer planned it.
+                continue
+            gone.extend(orders)
+            for place in range(len(orders)):
+                self._leg(path, orders, place, pair._replace(close=True), tries, fill, report)
+            view = account.view(report, book=True)
+        return view, tuple(gone)
+
+    def _leg(
+        self,
+        path: OrderPath,
+        orders: tuple[OrderIntent, ...],
+        place: int,
+        pair: _Pair,
+        tries: _Tries,
+        fill: int,
+        report: Progress,
+    ) -> None:
+        """Send one leg of a close, and page the cause where it stays open.
+
+        No end of it cancels another leg. A refused, rejected or held leg returns,
+        and the next decision plans it again. A leg in doubt is looked up as any
+        order is. In three cases each later leg is journaled `abandoned` and the
+        stage halts: the leg stays in doubt, a stop was asked during the lookups,
+        or the gate refused the leg because the loss stop could not be read. An
+        `Outage` of the path halts it too, and so does a journal that cannot be read
+        after the send. The next recover then settles the rest.
+        """
+        order = orders[place]
+        name = order.client_order_id
+        failed: Halt | None = None
+        state: OrderState | None = None
+        try:
+            state = path.send(name, paged=False)
+        except Outage:
+            # The path raises one only before the broker's call, and the next recover settles
+            # each leg of the entry never sent.
+            raise
+        except Halt as halt:
+            failed = halt
+        except Exception as error:
+            failed = Halt(f"the call for {name} raised {error_name(error)}")
+        if state in _WHOLE:
+            return
+        halted = failed if failed is not None else Halt(f"the order {name} is {state}")
+        said: list[str] = []
+        view = self._read(said, report)
+        if view is None:
+            why = ". ".join(dict.fromkeys([halted.reason, *said]))
+            if halted.after_call or state in DOUBTFUL:
+                self._page_in_doubt((order,), 0, None, why, report, pair, tries, looked=False)
+            raise Halt(why)
+        found = view.orders.get(name)
+        journaled = None if found is None else found.state
+        if journaled in DOUBTFUL:
+            try:
+                self._retried(path, (order,), 0, [], halted, journaled, tries, report, pair)
+            except Outage:
+                raise
+            except Halt as halt:
+                halted = failed = halt
+                view = self._read(said, report)
+                found = None if view is None else view.orders.get(name)
+                journaled = None if found is None else found.state
+                if view is None or journaled in DOUBTFUL:
+                    self._later_legs(path, orders[place + 1 :], halt.reason, [halt.reason, *said])
+            else:
+                # The lookup found it at the broker, so no fault leaves it open.
+                journaled, failed = OrderState.ACKNOWLEDGED, None
+            if report.stopping():
+                why = f"the stage was asked to stop while it looked up {name}"
+                self._later_legs(path, orders[place + 1 :], why, [why])
+            if journaled in _WHOLE and failed is None:
+                return
+        if journaled is None or journaled in NOT_SENT:
+            path.abandon(name, halted.reason)
+        assert view is not None
+        cause, words = self._why_open(path, view, order, fill, journaled, failed)
+        if cause is not None:
+            self._leg_open(order.strategy, pair.at, cause, words, report)
+        if failed is not None and path.refused_on(name) is Limit.STOP:
+            # The loss stop refuses a leg its close covers only where it cannot be read. That is
+            # missing input, so no more goes.
+            self._later_legs(path, orders[place + 1 :], failed.reason, [failed.reason])
+
+    def _later_legs(
+        self, path: OrderPath, orders: tuple[OrderIntent, ...], why: str, said: list[str]
+    ) -> NoReturn:
+        """Journal each leg of a close not yet sent `abandoned` for `why`, and halt with `said`."""
+        for order in orders:
+            try:
+                path.abandon(order.client_order_id, f"an earlier leg of its close stopped: {why}")
+            except Outage as outage:
+                said.append(outage.reason)
+                break
+            except Halt as halt:
+                said.append(halt.reason)
+        raise Halt(". ".join(dict.fromkeys(said)))
+
+    def _why_open(
+        self,
+        path: OrderPath,
+        view: View,
+        order: OrderIntent,
+        fill: int,
+        state: OrderState | None,
+        failed: Halt | None,
+    ) -> tuple[str | None, str]:
+        """The cause a leg of a close stays open for, and its words, with no order or quantity.
+
+        The cause is `None` where the close is over, since a person ended it.
+        """
+        name, instrument = order.client_order_id, order.instrument
+        limit = path.refused_on(name) if state is OrderState.REFUSED else None
+        if limit is not None and limit is not Limit.STOP:
+            return f"refused-{limit}", f"the gate refuses its {instrument} leg on {limit}"
+        if state is OrderState.REJECTED:
+            return f"{state}", (
+                f"the broker rejected its {instrument} leg, and journal entry "
+                f"{view.orders[name].entries[-1].seq} holds the broker's answer"
+            )
+        if failed is not None:
+            said = failed.reason.replace(f"the order {name}", "the leg").replace(name, "the leg")
+            held_back = state is None or state in (*NOT_SENT, OrderState.ABANDONED)
+            return "held" if held_back else f"{state}", f"its {instrument} leg stopped: {said}"
+        if state is OrderState.ABANDONED:
+            stopping = path.close_held(view, order.strategy, fill)
+            if stopping is None or stopping.declined:
+                return None, ""
+            return "strategy-halt", f"its {instrument} leg is not sent: {stopping.reason}"
+        return f"{state}", f"its {instrument} leg is {state}"
+
+    def _leg_open(
+        self, strategy: str, at: datetime, cause: str, words: str, report: Callable[[], None]
+    ) -> None:
+        """Page once a session, in this process, for each cause that leaves a leg of a close open.
+
+        Two reasons that differ only in their numbers, such as a time, are one cause.
+        """
+        key = (load_sessions().opened_by(at).day, strategy, re.sub(r"[0-9]+", "", words))
+        if key in self._open:
+            return
+        self._open.add(key)
+        reason = (
+            f"the close of what {strategy} holds after the broker's own trade is not done: "
+            f"{words}. The next decision plans again what is left"
+        )
+        self._account.alarm(CLOSE_LEG_OPEN(reason, scope=f"{strategy}:{cause}"), report)
+
     # Step 7
 
     def _lasting(
@@ -1023,6 +1280,7 @@ class SendStage:
         report: Progress,
         pair: _Pair,
         snapshot: Snapshot,
+        tries: _Tries,
     ) -> dict[str, str]:
         """Send each order in the plan's order, and return each strategy whose plan ended short.
 
@@ -1034,11 +1292,11 @@ class SendStage:
         the lookups. A stop ends the plan once they finish, so no later order
         goes out past the stop timeout. Anything else that stops an
         order halts the stage once each order not yet sent is journaled
-        `abandoned`, with an alarm naming every leg's state.
+        `abandoned`, with an alarm naming every leg's state. `tries` is the
+        stage's one window of lookups, which a close's orders share.
         """
         ended: dict[str, str] = {}
         went: dict[str, list[str]] = {}
-        tries = _Tries()
         for place, order in enumerate(orders):
             name, strategy = order.client_order_id, order.strategy
             sent = [n for names in went.values() for n in names]
@@ -1330,7 +1588,9 @@ class SendStage:
         seen = view if view is not None else last
         found = None if seen is None else seen.orders.get(name)
         sent_at = None if found is None else found.sent_at
-        said = _in_doubt_words(order, orders, sent_at, pair.at, reason, stopping, looked)
+        said = _in_doubt_words(
+            order, orders, sent_at, pair.at, reason, stopping, looked, close=pair.close
+        )
         step, rest = said
         self._account.alarm(IN_DOUBT(f"{self._account.site(step)}. {rest}", scope=name), report)
 
@@ -1416,7 +1676,12 @@ class SendStage:
         the broker's call, so the order may be at the broker. `unsent` says the
         order at `place` was never handed to the path, as where the stage ends
         its plan after a lookup, so it is named not sent.
+
+        A leg of a close, which comes alone, only raises `halt`. It has no
+        partner, so nothing is cancelled, and `_leg` says what its end means.
         """
+        if pair.close:
+            raise halt
         reason = halt.reason
         said = [reason]
         # The path raises an `Outage` only before the broker's call, so the order at `place`
@@ -1718,7 +1983,7 @@ def _waiting(
         "storing no result. If a planned leg may rest unhedged, pull the account's kill switch at "
         f"once, whatever the time, with {pull_step(account, CLAIM_ENTRY)}. It cancels every "
         "order resting in the account, other strategies' included, and stops the runner before "
-        "its next order. Look each planned order up in the broker's console. Once "
+        f"its next order. {RESTS_ALONE}. Look each planned order up in the broker's console. Once "
         f"{SENDS_ENDED} and the console shows no leg resting unhedged, clear the entry with "
         f"{clear_step(account, CLAIM_ENTRY)}. {SEND_ENDS}"
         f"{_cutoff(at)}, after which a closing-auction order may still fill"
@@ -2057,17 +2322,33 @@ def _planned(view: View, at: datetime, entry: DecisionEntry) -> DecisionEntry | 
     return None
 
 
+# The files a `close` entry names, which the gate reads for each of its orders.
+_CLOSE_INPUTS = ("snapshot", "constraints", "valuation")
+
+
+def _close_planned(view: View, entry: CloseEntry) -> CloseEntry | None:
+    """The `close` to record, or `None` where the journal holds one, or the close is over."""
+    if view.close_at(entry.decision_at, entry.strategy) is not None:
+        return None
+    return entry if view.closing(entry.strategy) == entry.fill else None
+
+
 def _said(order: OrderIntent) -> str:
     """One order of a plan as a halt names it: its id, quantity and type."""
     return f"{order.client_order_id} for {order.qty} as {order.type}"
 
 
 class _Pair(NamedTuple):
-    """What a pair-keeping cancel needs: where its lookups are stored, and the decision."""
+    """What a pair-keeping cancel needs: where its lookups are stored, and the decision.
+
+    `close` says the order is a leg of a close, which has no partner and which
+    no cancel of this stage may reach.
+    """
 
     keep: Keep
     stage: str
     at: datetime
+    close: bool = False
 
 
 class _Tries:
@@ -2123,6 +2404,7 @@ def _in_doubt_words(
     reason: str,
     stopping: bool,
     looked: bool = True,
+    close: bool = False,
 ) -> tuple[str, str]:
     """The step and the rest of the reason on an order the send stage's lookups left in doubt.
 
@@ -2138,7 +2420,9 @@ def _in_doubt_words(
     the plan and cancels the order where a lookup finds it working and its
     partner was not sent. Where no lookup was made, because the journal could not
     be read after the send, it says so. Where the order's `sending` was not read,
-    the halt is counted from the send rather than named as a clock time.
+    the halt is counted from the send rather than named as a clock time. An order
+    of a `close` is looked up and left to fill, since it closes what the broker's
+    own trade left.
     """
     name = order.client_order_id
     sessions = load_sessions()
@@ -2154,7 +2438,12 @@ def _in_doubt_words(
     legs = [o for o in orders if o.strategy == order.strategy]
     after = legs[legs.index(order) + 1 :] if order in legs else []
     by = f"before the platform's cancel cutoff at {cutoff:%Y-%m-%d %H:%M} UTC"
-    if len(legs) < 2:
+    if close:
+        step = (
+            f"On the broker's site, look up {leg_name(order, name)} by its client order id. "
+            f"{CLOSE_RULE}"
+        )
+    elif len(legs) < 2:
         step = (
             f"On the broker's site, look up {leg_name(order, name)} by its client order id, and "
             f"cancel it if it is open, {by}"

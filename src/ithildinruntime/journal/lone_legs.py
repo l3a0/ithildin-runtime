@@ -1,4 +1,4 @@
-"""Each lone leg one session's decisions left, read from the journal alone.
+"""Each lone leg one session's decisions left, and each close not done, from the journal alone.
 
 docs/design.md's `### A fill is measured from the decision, and a position
 depends on a market it does not control` asks for an alarm on a pair left with
@@ -13,10 +13,13 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import date, datetime
 from decimal import Decimal
+from typing import NamedTuple
 
 from ithildinruntime.core import (
+    Halt,
     OrderIntent,
     OrderRecord,
+    OrderState,
     exact_product,
     exact_total,
     load_sessions,
@@ -24,9 +27,17 @@ from ithildinruntime.core import (
 from ithildinruntime.core.broker_step import leg_name
 
 from .book import View
-from .entries import DecisionEntry
+from .entries import DecisionEntry, StrategyOffEntry
 
-__all__ = ["lone_legs", "planned_orders", "session_orders"]
+__all__ = [
+    "Closing",
+    "closing_of",
+    "lone_legs",
+    "open_closes",
+    "working_closes",
+    "planned_orders",
+    "session_orders",
+]
 
 _ZERO = Decimal(0)
 
@@ -103,6 +114,133 @@ def lone_legs(
         )
         found.append((legs[0].client_order_id, reason))
     return found
+
+
+class Closing(NamedTuple):
+    """What the journal says of one strategy's close after the broker's own trade.
+
+    `fill` is the number of the `outside_fill` it closes. `left` names each
+    instrument the strategy still holds, or is `None` where the journal gives no
+    book, as while an unmatched fill holds the account. `working` is each order
+    of a close the broker may still fill, and `declined` says a later switch-off
+    ended the close, so no decision closes what is left. `off` is the tag and
+    stored time of the switch-off the close goes out under, and no decision
+    closes anything while another `off.json`, or none, stands.
+    """
+
+    fill: int
+    left: tuple[str, ...] | None
+    working: tuple[OrderRecord, ...]
+    declined: bool
+    off: tuple[str, datetime]
+
+
+def closing_of(view: View, strategy: str) -> Closing | None:
+    """The close of `strategy` that no switch-on has ended, or `None` where there is none.
+
+    The journal shows no `off.json` written or deleted with no entry, so the
+    order path reads that blob again before each order.
+    """
+    fill = view.closing(strategy)
+    if fill is None:
+        return None
+    try:
+        left = _left(view, strategy)
+    except Halt:
+        left = None
+    working = working_closes(view, strategy)
+    off = _version(view, fill)
+    return Closing(fill, left, working, _declined(view, strategy, fill), (off.off, off.stored_at))
+
+
+def _left(view: View, strategy: str) -> tuple[str, ...]:
+    """Each instrument `strategy` still holds, or the `Halt` of a journal that gives no book."""
+    held = view.book.positions_by_strategy.get(strategy, {})
+    return tuple(sorted(name for name, qty in held.items() if qty != _ZERO))
+
+
+def working_closes(view: View, strategy: str) -> tuple[OrderRecord, ...]:
+    """Each order of a close of `strategy` at the broker or unanswered, by its id.
+
+    A later trade that is not the broker's own ends the close, and an order it
+    already sent can still fill, so this asks nothing of `View.closing`.
+    """
+    return tuple(
+        order
+        for _, order in sorted(view.live.items())
+        if order.decision in view.closes and order.intent.strategy == strategy
+    )
+
+
+def open_closes(view: View, day: date) -> list[tuple[str, str]]:
+    """Each strategy whose close is not done after the session of `day`, as a strategy and a reason.
+
+    A strategy is closing from the broker's own trade until a person's switch-on
+    or later switch-off, or a later trade that is not the broker's own, as
+    `View.closing` and the journal's switch-offs say. It is named while it holds
+    any position, a lone one included, with what became of each order its closes
+    of the session planned. The reason names no quantity and no order id, as the
+    page it goes on may not. The book is read only where a strategy is closing,
+    so a journal that gives none halts this only then.
+    """
+    sessions = load_sessions()
+    found = []
+    for strategy in sorted({one.entry.strategy for one in view.outside_fills.values()}):
+        closing = closing_of(view, strategy)
+        if closing is None or closing.declined or not (left := _left(view, strategy)):
+            continue
+        ends = [
+            f"{intent.instrument} {_ended(order)}"
+            for _, entry in sorted(view.closes.items())
+            if entry.strategy == strategy and sessions.opened_by(entry.decision_at).day == day
+            for intent in entry.orders
+            for order in (view.orders.get(intent.client_order_id),)
+        ]
+        said = (
+            f"the legs its decisions planned ended {', '.join(ends)}"
+            if ends
+            else "no decision of the session planned one"
+        )
+        reason = (
+            f"{strategy} still holds {', '.join(left)} after the close of "
+            f"{day.isoformat()}, which the broker's own trade at entry {closing.fill} left it to "
+            f"close: {said}"
+        )
+        found.append((strategy, reason))
+    return found
+
+
+def _ended(order: OrderRecord | None) -> str:
+    """What became of a leg of a close, with the entry a person reads for a rejected one."""
+    if order is None:
+        return "with no entry"
+    if order.state is not OrderState.REJECTED:
+        return f"{order.state}"
+    return f"{order.state} (journal entry {order.entries[-1].seq} holds the broker's answer)"
+
+
+def _version(view: View, fill: int) -> StrategyOffEntry:
+    """The switch-off the `outside_fill` at `fill` names, which its close goes out under."""
+    version = view.persons[view.outside_fills[fill].entry.off]
+    assert isinstance(version, StrategyOffEntry)
+    return version
+
+
+def _declined(view: View, strategy: str, fill: int) -> bool:
+    """Whether a switch-off after the one the `outside_fill` at `fill` names ended its close.
+
+    A switch-off is journaled after its write, so one stored first can be
+    journaled last. It wrote no version over the one that stands, so it ends
+    nothing. A store's times are whole seconds, so of two stored in one second the
+    later entry reads as the one that stands.
+    """
+    named, version = view.outside_fills[fill].entry.off, _version(view, fill)
+    return any(
+        (entry.off, entry.stored_at) != (version.off, version.stored_at)
+        and entry.stored_at >= version.stored_at
+        for seq, entry in view.persons.items()
+        if seq > named and isinstance(entry, StrategyOffEntry) and entry.strategy == strategy
+    )
 
 
 def _shown(leg: OrderIntent, order: OrderRecord | None) -> str:

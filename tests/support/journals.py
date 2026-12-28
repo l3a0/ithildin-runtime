@@ -35,6 +35,7 @@ from ithildinruntime.core import (
     TimeInForce,
     Verdict,
     encode,
+    off_switch_key,
     order_id,
     release_key,
     sha256_of,
@@ -416,17 +417,35 @@ def bring_in(
     account: str = ACCOUNT,
     at: datetime = AT,
     read: int = 2,
+    switch: bool = False,
 ) -> int:
     """Keep each fill unmatched, switch the strategy off and bring the fills in, as a person does.
 
-    The owner's blob is stored only where `stored`. It returns the `outside_fill`'s number.
+    The owner's blob is stored only where `stored`. `switch` stores the `off.json` the
+    switch-off names too, which a close goes out under. It returns the `outside_fill`'s number.
     """
     kept = tuple(add(journal, unmatched_fill(made, read), at) for made in fills)
-    off = add(journal, StrategyOffEntry(strategy, f'"off-{kept[0]}"', at, "a trade", BY), at)
+    version = f'"off-{kept[0]}"', at
+    if switch:
+        version = switch_off(journal._store, strategy, account, f"trade {kept[0]}")
+    off = add(journal, StrategyOffEntry(strategy, *version, "a trade", BY), at)
     if stored:
         confirm(journal, kept, strategy, source, account)
     made = outside_fill(*kept, off=off, strategy=strategy, source=source, account=account)
     return add(journal, made, at)
+
+
+def switch_off(
+    store: Memory, strategy: str = CHAN, account: str = ACCOUNT, why: str = "a drill"
+) -> tuple[str, datetime]:
+    """Write a strategy's `off.json`, over one that stands, and give its tag and stored time."""
+    key, body = off_switch_key(account, strategy), encode({"off": True, "why": why})
+    try:
+        store.create(key, body, sha256_of(body))
+    except KeyExists:
+        store.replace_if_match(key, body, sha256_of(body), store.head(key).etag)
+    stands = store.head(key)
+    return stands.etag, stands.stored_at
 
 
 def confirm(

@@ -240,6 +240,7 @@ from ithildinruntime.journal import (
     RowCancelAnswerEntry,
     RowCancelEntry,
     SendingEntry,
+    StrategyOffEntry,
     SuiteEntry,
     TakeoverEntry,
     UnmatchedOrderEntry,
@@ -265,7 +266,7 @@ from .alarms import (
     UNJOURNALED,
 )
 from .breaker import Breakers
-from .controls import Controls, Stopping, Where
+from .controls import Controls, OffVersion, Stopping, Where
 from .holds import hold
 from .inputs import Inputs, read_held_to_caps, read_inputs, read_measured
 from .latch import Latch
@@ -1023,6 +1024,19 @@ class _Planned(NamedTuple):
         entry = self.entry
         return PlannedClose(entry.strategy, entry.orders) if isinstance(entry, CloseEntry) else None
 
+    def closing(self, view: View) -> OffVersion | None:
+        """The off switch the `close` that plans it goes out under, or `None` for any other plan.
+
+        It raises `_Off` where the journal shows that close over, by a switch-on
+        or a newer `outside_fill`, since nothing of it may go out then.
+        """
+        entry = self.entry
+        if not isinstance(entry, CloseEntry):
+            return None
+        if view.closing(entry.strategy) != entry.fill:
+            raise _Off(f"the close is over: the journal ended the close entry {entry.fill} started")
+        return _off_version(view, entry.fill)
+
     @property
     def where(self) -> Where:
         """What the order's controls are filed under.
@@ -1236,7 +1250,8 @@ class OrderPath:
         An order that already has an entry is not sent again. One left
         `Intended` or `Approved` halts, and the state of any other is returned.
         A send that journals an order `ABANDONED` and returns it says the
-        strategy is off. One the gate refused, the broker rejected or that is in
+        strategy is off, or, for a leg of a close, that the close is over or a
+        strategy halt stands. One the gate refused, the broker rejected or that is in
         doubt is returned too, for the send stage to look up or end its plan on.
         Anything else that stops an order raises `Halt`, or the error itself
         where the path does not expect it. A `Halt` raised once the broker's
@@ -1449,7 +1464,7 @@ class OrderPath:
         shared = self._shared
         tries = shared.patience.tries(self._report)
         stopping = shared.controls.strategy(
-            strategy, tries, lambda: tries(shared.journal.view).clears, PLAN_MARGIN
+            strategy, tries, lambda: tries(shared.journal.view).clears, margin=PLAN_MARGIN
         )
         if stopping is None:
             return None
@@ -1458,6 +1473,40 @@ class OrderPath:
         if stopping.halts:
             raise Halt(stopping.reason)
         return stopping.reason
+
+    def close_held(self, view: View, strategy: str, fill: int) -> Stopping | None:
+        """What stops the close the `outside_fill` at entry `fill` started, or `None`.
+
+        That is an off switch other than the one the entry names, which ends the
+        close, or one of the strategy's halts, which holds it. Either that
+        cannot be read halts the decision, as `off` does.
+        """
+        self._one_account()
+        shared = self._shared
+        tries = shared.patience.tries(self._report)
+        stopping = shared.controls.strategy(
+            strategy, tries, lambda: view.clears, _off_version(view, fill)
+        )
+        if stopping is not None and stopping.down:
+            raise self._outage(stopping.reason)
+        if stopping is not None and stopping.halts:
+            raise Halt(stopping.reason)
+        return stopping
+
+    def refused_on(self, client_order_id: str) -> Limit | None:
+        """The limit the gate refused an order on, as its `verdict` holds it."""
+        shared = self._shared
+        tries = shared.patience.tries(self._report)
+        order = self._view(tries).orders.get(client_order_id)
+        if order is None or order.state is not OrderState.REFUSED:
+            return None
+        seq = order.entries[-1].seq
+        try:
+            entry = tries(lambda: next(iter(shared.journal.read(after=seq - 1))))
+        except StoreError as error:
+            raise self._outage(f"the journal could not be read: {code_of(error)}") from None
+        record = record_of(entry)
+        return record.verdict.limit if isinstance(record, VerdictEntry) else None
 
     def settle(
         self,
@@ -3060,8 +3109,12 @@ class OrderPath:
         except StoreError as error:
             raise self._ended(name, f"the intent of {name} was not stored", error) from None
         tries = shared.patience.tries(self._report, until)
+        try:
+            closing = planned.closing(view)
+        except _Off as off:
+            return self._switched_off(name, off.reason)
         stopping = shared.controls.stopping(
-            planned.where, tries, with_stop=False, clears=lambda: view.clears
+            planned.where, tries, with_stop=False, clears=lambda: view.clears, closing=closing
         )
         if stopping is not None:
             if stopping.down:
@@ -3477,7 +3530,7 @@ class OrderPath:
                 tries,
                 with_stop=True,
                 clears=lambda seen=view: seen.clears,
-                closing=closing,
+                closing=planned.closing(view),
             )
             if stopping is not None:
                 raise self._outage(stopping.reason) if stopping.down else _stopped(stopping)
@@ -3890,6 +3943,16 @@ class Unread(Halt):
         self.sent = sent
 
 
+class PastStop(Halt):
+    """The day's loss is past its stop, or a firing stands, and the firing is wholly stored.
+
+    It halts the decision as any fired stop does, and the send stage sends the
+    close after a broker's trade first. A stop that cannot be read, and a firing
+    the journal or the store has not taken, raise a plain `Halt`, which sends no
+    close.
+    """
+
+
 class UnreadFired(Halt):
     """The halt on a loss stop fired with no reading, for a claim of a decision with no entry.
 
@@ -4079,7 +4142,8 @@ def read_loss(
         if reading.past:
             raise _fired(shared, reading, where, _because(_NOW, after), report)
     if state is not StopState.ABSENT:
-        raise Halt(shared.latch.said(view, state, error))
+        whole = state is StopState.FIRED and not shared.latch.held()
+        raise (PastStop if whole else Halt)(shared.latch.said(view, state, error))
     return readings
 
 
@@ -4121,6 +4185,13 @@ def unhedged_legs(
     return found
 
 
+def _off_version(view: View, fill: int) -> OffVersion:
+    """The version of `off.json` that stood as the `outside_fill` at entry `fill` was confirmed."""
+    named = view.persons[view.outside_fills[fill].entry.off]
+    assert isinstance(named, StrategyOffEntry)  # The fold takes no `outside_fill` naming another.
+    return OffVersion(named.off, named.stored_at)
+
+
 def _viewed(shared: Shared, tries: Tries, *, book: bool = False) -> View:
     try:
         return tries.view(shared.journal.view) if book else tries(shared.journal.view)
@@ -4148,10 +4219,13 @@ def _fired(
     reason: str,
     report: Callable[[], None],
 ) -> Halt:
-    """Alarm on a reading past its stop, fire the stop, and give the halt with both."""
+    """Alarm on a reading past its stop, fire the stop, and give the halt with both.
+
+    The halt is a `PastStop` where the firing is wholly stored.
+    """
     halt = _past(shared, reading)
     added = shared.latch.fire(reading, where, reason, report)
-    return Halt(f"{halt.reason}{added}")
+    return Halt(f"{halt.reason}{added}") if added else PastStop(halt.reason)
 
 
 def _counted(book: Book, order: OrderIntent) -> Book:

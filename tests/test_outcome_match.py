@@ -605,7 +605,8 @@ def _passed_step(strategy: str) -> str:
     """The page's step once today's cancel cutoff, 19:50 UTC, has passed."""
     return (
         f"Today's cancel cutoff passed at 19:50 UTC. Confirm at the broker's site that no "
-        f"working order of {strategy} rests into the next session, and cancel any that does. "
+        f"working order of {strategy} rests into the next session, and cancel any that does, "
+        "other than an order of a close after a broker's own trade. "
         "`ithildin halt explain` lists them with their broker ids"
     )
 

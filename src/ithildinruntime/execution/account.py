@@ -52,6 +52,7 @@ from ithildinruntime.core import (
 from ithildinruntime.core.broker_step import site_step
 from ithildinruntime.journal import (
     BreakerReleaseEntry,
+    CloseEntry,
     DecisionEntry,
     DisputedFillEntry,
     ExpiredEntry,
@@ -135,6 +136,7 @@ StageRecord = (
     | ExpiredEntry
     | RejectedEntry
     | DecisionEntry
+    | CloseEntry
     | OutsideRecordEntry
     | UnmatchedRecordEntry
     | UnmatchedFillEntry
