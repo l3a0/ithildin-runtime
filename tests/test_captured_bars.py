@@ -66,8 +66,13 @@ CAPTURED = made.days(date(2026, 11, 2), date(2027, 4, 1))
 # The first session whose decision at close−20 reads captured bars alone.
 DAY = date(2027, 1, 29)
 WINDOW = made.days(date(2026, 11, 2), date(2027, 1, 28))
+# The first captured-bar row's last session, and the two after it, which the next row covers.
 LAST_STATED = date(2027, 3, 31)
 AFTER_LAST = [date(2027, 4, 1), date(2027, 4, 2)]
+# The tracked rows as they stood with the first captured-bar row alone.
+FIRST_ROW = PriceKinds(
+    tuple(r for r in KINDS.rows if r.source != CAPTURE_SOURCE or r.last_session == LAST_STATED)
+)
 EARLY, MINUTE = timedelta(minutes=20), timedelta(minutes=1)
 # A record whose covered rows hold every session of both legs, so no sealed day is read.
 COVERED = recorded.all_covered(["GLD", "USO"])
@@ -214,18 +219,26 @@ def test_1_a_decision_at_close_20_forecasts_on_sixty_captured_bars(
     assert found.forecast is not None and found.forecast.direction in (-1, 0, 1)
 
 
-# 2. The row's last session
+# 2. A row's last session, and the row that follows it
 
 
-def test_2_the_tracked_row_is_read_up_to_its_last_session(lake: Path, tmp_path: Path) -> None:
-    found = decide(lake, tmp_path, AFTER_LAST[0])
-    assert sessions(found.snapshot, USO)[-1] == LAST_STATED
+@pytest.mark.parametrize(
+    ("day", "newest"),
+    [(AFTER_LAST[0], LAST_STATED), (AFTER_LAST[1], AFTER_LAST[0])],
+    ids=["the-first-rows-last-session", "the-next-rows-first-session"],
+)
+def test_2_the_tracked_rows_are_read_across_the_join(
+    lake: Path, tmp_path: Path, day: date, newest: date
+) -> None:
+    found = decide(lake, tmp_path, day)
+    assert sessions(found.snapshot, USO)[-1] == newest
     assert found.data.halt is None and found.alpha.halt is None
     assert found.forecast is not None
 
 
 def test_2_a_newest_bar_after_the_rows_last_session_halts(lake: Path, tmp_path: Path) -> None:
-    found = decide(lake, tmp_path, AFTER_LAST[1])
+    """A decision past the last row halts, shown at the first row's end with no row after it."""
+    found = decide(lake, tmp_path, AFTER_LAST[1], kinds=FIRST_ROW)
     day = AFTER_LAST[0]
     assert sessions(found.snapshot, GLD)[-1] == day
     reason = found.data.halt.reason
@@ -240,7 +253,7 @@ def test_2_a_row_that_ends_a_session_early_halts_on_the_newest_bar_alone(
     short = PriceKinds(
         tuple(
             replace(r, last_session=WINDOW[-2]) if r.source == CAPTURE_SOURCE else r
-            for r in KINDS.rows
+            for r in FIRST_ROW.rows
         )
     )
     reason = decide(lake, tmp_path, DAY, kinds=short).data.halt.reason
