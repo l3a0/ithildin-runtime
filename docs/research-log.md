@@ -201,6 +201,7 @@ The checks of rules 2 and 7 on cases whose answer is known all passed. `tests/te
 3. **The positions.** 46 of 77 made money. The average win was 4.4 percent of G and the average loss 3.1 percent. The five best positions made 64 percent of the whole result.
 4. **How many results that is.** The count of 77 runs from flat to flat, and the last position is still open. The simulations treat each one as independent of the others, which nothing here shows.
 5. **No p-value is quoted.** Nobody knows how many settings Chan tried, so nobody can say how surprising the best one is.
+6. **The two legs.** After most decisions one fund is held long and the other short. But on 272 of the 1,146 decisions that left a position open, both were held the same way, because the fitted hedge had changed sign.
 
 #### The result rests on the 20-session windows
 
@@ -226,8 +227,6 @@ The strategy works out what it holds from past z-scores. On 36 decisions the run
 | Exit at 0.25 | 0.93 |
 
 **The result does not come from the direction the positions lean.** The average signed exposure is −20 percent of G in GLD and −5 percent in USO, while GLD rose 20 percent a year on average and USO fell 2 percent. Held with no timing, that exposure loses 3.8 percent of G a year.
-
-**The two legs do not always offset each other.** After most decisions one fund is held long and the other short. But on 272 of the 1,146 decisions that left a position open, both were held the same way, because the fitted hedge had changed sign. Nothing offset the bet on those days.
 
 **One session of delay does no harm here.** Trading one session late earns slightly more, not less.
 
@@ -305,7 +304,7 @@ The bar sits a little below the one the normal approximation gives. That approxi
 
 The four choices on [#41](https://github.com/l3a0/ithildin-runtime/issues/41) came from the normal approximation. The simulation agrees with each to within three points.
 
-**Table:** The four choices the board has, from the simulation
+**Table:** The four pairs of level and power first given, from the simulation
 
 | Level | Power wanted | Years | Bar | Backtest's edge | The same, no retiring limit | Half the edge | Smallest edge found at the power wanted |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -457,7 +456,7 @@ By rule 7 the failure stops nothing, and the specification says it. These are th
 1. **What it bets on.** The spread `USO − h·GLD`, with `h` fitted over 20 sessions, comes back to its own 20-session average after it moves more than one standard deviation away. Positions lasted 14 sessions at the median and 40 at most.
 2. **Why it might hold.** No mechanism was tested. The backtest is the only evidence, and it goes when the windows move by five sessions.
 3. **When it loses.** When gold and oil part and keep parting, so the spread's average follows it instead of the spread coming back. The sign expected then is a loss.
-4. **What else it holds.** USO sells each month's oil contract to buy the next, so a position in it earns or pays that roll beside oil's own moves.
+4. **What else it holds.** USO sells each month's oil contract to buy the next, so a position in it earns or pays that roll beside oil's own moves. When the fitted `h` is negative, as on 272 of the 1,146 decisions that left a position open, both funds are held the same way. The position then loses when both move against it.
 5. **How a position ends.** The z-score crosses zero. Nothing bounds how long that takes.
 
 #### The reading that would show a break
@@ -497,7 +496,7 @@ The batch is every sample the platform ever judges. Its rate is the share of its
 2. **LORD++**, by [Ramdas and others (2017)](https://arxiv.org/abs/1710.00499), gives the first test less. With its published sequence, no batch rate below 100 percent gives a first level of even 5 percent. With half the weight on the first test, 20 percent needs a batch rate of 80 percent.
 3. **SAFFRON**, by [Ramdas and others (2018)](https://arxiv.org/abs/1802.09098), gives no first level of 20 percent below a batch rate of 100 percent under either sequence.
 
-**The last two also rest on rule 10's settings.** LORD++ and SAFFRON start with part of the level they are allowed to spend, and hold the rest back until the first pass. Rule 10 starts each with half, and sets SAFFRON's threshold at 0.5. Starting with all of it would halve every batch rate they need for a first level, and leave nothing held back. SAFFRON could then give a first level of 20 percent at a batch rate of 91 percent as published, or 80 percent with half its weight on the first test. LORD++ as published could give a first level of 5 percent at 91 percent.
+**The last two also rest on rule 10's settings.** LORD++ and SAFFRON start with part of the level they are allowed to spend, and hold the rest back until the first pass. Rule 10 starts each with half, and sets SAFFRON's threshold at 0.5. A test whose p-value is at or below the threshold uses up none of the list of shares. Starting with all they may spend would halve every batch rate they need for a first level, and leave nothing held back. SAFFRON could then give a first level of 20 percent at a batch rate of 91 percent as published, or 80 percent with half its weight on the first test. LORD++ as published could give a first level of 5 percent at 91 percent.
 
 **Each guarantee has a condition.** All three are proven where the p-values are independent. Two samples of strategies that trade the same market may not be. LOND has a published form for tests that depend on each other in any way, which divides each test's share by 1 + 1/2 + … + 1/n for the n-th test. The first test's level is the same in that form.
 

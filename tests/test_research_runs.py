@@ -147,21 +147,24 @@ def test_a_higher_cost_moves_each_days_cost_by_the_same_factor(closes, decisions
 
 
 def test_the_turning_cost_counts_the_orders_of_three_sessions_by_hand(closes) -> None:
-    """Open, resize while held, then close. The resizing is left out, and no closing is guessed."""
-    days = [day for day in closes if day >= FIRST_DECISION][:3]
-    asked = {d: {GLD: Decimal(q), USO: ZERO} for d, q in zip(days, (100, 90, 0), strict=True)}
-    price = [closes[day][GLD] for day in days]
-    term = CostTerm(CostKind.GAP, CostSide.BOTH, ZERO, ZERO, Decimal("0.01"), "a test")
-    units = zip(days, (1, 1, 0), strict=True)
+    """Open, resize while held, reverse and close. The resizing is left out."""
+    days = [day for day in closes if day >= FIRST_DECISION][:4]
+    shares = ((100, 0), (90, 0), (-50, 10), (0, 0))
+    asked = {d: {GLD: Decimal(g), USO: Decimal(u)} for d, (g, u) in zip(days, shares, strict=True)}
+    # A cent on each dollar traded, and one more on each dollar sold.
+    gap = CostTerm(CostKind.GAP, CostSide.BOTH, ZERO, ZERO, Decimal("0.01"), "a test")
+    terms = (gap, replace(gap, kind=CostKind.CHARGE, side=CostSide.SELL))
     made = SimpleNamespace(
         closes=closes,
         asked=asked,
-        decisions=[SimpleNamespace(session=day, unit=unit) for day, unit in units],
-        schedule=CostSchedule({GLD: (term, replace(term, kind=CostKind.CHARGE)), USO: ()}),
+        decisions=[
+            SimpleNamespace(session=d, unit=u) for d, u in zip(days, (1, 1, -1, 0), strict=True)
+        ],
+        schedule=CostSchedule({GLD: terms, USO: terms}),
     )
-    # Two terms of a cent on the dollar: 100 shares in and 90 out.
-    wanted = 2 * price[0] + Decimal("1.8") * price[2]
-    assert report.turning_cost(made) == pytest.approx(float(wanted))
+    gold, oil = ([closes[day][leg] for day in days] for leg in (GLD, USO))
+    cents = 100 * gold[0] + 2 * 140 * gold[2] + 10 * oil[2] + 50 * gold[3] + 2 * 10 * oil[3]
+    assert report.turning_cost(made) == pytest.approx(float(cents / 100))
 
 
 def test_no_session_late_is_the_run_itself(closes, decisions) -> None:

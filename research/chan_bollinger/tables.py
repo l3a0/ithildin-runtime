@@ -133,7 +133,7 @@ def tables(f: Mapping[str, Any]) -> dict[str, str]:
             ],
         ),
         "choices": table(
-            "The four choices the board has, from the simulation",
+            "The four pairs of level and power first given, from the simulation",
             (
                 "Level",
                 "Power wanted",

@@ -116,7 +116,7 @@ def work_out(closes: Closes) -> dict[str, Any]:
 
 
 def _settings() -> dict[str, Any]:
-    """What the figures read of the strategy's file: its size, its lookback, its rule, its costs."""
+    """The strategy's size, rule and costs, and the lookbacks a run may take."""
     sections = STRATEGY.sections
     return {
         "gross": str(G),
