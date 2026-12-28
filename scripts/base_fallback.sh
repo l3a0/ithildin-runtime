@@ -39,6 +39,6 @@ fi
 
 echo "::warning::Amazon's public registry refused this runner, so the base comes from $google"
 if ! docker build --build-context "$base=docker-image://$google${base#"$amazon"}" "$@"; then
-  echo "::error::Amazon's public registry refused this runner, and the second build, with its base from $google, failed too. Its own error is above"
+  echo "::error::Amazon's public registry refused this runner, and the second build, with its base from Google's copy, failed too. Its own error is above"
   exit 1
 fi
