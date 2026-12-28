@@ -790,6 +790,22 @@ def test_a_mistyped_argument_is_not_repeated(fresh: Rehearsal) -> None:
     assert "/a/path" not in refused(fresh, "--wrok", "/a/path")
 
 
+@pytest.mark.parametrize(
+    ("argv", "said"),
+    [
+        (("--work", "w", "--by", "x"), "a run names --prefix, --work and --by"),
+        (("--saved", "1.json", "--repeats", "1"), "takes nothing a run does"),
+        (("--saved", "1.json"), "no AWS login was found"),
+    ],
+)
+def test_a_command_that_cannot_run_asks_for_what_it_lacks(
+    monkeypatch: pytest.MonkeyPatch, argv: tuple[str, ...], said: str
+) -> None:
+    monkeypatch.setattr(later, "AwsClients", lambda _: SimpleNamespace(method=lambda: None))
+    err = io.StringIO()
+    assert later.main(["--bucket", "b", *argv], err=err) == 1 and said in err.getvalue()
+
+
 def test_a_message_names_no_bucket_and_no_folder(fresh: Rehearsal) -> None:
     given = later._arguments(["--bucket", "a-bucket", "--saved", "/a/b/1.json"])
     said = later._said(engine.Halt(f"a-bucket lacks /a/b/1.json and {Path.home()}/x"), given)
