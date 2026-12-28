@@ -1285,8 +1285,8 @@ def _committed() -> list[tuple[Record, datetime]]:
             says(91, 1, in_close, close_entry=89), client_order_id=closing[0].client_order_id
         ),
         # A registered sample's opening and its end, appended after entry 91 so no earlier entry
-        # is written again. #914's command and #915's supervisor are to write them, and this
-        # release reads them first. Neither moves an order or the book.
+        # is written again. #914's command is to write the first, and the supervisor's
+        # retiring check writes the second. Neither moves an order or the book.
         SampleOpenedEntry(
             "fixture-1",
             sha256_of(b"the registration"),

@@ -1220,7 +1220,9 @@ The net result comes from [the one function that works out a strategy's daily re
 2. A session whose mark was refused is marked at its official close instead, once a later session's stored bars hold that close. So one refused quote leaves one session not measured, rather than every session after it.
 3. A record the broker booked on its own, such as interest or a dividend, is left out of the fall. Each `MatchRecord` lists the amounts by kind.
 
-A mark taken at the last decision is not a mark at the close, which is what the registered measure uses. A fill in the closing auction also comes after that mark, so the fall holds the move between the two. The price is that this fall and one measured close to close can differ within a session, so a registration's limit has to allow for that difference. [#916](https://github.com/l3a0/ithildin-runtime/issues/916) sets the first one.
+A mark taken at the last decision is not a mark at the close, which is what the registered measure uses. A fill in the closing auction also comes after that mark, so the fall holds the move between the two. The price is that this fall and one measured close to close can differ within a session, so a registration's limit has to allow for that difference. [#917](https://github.com/l3a0/ithildin-runtime/issues/917) sets the first one, from the figures of [the retiring limit](../research-log.md#the-retiring-limit) in the research log.
+
+Each judging works out every session of the sample at the cost terms of the release that runs it, so a release with new costs moves past falls too.
 
 ##### When a session is judged
 
@@ -1231,13 +1233,13 @@ Each session is judged once, after its read after the close has stored a result,
 | What the check finds | What it does |
 | --- | --- |
 | The fall is below the limit | Records the fall and the sample's counts |
-| The fall reached the limit in any session of the sample | Halts the strategy as `retired`, ends the sample if it is still open, and pages the owner |
+| The fall reached the limit in any session of the sample | Halts the strategy as `retired`, ends the sample if it is still open, and pages the owner. A later session at the limit pages no more |
 | An input is missing: a mark, the read after the close, a cost term, or a journal that holds an unmatched fill or one in dispute nobody has cleared | Records why the session was not measured and pages, and one such session alone halts nothing. The second such session in a row, `RETIRING_MISSES`, halts the strategy as `retiring_unmeasured` |
 | The registration is missing, or is not the file the opening names | Halts the strategy as `registration_lost` at the start that finds it, once in each run while that lasts, and pages. An ended sample of a strategy this release no longer runs, with no position and no order out, halts nothing |
 
 Where the supervisor was off for several sessions, each session it cannot measure counts toward the two. A row of such sessions holds one halt, however long it runs, and a session missed after a person cleared it raises another. Where it lost its own place too, such as after a rollback, they count as one and only the last is judged, because the check cannot tell how many it had already judged. The sample's cause can then be a later one's.
 
-A session judged late is also judged with what has arrived since: a trade the broker made after its close, a later close for a mark that was refused, or a fill no order explains. So the fall, the cause, or whether the session could be measured, can differ from what its own evening would have found. A trade the broker made after the close at a better price can bring a fall back below the limit, and then no `retired` halt comes, though that trade ends the sample. A fall still at the limit halts the strategy once a session can be measured, because each judging looks at every session of the sample.
+A session judged late is also judged with what has arrived since: a trade the broker made after its close, a later close for a mark that was refused, or a fill no order explains. So the fall, the cause, or whether the session could be measured, can differ from what its own evening would have found. A trade the broker made after the close at a better price can even bring a fall back below the limit, and then no `retired` halt comes. A fall still at the limit halts the strategy once a session can be measured, because each judging looks at every session of the sample.
 
 A strategy this release no longer runs states no cost terms, so its fall is not measured while it still holds a position. Its sample has ended, it sends no order, and the check pages each session and holds it.
 
@@ -1290,11 +1292,11 @@ A pass can die between any two writes, so the next pass has to finish the rest w
 4. The page.
 5. The `MatchRecord`, whose `retiring` text says which sessions were judged and which ends have paged.
 
-A pass that dies between the page and the record pages once more. One that dies before the record can also raise once more a halt that was cleared meanwhile. A person clears it again, and the check itself clears a retired one again. Once a run, the check also compares the stored records with the journal, and pages where they name different open samples.
+A pass that dies between the page and the record pages once more. One that dies before the record can also raise once more a halt that was cleared meanwhile. A person clears it again. The check itself clears a retired one again, and where the caps ask for the owner's release, the owner gives it again. Once a run, the check also compares the stored records with the journal, and pages where they name different open samples.
 
 ##### What releases a retired strategy
 
-Only the first session of a newer registration's sample does. `ithildin halt clear` refuses the halt. Once the newer sample's first session has come, the supervisor journals a `clear` of the halt, naming the person who opened that sample. On an account whose caps set `release_needs_blob`, as live's do, that `clear` alone releases nothing. There the owner runs `ithildin halt clear` after it, which then stores the owner's release, so switching the strategy back on stays the owner's.
+Only the first session of a newer registration's sample does. `ithildin halt clear` refuses the halt. A `clear` that a tool of an older release wrote does not last, because each pass before that session halts the strategy again, and sends no page for it. A pass reads the stored halts to know that a sample retired. The price is that the strategy can trade until the next pass that finishes, which is seconds later while the supervisor is well. Once the newer sample's first session has come, the supervisor journals a `clear` of the halt, naming the person who opened that sample. On an account whose caps set `release_needs_blob`, as live's do, that `clear` alone releases nothing. There the owner runs `ithildin halt clear` after it, which then stores the owner's release, so switching the strategy back on stays the owner's.
 
 ##### What the check leaves undone
 

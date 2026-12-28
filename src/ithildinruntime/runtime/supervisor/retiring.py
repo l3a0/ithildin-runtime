@@ -22,6 +22,7 @@ nobody judged is judged before the newer one starts.
 
 1. A registration that is missing, or is not the one the opening names, halts the
    strategy, once in each run while that lasts.
+   A strategy its sample has retired is halted again where a `clear` released it.
 2. Each session not judged yet is judged, once and in order, as the next paragraph
    says. A fall at the limit halts the strategy. Then the first of these ends an
    open sample: an entry of that session or an earlier one, the fall, and the size.
@@ -49,7 +50,8 @@ read after it.
 says the session was judged. A pass that stops between two of them leaves the next
 to do what is missing: that halt's key comes from the opening alone, an end the
 journal holds is not written again, and only the record says what has paged. So a
-pass that dies between a page and its record pages once more. A journal entry waits
+pass that dies between a page and its record pages once more, and one that dies
+before its record can raise once more a halt that was cleared meanwhile. A journal entry waits
 while an order is on its way to the broker, since an entry then would stop that order.
 
 No halt here cancels an order, since nothing on the platform cancels for a
@@ -316,6 +318,8 @@ class Retiring:
         self._built: dict[int, datetime] = {}
         self._paths: dict[str, str] = {}
         self._released: set[int] = set()
+        # Whether the sample opened at each entry raised a retired halt.
+        self._retired: dict[int, bool] = {}
         self._recorded: set[int] = set()
         self._compared = False
         # The caps the journal's verdicts kept, with the entries that kept each.
@@ -425,6 +429,8 @@ class Retiring:
             state = SampleState(strategy, opened.registration, seq)
         state, registration = self._registered(view, state, opened)
         self._states[strategy] = state
+        if until == self._today:
+            self._keep_retired(view, state)
         cause = self._journaled_cause(view, seq, opened) if self._open(view, seq) else None
         due = self._to_judge(view, state, opened, until)
         for day in due[-1:] if strategy in self._lost_place else due:
@@ -661,10 +667,7 @@ class Retiring:
         else:
             state = replace(state, unmeasured=state.unmeasured + 1, why=found)
         if retired:
-            # The key comes from the opening's own time, so each pass finds the one halt it raised.
-            # Once a `clear` released that one it raises another, whoever wrote the `clear`.
-            at = self._built_at(state.opened)
-            self._halt(view, strategy, RETIRED, _fell(state), at)
+            self._halt_retired(view, state, _fell(state))
         if cause is not None and cause[0] <= last:
             view = self._end(view, state.opened, *cause[1:])
         if retired:
@@ -871,6 +874,38 @@ class Retiring:
             f"{reason}. A halt holds {strategy}, so it sends no new order. {self._book(strategy)}. "
             f"{who(self._mode)}, with `ithildin halt clear` once that input is back",
         )
+
+    def _halt_retired(self, view: View, state: SampleState, reason: str) -> None:
+        """Halt the strategy as retired, unless a halt this sample raised still holds it.
+
+        The key comes from the opening's own time, so each pass finds the one halt
+        it raised. Once a `clear` released that one, this raises another.
+        """
+        self._halt(view, state.strategy, RETIRED, reason, self._built_at(state.opened))
+        self._retired[state.opened] = True
+
+    def _keep_retired(self, view: View, state: SampleState) -> None:
+        """Hold a retired strategy on every pass until a newer sample's first session comes.
+
+        `ithildin halt clear` refuses its halt, and a tool of a release before this
+        check does not. Without this the strategy would send orders until the next
+        session is measured. The stored halts say which sample retired, since a
+        halt is stored first and never removed, and one read of them lasts the run.
+        """
+        seq = state.opened
+        if seq not in self._retired:
+            keys = self._store.list(strategy_halts_prefix(self._account, state.strategy), None)
+            firings = (firing_of(key, self._account) for key in keys)
+            self._retired[seq] = any(
+                firing is not None and is_retired_firing(firing) and self._raised_by(firing, seq)
+                for firing in firings
+            )
+        if self._retired[seq]:
+            reason = (
+                f"the sample of the registration {state.registration} retired {state.strategy}, "
+                "and no sample of a newer registration has started"
+            )
+            self._halt_retired(view, state, reason)
 
     def _retire(
         self, view: View, state: SampleState, opened: SampleOpenedEntry

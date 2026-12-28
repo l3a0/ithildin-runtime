@@ -1,8 +1,8 @@
 """What a strategy made each session, net of cost, worked out one way for every reader.
 
-The retiring check reads this number, and the research behind a registration and a
-sample's verdict are to, so a sample is judged by the figure its limits were
-set on. The code lives in `core` because the supervisor, monitoring and a backtest
+The retiring check and the research behind a registration read this number, and a
+sample's verdict is to, so a sample is judged by the figure its limits were set
+on. The code lives in `core` because the supervisor, monitoring and a backtest
 may all import it. None of them may import `ithildinruntime.cost`, so `runtime`
 reads the terms and hands them in. docs/architecture/05-building-blocks.md's
 `##### A strategy's daily result comes from one function` says how each part is
