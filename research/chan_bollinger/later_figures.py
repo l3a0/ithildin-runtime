@@ -192,6 +192,11 @@ def work_out(
             ),
         },
         "flags": _flags(saved, run),
+        # Nothing after the last session puts a wrong close right, so the owner rules.
+        "last_bar": any(
+            f.rule == CONTRADICT and f.session == run.sessions[-1] and saved.held.get(f.leg)
+            for f in saved.flagged
+        ),
         "gap_too_low": _gap_too_low(saved, record),
         "edge": found.ratio,
         "standard_error": found.standard_error,
@@ -225,7 +230,8 @@ def _flags(saved: Saved, run: Run) -> list[tuple[str, str, str, int, str]]:
         read = [
             word
             for word, on in (("a fill", filled), ("the position's value", held))
-            if f.field == "close" and (f.session, f.leg) in on
+            # A contradiction does not say which price is wrong, and the close is the one used.
+            if (f.field == "close" or f.rule == CONTRADICT) and (f.session, f.leg) in on
         ]
         used = " and ".join(read) or "neither"
         found.append(
@@ -302,13 +308,16 @@ def tables(f: Mapping[str, Any]) -> dict[str, str]:
     """The report's tables, each with the label every figure of this window carries."""
     d, e = f["decisions"], f["earlier"]
     says = {"pass": "Pass", "fail": "Fail", "neither": "Neither, because too few were made"}
+    outcome = says[f["verdict"]]
+    if f["last_bar"]:
+        outcome += ". The owner rules, because the last bar contradicts itself"
     kinds = [(f"Not made: {kind}", count) for kind, count in d["not_made"].items()]
     return {
         "verdict": table(
             f"The one test on {f['first']} to {f['last']}, {f['label']}",
             ("What", "Figure"),
             [
-                ("Outcome", says[f["verdict"]]),
+                ("Outcome", outcome),
                 ("Sharpe ratio after cost", ratio(f["edge"])),
                 ("Bar", ratio(f["bar"])),
                 ("Decisions made", f"{d['made']:,} of {f['sessions']:,}"),

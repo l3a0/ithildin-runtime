@@ -15,10 +15,10 @@ a price. How it runs, in order. Every refusal is an exception to the run.
    data/split_answers.csv lists, and every load data/held_out.toml lists, with
    the same bytes. The numbers of its records must run from 1 with no gap, and
    each record must read. A load by the strategy and the written test of a stored
-   one must name that load, whatever its span, and why it is loaded again. The
-   written test is told by its path or its bytes, because a mend of the run's
-   code may add a line to it, and a tidy-up may rename it, and neither must hide
-   the earlier load.
+   one must name the newest such load, whatever its span, and why it is loaded
+   again. The written test is told by its path or its bytes, because a mend of the
+   run's code may add a line to it, and a tidy-up may rename it, and neither must
+   hide the earlier load.
 3. **The lake.** Its manifest, which holds no price, must list a partition for
    each instrument and session, from the file the window's entry names. So no
    load is spent on the wrong folder.

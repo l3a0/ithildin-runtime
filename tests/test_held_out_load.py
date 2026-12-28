@@ -381,19 +381,21 @@ def test_3_a_repeat_names_a_load_of_the_same_run(folder: World) -> None:
 def test_3_a_repeat_names_the_newest_load_even_as_another_lands_first(folder: World) -> None:
     """An older load says nothing of whether the newest one left a result."""
     folder.load()
+    folder.load(strategy="other")
+    # Another strategy's load is no load of this test, however new it is.
     folder.load(repeats=1, reason="a fault")
-    with pytest.raises(Halt, match="load 2 is the newest"):
+    with pytest.raises(Halt, match="load 3 is the newest"):
         folder.load(repeats=1, reason="a fault")
     raced: list[step.Loaded] = []
 
     def another_first(inner: BlobStore, key: str, data: bytes, sha256: str) -> None:
         if not raced:
-            raced.append(folder.load(repeats=2, reason="a fault"))
+            raced.append(folder.load(repeats=3, reason="a fault"))
         inner.create(key, data, sha256)
 
-    with pytest.raises(Halt, match="load 3 is the newest"):
-        folder.load(repeats=2, reason="a fault", store=Wrapped(folder.store, another_first))
-    assert [s.record.repeats for s in folder.stored()] == [None, 1, 2]
+    with pytest.raises(Halt, match="load 4 is the newest"):
+        folder.load(repeats=3, reason="a fault", store=Wrapped(folder.store, another_first))
+    assert [s.record.repeats for s in folder.stored()] == [None, None, 1, 3]
 
 
 @pytest.mark.parametrize("changed", ["the written test", "its name", "the configuration"])

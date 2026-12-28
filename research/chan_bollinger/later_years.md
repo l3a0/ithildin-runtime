@@ -48,8 +48,8 @@ Five more outcomes keep the sample closed until the owner rules.
 1. The run never completes.
 2. A mistake is found in how the run traded, once its result is saved.
 3. The figures are worked out again after a mend of their code, and the two sets disagree on the result. The mended set stands at all only where its pull request shows that the old code broke a rule on this page.
-4. The window's last bar contradicts itself while a position is held. The report's table of flagged prices names it.
-5. No figure can be worked out, because a contradictory bar's close is zero or below while a position is held.
+4. The window's last bar contradicts itself while a position in that fund is held. The report says so beside the outcome.
+5. The saved prices and fills give no figure, such as where a close is zero or no order ever filled.
 
 ## How the run trades
 
@@ -74,7 +74,7 @@ Four things follow from these rows.
 1. Three contradictory bars more than 60 sessions apart leave 180 decisions not made, which is past the 178 a pass or a fail allows. The result is then Neither, with the window spent.
 2. A wrong price that moves too little to be flagged passes as a real move. The report names each price that was flagged, and whether a fill or the position's value used it, so a reader can look one up.
 3. On paper a contradictory bar would also hold the account until a person releases it. The run has no person, so it goes on by itself once the prices can be read.
-4. A contradictory bar's close can be wrong, and [a flag never replaces a price](../../docs/design.md#a-backtest-uses-nothing-it-could-not-have-known-and-each-figure-it-quotes-has-one-definition). No order fills at that close. A held position gains by the error on that session and loses it on the next, or the reverse, so the average stays. A large error widens the daily swings, which pulls the ratio toward zero and can turn a pass into a fail. A small one can move the ratio slightly either way. On the last session nothing reverses it, so [that case goes to the owner](#the-measure-and-the-bar).
+4. A contradictory bar's close can be wrong, and [a flag never replaces a price](../../docs/design.md#a-backtest-uses-nothing-it-could-not-have-known-and-each-figure-it-quotes-has-one-definition). No order fills at that close. A held position gains by the error on that session and loses it on the next, or the reverse, so the average stays. A large error widens the daily swings, which pulls the ratio toward zero and can turn a pass into a fail. A small one can move the ratio slightly either way. The deepest fall, the average exposure and the average daily change keep the error. On the last session nothing reverses it, so [that case goes to the owner](#the-measure-and-the-bar).
 
 The gate's refusal can come up on a sound target. It counts each fund at the larger of what is held and what the order leaves, so a position that turns from long to short while the hedge ratio moves can pass the limit on the way. On 2006 to 2012 that count reached 1.453 times the position's size, against a limit of 1.5.
 
@@ -98,7 +98,7 @@ Reading the prices again is another load of the window. So the run saves everyth
 1. **What.** The load's record, the commit, the strategy's hash, the date of each price file, both closes of every session, every fill, the shares held at the end, what stopped or changed each decision, and each flagged price with the decisions it was flagged in.
 2. **Where.** A file on the machine that ran it, with its SHA-256 beside it, and then the private backup bucket of marketlake, the system that records the market data, beside the load's record. A file that no longer matches its SHA-256 is not sent. The bucket's copy is written once and never replaced. This repository gets summary figures and the file's SHA-256, and no price series.
 3. **When a figure appears.** Only once the bucket holds the file, so nobody who has seen a result can lose it and load again.
-4. **Before that file exists on the machine that ran it, a fault may be repeated.** A fault is a price that could not be read, a halt the table above calls void, an error, or a machine that stopped. The run prints the fault and how many decisions it had made, with every other number masked. The repeat names the newest load, that load's work folder and the reason. The command refuses an older load, one still running, a folder that does not carry the load's own mark, and one that holds a result. Where no folder carries the mark, the owner rules.
+4. **Before that file exists on the machine that ran it, a fault may be repeated.** A fault is a price that could not be read, a halt the table above calls void, an error, or a machine that stopped. The run prints the fault and how many decisions it had made, with every other number masked. The repeat names the newest load, that load's work folder and the reason. The command refuses an older load, one still running, a folder that does not carry the load's own mark, and one that holds any file of a result, finished or not. Where no folder carries the mark, or the run died as it wrote the result, the owner rules.
 5. **Once that file exists on that machine, nothing is loaded again**, whether or not the bucket holds it yet. A mistake in how the figures are worked out is mended and they are worked out again from the file, and both sets are reported. A mistake in how the run traded goes to the owner.
 6. **Every load is listed**, a failed one included, in the pull request that reports the result.
 
@@ -117,7 +117,7 @@ Each simulation runs 10,000 times from the seed 922001.
 3. The measure before cost, and the costs a year.
 4. The deepest fall, the longest time below an earlier high, the count of positions, the share that won with the average win, the average loss and the best five positions' share of the profit, and the longest losing streak.
 5. Each fund's average signed exposure and average daily change.
-6. The decisions not made, by kind, the sessions a limit cut, and how many decisions read a price flagged for its move or for a close below the low. Each flagged price is named by its session, fund and rule, with how many decisions it was flagged in and whether a fill or the position's value used it.
+6. The decisions not made, by kind, the sessions a limit cut, and how many decisions read a price flagged for its move or for a close below the low, a halted decision included. Each flagged price is named by its session, fund and rule, with how many decisions it was flagged in and whether a fill or the position's value used it.
 7. What the net result leaves out. That is borrowing, what short proceeds earn, interest on a debit, and the gap between the close the decision read and an auction's own price. The sessions on which each fund's own spread cost more than was charged are counted.
 8. The commit the run was made from, and the commit the figures were worked out from, which differ after a mend of the figures' code.
 

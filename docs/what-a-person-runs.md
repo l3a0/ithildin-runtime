@@ -1275,7 +1275,7 @@ A second load by the same strategy and written test names the newest earlier one
    ```
 
 4. Keep the machine awake and on power. The run reads the lake from the bucket itself and takes from twenty minutes to about an hour, and `caffeinate -i` stops a Mac from sleeping while the command runs.
-5. Run it, with a work folder that is new, empty and outside every git checkout. The lake's prefix is the folder of the bucket that holds `manifest.jsonl`, written with no slash at either end.
+5. Run it, with a work folder that is new, empty, outside every git checkout and not under `/tmp`, which a restart can clear. The lake's prefix is the folder of the bucket that holds `manifest.jsonl`, written with no slash at either end.
 
    ```bash
    caffeinate -i uv run --locked --all-extras --all-groups python -m research.chan_bollinger.later --bucket <marketlake's backup bucket> --prefix <the lake's prefix> --work <new folder> --by <GitHub login>
@@ -1303,16 +1303,18 @@ The last line that step 5's command printed says whether the window was loaded a
 | Uncommitted changes | Make a fresh checkout at the commit step 2 names. Committing them would leave the commit the merge approved |
 | The list or the written test differs from GitHub's `main` | A merge changed one of them. Where it was the list, a pull request adds a dated line under `## Mends` of the written test. Then start again at step 2 |
 | Any other refusal before `load <number> is recorded` | [When a load is refused](#when-a-load-is-refused) says what each asks |
-| The run is void, or an error's name alone, such as `OSError` for a full disk, before `the result is saved` | The load counts. Find the fault under [the rules for a void run](../research/chan_bollinger/later_years.md#what-is-saved-and-what-may-be-repeated), which bar working out a result from its folder. Where the cause is the machine or the network, mend it and repeat. Where it is in the code, a pull request mends it and adds a dated line under `## Mends` of the written test. After its merge start again at step 2, whose command then names the mended commit. Where it is neither, stop and tell the owner |
+| The run is void, or an error's name alone, such as `OSError` for a full disk, before `the result is saved` | The load counts once `load <number> is recorded` was printed. Find the fault under [the rules for a void run](../research/chan_bollinger/later_years.md#what-is-saved-and-what-may-be-repeated), which bar working out a result from its folder. Where the cause is the machine or the network, mend it and repeat. Where it is in the code, a pull request mends it and adds a dated line under `## Mends` of the written test. After its merge start again at step 2, whose command then names the mended commit. Where it is neither, stop and tell the owner |
 | Nothing, because the machine stopped, or `stopped by hand` | Read the table above |
 | The load it follows is still running | Let that run end |
 | No load of that number is of this test | Give `--repeats` the newest number step 3 prints for this test, or leave it out where step 3 prints none |
 | Another load is the newest of this test | Look in that load's work folder first. Where it holds a result, load nothing and send that file. Otherwise repeat that load |
 | A repeat names the work folder of the load it follows | Name with `--after` the folder that holds the load's mark, a file such as `load-000001`. Where no folder holds it, stop and tell the owner |
-| That folder holds the result | Load nothing. Send that file with the command below |
+| That folder holds a file, so a result was written | Load nothing. Send the folder's `.json` file with the command below. Where it holds none, stop and tell the owner |
 | The bucket did not answer, after `the result is saved in the work folder` | Load nothing. Sign in again, and send the saved file with the command below |
 | The bucket's record is not the one this result came from | Load nothing. Check the bucket's name and the login. If both are right, stop and tell the owner |
 | The saved file is not the one its run wrote | Load nothing, and change nothing in the folder. Stop and tell the owner |
+| A mark is not above zero, `DivisionByZero`, or the daily results are all equal | Load nothing and mend nothing. The saved prices give no figure, so stop and tell the owner |
+| The saved file is inside a git checkout, or `FileNotFoundError` from the command below | Correct the path, or move the file and its `.sha256` out of the checkout, and send it again |
 | Any other refusal, or an error's name alone, after `the result is saved` | Load nothing. A pull request mends the code that works the figures out and adds a dated line under `## Mends`. After its merge run the command below from the mended commit. Where the first code printed figures too, report both sets |
 | The bucket already holds the result | The test has been run. Work its figures out again with the command below |
 | The bucket holds another result, or another load's | Change nothing. Stop and tell the owner |

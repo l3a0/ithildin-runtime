@@ -446,8 +446,64 @@ def test_5_a_repeat_names_the_folder_of_the_load_it_follows(loaded: Rehearsal, r
         code, _, err = loaded.run(*argv, *more, work="second")
         assert code == 1 and "names with --after the work folder" in err
     code, _, err = loaded.run(*argv, "--after", str(before.work()), work="second")
-    assert code == 1 and "that folder holds the result 000001.json" in err
+    assert code == 1 and "that folder holds 000001.json" in err
     assert len(loaded.keys()) == 1 and loaded.prices_read == []
+
+
+@pytest.mark.parametrize("name", ["000001.sha256", "000001.part"])
+def test_5_a_result_begun_and_not_finished_is_not_loaded_again(loaded: Rehearsal, name) -> None:
+    """The run died as it wrote the result, or a person moved the result away."""
+    folder = loaded.work("first")
+    folder.mkdir()
+    (folder / "load-000001").touch()
+    (folder / name).touch()
+    argv = ("--repeats", "1", "--reason", "it died", "--after", str(folder))
+    code, out, err = loaded.run(*argv, work="second")
+    assert (code, out) == (1, "") and f"holds {name}" in err
+    assert len(loaded.keys()) == 1 and loaded.prices_read == []
+
+
+def test_5_the_hash_is_on_the_disk_before_the_result(
+    fresh: Rehearsal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A result with no hash beside it could be neither sent nor loaded again."""
+    whole = later._write_whole
+    monkeypatch.setattr(engine, "trade", lambda *_, **__: engine.Traded(()))
+
+    def full(path: Path, data: bytes) -> None:
+        if path.suffix == ".json":
+            raise OSError("no space")
+        whole(path, data)
+
+    monkeypatch.setattr(later, "_write_whole", full)
+    code, _, err = fresh.run()
+    assert code == 1 and "OSError" in err
+    assert [p.name for p in fresh.work().glob("0*")] == ["000001.sha256"]
+
+
+def test_5_a_real_run_holds_the_lock_a_repeat_looks_for(
+    fresh: Rehearsal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    met = []
+
+    def trading(*given, **named) -> None:
+        with pytest.raises(later.Halt, match="is still running"):
+            later._refuse_a_saved_result(1, fresh.work())
+        met.append(True)
+        raise OSError("stop here")
+
+    monkeypatch.setattr(engine, "trade", trading)
+    assert fresh.run()[0] == 1 and met == [True]
+
+
+def test_5_a_result_saved_as_the_run_ends_is_seen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lock is asked for first, so a run that ends in between has saved its result."""
+    (tmp_path / "load-000001").touch()
+    monkeypatch.setattr(later.fcntl, "flock", lambda *_: (tmp_path / "000001.json").touch())
+    with pytest.raises(later.Halt, match="holds 000001.json"):
+        later._refuse_a_saved_result(1, tmp_path)
 
 
 def test_5_a_load_still_running_is_not_repeated(loaded: Rehearsal) -> None:
@@ -574,10 +630,11 @@ def test_a_message_names_no_bucket_and_no_folder(fresh: Rehearsal) -> None:
     said = later._said(engine.Halt(f"a-bucket lacks /a/b/1.json and {Path.home()}/x"), given)
     assert said == "<given> lacks <given> and ~/x"
     # A void run's words have their digits hidden, and one folder's path can start another's.
-    argv = ["--bucket", "b-2026", "--prefix", "p", "--by", "x", "--after", "/w/7", "--work"]
-    given = later._arguments([*argv, "/w/7/again"])
-    said = later._said(engine.Void("b-2026 lacks /w/7/again and /w/7", 1), given)
-    assert "<given> lacks <given> and <given>, after 1" in said
+    argv = ["--bucket", "b-2026", "--prefix", "p", "--by", "x"]
+    for work, after in (("/w/7/again", "/w/7"), ("/w/7", "/w/7/again")):
+        given = later._arguments([*argv, "--work", work, "--after", after])
+        said = later._said(engine.Void("b-2026 lacks /w/7/again and /w/7", 1), given)
+        assert "<given> lacks <given> and <given>, after 1" in said
 
 
 def _no_room(words: str) -> None:
@@ -737,8 +794,10 @@ def test_5_a_bar_whose_prices_contradict_each_other_halts_sixty_decisions(
     (crossed,) = [f for f in saved.flagged if f.rule == spikes.CONTRADICT]
     assert crossed.read_on == tuple(halted)
     figures = later_figures.work_out(saved, "", {}, recorded.all_covered(["GLD", "USO"]))
-    # The high is what contradicts, and no fill and no value reads it.
-    assert [used for _, _, rule, _, used in figures["flags"] if "high" in rule] == ["neither"]
+    # The high is what is flagged, and the bar's close is what valued the position.
+    (used,) = [used for _, _, rule, _, used in figures["flags"] if "high" in rule]
+    assert used == ("the position's value" if bad == 66 else "neither")
+    assert figures["last_bar"] is False
     # Each order fills at its own decision's close, the one before the bar included, and the
     # position is kept until the prices are read again.
     traded = {load_sessions().opened_by(fill.at).day for fill in saved.fills}
@@ -757,6 +816,24 @@ def test_5_a_contradictory_bar_near_the_end_leaves_the_last_position_held(
         for leg in (GLD, USO)
     }
     assert all(held.values()) and saved.held == held
+    # On the last session nothing later puts a wrong close right, so the owner rules.
+    record, last = recorded.all_covered(["GLD", "USO"]), saved.sessions[-1]
+    (crossed,) = [f for f in saved.flagged if f.rule == spikes.CONTRADICT]
+    for leg, day, ruled in ((USO, last, True), (USO, saved.sessions[-2], False)):
+        ended = replace(saved, flagged=(replace(crossed, leg=leg, session=day),))
+        figures = later_figures.work_out(ended, "", {}, record)
+        assert figures["last_bar"] is ruled
+        said = "The owner rules, because the last bar contradicts itself"
+        assert (said in later_figures.tables(figures)["verdict"]) is ruled
+
+
+def test_5_a_flagged_close_an_order_filled_at_is_named_as_a_fill(ran) -> None:
+    saved, record = later.read(ran[0].saved().read_bytes()), rehearsing.short_record()
+    day = load_sessions().opened_by(next(f.at for f in saved.fills if f.instrument == USO)).day
+    flag = engine.Flagged(USO, day, spikes.BELOW_LOW, "close", Decimal(1), Decimal(2), (day,))
+    figures = later_figures.work_out(replace(saved, flagged=(flag,)), "", {}, record)
+    assert [used for *_, used in figures["flags"]] == ["a fill"]
+    assert figures["decisions"]["read_a_flag"] == 1
 
 
 def test_5_a_refused_close_values_the_position_as_it_arrived(ran) -> None:

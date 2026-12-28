@@ -260,6 +260,12 @@ def _write_whole(path: Path, data: bytes) -> None:
         held.flush()
         os.fsync(held.fileno())
     os.replace(part, path)
+    # The new name is on the disk only once the folder is.
+    folder = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
 
 
 def _tracked(folder: Path) -> bool:
@@ -281,7 +287,7 @@ def _mark(number: int) -> str:
 
 
 def _refuse_a_saved_result(repeats: int, after: Path | None) -> None:
-    """Halt on a repeat of a load whose own folder holds a result, which is sent instead.
+    """Halt on a repeat of a load whose own folder shows that a result was written.
 
     The step takes only the newest load, so no other folder can hold a later result.
     """
@@ -296,8 +302,13 @@ def _refuse_a_saved_result(repeats: int, after: Path | None) -> None:
             fcntl.flock(log, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Halt("the load it follows is still running, so nothing is loaded again") from None
-    if saved := sorted(after.glob("*.json")):
-        raise Halt(f"that folder holds the result {saved[0].name}. Send it with --saved instead")
+    # The hash and the unfinished file are named after the load too, so any of them says that
+    # a result was written here, wherever it is now.
+    if begun := sorted(p.name for p in after.glob("[0-9]*")):
+        raise Halt(
+            f"that folder holds {begun[0]}, so a result was written. Send the .json file with "
+            "--saved. Where there is none, the owner rules"
+        )
 
 
 class _LogFile(logging.FileHandler):
