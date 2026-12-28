@@ -776,7 +776,9 @@ def test_5_a_refused_close_values_the_position_as_it_arrived(ran) -> None:
             replace(c, closes={**c.closes, USO: c.closes[USO] * times}) if c.session == day else c
             for c in saved.closes
         )
-        flag = engine.Flagged(USO, day, spikes.CONTRADICT, "close", closes[0].closes[USO], 0, ())
+        flag = engine.Flagged(
+            USO, day, spikes.CONTRADICT, "close", closes[0].closes[USO], 0, (day,)
+        )
         return replace(saved, closes=closes, flagged=(flag,))
 
     wrong, _ = later_figures.run_of(at(10), record)
@@ -786,6 +788,8 @@ def test_5_a_refused_close_values_the_position_as_it_arrived(ran) -> None:
     figures = later_figures.work_out(at(10), "", {}, record)
     assert abs(figures["edge"]) < abs(later_figures.work_out(saved, "", {}, record)["edge"])
     assert [used for *_, used in figures["flags"]] == ["the position's value"]
+    # It halts the decisions that read it, so it is counted there and not here.
+    assert figures["decisions"]["read_a_flag"] == 0
     # At a close of zero there is no figure at all.
     with pytest.raises(engine.Halt, match="not above zero"):
         later_figures.work_out(at(0), "", {}, record)
