@@ -161,6 +161,10 @@ def test_3_each_rate_per_share_counts_eight_times_before_the_tracked_split() -> 
     # Chan's file ends before the split, so it is adjusted for none and is charged as stated.
     early = {GLD: date(2012, 4, 10), USO: date(2012, 4, 10)}
     assert later_figures.schedules(stated, record, early, days) == (stated, {})
+    # A split on the last session changes that session's costs, and none after it.
+    until = [day for day in days if day <= date(2020, 4, 29)]
+    assert later_figures.schedules(stated, record, as_of, until) == (before, after)
+    assert later_figures.schedules(stated, record, as_of, until[:-1]) == (before, {})
 
 
 def test_3_a_position_held_across_the_split_is_charged_on_both_sides(ran) -> None:
@@ -531,6 +535,26 @@ def test_5_a_flagged_close_a_fill_and_a_position_both_used_names_both(ran) -> No
     saved = replace(saved, flagged=(replace(flag, leg=GLD, session=day),))
     ((*_, used),) = later_figures._flags(saved, run)
     assert used == "a fill and the position's value"
+    # A run is valued and filled at closes, so another price was used only where the whole bar is
+    # in doubt. The rows come in the order of their sessions.
+    opened = replace(saved.flagged[0], field="open")
+    later_one = replace(opened, session=saved.sessions[-1])
+    whole_bar = replace(opened, rule=spikes.CONTRADICT)
+    rows = later_figures._flags(replace(saved, flagged=(later_one, opened, whole_bar)), run)
+    assert [row[0] for row in rows] == sorted(row[0] for row in rows)
+    named = {row[2]: row[-1] for row in rows if row[0] == day.isoformat()}
+    assert named == {
+        f"{spikes.MOVE}, open": "neither",
+        f"{spikes.CONTRADICT}, open": "a fill and the position's value",
+    }
+
+
+def test_5_a_run_that_never_traded_has_no_interval(ran) -> None:
+    run, _ = later_figures.run_of(
+        later.read(ran[0].saved().read_bytes()), rehearsing.short_record()
+    )
+    idle = replace(run, result=run.result._replace(positions=()))
+    assert later_figures._intervals(idle) == {"interval": None, "a_year_interval": None}
 
 
 @pytest.mark.parametrize(
@@ -730,6 +754,18 @@ def test_5_the_command_asks_a_lake_that_does_not_answer_again(
     assert asked[0] == asked[1] and fresh.saved().exists()
 
 
+def test_5_a_result_that_cannot_be_read_back_is_not_saved(
+    fresh: Rehearsal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unreadable(data: bytes, kind: object) -> None:
+        raise ValueError("a field")
+
+    monkeypatch.setattr(engine, "trade", lambda *_, **__: engine.Traded(()))
+    monkeypatch.setattr(later, "decode", unreadable)
+    assert fresh.run()[::2] == (1, "later: ValueError\n")
+    assert not list(fresh.work().glob("0*"))
+
+
 def test_5_a_refused_read_the_trading_went_past_saves_nothing(
     fresh: Rehearsal, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -917,6 +953,8 @@ def test_a_run_stopped_by_hand_says_so_on_one_line(fresh: Rehearsal, monkeypatch
 
 def test_a_mistyped_argument_is_not_repeated(fresh: Rehearsal) -> None:
     assert "/a/path" not in refused(fresh, "--wrok", "/a/path")
+    # A shortened name is a mistyped one too.
+    assert "an argument is unknown" in refused(fresh, "--rep", "1")
 
 
 @pytest.mark.parametrize(
@@ -1381,13 +1419,13 @@ def test_a_read_that_got_no_answer_is_asked_again_and_the_manifest_is_read_once(
             self.asked.append(key)
             if len(self.asked) < 3:
                 raise StoreUnavailable(key, "no answer")
-            return BucketObject(key=key, data=b"x", version="1", sha256=None)
+            return BucketObject(key=key, data=b"x", version=version or "1", sha256=None)
 
     slow, waits = Slow(), []
     steady = later.Steady(slow, waits.append)
     assert steady.read(MANIFEST).data == steady.read(MANIFEST).data == b"x"
     assert (len(slow.asked), len(waits)) == (3, 2)
-    steady.read("bars/a")
+    assert steady.read("bars/a", "3").version == "3"
     assert slow.asked[-1] == "bars/a"
 
 
