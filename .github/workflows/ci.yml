@@ -37,8 +37,9 @@ jobs:
           fetch-depth: 2
 
       # The uv the Dockerfile builds the image with, copied out of its digest-pinned
-      # image, so the suite runs the uv and the interpreter build the image does. Every job
-      # that runs uv installs it this way, which tests/test_image_workflows.py checks, and
+      # image, so the suite runs the uv and the Python release the image does. The
+      # `replication` job, on arm64, runs the image's own build of that Python too. Every
+      # job that runs uv installs it this way, which tests/test_image_workflows.py checks, and
       # Dependabot's `docker` entry moves the one pin. The script says why setup-uv left.
       # Nothing caches uv's downloads, so each run fetches the interpreter and the
       # locked wheels again.
@@ -66,14 +67,17 @@ jobs:
       # run saved on this branch or on main, which a pull request that leaves the run's
       # inputs alone uses. A key of the files alone would skip the save on a hit even when
       # the file missed, such as after the runner's Python changed. The job's name keeps
-      # `test` and `replication` from racing for one key. The price is one save of about
-      # 110 KB per job and run, and GitHub evicts the least recently used entry first.
+      # `test` and `replication` from racing for one key. The runner's architecture comes
+      # first, because `restore-keys` matches by prefix and the file refuses a run from another
+      # architecture. Without it, either job could restore the other's run and build its own
+      # again. The price is one save of about 110 KB per job and run, and GitHub evicts the
+      # least recently used entry first.
       - name: Restore the replication's run
         uses: actions/cache@v6
         with:
           path: .pytest_cache/d/replication
-          key: replication-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: replication-
+          key: replication-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: replication-${{ runner.arch }}-
 
       # The suite includes tests/test_markdown_hygiene.py, which runs the prose
       # checks CLAUDE.md names. They run here rather than in the docs
@@ -89,19 +93,23 @@ jobs:
   # the simulated broker, which takes minutes on its own. It runs beside `test` rather than
   # inside it, so neither job nears its ceiling. The ruleset requires it by name too, which
   # .github/rulesets/default.json lists and scripts/setup-repo.sh applies.
+  #
+  # It runs on arm64, the VM's architecture, so the platform's stages are checked against the
+  # pinned figures on the kind of processor the VM has. It still runs from the checkout, not
+  # in the image.
   replication:
-    runs-on: ubuntu-26.04
-    # Test 1 took 5.5 minutes in this job with the replication's run restored, and 10.1 with
-    # it built, on #290's first two runs. The folder store lists a folder whole on each read,
-    # so the run's time grows with the journal. tests/support/printout.py moves pyproject.toml's
-    # 10-minute stack printout to 21 minutes for the test that first asks for `traded`,
-    # `replicated` or `traded_at_cost`. The fourth test asks for `replicated` before the step ends, which took
-    # about 660 seconds at most so far, so tests/test_printout.py bounds that ask at 12
-    # minutes and a hang there prints by about 34 minutes into the job. The last test then
-    # trades test 1's sessions once more at the tracked costs, and asks inside the same 12
-    # minutes, since every test that step timed has ended by then. 35 lets that stack
-    # print before the job ends, and tests/test_printout.py checks the sum.
-    timeout-minutes: 35
+    runs-on: ubuntu-26.04-arm
+    # The first two runs on arm64, 52378682554 and 52383707299, took 17.8 and 15.1 minutes.
+    # On x64 the 25 successful runs before them took 10.7 to 22.5 minutes. The folder store
+    # lists a folder whole on each read, so the run's time grows with the journal.
+    # tests/support/printout.py moves pyproject.toml's 10-minute stack printout to 21 minutes
+    # for the test that first asks for `traded`, `replicated` or `traded_at_cost`. The last
+    # test asks latest, for `traded_at_cost`, which trades test 1's sessions once more at the
+    # tracked costs. It asked 655 and 526 seconds into the step on arm64, and 820 at most in
+    # those 25 runs. So tests/test_printout.py bounds that ask at 15 minutes, and a hang
+    # there prints by 37 minutes into the job. 38 lets that stack print before the job ends,
+    # and tests/test_printout.py checks the sum.
+    timeout-minutes: 38
     steps:
       - uses: actions/checkout@v7
 
@@ -117,18 +125,21 @@ jobs:
       # run saved on this branch or on main, which a pull request that leaves the run's
       # inputs alone uses. A key of the files alone would skip the save on a hit even when
       # the file missed, such as after the runner's Python changed. The job's name keeps
-      # `test` and `replication` from racing for one key. The price is one save of about
-      # 110 KB per job and run, and GitHub evicts the least recently used entry first.
+      # `test` and `replication` from racing for one key. The runner's architecture comes
+      # first, because `restore-keys` matches by prefix and the file refuses a run from another
+      # architecture. Without it, either job could restore the other's run and build its own
+      # again. The price is one save of about 110 KB per job and run, and GitHub evicts the
+      # least recently used entry first.
       - name: Restore the replication's run
         uses: actions/cache@v6
         with:
           path: .pytest_cache/d/replication
-          key: replication-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: replication-
+          key: replication-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: replication-${{ runner.arch }}-
 
-      # `-v` prints each test as it ends, so the log shows when the fourth test asked for
-      # `replicated`, which the `replication` bound in tests/test_printout.py rests on. If
-      # the job hangs, it also names the last test that ended.
+      # `-v` prints each test as it ends, so the log shows when the last test asked for
+      # `traded_at_cost`, which the `replication` bound in tests/test_printout.py rests on.
+      # If the job hangs, it also names the last test that ended.
       - name: Run test 1
         run: uv run pytest -m replication -v
 

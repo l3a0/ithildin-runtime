@@ -480,6 +480,19 @@ def test_the_image_is_built_and_checked_for_arm64_on_the_exact_python() -> None:
     }
 
 
+def test_the_replication_runs_on_the_vms_architecture_and_restores_only_its_own() -> None:
+    # The cached run's own key holds the machine, so a copy from the other architecture is
+    # never used, and one restored in place of this one's own builds the run again.
+    jobs = _load("ci.yml")["jobs"]
+    assert jobs["replication"]["runs-on"] == f"ubuntu-{_release()}-arm"
+    for name in ("test", "replication"):
+        caches = [s for s in jobs[name]["steps"] if "actions/cache@" in s.get("uses", "")]
+        (cache,) = [s for s in caches if s["with"]["path"] == ".pytest_cache/d/replication"]
+        prefix = "replication-${{ runner.arch }}-"
+        assert cache["with"]["key"].startswith(prefix), name
+        assert cache["with"]["restore-keys"] == prefix, name
+
+
 def test_dependabot_proposes_the_bases_and_the_rescan_runs_on_a_schedule() -> None:
     updates = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
     docker = next(u for u in updates["updates"] if u["package-ecosystem"] == "docker")
