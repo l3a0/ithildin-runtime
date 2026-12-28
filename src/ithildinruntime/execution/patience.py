@@ -10,7 +10,7 @@ tries, and never past the moment its caller gives.
 call, where its tries give up or where the store answers, so the breaker
 counts a call and never a try. A `Conflict`, the race of two conditional
 writes, is an answer and counts nowhere, since two instances write one journal
-all day.
+all day. Neither do the lone-leg check's reads, through `Patience.uncounted`.
 """
 
 from __future__ import annotations

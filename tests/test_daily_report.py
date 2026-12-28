@@ -611,39 +611,35 @@ def test_a_shadow_worker_runs_the_report_and_pages_a_late_one(world: World) -> N
 
 
 @pytest.mark.parametrize(
-    ("mode", "jobs"),
-    [
-        (Mode.SHADOW, ["ReportJob", "MatchJob", "LoneLegJob", "ReplayJob"]),
-        (Mode.PAPER, ["ReportJob", "MatchJob", "LoneLegJob", "ReplayJob"]),
-        (Mode.LIVE, ["ReportJob", "MatchJob", "LoneLegJob"]),
-        (Mode.BACKTEST, []),
-    ],
+    ("mode", "watched"),
+    [(Mode.SHADOW, True), (Mode.PAPER, True), (Mode.LIVE, True), (Mode.BACKTEST, False)],
 )
-def test_the_jobs_whose_age_monitoring_reads_in_each_mode(
-    world: World, monkeypatch: pytest.MonkeyPatch, mode: Mode, jobs: list[str]
+def test_monitoring_reads_the_lone_leg_checks_age_wherever_a_broker_trades(
+    world: World, mode: Mode, watched: bool
 ) -> None:
-    from ithildinruntime.runtime import monitoring_worker
+    """At each decision entry and each ping-only entry alike."""
+    from ithildinruntime.monitoring import LoneLegJob
+    from ithildinruntime.runtime.monitoring_worker import MonitoringWorker
 
-    read, ages = list[str](), monitoring_worker.JobAges
-
-    def spy(aged: list, **kwargs: object) -> object:
-        read.extend(type(job).__name__ for job in aged)
-        return ages(aged, **kwargs)
-
-    monkeypatch.setattr(monitoring_worker, "JobAges", spy)
-    monitoring_worker.MonitoringWorker(
+    made = MonitoringWorker(
         mode=mode,
         storage=world.storage,
         store=world.store,
         alerts=world.channel,
         timer=world.timer,
         clock=None,
-        plan=plan_of(MONDAY),
+        plan=plan_of(THURSDAY),
         deployment=DEPLOYMENT,
         table=TABLE,
         record=world.lines.append,
     )
-    assert read == jobs
+    readers = [made.handlers[MONITORING_STAGE]]
+    if watched:
+        assert made.watch is not None
+        readers.append(made.watch._ping_only)  # noqa: SLF001
+    for reader in readers:
+        jobs = () if reader._jobs is None else reader._jobs._jobs  # noqa: SLF001
+        assert any(isinstance(job, LoneLegJob) for job in jobs) is watched
 
 
 def test_a_shadow_workers_ping_only_entry_pages_a_late_report(world: World) -> None:

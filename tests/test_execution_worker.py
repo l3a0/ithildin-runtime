@@ -793,11 +793,11 @@ def test_the_worker_runs_the_lone_leg_check_on_its_own_run_and_a_backtest_runs_n
 def test_the_lone_leg_check_waits_for_the_loop_and_stops_with_the_process(case: Case) -> None:
     case.opened()
     worker = case.worker(Mode.SHADOW)
-    ran = list[str]()
+    ran = list[Callable[[float], bool]]()
 
     class _Check:
         def run(self, wait: Callable[[float], bool]) -> None:
-            ran.append("ran")
+            ran.append(wait)
 
     worker._lone_leg = _Check()  # type: ignore[assignment]
     ending, asked = threading.Event(), list[float]()
@@ -809,11 +809,13 @@ def test_the_lone_leg_check_waits_for_the_loop_and_stops_with_the_process(case: 
             return len(asked) == 3
 
     worker._lone_legs(_Slow(), ending)  # type: ignore[arg-type]
-    assert (len(asked), ran) == (3, ["ran"])
+    (wait,) = ran
+    assert len(asked) == 3 and not wait(0)
     # A process that ends before its loop started runs no check.
     asked.clear()
     ran.clear()
     ending.set()
+    assert wait(0)
     worker._lone_legs(_Slow(), ending)  # type: ignore[arg-type]
     assert (len(asked), ran) == (1, [])
 
