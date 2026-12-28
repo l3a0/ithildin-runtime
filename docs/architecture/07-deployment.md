@@ -1118,11 +1118,13 @@ digest that fails.
   `scripts/units_check.py` for its registry. Only a refusal for too many requests
   (HTTP status 429) from Amazon's registry does it. Every other error fails the
   job at once, and the second copy is tried once. A warning on the run says when
-  it was used. The price is that the build rests on two outside services with no
-  promise to either. Google
+  it was used. The price is that the build rests on two outside services, and
+  neither promises to serve it. Google
   [does not guarantee](https://docs.cloud.google.com/artifact-registry/docs/pull-cached-dockerhub-images)
-  that its copy keeps an image, so a refusal can still fail the job. A digest new
-  on Docker Hub may also reach either copy late.
+  that its copy keeps an image, so a refusal can still fail the job.
+  [When a Publish run fails](../what-a-person-runs.md#when-a-publish-run-fails)
+  says what to do then. A digest new on Docker Hub may also reach either copy
+  late.
 - That base and the uv image it installs with are each pinned by digest in the
   `Dockerfile`, and Dependabot's `docker` entry proposes each new digest. That
   entry ignores a new Ubuntu release, such as 26.10, because the base follows the

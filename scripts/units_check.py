@@ -295,8 +295,8 @@ class PushServer(threading.Thread):
 def pull_registry() -> str:
     """Pull the registry's image, and return the name it was pulled by.
 
-    A refusal is for this runner's address, so asking Amazon again would not help. Any
-    other failure ends the check, and so does a failure of Google's copy.
+    A refusal is for this runner's address, so Google's copy is asked rather than Amazon
+    again. Any other failure ends the check, and so does a failure of Google's copy.
     """
     asked = sh("docker", "pull", "--quiet", REGISTRY, check=False)
     if asked.returncode == 0:
@@ -304,8 +304,13 @@ def pull_registry() -> str:
     if not any(words in asked.stderr for words in REFUSED):
         raise CheckFailed(f"docker pull {REGISTRY} failed: {asked.stderr.strip()}")
     copy = REGISTRY.replace(AMAZON, GOOGLE)
+    say(asked.stderr.strip())
     say(f"::warning::Amazon's public registry refused this runner, so {copy} is pulled")
-    sh("docker", "pull", "--quiet", copy)
+    try:
+        sh("docker", "pull", "--quiet", copy)
+    except CheckFailed:
+        say(f"::error::Amazon's public registry refused this runner, and pulling {copy} failed too")
+        raise
     return copy
 
 

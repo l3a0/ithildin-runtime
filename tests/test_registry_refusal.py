@@ -1,11 +1,13 @@
 """What CI does when Amazon's public registry refuses a runner, for #946.
 
 Amazon counts the data it serves to pulls with no login by address, so a runner whose
-address has used its month is refused whatever it asks. `scripts/base_fallback.sh` and
+address has used its month is refused. `scripts/base_fallback.sh` and
 `scripts/units_check.py` then take the same digest from Google's copy. Each case here puts
-a stand-in `docker` first on PATH, which logs its calls and answers with the text the runs
-of 2026-12-27 and 2026-12-28 printed. So these show what each script does with an answer,
-and not that Docker still words one this way.
+a stand-in `docker` first on PATH, which logs its calls and answers as told. The refusals
+that say "Data limit exceeded" are the text the refused jobs of 2026-12-27 and 2026-12-28
+printed. The refusal of a token, "Rate exceeded" from the daemon and the daemon's "429 Too
+Many Requests" are wordings no refused job has printed. So these show what each script does
+with an answer, and not that Docker words one this way.
 """
 
 from __future__ import annotations
@@ -49,7 +51,7 @@ def _docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: list[str])
     docker = bin_dir / "docker"
     docker.write_text(
         "#!/usr/bin/env bash\n"
-        f'echo "$*" >> "{log}"\n'
+        f"printf '<%s>' \"$@\" >> '{log}'; echo >> '{log}'\n"
         f'at=$(($(wc -l < "{log}")))\n'
         f'answer="$(cat "{tmp_path}/answer$at")" || exit 9\n'
         '[ -z "$answer" ] && exit 0\n'
@@ -66,7 +68,14 @@ def _docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: list[str])
 
 
 ARGS = ["--platform", "linux/arm64", "--build-arg", "A=b c", "--tag", "own:build", "."]
-GIVEN = f"build {' '.join(ARGS)}"
+
+
+def _call(*argv: str) -> str:
+    """A call as the stand-in logs it, each argument apart, so a split one shows."""
+    return "".join(f"<{word}>" for word in argv)
+
+
+GIVEN = _call("build", *ARGS)
 
 
 def _build(tmp_path: Path, *command: str, dockerfile: str | None = None):
@@ -75,8 +84,7 @@ def _build(tmp_path: Path, *command: str, dockerfile: str | None = None):
     text = (ROOT / "Dockerfile").read_text("utf-8") if dockerfile is None else dockerfile
     (here / "Dockerfile").write_text(text, encoding="utf-8")
     return subprocess.run(
-        ["bash", str(ROOT / "scripts" / "base_fallback.sh"), *(command or ("docker", "build"))]
-        + ARGS,
+        [str(ROOT / "scripts" / "base_fallback.sh"), *(command or ("docker", "build"))] + ARGS,
         cwd=here,
         capture_output=True,
         text=True,
@@ -86,7 +94,7 @@ def _build(tmp_path: Path, *command: str, dockerfile: str | None = None):
 
 def _from_google() -> str:
     copy = GOOGLE + _base().removeprefix(AMAZON)
-    return GIVEN.replace("build", f"build --build-context {_base()}=docker-image://{copy}", 1)
+    return _call("build", "--build-context", f"{_base()}=docker-image://{copy}", *ARGS)
 
 
 def test_a_build_nobody_refuses_runs_once_as_given(tmp_path: Path, monkeypatch) -> None:
@@ -115,6 +123,8 @@ def test_a_refused_build_runs_again_from_the_other_copy(
         "ERROR: process '/bin/sh -c apt-get update' did not complete successfully: exit code: 100",
         f"#3 ERROR: failed to copy: {MANIFEST}manifests/sha256:a8: 500 Internal Server Error",
         f"#3 ERROR: failed to copy: {MANIFEST}manifests/sha256:a8: 404 Not Found",
+        # The digest holds the digits, and the status is another.
+        f"#3 ERROR: failed to copy: {MANIFEST}manifests/sha256:a429: 500 Internal Server Error",
         "#9 ERROR: https://pypi.org/simple/numpy/: 429 Too Many Requests",
         "#2 ERROR: GET request to https://ghcr.io/v2/astral-sh/uv/: 429 Too Many Requests",
     ],
@@ -129,18 +139,29 @@ def test_any_other_build_error_fails_at_once(tmp_path: Path, monkeypatch, error:
 
 def test_a_build_the_other_copy_fails_is_not_tried_again(tmp_path: Path, monkeypatch) -> None:
     log = _docker(tmp_path, monkeypatch, [REFUSED, REFUSED, ""])
-    assert _build(tmp_path).returncode == 1
+    done = _build(tmp_path)
+    assert done.returncode == 1
+    assert "::error::Amazon's public registry refused this runner, and the build" in done.stdout
     assert log.read_text("utf-8").splitlines() == [GIVEN, _from_google()]
 
 
-@pytest.mark.parametrize("copies", [0, 2])
-def test_the_build_needs_exactly_one_base_of_amazons(tmp_path: Path, monkeypatch, copies) -> None:
-    log = _docker(tmp_path, monkeypatch, [""])
-    lines = f"FROM {_base()} AS installed\n" * copies + "FROM scratch AS other\n"
+@pytest.mark.parametrize(
+    "lines",
+    [
+        "FROM scratch AS other\n",
+        f"FROM {_base()} AS one\nFROM {_base()} AS two\n",
+        f"FROM {_base().split('@')[0]} AS installed\n",
+    ],
+    ids=["none", "two", "no digest"],
+)
+def test_a_second_build_needs_exactly_one_base_of_amazons(
+    tmp_path: Path, monkeypatch, lines
+) -> None:
+    log = _docker(tmp_path, monkeypatch, [REFUSED, ""])
     done = _build(tmp_path, dockerfile=lines)
     assert done.returncode == 1
     assert "exactly one FROM line" in done.stderr
-    assert log.read_text("utf-8") == ""
+    assert log.read_text("utf-8").splitlines() == [GIVEN]
 
 
 def test_the_script_runs_a_docker_build_alone(tmp_path: Path, monkeypatch) -> None:
@@ -156,8 +177,28 @@ def test_every_build_in_a_workflow_goes_through_the_script() -> None:
         for line in path.read_text("utf-8").splitlines()
         if re.search(r"\bdocker\s+(?:buildx\s+)?build\b", line) and not line.strip().startswith("#")
     ]
-    assert len(builds) == 2
-    assert all(line.startswith("scripts/base_fallback.sh docker build ") for line in builds)
+    assert builds
+    for line in builds:
+        assert line.startswith("scripts/base_fallback.sh docker build "), line
+        # Nothing after the build context, such as `|| true`, hides a failure.
+        assert line.endswith(" ."), line
+
+
+def test_no_other_workflow_or_script_names_amazons_registry() -> None:
+    """A pull added elsewhere would have no second copy to take when Amazon refuses it."""
+    files = [
+        path
+        for folder in (".github/workflows", "scripts")
+        for path in sorted((ROOT / folder).iterdir())
+        if path.suffix in {".yml", ".yaml", ".sh", ".py"}
+    ]
+    named = {
+        path.name
+        for path in files
+        for line in path.read_text("utf-8").splitlines()
+        if "public.ecr.aws" in line and not line.lstrip().startswith("#")
+    }
+    assert named == {"base_fallback.sh", "units_check.py"}
 
 
 # -- the units job's registry ------------------------------------------------------------
@@ -174,7 +215,7 @@ def check() -> ModuleType:
 def test_the_units_job_pulls_its_registry_from_amazon(tmp_path, monkeypatch, check) -> None:
     log = _docker(tmp_path, monkeypatch, [""])
     assert check.pull_registry() == check.REGISTRY
-    assert log.read_text("utf-8").splitlines() == [f"pull --quiet {check.REGISTRY}"]
+    assert log.read_text("utf-8").splitlines() == [_call("pull", "--quiet", check.REGISTRY)]
 
 
 @pytest.mark.parametrize("words", ["Data limit exceeded", "Rate exceeded", "429 Too Many Requests"])
@@ -185,10 +226,12 @@ def test_a_refused_registry_comes_from_the_other_copy(
     copy = GOOGLE + check.REGISTRY.removeprefix(AMAZON)
     assert check.pull_registry() == copy
     assert log.read_text("utf-8").splitlines() == [
-        f"pull --quiet {check.REGISTRY}",
-        f"pull --quiet {copy}",
+        _call("pull", "--quiet", check.REGISTRY),
+        _call("pull", "--quiet", copy),
     ]
-    assert "::warning::Amazon's public registry refused this runner" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert words in out
+    assert "::warning::Amazon's public registry refused this runner" in out
 
 
 def test_any_other_pull_error_fails_at_once(tmp_path, monkeypatch, check) -> None:
@@ -198,10 +241,11 @@ def test_any_other_pull_error_fails_at_once(tmp_path, monkeypatch, check) -> Non
     assert len(log.read_text("utf-8").splitlines()) == 1
 
 
-def test_a_registry_the_other_copy_lacks_fails(tmp_path, monkeypatch, check) -> None:
+def test_a_registry_the_other_copy_lacks_fails(tmp_path, monkeypatch, capsys, check) -> None:
     _docker(tmp_path, monkeypatch, [DAEMON + "Data limit exceeded", DAEMON + "not found"])
     with pytest.raises(check.CheckFailed, match="mirror.gcr.io.* not found"):
         check.pull_registry()
+    assert "::error::Amazon's public registry refused this runner, and" in capsys.readouterr().out
 
 
 def test_the_registry_runs_by_the_name_it_was_pulled_by(monkeypatch, check) -> None:
