@@ -20,7 +20,9 @@ import pytest
 
 from ithildinruntime.alpha.models import MODELS
 from ithildinruntime.core import (
+    LIVE_GAPS,
     NEVER_OPENED,
+    PAPER_GAPS,
     REGISTRATIONS,
     STRATEGIES,
     Halt,
@@ -820,3 +822,25 @@ def test_a_path_no_one_can_follow_halts(package: Path) -> None:
     _edit(package / "alpha" / "models.py", "MODELS:", "TABLE:")
     with pytest.raises(Halt, match="holds no table of models"):
         version(package)
+
+
+def test_the_gaps_an_opening_reads_are_the_ones_the_design_lists() -> None:
+    """Rule 2's one gap for every paper sample, and #46's list for a pass the Live step may cite.
+
+    The rules are of design.md's `### A backtest names what it could not have traded, and each
+    model states how it fails`. #46 lists rule 4's three gaps first and rule 6's three after them,
+    and its first ruling is on a reading outside its range.
+    """
+    assert set(PAPER_GAPS) == {"frozen quote"}
+    assert set(LIVE_GAPS) == {
+        "wrong price sells a held leg",
+        "wrong price silences the loss stop",
+        "low price buys more",
+        "split error reads as a move",
+        "false split hides a move",
+        "wrong split ratio in history",
+        "small reverse split",
+        "split in a covered span",
+        "reading outside its range",
+    }
+    assert not set(PAPER_GAPS) & set(LIVE_GAPS)

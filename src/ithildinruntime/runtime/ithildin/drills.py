@@ -32,7 +32,9 @@ what a gate reads, so a drill with no record counts for nothing.
 5. It reads the caller's ARN from STS before it writes, so the record names
    who ran the drill, and it writes create-only, so no record is written over.
 6. It runs no release check. No release reads a drill's record, and
-   neither does paper's promotion job. A gate reads it.
+   neither does paper's promotion job. `ithildin sample open` reads the
+   newest record of each route to the phone, and a person reads the rest
+   at a gate.
 """
 
 from __future__ import annotations

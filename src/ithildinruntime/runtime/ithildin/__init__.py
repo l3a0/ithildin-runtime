@@ -31,6 +31,8 @@
     uv run --locked --extra ithildin ithildin pin set --environment <e> --digest <d> \
         --reason <why>
     uv run --locked --extra ithildin ithildin pin unblock --environment <e> --digest <d>
+    uv run --locked --extra ithildin ithildin sample open --registration <n> [--check]
+    uv run --locked --extra ithildin ithildin sample withdraw --registration <n> --reason <why>
 
 docs/what-a-person-runs.md's `### The commands` says what each command is for
 and who may run it. This package holds the tool, its two reading commands in
@@ -41,8 +43,9 @@ group in `alarms.py`, the page `ithildin dashboard` serves in `dashboard.py` fro
 `fills.py`, the flip of a container's restart switch in `restarts.py`, which assumes
 the account's role under its own `restarts.policy`, the opening of a shadow or paper
 account in `accounts.py`, a drill's
-record in `drills.py`, the pause on promotion to paper in `pauses.py`, and the move of
-an environment's pin and the lift of a block in `pins.py`. The commands #356 adds
+record in `drills.py`, the pause on promotion to paper in `pauses.py`, the move of
+an environment's pin and the lift of a block in `pins.py`, and the opening of a
+registered sample on paper in `samples.py`. The commands #356 adds
 join it here. The two stops in
 `switches.py` write their blob before anything else but the opening of the
 account's session, which asks STS to assume the account's role once, so a stop
@@ -135,6 +138,7 @@ from .reads import halt_explain, status
 from .release_check import GhCli, Refused, Unreachable
 from .restarts import COMPONENTS, restart_off, restart_on
 from .restarts import policy as _restart_policy
+from .samples import sample_open, sample_withdraw
 from .switches import (
     STOP_REASON,
     Unserved,
@@ -247,6 +251,13 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--environment", required=True, choices=tuple(WORKFLOWS))
         command.add_argument("--digest", required=True)
     _reason(moved, True)
+    samples = groups.add_parser("sample").add_subparsers(dest="command", required=True)
+    begun = samples.add_parser("open", allow_abbrev=False)
+    begun.add_argument("--registration", required=True)
+    begun.add_argument("--check", action="store_true")
+    withdrawn = samples.add_parser("withdraw", allow_abbrev=False)
+    withdrawn.add_argument("--registration", required=True)
+    _reason(withdrawn, True)
     restart = groups.add_parser("restart").add_subparsers(dest="command", required=True)
     for name, needed in (("off", False), ("on", True)):
         command = restart.add_parser(name, allow_abbrev=False)
@@ -552,6 +563,23 @@ def main(
             if not why:
                 raise _Usage("--reason gives no reason")
             pin_set(made, given.environment, given.digest, why, ask, say)
+            return DONE
+        if given.group == "sample":
+            # A sample opens on paper alone, whose account the command takes from the table. The
+            # drills it reads are shadow's, through a session that can only read.
+            paper = paper_account()
+            if given.command == "withdraw":
+                why = given.reason.strip()
+                if not why:
+                    raise _Usage("--reason gives no reason")
+                sample_withdraw(tools(paper), paper, given.registration, why, say)
+                return DONE
+
+            def shadow() -> Tools:
+                return readers(next(a for a in ACCOUNTS.values() if a.environment == "shadow"))
+
+            made = (readers if given.check else tools)(paper)
+            sample_open(made, shadow, paper, given.registration, given.check, say)
             return DONE
         place = _place(given.account)
         if given.group == "account":

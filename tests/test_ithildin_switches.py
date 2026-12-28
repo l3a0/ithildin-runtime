@@ -1405,7 +1405,7 @@ def test_a_strategy_on_journals_the_version_it_deletes_then_deletes_it() -> None
     assert persons(store)[-1] == StrategyOnEntry(
         CHAN, version.etag, version.stored_at, "checked", BY
     )
-    assert OFF not in store.blobs and "not checked: whether the strategy is retired" in out
+    assert OFF not in store.blobs and "not checked" not in out
     code, out, _ = run(
         store, "strategy", "on", "--account", NAME, "--strategy", CHAN, "--reason", "again"
     )
@@ -1602,6 +1602,52 @@ def test_a_strategy_on_refuses_while_a_strategy_halt_stands() -> None:
     firing = f"{CHAN}/supervisor-unclean_stop-20261001T194000Z-1"
     assert code == ithildin.REFUSED and OFF in store.blobs and len(persons(store)) == 1
     assert f"ithildin halt clear --account {NAME} {firing} --reason <why>" in err
+
+
+def test_a_strategy_on_passes_a_retirement_and_says_what_ends_it() -> None:
+    """Only a newer opening ends a retirement, and an opening needs the strategy switched on."""
+    store = ready()
+    off(store)
+    retired = strategy_halt_key(NAME, CHAN, "supervisor", "retired", AT, 1)
+    put(store, retired, b"{}")
+    argv = ("strategy", "on", "--account", NAME, "--strategy", CHAN, "--reason", "r")
+    # Another halt beside it still refuses, and names only itself.
+    other = strategy_halt_key(NAME, CHAN, "supervisor", "unclean_stop", AT, 1)
+    put(store, other, b"{}")
+    code, _, err = run(store, *argv)
+    assert code == ithildin.REFUSED and "unclean_stop" in err and "retired" not in err
+    del store.blobs[other]
+    store._keys = sorted(store.blobs)
+    code, out, err = run(store, *argv)
+    assert (code, err) == (ithildin.DONE, "") and OFF not in store.blobs
+    assert f"{CHAN} still sends no order: {CHAN}/supervisor-retired-20261001T194000Z-1" in out
+    assert "a newer registration's opening ends that" in out
+    assert "Not checked: whether main holds one" in out
+
+
+@pytest.mark.parametrize("case", ["still held", "no book", "nothing left", "ended already"])
+def test_a_strategy_on_never_ends_the_close_of_a_retired_strategy(case: str) -> None:
+    """Its halt stops every later order, so what the close left would have no exit.
+
+    With nothing left, or a close a later switch-off ended, it switches on as an opening needs.
+    """
+    store = ready()
+    journal = _closing(store, left=0 if case == "nothing left" else 1)
+    if case == "no book":
+        add(journal, unmatched_fill(fill("x::9", "x-9", 1)))
+    if case == "ended already":
+        off(store)
+    put(store, strategy_halt_key(NAME, CHAN, "supervisor", "retired", AT, 1), b"{}")
+    stood = dict(store.blobs)
+    code, _, err = run(
+        store, "strategy", "on", "--account", NAME, "--strategy", CHAN, "--reason", "r"
+    )
+    if case in ("nothing left", "ended already"):
+        assert (code, err) == (ithildin.DONE, "") and OFF not in store.blobs
+        return
+    assert code == ithildin.REFUSED and store.blobs == stood
+    assert f"trade left {CHAN} is not done" in err and "supervisor-retired" in err
+    assert "Leave the strategy off" in err
 
 
 def test_a_switch_off_that_lands_after_the_ons_read_keeps_the_strategy_off() -> None:

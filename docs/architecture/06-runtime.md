@@ -1201,7 +1201,7 @@ Portfolio's `target` file of each decision is the left side, because execution c
 | Each order it planned ends | An order has no intent journaled, or has not ended once its request leaves flight |
 | Each order traces to a target | An order's strategy has no target in the file |
 
-A strategy whose target the entry copies and that planned no order, such as a change that rounds to zero shares, is matched by the entry itself. An order another entry plans, such as a close after a broker's trade, belongs to the check of orders back to their causes, which stays with [#33](https://github.com/l3a0/ithildin-runtime/issues/33). A second end entry for one order never reaches the match, because the journal's fold refuses it and every reader's view halts.
+A strategy whose target the entry copies and that planned no order, such as a change that rounds to zero shares, is matched by the entry itself. An order another entry plans, such as a close after a broker's trade, belongs to the check of orders back to their causes, which each reading of the journal makes: it halts on an order its entry does not plan. A second end entry for one order never reaches the match, because the journal's fold refuses it and every reader's view halts.
 
 #### When a request leaves flight
 

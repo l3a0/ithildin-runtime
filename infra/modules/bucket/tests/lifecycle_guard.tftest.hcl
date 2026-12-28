@@ -386,7 +386,7 @@ run "an_empty_list_of_caps_writers_refuses_everyone" {
   }
 }
 
-run "the_create_only_prefixes_are_runs_journal_sim_deploy_records_halts_and_drills" {
+run "the_create_only_prefixes_are_runs_journal_sim_deploy_records_halts_samples_and_drills" {
   command = plan
 
   variables {
@@ -394,7 +394,7 @@ run "the_create_only_prefixes_are_runs_journal_sim_deploy_records_halts_and_dril
   }
 
   # Every principal, the owner's included, is refused a rewrite there, so a deploy record,
-  # a halt or a drill's record, once written, stays as written.
+  # a halt, a sample's opening or end, or a drill's record, once written, stays as written.
   assert {
     condition = one([for s in jsondecode(aws_s3_bucket_policy.this.policy).Statement : s.Resource if s.Sid == "RefuseCreateOnlyWritesWithoutIfNoneMatch"]) == [
       "arn:aws:s3:::example-runtime/runs/*",
@@ -402,9 +402,10 @@ run "the_create_only_prefixes_are_runs_journal_sim_deploy_records_halts_and_dril
       "arn:aws:s3:::example-runtime/sim/*",
       "arn:aws:s3:::example-runtime/release/deploys/*",
       "arn:aws:s3:::example-runtime/accounts/*/halts/*",
+      "arn:aws:s3:::example-runtime/accounts/*/samples/*",
       "arn:aws:s3:::example-runtime/drills/*",
     ]
-    error_message = "The create-only write refusal does not cover exactly runs/, journal/, sim/, release/deploys/, every halts folder and drills/."
+    error_message = "The create-only write refusal does not cover exactly runs/, journal/, sim/, release/deploys/, every halts folder, every samples folder and drills/."
   }
 
   # Every principal is refused any delete on every create-only prefix but runs/.
@@ -419,10 +420,11 @@ run "the_create_only_prefixes_are_runs_journal_sim_deploy_records_halts_and_dril
         "arn:aws:s3:::example-runtime/sim/*",
         "arn:aws:s3:::example-runtime/release/deploys/*",
         "arn:aws:s3:::example-runtime/accounts/*/halts/*",
+        "arn:aws:s3:::example-runtime/accounts/*/samples/*",
         "arn:aws:s3:::example-runtime/drills/*",
       ]
     }]
-    error_message = "The create-only delete refusal does not refuse every principal any delete under journal/, sim/, release/deploys/, every halts folder and drills/."
+    error_message = "The create-only delete refusal does not refuse every principal any delete under journal/, sim/, release/deploys/, every halts folder, every samples folder and drills/."
   }
 
   # Under runs/ a version delete stays refused to every principal, the owner's included,

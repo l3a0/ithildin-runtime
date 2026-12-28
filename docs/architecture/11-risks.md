@@ -113,6 +113,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 
 - [How a sort runs](../halts-and-drills.md#how-a-sort-runs)
 - [How a drill counts toward a gate](../halts-and-drills.md#how-a-drill-counts-toward-a-gate)
+- [What a sample's opening asks of the drills](../halts-and-drills.md#what-a-samples-opening-asks-of-the-drills)
 - [Which shadow record carries each page's path](../halts-and-drills.md#which-shadow-record-carries-each-pages-path)
 
 ## Prices in design.md
