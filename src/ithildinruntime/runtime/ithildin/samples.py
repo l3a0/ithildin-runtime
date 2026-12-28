@@ -237,7 +237,7 @@ def sample_open(
     if answers.refused:
         raise Refused(
             f"{answers.refused} of the answers above refuse the opening of {name}"
-            + (". Nothing was written" if not checking else "")
+            + (". This run wrote nothing" if not checking else "")
         )
     if found is None or registration is None or caps is None or path is None:
         raise Refused("an answer the opening needs is missing, which is a fault of this command")
@@ -306,8 +306,8 @@ def sample_withdraw(tools: Tools, account: Account, name: str, reason: str, say:
     """Close an opening the journal never held and can hold no more, by a record of its own.
 
     It refuses while the journal holds an opening of the registration, which only an end
-    closes, and until the session the registration names has closed, since `sample open` can
-    still finish the opening before it and another command could be about to.
+    closes, and until the session the registration names has closed. `sample open` can finish
+    the opening until 09:00 New York time that day, and one started then may still be writing.
     """
     _registration_name(name)
     by = _caller(tools)
@@ -712,7 +712,10 @@ def _account(
         except BlobMissing:
             answers.holds(f"{strategy} is switched on")
             return
-        raise Refused(f"{strategy} is switched off, by {key}. `ithildin strategy on` ends that")
+        raise Refused(
+            f"{strategy} is switched off, by {key}. `ithildin strategy on` ends that. "
+            "Run it just before the opening, because a sample opens from flat"
+        )
 
     def flat() -> None:
         working = [i for i, one in view.live.items() if one.intent.strategy == strategy]

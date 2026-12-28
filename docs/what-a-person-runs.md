@@ -656,7 +656,7 @@ It refuses unless all of these hold.
 
 It also says whether a pass could be cited for the Live step, by each acceptance in `LIVE_GAPS` the registration does not link. That refuses nothing.
 
-Then it writes two records, `opened.json` and the journal's `sample_opened`, in that order. It reads paper's pin and the hard caps again between them, and stops where either changed. Run again, it finishes an opening that stopped between them, or says which entry already opened the sample. It opens no sample whose `ended.json` is stored.
+Then it writes two records, `opened.json` and the journal's `sample_opened`, in that order. It reads paper's pin and the hard caps again between them, and stops where either changed or the session's run has started or is due. Run again, it finishes an opening that stopped between them, or says which entry already opened the sample. It opens no sample whose `ended.json` is stored.
 
 ###### `ithildin sample withdraw --registration <name> --reason <why>`
 
@@ -5219,7 +5219,7 @@ Two things no command checks. Each is done once, and its result goes as a dated 
 #### Open it
 
 1. **Check the comments the registration links**, before the merge. Each has to be on [#46](https://github.com/l3a0/ithildin-runtime/issues/46), written by the owner for this strategy and sample, dated before the day the sample opens, and not edited since. The command reads that a link is there and not what it says.
-2. **Switch the strategy off once it is flat.** A sample opens from flat, and a strategy left on can enter a position on any day before the opening. A switch-off closes no position, so wait until Alpaca's site shows paper's account with no position and no open order in any instrument the strategy trades. `ithildin status` prints neither. Then run:
+2. **Switch the strategy off once it is flat.** A sample opens from flat, and a strategy left on can enter a position on any day before the opening. A switch-off closes no position, so wait until Alpaca's site shows no position and no open order of this strategy. The site counts every strategy together, so leave out what another strategy holds. `ithildin status` prints neither. Then run:
 
    ```bash
    uv run --locked --extra ithildin ithildin strategy off --account paper1 --strategy <strategy> --reason "a registered sample opens from flat"
@@ -5244,14 +5244,14 @@ Two things no command checks. Each is done once, and its result goes as a dated 
    ```
 
    Expect a last line naming the journal entry that opens the sample and the first session it counts.
-6. **Where it stopped partway**, run the same command again before 09:00. It finishes the opening or says it is done.
+6. **Where it stopped partway**, run the same command again before 09:00. It finishes the opening or says it is done. If it will not open by then, switch the strategy off again and go to the next section.
 7. **Save what each cost was read from**, on the same day. Save the page behind each source the registration names, for a term counted or left out, with its date and outside the repository, because the vendor's page can change. The same pages are saved again when the sample ends.
 
 A route that changes during the sample asks for no drill, so its next page is the first to show it.
 
 #### When the session was missed
 
-An opening is journaled before 09:00 New York time on the day it names, or never. In the first two cases below, switch the strategy off again before that session's decision. One left on can enter a position, and the next opening then waits until it is flat.
+An opening is journaled before 09:00 New York time on the day it names, or never. Run `sample open --registration <name> --check` to tell which case below holds. A line `nothing to do: entry <n> opened the sample` is case 3, a `note:` line that says an opening was begun is case 2, and neither is case 1. In the first two, switch the strategy off again before that session's first decision. One left on can enter a position, and the next opening then waits until it is flat.
 
 1. **Nothing was written.** Nothing was spent. The owner merges a new registration naming a later session, and an end file for the old one whose cause is `never_opened`.
 2. **`opened.json` alone was written.** Do the same, and once the missed session has closed run:

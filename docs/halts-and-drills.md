@@ -806,7 +806,7 @@ A registered sample is a paper run whose hypothesis is committed in writing befo
 
 1. **Every alarm the sample needs is built.** Those are the rows whose Gate is `paper` under [Alarms on strategy samples](#alarms-on-strategy-samples) and [Alarms on a fill and a quote](#alarms-on-a-fill-and-a-quote). `OPENING_ALARMS` in `core/drills.py` lists them, and `tests/test_drills.py` holds that list to the two tables. Tests raise each alarm on every release.
 2. **A shadow drill has shown each route those alarms take.** A route is what carries a page from the process that sends it to the phone. One drill for a route is enough, and it need not have run on the release the sample opens on. It keeps counting until its route changes.
-3. **Paper's own push topic has reached the phone.** Shadow's drills post to shadow's topic, so paper's newest `push-topic` record has to be a passing one, written at most 31 days before the opening. A push topic's address is no part of a release, so a new release does not end that record's use. A new address does, and nothing on GitHub shows one, so [renewing the page addresses](what-a-person-runs.md#renew-the-page-addresses) is followed by the drill again.
+3. **Paper's own push topic has reached the phone.** Shadow's drills post to shadow's topic, so paper's newest `push-topic` record has to be a passing one, written at most 31 days before the opening. A push topic's address is no part of a release, so a new release does not end that record's use. A new address does, and nothing on GitHub shows one, so [the clear after a renewal](what-a-person-runs.md#check-the-accounts-show-the-alarms-work-and-clear) runs and records the drill again.
 
 **Table:** The routes to the phone, what each is made of, and the drills that show it
 

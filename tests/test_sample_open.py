@@ -565,13 +565,13 @@ def test_1_each_refusal_alone_by_its_line(case: str, world: World) -> None:
     assert len(found) == len(said), found
     for line, words in zip(found, said, strict=True):
         assert words in line
-    assert f"{len(said)} of the answers above refuse the opening of chan-1. Nothing was" in err
+    assert f"{len(said)} of the answers above refuse the opening of chan-1. This run wrote" in err
 
 
 @pytest.mark.parametrize(
     ("case", "command"),
     [
-        ("switched off", "`ithildin strategy on` ends that"),
+        ("switched off", "`ithildin strategy on` ends that. Run it just before the opening"),
         ("the kill switch", "`ithildin switch clear` ends a pull"),
         ("the loss stop", "`ithildin stop clear` clears a firing"),
         ("a position", "`ithildin strategy off` keeps it so"),
@@ -583,6 +583,18 @@ def test_a_refusal_names_the_command_that_goes_with_it(
     ALONE[case][0](world)
     (line,) = refusals(world.open("--check")[1])
     assert command in line
+
+
+def test_a_check_after_a_missed_session_tells_the_three_cases_apart(world: World) -> None:
+    """docs/what-a-person-runs.md's `#### When the session was missed` reads these lines."""
+    begun, done = "note: an opening of chan-1 was begun", "nothing to do: entry 2 opened the sample"
+    said = []
+    for step in (lambda: None, lambda: _begun(world), lambda: add(world.journal(), _entry(NAME))):
+        step()
+        world.now = LATE
+        out = world.open("--check")[1]
+        said.append((begun in out, done in out))
+    assert said == [(False, False), (True, False), (False, True)]
 
 
 def test_a_sample_the_journal_opened_is_never_one_to_withdraw(world: World) -> None:
@@ -925,6 +937,10 @@ CHANGES: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
     "monitoring's unit": (
         "host/shadow/systemd/ithildin-monitoring@.service", "RestartSec=15s", "RestartSec=16s",
         ("monitoring",),
+    ),
+    "a comment in a unit": (
+        "host/shadow/systemd/ithildin-forwarder.service", "RestartSec=15s",
+        "# Waits before a restart.\nRestartSec=15s", ("forwarder",),
     ),
     "the forwarder's unit": (
         "host/shadow/systemd/ithildin-forwarder.service", "RestartSec=15s", "RestartSec=16s",
@@ -1315,7 +1331,12 @@ def _another_file(world: World) -> None:
     ("before", "at", "words"),
     [
         (lambda w: None, LATE, "so no opening of chan-1 was begun on paper1"),
-        (_begun, NOW, "the session of 2026-12-29 has not closed"),
+        (
+            _begun,
+            NOW,
+            "the session of 2026-12-29 has not closed. Run this again after the close. Until "
+            "09:00 New York time that day, `ithildin sample open --registration chan-1` finishes",
+        ),
         (_begun, datetime(2026, 12, 29, 20, 59, tzinfo=UTC), "has not closed"),
         (_journaled, LATE, "entry 2 opened the sample chan-1"),
         (_ended_otherwise, LATE, "is stored and is no withdrawal"),
