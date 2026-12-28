@@ -656,7 +656,7 @@ It refuses unless all of these hold.
 
 It also says whether a pass could be cited for the Live step, by each acceptance in `LIVE_GAPS` the registration does not link. That refuses nothing.
 
-Then it writes two records, `opened.json` and the journal's `sample_opened`, in that order. It reads paper's pin again between them, and stops where a promotion moved it. Run again, it finishes an opening that stopped between them, or says which entry already opened the sample. It opens no sample whose `ended.json` is stored.
+Then it writes two records, `opened.json` and the journal's `sample_opened`, in that order. It reads paper's pin and the hard caps again between them, and stops where either changed. Run again, it finishes an opening that stopped between them, or says which entry already opened the sample. It opens no sample whose `ended.json` is stored.
 
 ###### `ithildin sample withdraw --registration <name> --reason <why>`
 
@@ -5219,7 +5219,7 @@ Two things no command checks. Each is done once, and its result goes as a dated 
 #### Open it
 
 1. **Check the comments the registration links**, before the merge. Each has to be on [#46](https://github.com/l3a0/ithildin-runtime/issues/46), written by the owner for this strategy and sample, dated before the day the sample opens, and not edited since. The command reads that a link is there and not what it says.
-2. **Switch the strategy off once it is flat.** A sample opens from flat, and a strategy left on can enter a position on any day before the opening. A switch-off closes no position, so wait until `ithildin status --account paper1` shows the strategy with no position and no open order, then run:
+2. **Switch the strategy off once it is flat.** A sample opens from flat, and a strategy left on can enter a position on any day before the opening. A switch-off closes no position, so wait until Alpaca's site shows paper's account with no position and no open order in any instrument the strategy trades. `ithildin status` prints neither. Then run:
 
    ```bash
    uv run --locked --extra ithildin ithildin strategy off --account paper1 --strategy <strategy> --reason "a registered sample opens from flat"

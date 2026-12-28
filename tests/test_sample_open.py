@@ -1089,9 +1089,10 @@ def test_4_another_runs_opening_of_this_sample_during_the_downloads_is_reported(
             lambda w: put(w.paper, caps_key(PAPER), CAPS + b"\n"),
             "the hard caps changed while this command ran",
         ),
+        (lambda w: put(w.paper, caps_key(PAPER), b"{}"), "the caps blob's format is None, not 1"),
         (lambda w: setattr(w, "now", RUN_AT), "the run of 2026-12-29 has started or was due to"),
     ],
-    ids=["the pin", "the caps", "the time"],
+    ids=["the pin", "the caps", "caps that cannot be read", "the time"],
 )
 def test_4_an_entry_that_came_first_sends_every_last_check_round_again(
     moves: Callable[[World], object], words: str, world: World, monkeypatch

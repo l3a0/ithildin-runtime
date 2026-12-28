@@ -426,8 +426,9 @@ def _halfway(name: str, refused: str | None = None) -> Iterator[None]:
     """
     try:
         yield
-    except Refused as error:
-        raise Refused(f"{error}. {refused or _half(name)}") from None
+    except (Refused, Halt) as error:
+        said = error.reason if isinstance(error, Halt) else error
+        raise Refused(f"{said}. {refused or _half(name)}") from None
     except Unreachable as error:
         raise Unreachable(f"{error}. {_half(name)}") from None
 
