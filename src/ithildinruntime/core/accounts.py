@@ -28,9 +28,10 @@ edits the table.
    The refusal is checked before the first rule's, so it still holds once #11
    admits a live account.
 
-Shadow1 and paper1 each run `drill_rest` alone until #11 lifts the risk stage's
-halt on two strategies, which pauses chan_bollinger on both. design.md's
-`## Decisions` records why, under 2026-12-07.
+Shadow1 and paper1 each run `drill_rest` alone. chan_bollinger, which they ran
+before it, is retired, and the risk stage halts on two strategies until #11
+lifts that. design.md's `## Decisions` records both, under 2026-12-07 and
+2026-12-28.
 """
 
 from __future__ import annotations

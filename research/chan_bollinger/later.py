@@ -10,7 +10,7 @@ second sends a saved file the bucket lacks and works them out again, and reads n
     python -m research.chan_bollinger.later --bucket NAME --saved FILE
 
 A run that fails before its result is saved prints why with each number masked, and no figure.
-docs/what-a-person-runs.md says what a person has ready first.
+docs/what-a-person-runs.md holds the steps that work the figures out again from the saved file.
 """
 
 from __future__ import annotations

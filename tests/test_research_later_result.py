@@ -1,13 +1,17 @@
-"""Every figure of `docs/research-log.md`'s entry 2, for #922.
+"""The tables and quoted figures of `docs/research-log.md`'s entry 2, for #922.
 
 `later_figures.json` holds the figures the one test's command printed on 2026-12-28. The run
 they come from is private, because it holds the vendor's prices, so nothing here works them out
 again. These tests hold the log to that file, and the file to the written test and the list of
-loads. Every figure is exploratory and in-sample.
+loads. Two claims of the entry are held by no test, because no file here holds them: what the
+earlier reads covered, and the two facts read by hand from the saved run, which are the limit
+that refused 27 decisions and the session the loss stop fired on. Every figure is exploratory
+and in-sample.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -18,35 +22,51 @@ from research.chan_bollinger.tables import load, ratio, signed
 from ithildinruntime.data.held_out import HELD_OUT, load_held_out
 
 ROOT = Path(__file__).resolve().parents[1]
-FIGURES = json.loads((ROOT / "research/chan_bollinger/later_figures.json").read_text())
+FIGURES_FILE = ROOT / "research/chan_bollinger/later_figures.json"
+FIGURES = json.loads(FIGURES_FILE.read_text())
 LOG = (ROOT / "docs/research-log.md").read_text(encoding="utf-8")
-ENTRY = LOG[LOG.index("\n## Entry 2: ") :]
+ENTRY = "\n## Entry 2: " + LOG.split("\n## Entry 2: ")[1].split("\n## Entry ")[0]
+(LISTED,) = (row for row in load_held_out(HELD_OUT).loads if row.number == 1)
+# A mend of the figures moves this with the file, under a dated line in the written test.
+PRINTED = "8c499bfc8cdcf9701da4e7fa34825de32953b393811b833f4dab2d0b2c9e827f"
+
+
+def test_the_figures_are_the_ones_the_command_printed() -> None:
+    """Nothing here can work them out again, so a digit too small to show in a table is pinned."""
+    assert hashlib.sha256(FIGURES_FILE.read_bytes()).hexdigest() == PRINTED
 
 
 @pytest.mark.parametrize("name", list(later_figures.tables(FIGURES)))
 def test_the_entry_holds_each_table_as_the_figures_print_it(name: str) -> None:
-    assert later_figures.tables(FIGURES)[name] in ENTRY
+    # The blank line after it is part of the match, so a row added below a table fails.
+    assert "\n\n" + later_figures.tables(FIGURES)[name].strip() + "\n\n" in ENTRY + "\n"
 
 
 def sentences() -> list[str]:
     f, d = FIGURES, FIGURES["decisions"]
     refused, stopped = d["not_made"].values()
-    ((day, *_),) = f["flags"]
+    ((day, fund, *_),) = f["flags"]
     return [
+        "**The test failed.**",
+        "below the bar, so the result is a fail.",
+        f"were loaded once**, on {LISTED.stored_at:%Y-%m-%d}, as load {LISTED.number}.",
         f"had a Sharpe ratio of {ratio(f['edge'])} after cost, against a bar of {ratio(f['bar'])}.",
         f"listed {f['earlier']['reads']} earlier reads when the test ran",
         f"at least {d['needed']:,} decisions made. The strategy made {d['made']:,} of "
         f"{f['sessions']:,}, and",
         f"interval runs from {ratio(f['interval'][0])} to {ratio(f['interval'][1])}.**",
         f"half the backtest's edge, {ratio(load()['backtest']['edge'] / 2)}. "
-        f"It leaves out the backtest's own {ratio(load()['backtest']['edge'])}.",
+        f"It leaves out the backtest's own {ratio(load()['backtest']['edge'])}, whose interval, "
+        f"{' to '.join(ratio(end) for end in load()['backtest']['interval'])}, overlaps this one.",
+        f"with replacement {f['saved']['runs']:,} times, from the seed {f['saved']['seed']}.",
+        f"no edge passes about {100 * f['level']:.0f} percent of the time",
         f"Before cost the ratio is {ratio(f['before_cost'])}, which",
         f"fall was {signed(f['deepest_fall'])[:-1]} percent of G**, the ${later_figures.G:,}",
         f"{100 * load()['retiring']['limit']:.0f} percent of G at closing prices",
         f"five best made {f['best_five']:.1f} times the whole result, so the other "
         f"{f['positions'] - 5} lost",
         f"risk gate refused {refused} decisions",
-        f"The loss stop fired once, on {day}, the session of the one flagged price",
+        f"**One price was flagged**, {fund}'s close on {day},",
         f"on {f['gap_too_low']['GLD']:,} sessions for GLD and {f['gap_too_low']['USO']:,} for USO",
         f"`{f['saved']['commit']}`",
         f"`{f['saved']['sha256']}`",
@@ -76,10 +96,9 @@ def test_what_the_entry_says_in_words_holds() -> None:
 
 
 def test_the_entry_and_the_written_test_agree_on_what_a_failure_leaves_open() -> None:
-    """The smallest edge found was worked out for the written test, and no file holds it."""
     written = (ROOT / later.TEST).read_text(encoding="utf-8")
-    assert "smallest edge that passes 4 times in 5 is a ratio of 0.62." in written
-    assert "smallest edge that passes 4 times in 5 is a ratio of 0.62." in ENTRY
+    smallest = f"passes 4 times in 5 is a ratio of {ratio(load()['once']['smallest'])}."
+    assert smallest in written and smallest in ENTRY
     assert "fails about 4 times in 10" in written and "fails about 4 times in 10" in ENTRY
     assert round(10 * (1 - load()["once"]["half"])) == 4
 
@@ -98,11 +117,23 @@ def test_every_figure_carries_its_label() -> None:
 
 
 def test_the_figures_come_from_the_load_the_list_holds() -> None:
-    (listed,) = (row for row in load_held_out(HELD_OUT).loads if row.number == 1)
     saved = FIGURES["saved"]
     assert (saved["load"], saved["load_sha256"]) == (
         "ithildin-runtime/held-out/loads/000001.json",
-        listed.sha256,
+        LISTED.sha256,
     )
     assert (saved["seed"], saved["runs"]) == (later_figures.SEED, later_figures.RUNS)
     assert FIGURES["earlier"]["loads"] == 0
+
+
+def test_the_runbook_and_the_decision_quote_the_same_run() -> None:
+    """The runbook's SHA-256 is what a person checks the saved file against."""
+    page = (ROOT / "docs/what-a-person-runs.md").read_text(encoding="utf-8")
+    steps = page.split("\n#### Work the one test's figures out again\n")[1].split("\n#### ")[0]
+    assert f"`{FIGURES['saved']['sha256']}`" in steps
+    assert f"`{FIGURES['saved']['commit']}`" in steps
+    design = (ROOT / "docs/design.md").read_text(encoding="utf-8")
+    assert (
+        f"whose Sharpe ratio after cost was {ratio(FIGURES['edge'])} against a bar of "
+        f"{ratio(FIGURES['bar'])}, {FIGURES['label']} (" in design
+    )

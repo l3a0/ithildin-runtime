@@ -1261,11 +1261,11 @@ A second load by the same strategy and written test names the newest earlier one
 
 #### Work the one test's figures out again
 
-[The one test of chan_bollinger on later years](../research/chan_bollinger/later_years.md) was made on 2026-12-28, and [Entry 2](research-log.md#entry-2-the-one-test-of-chan_bollinger-on-2012-to-2026) of the research log holds its figures. It is not made again. The command refuses another load of the window while the bucket holds the result.
+[The one test of chan_bollinger on later years](../research/chan_bollinger/later_years.md) was made on 2026-12-28, and [Entry 2](research-log.md#entry-2-the-one-test-of-chan_bollinger-on-2012-to-2026) of the research log holds its figures. It is not made again. `research.chan_bollinger.later`, the command that made it, refuses another load of the window while the bucket holds the result.
 
 The run saved what its figures come from, so they can be checked, or worked out again after a mend, without another load. These steps read no price of the lake and leave the bucket as it is.
 
-1. Make a clean checkout of `main`. Where the command says the strategy's file changed since the run, use commit `7e03b20e538adec413a34e4a38c16e359b8cbf2a` instead, whose file holds the costs the run was charged.
+1. Make a clean checkout of `main`. Where step 3's command says the strategy's file changed since the run, use commit `7e03b20e538adec413a34e4a38c16e359b8cbf2a` instead, whose file holds the costs the run was charged.
 2. Sign in as above, and fetch the saved file into a new folder outside every git checkout. It holds the vendor's prices, so it goes in no repository, issue or pull request.
 
    ```bash
@@ -1277,6 +1277,8 @@ The run saved what its figures come from, so they can be checked, or worked out 
    ```bash
    uv run --locked --all-extras --all-groups python -m research.chan_bollinger.later --bucket <marketlake's backup bucket> --saved <new folder>/000001.json
    ```
+
+   Where the SHA-256 differs, use none of the figures, change nothing in the bucket, and tell the owner. Where it matches, compare the figures with `research/chan_bollinger/later_figures.json`. Only `worked_out` may differ, which names the commit that worked them out. Where another figure differs, tell the owner.
 
 4. Sign out with `aws logout --profile <the profile>`, and delete the folder.
 
@@ -1313,7 +1315,7 @@ Every refusal of a load comes before a price is read. A run already under way ca
 | This load's record would not read back | Nothing was stored. Mend the cause, such as a written test whose file name holds a character that cannot be printed |
 | The lake lacks a session, or holds bars from another file than the window names | Copy the right lake, or add a window on the new file |
 | The store gave no answer to the record | Run the command above. A record that landed late counts as a load, so the next try names it, and why |
-| The lake's manifest changed, or a file of the lake is gone or damaged, since the load was recorded | The record stays and counts. Leave the folder alone during a run, and repeat the load with the reason. The one test of chan_bollinger reads the manifest once, so it meets a change only where a file it still has to read is gone or differs |
+| The lake's manifest changed, or a file of the lake is gone or damaged, since the load was recorded | The record stays and counts. Leave the folder alone during a run, and repeat the load with the reason. |
 | A read is outside the record, or would open quotes | The run asked for a session, an instrument or a file the record does not name, or `data/splits.csv` has no row covering a pair of raw bars, which data would check against a day's quotes. Report no figure, and mend the cause |
 
 #### Put a lost record back

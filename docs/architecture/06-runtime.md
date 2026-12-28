@@ -1240,7 +1240,7 @@ The net result comes from [the one function that works out a strategy's daily re
 2. A session whose mark was refused is marked at its official close instead, once a later session's stored bars hold that close. So one refused quote leaves one session not measured, rather than every session after it.
 3. A record the broker booked on its own, such as interest or a dividend, is left out of the fall. Each `MatchRecord` lists the amounts by kind.
 
-A mark taken at the last decision is not a mark at the close, which is what the registered measure uses. A fill in the closing auction also comes after that mark, so the fall holds the move between the two. The price is that this fall and one measured close to close can differ within a session, so a registration's limit has to allow for that difference. [#917](https://github.com/l3a0/ithildin-runtime/issues/917) sets the first one, from the figures of [the retiring limit](../research-log.md#the-retiring-limit) in the research log.
+A mark taken at the last decision is not a mark at the close, which is what the registered measure uses. A fill in the closing auction also comes after that mark, so the fall holds the move between the two. The price is that this fall and one measured close to close can differ within a session, so a registration's limit has to allow for that difference. [#917](https://github.com/l3a0/ithildin-runtime/issues/917) sets the first one, from figures worked out for the strategy it registers, as [the retiring limit](../research-log.md#the-retiring-limit) of the research log did for `chan_bollinger`, which is retired.
 
 Each judging works out every session of the sample at the cost terms of the release that runs it, so a release with new costs moves past falls too.
 

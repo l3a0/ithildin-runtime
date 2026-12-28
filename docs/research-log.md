@@ -35,7 +35,7 @@ Each entry has two parts. Its rules come first and are committed before any figu
 
 `chan_bollinger` trades the price spread between GLD, a fund that holds gold, and USO, a fund that holds oil futures. The board has to choose how long its first registered sample on paper runs and how sure its answer has to be. This entry works out what each choice buys, from the strategy's own past results. [#916](https://github.com/l3a0/ithildin-runtime/issues/916) holds the scope, and [#41](https://github.com/l3a0/ithildin-runtime/issues/41) the four pairs of level and power the board was first given.
 
-**The strategy is retired, so this sample never opens.** It failed the one test on later years, as [Entry 2](#entry-2-the-one-test-of-chan_bollinger-on-2012-to-2026) says. The rest of this entry stands as it was written before that test.
+**The strategy is retired, so this sample never opens.** It failed the one test on later years, as [Entry 2](#entry-2-the-one-test-of-chan_bollinger-on-2012-to-2026) says. Apart from this note and a link to Entry 2 further down, this entry stands as it was written before that test. The choices it puts to the board now wait for another strategy's figures.
 
 **Every figure in this entry is exploratory.** The rule comes from Ernest Chan's *Algorithmic Trading* (Wiley, 2013), Example 3.2. He chose it and its 20-session lookback on these same years, so the strategy's result here is flattered by that choice. The pair is hand-picked too. The settings are in [`chan_bollinger.toml`](../src/ithildinruntime/strategies/chan_bollinger.toml).
 
@@ -462,7 +462,7 @@ This repeats a known result. The sibling repository's Entry 21 ran the same test
 By rule 7 the failure stops nothing, and the specification says it. These are the words the research supports.
 
 1. **What it bets on.** The spread `USO − h·GLD`, with `h` fitted over 20 sessions, comes back to its own 20-session average after it moves more than one standard deviation away. Positions lasted 14 sessions at the median and 40 at most.
-2. **Why it might hold.** No mechanism was tested. The backtest is the only evidence, and it goes when the windows move by five sessions. The one test on later years, in [Entry 2](#entry-2-the-one-test-of-chan_bollinger-on-2012-to-2026), failed.
+2. **Why it might hold.** No mechanism was tested. The backtest is the only evidence, and it goes when the windows move by five sessions.
 3. **When it loses.** When gold and oil part and keep parting, so the spread's average follows it instead of the spread coming back. The sign expected then is a loss.
 4. **What else it holds.** USO sells each month's oil contract to buy the next, so a position in it earns or pays that roll beside oil's own moves. When the fitted `h` is negative, as on 272 of the 1,146 decisions that left a position open, both funds are held the same way. The position then loses when both move against it.
 5. **How a position ends.** The z-score crosses zero. Nothing bounds how long that takes.
@@ -544,28 +544,30 @@ How many Chan ran while choosing the rule is unknown, so the true count is unkno
 
 **The test failed.** On the years after its backtest `chan_bollinger` had a Sharpe ratio of 0.08 after cost, against a bar of 0.40. The strategy is retired. It gets no registered sample, and the platform's first sample waits for another strategy.
 
-**Every figure in this entry is exploratory and in-sample.** Part of these years had been read before the test, so no figure here can support the strategy, or count as evidence from data nobody had seen. [`held_out.toml`](../src/ithildinruntime/data/held_out.toml) listed 23 earlier reads when the test ran, and a read nobody listed is unknown. None of the 23 ran a strategy on USO, or on the pair, inside these years. Eight of the strategy's settings came from those reads.
+**Every figure in this entry is exploratory and in-sample.** Part of these years had been read before the test, so no figure here can support the strategy, or count as evidence from data nobody had seen. [`held_out.toml`](../src/ithildinruntime/data/held_out.toml) listed 23 earlier reads when the test ran, and a read nobody listed is unknown. None of the 23 ran a strategy on USO, or on the pair, inside these years. One of them did work out the pair's 20-session z-scores, the signal the strategy trades on, over all of them, and the lookback was chosen after it. Eight of the strategy's settings came from those reads.
 
 1. `data.lookback`, how many sessions of prices each decision reads.
 2. `data.spike_multiple`, how large a price move is flagged.
 3. `portfolio.gross`, the size of a position.
 4. `risk.loss_stop`, the day's loss that stops trading.
-5. `risk.max_gross` and `risk.max_net`, the most it may hold in dollars.
-6. `risk.max_order_qty` and `risk.max_position`, the most shares in one order and in one position.
+5. `risk.max_gross`, the most dollars it may hold, long and short added together.
+6. `risk.max_net`, the most dollars it may hold, short taken from long.
+7. `risk.max_order_qty`, the most shares in one order.
+8. `risk.max_position`, the most shares in one position.
 
 [The written test](../research/chan_bollinger/later_years.md) holds the rules, which merged in [PR #938](https://github.com/l3a0/ithildin-runtime/pull/938) before any price was loaded for the test. [#922](https://github.com/l3a0/ithildin-runtime/issues/922) holds the scope.
 
 ### How the test was run
 
-1. **The window was loaded once**, on 2026-12-28, as load 1. No try failed and nothing was repeated. The list holds the load beside the earlier reads.
+1. **The prices of GLD and USO from 2012-04-10 to 2026-09-03 were loaded once**, on 2026-12-28, as load 1. No try failed and nothing was repeated. `held_out.toml` lists the load beside the earlier reads. A decision needs 60 sessions of prices, so the first is on 2012-07-03.
 2. **No setting changed**, and no other setting was run on these years.
 3. **The run and its figures came from one commit**, `7e03b20e538adec413a34e4a38c16e359b8cbf2a`, the merge of the written test.
 4. **The saved run stays private**, because it holds the price vendor's closes. Its SHA-256 is `9946cc402e3e36f5933e9c110b81dc66ce5261f179bddc7aea90f1b4658193fd`. [Work the one test's figures out again](what-a-person-runs.md#work-the-one-tests-figures-out-again) says how to check these figures against it.
-5. **The figures here are the ones the command printed.** `research/chan_bollinger/later_figures.json` holds them, and `tests/test_research_later_result.py` holds this entry to that file. No check on a pull request can work them out again, because the saved run is private.
+5. **The figures here are the ones the command printed.** `research/chan_bollinger/later_figures.json` holds them, and `tests/test_research_later_result.py` holds the tables and the figures quoted here to that file. No test holds what this entry says the earlier reads covered, or the two facts [read by hand](#where-the-strategy-did-not-simply-trade). No check on a pull request can work them out again, because the saved run is private.
 
 ### The outcome
 
-The test had three possible results, and a pass or a fail needed at least 3,385 decisions made. The strategy made 3,535 of 3,563, and its ratio is below the bar, so the result is a fail.
+The test could end in a pass, a fail or neither, and a pass or a fail needed at least 3,385 decisions made. The strategy made 3,535 of 3,563, and its ratio is below the bar, so the result is a fail.
 
 **Table:** The one test on 2012-07-03 to 2026-09-03, exploratory and in-sample
 
@@ -582,8 +584,8 @@ The test had three possible results, and a pass or a fail needed at least 3,385 
 
 ### What the result says, and what it does not
 
-1. **No edge of the size this test can find was shown.** The smallest edge that passes 4 times in 5 is a ratio of 0.62. A strategy with half the backtest's edge fails about 4 times in 10, so a failure does not show that there is none.
-2. **The 90 percent interval runs from −0.43 to 0.58.** It holds zero, and it holds half the backtest's edge, 0.47. It leaves out the backtest's own 0.95.
+1. **No edge of the size this test can find was shown.** The smallest edge that passes 4 times in 5 is a ratio of 0.62. A strategy with half the backtest's edge fails about 4 times in 10, so a failure does not show that there is none. A strategy with no edge passes about 5 percent of the time. These rates come from simulations of the results of 2006 to 2012, and assume a strategy that decides every session.
+2. **The 90 percent interval runs from −0.43 to 0.58.** It holds zero, and it holds half the backtest's edge, 0.47. It leaves out the backtest's own 0.95, whose interval, 0.33 to 1.59, overlaps this one. The interval comes from drawing whole positions with replacement 10,000 times, from the seed 922001.
 3. **Costs are not what failed it.** Before cost the ratio is 0.11, which is below the bar too.
 4. **The deepest fall was 58.2 percent of G**, the $9,936 each position is sized to. No limit on the fall applied in this test. [The retiring limit](#the-retiring-limit) that Entry 1 works out, 45 percent of G at closing prices, would have switched the strategy off.
 5. **The profit rests on a few positions.** The five best made 4.8 times the whole result, so the other 186 lost money between them.
@@ -617,7 +619,15 @@ The test had three possible results, and a pass or a fail needed at least 3,385 
 
 ### Where the strategy did not simply trade
 
-The written test fixed what the run does on such a session before any price was read. The risk gate refused 27 decisions. The saved run names the same limit for each, the one on gross dollars, `risk.max_gross`. The loss stop fired once, on 2020-03-09, the session of the one flagged price.
+On some sessions a limit, a stop or a suspect price got in the way of a plain trade. The written test fixed what the run does then, before any price was read.
+
+1. **The risk gate refused 27 decisions.** The gate is the check every order passes before it is sent.
+2. **The loss stop fired once.** It ends trading for the day after a set loss.
+3. **One price was flagged**, USO's close on 2020-03-09, because its move from the last close was larger than the strategy's setting lets pass unmarked. It valued the position and filled no order.
+
+Two more facts were read by hand from the saved run, and the command does not print them. Every refusal names the limit on gross dollars, `risk.max_gross`, and the loss stop fired on the session of the flagged price.
+
+Whether these sessions raised or lowered the result is not known. Finding out would be another use of these years, so it was not worked out.
 
 **Table:** The sessions on which the strategy did not simply trade, exploratory and in-sample
 
@@ -640,5 +650,5 @@ The written test fixed what the run does on such a session before any price was 
 
 1. **Holding overnight is not charged.** The fee to borrow a fund sold short, the interest on a debit and what short proceeds earn are left out.
 2. **Each trade fills at the close its decision read**, a price no live order reaches. The gap to an auction's own price is left out.
-3. **The gap from the midpoint to a fill is charged too low on part of the window.** Half of the narrowest spread the market can quote costs more than was charged on 2,931 sessions for GLD and 1,939 for USO. So the result is flattered on those sessions.
+3. **The gap from the midpoint to a fill is charged too low on part of the window.** Half of the narrowest spread the market can quote costs more than was charged on 2,931 sessions for GLD and 1,939 for USO. So the result is flattered wherever the strategy traded or held that fund on those sessions.
 4. **The interval takes no account of how the settings were chosen.** No p-value is quoted, because nobody knows how many settings were tried before these.

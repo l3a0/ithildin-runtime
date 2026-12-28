@@ -18,6 +18,11 @@ Acceptance test 1 asks the backtest to reproduce a strategy that
 already replicated. A mismatch then points at the platform rather than the
 idea, because the strategy's numbers are already pinned there.
 
+The strategy is retired, and no account runs it. It stays as the known answer
+the engine is checked against.
+[What a pin on this data cannot show](#what-a-pin-on-this-data-cannot-show) says
+what its one test on later years found.
+
 The strategy is Chan's Bollinger band on the price spread between GLD, a gold
 ETF, and USO, an oil ETF. It is Example 3.2 of *Algorithmic Trading* and
 [Entry 26](https://github.com/l3a0/quantitative-trading/blob/19aadbeb9730bf34f724af5688669b6bc208d136/docs/replication-log.md#entry-26-bollinger-bands-on-gld-and-uso-chans-algorithmic-trading) of that repository's replication log, and
@@ -177,8 +182,7 @@ changes none of them.
    says. So test 1 reads that file with every figure of its cost terms set to
    zero and nothing else changed. A second run over the same sessions reads the
    file as it stands and sends the same orders, because no stage weighs a cost
-   yet. A strategy's file is the same in every environment, so paper estimates
-   those terms.
+   yet.
 5. The replication drops its first 20 rows, although the regression can be
    fitted on the 20th, 2006-05-23. Without that row's spread, 2006-06-20, the
    19th row it keeps, has no z-score there. A decision on that session would
@@ -332,8 +336,6 @@ these tests are exploratory.
 USO holds oil futures, so its price also carries the roll return, which is what
 a fund gains or loses as it replaces an expiring contract with the next one.
 A registration says who a strategy trades against and what kind each price is.
-This strategy is retired and gets none, as
-[What a pin on this data cannot show](#what-a-pin-on-this-data-cannot-show) says.
 
 ### What a pin on this data cannot show
 
@@ -353,8 +355,7 @@ shows. That finding is exploratory too.
 On the years after these vintages, 2012 to 2026, the strategy failed the one
 test it was given ([the research log](../research-log.md#entry-2-the-one-test-of-chan_bollinger-on-2012-to-2026)).
 That result is exploratory and in-sample. The strategy is retired, so it opens no
-sample on paper. Its file, code and research stay, because acceptance test 1
-still checks the engine against its known answer.
+sample on paper.
 
 A backtest quoted as evidence names the corrections its vintage can carry, and
 tests that each value it was given was knowable before its first decision, as
