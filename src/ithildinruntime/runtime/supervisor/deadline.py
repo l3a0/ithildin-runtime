@@ -46,16 +46,19 @@ builds fires only once a deadline has had its chance.
    stored no earlier than `STOP_AFTER_CLOSE` past the run's end, the later of
    the close and the plan's last ping-only entry, so execution still serves a
    cancel until the last moment one could land, and monitoring has pinged at
-   the full day's time. It also waits for a run of the outcome match at or after
-   `IN_FLIGHT_AFTER_CLOSE` past the close, so a lost request pages the same
-   evening. A request still in flight then, such as an order on the close the
-   broker still holds working, is judged by a later run, which reads how far
-   this one judged from its record, up to `core.runs.MATCH_LOOK_BACK` back.
+   the full day's time. It also waits for a run of the outcome match at or
+   after `IN_FLIGHT_AFTER_CLOSE` past the close, so a lost request pages the
+   same evening, and for the retiring check to have judged the session of each
+   strategy with a sample. A request still in flight then, such as an order on
+   the close the broker still holds working, is judged by a later run, which
+   reads how far this one judged from its record, up to
+   `core.runs.MATCH_LOOK_BACK` back.
 3. **A stalled run alarms.** At `STALL_AFTER_CLOSE` past the close, a result
-   still missing alarms, naming each stage and decision without one, and so
-   do an outcome match that has not run since `IN_FLIGHT_AFTER_CLOSE` past the
-   close and a ping-only entry monitoring has not recorded that long past its own time,
-   and a blob a stored halt names that storage still does not hold.
+   still missing alarms, naming each stage and decision without one, and so do
+   an outcome match that has not run since `IN_FLIGHT_AFTER_CLOSE` past the
+   close, a retiring check that has not judged the session, a ping-only entry
+   monitoring has not recorded that long past its own time, and a blob a stored
+   halt names that storage still does not hold.
    The supervisor then exits with no stop. The host's timer, which #202 sets
    later than this, ends the run, and the next session's start holds its strategies,
    unless a start on the same boot before midnight in New York on the run's

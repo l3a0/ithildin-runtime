@@ -2325,7 +2325,7 @@ The price is that each strategy states the broker's fees in its own file, so a c
 
 ##### A strategy's daily result comes from one function
 
-Three readers need the same number, what a strategy made each session after costs. The check that retires a strategy is to read it each day, the research behind a registered sample on past data, and the sample's verdict at the end. Three separate calculations could judge a sample by a figure its limits were never set on. So `core/results.py` holds the one calculation, and [the version of a strategy's decision path](../design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) covers it, so a change to its code closes an open sample. The research calls it from `research/`, which no release ships. Nothing under `src/` calls it yet. Its `strategy_result` takes five inputs.
+Three readers need the same number, what a strategy made each session after costs. The [check that retires a strategy](06-runtime.md#the-retiring-check) reads it each day, the research behind a registered sample on past data, and the sample's verdict at the end. Three separate calculations could judge a sample by a figure its limits were never set on. So `core/results.py` holds the one calculation, and [the version of a strategy's decision path](../design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) covers it, so a change to its code closes an open sample. The research calls it from `research/`, which no release ships, and the supervisor calls it for the check. The verdict is not built yet. Its `strategy_result` takes five inputs.
 
 1. The strategy's own fills.
 2. A price, called a mark, for each instrument held after each session's fills.
@@ -2367,7 +2367,7 @@ classDiagram
 
 A session in which the strategy holds nothing and trades nothing has a result of zero. The function sees no decisions, so such a session gives the same zero when its decision did not run. The reader has to know which sessions those are. A search, for one, leaves them missing, as [A result counts its positions](../design.md#a-result-counts-its-positions-and-keeps-every-trials-returns-a-spread-earns-only-from-its-legs-a-fitted-value-is-tested-where-its-answer-is-known-and-a-model-is-never-scored-on-what-it-trained-on) asks.
 
-**Which price marks a session.** The caller picks it. A sample's registered measure marks at each session's official close, because past data holds only that price. The retiring check marks at the session's last decision, the only marks stored by the time it runs. The two differ within a day and agree over a whole position, because a closed position is worth the cash its fills moved.
+**Which price marks a session.** The caller picks it. A sample's registered measure marks at each session's official close, because past data holds only that price. The retiring check marks at the session's last decision, the only marks stored by the time it runs, and at the official close for a session whose mark was refused. The two differ within a day and agree over a whole position, because a closed position is worth the cash its fills moved.
 
 A `charge` term is a commission or fee the broker books. A `gap` term estimates the distance from the quote's midpoint to the fill.
 
@@ -2671,6 +2671,7 @@ An arrow means "may import". The diagram draws four rules.
      - after a stop that left no clean-shutdown record, a halt in each strategy's halts folder and one `pause` journal entry, as `runtime/supervisor/hold.py` says;
      - where the run's halt cannot be stored, a halt in each strategy's halts folder that stands in for it, from which a later start of the same run stores the run's halt;
      - its outcome match records, under the run, and on a request with no recorded outcome a halt in that strategy's halts folder, as `runtime/supervisor/match.py` says;
+     - what the retiring check finds, as `runtime/supervisor/retiring.py` says: a halt in the strategy's halts folder, the `sample_ended` entry and the sample's `ended.json`, and a `clear` of a retired strategy's halt once the first session of a newer registration's sample has come;
      - the run's stop;
      - once the stop is stored, outside a backtest, each of the journal's checkpoints that is due and not there, as [What a start reads from the journal's checkpoints](08-crosscutting-concepts.md#what-a-start-reads-from-the-journals-checkpoints) says.
 

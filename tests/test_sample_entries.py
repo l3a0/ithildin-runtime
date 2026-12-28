@@ -1,8 +1,8 @@
 """A registered sample's opening and its end in the journal, for #910.
 
-The journal reads both kinds one release before #914's command and #915's supervisor write
-them. Neither moves the book, so one that lands between the book the recover stage stored and
-the send's own read never halts the decision.
+`ithildin sample open` writes the first and the supervisor's retiring check the second.
+Neither moves the book, so one that lands between the book the recover stage stored and the
+send's own read never halts the decision.
 """
 
 from __future__ import annotations

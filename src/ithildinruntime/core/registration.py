@@ -353,7 +353,8 @@ class Retiring:
     """The fall of the net result from its peak, in dollars, that retires the strategy.
 
     `false_rate` is how often it would retire a strategy that works. It comes from data already
-    read, so it is exploratory.
+    read, so it is exploratory. The check marks at the session's last decision, and a fill in
+    the closing auction is newer than that mark, so `fall` has to allow for the move between.
     """
 
     fall: Decimal = _key(_above)

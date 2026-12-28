@@ -51,8 +51,9 @@ One start runs in this order.
    monitoring has recorded every ping-only entry, and, outside a backtest,
    every blob a stored halt of the run names is stored, as `marks` says, a halt
    an instance waiting on another's claim stored beside a send result included,
-   the run's end has passed by `STOP_AFTER_CLOSE`, and the outcome match has
-   run at or after `IN_FLIGHT_AFTER_CLOSE` past the close. The run's end is the
+   the run's end has passed by `STOP_AFTER_CLOSE`, the outcome match has
+   run at or after `IN_FLIGHT_AFTER_CLOSE` past the close, and the retiring check
+   has judged the session of each strategy with a sample. The run's end is the
    later of its session's close and its last ping-only entry, so a holiday's
    run ends after its ping and an early close's after the full day's ping. The
    first holds only once execution's read after the close, `execution/close`, a
@@ -77,7 +78,8 @@ One start runs in this order.
 9. A result still missing `STALL_AFTER_CLOSE` past the close, a blob a stored
    halt names that is still not stored or a result that cannot be read that
    long past the close, an outcome match
-   that has not run since `IN_FLIGHT_AFTER_CLOSE` past the close, or a ping-only
+   that has not run since `IN_FLIGHT_AFTER_CLOSE` past the close, a retiring
+   check that has not judged the session, or a ping-only
    entry monitoring has not recorded that long past the entry's own time,
    alarms, naming each against its own time, and the start ends with no stop.
    Where this start's alarms named a strategy held, by its own hold, by a halt
@@ -98,7 +100,7 @@ import secrets
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from functools import partial
 from pathlib import Path
 
@@ -106,12 +108,16 @@ from ithildinruntime.core import (
     HEARTBEAT_FORMAT,
     LAUNCH_REFRESH,
     LAUNCH_UNPLANNED,
+    MATCH_BOUND,
+    REGISTRATIONS,
+    RETIRED_STANDS,
     RUN_RECORD_FORMAT,
     SUPERVISOR_START_FORMAT,
     Alerts,
     BlobHeader,
     BlobStore,
     CodecError,
+    CostSchedule,
     DecisionResult,
     Halt,
     Heartbeat,
@@ -137,6 +143,7 @@ from ithildinruntime.core import (
     encode,
     heartbeat_key,
     is_halt_firing,
+    is_retired_firing,
     load_sessions,
     ping_entry_key,
     ping_times,
@@ -267,6 +274,11 @@ class Outcome:
     line: str
 
 
+def _no_costs(strategy: str) -> CostSchedule:
+    """The terms of a supervisor handed none, so a sample's session reads as not measured."""
+    raise Halt(f"no cost terms of {strategy} were handed to the supervisor")
+
+
 class Supervisor:
     """One deployment's supervisor, for one run."""
 
@@ -295,6 +307,8 @@ class Supervisor:
         launch: Launch | None = None,
         switches: Callable[[], Mapping[str, str]] | None = None,
         switches_every: float = SWITCHES_EVERY,
+        costs: Callable[[str], CostSchedule] = _no_costs,
+        registrations: Path = REGISTRATIONS,
     ) -> None:
         self._mode = Mode(mode)
         if (self._mode is Mode.BACKTEST) != (span is not None):
@@ -337,6 +351,11 @@ class Supervisor:
         # a read and after one that failed. `_seen` is the last read that succeeded, which a
         # flip is told from, and `_switch_fault` the type of the error the last read met.
         self._switches = switches
+        # A strategy's cost terms by its name, and the folder of the release's registrations,
+        # which the retiring check reads. `runtime` hands the terms in, since this package may
+        # not import the cost model.
+        self._costs = costs
+        self._registrations = registrations
         self._switches_every = switches_every
         self._switches_last: float | None = None
         self._positions: tuple[SwitchPosition, ...] | None = None
@@ -435,7 +454,9 @@ class Supervisor:
                 sessions=self._sessions,
                 now=self._timer.now,
                 alarm=self._raise,
-                strategies=[s.name for s in self._table.strategies],
+                strategies=self._table.strategies,
+                costs=self._costs,
+                registrations=self._registrations,
             )
             self._check(record=True)
         # Recorded only once the hold has finished, so a start that died mid-hold, or whose
@@ -500,6 +521,8 @@ class Supervisor:
         held = []
         # Each standing halt's id, as `ithildin halt clear` takes it, so the alarm can name it.
         ids: list[str] = []
+        # A retired strategy's halt, which that command refuses.
+        retired: list[str] = []
         strays: list[str] = []
         test: ReleaseTest | None = None
         unknown = False
@@ -520,7 +543,9 @@ class Supervisor:
             if found is None:
                 continue
             named = f"{strategy}/{found[0].removesuffix('.json')}"
-            if is_halt_firing(named):
+            if is_retired_firing(named) and found[1] is None:
+                retired.append(named)
+            elif is_halt_firing(named):
                 ids.append(named)
             else:
                 # A blob whose name is no firing's id no clear can name, so it is named apart.
@@ -532,21 +557,29 @@ class Supervisor:
             else:
                 held.append(strategy)
         if held:
-            self._raise(
-                HALT_STANDS,
+            words = (
                 f"{self._deployment}: on {today.isoformat()} {', '.join(held)} is still held "
-                f"by a halt no clear has released, so it sends no new order. "
-                f"{who(self._mode)}, with `ithildin halt clear --account {self._account} <id> "
-                f"--reason <why>` for each halt"
-                + (f", the first standing of each strategy being {', '.join(ids)}" if ids else "")
-                + (
+                f"by a halt no clear has released, so it sends no new order"
+            )
+            if ids or not retired:
+                words += (
+                    f". {who(self._mode)}, with `ithildin halt clear --account {self._account} "
+                    "<id> --reason <why>` for each halt"
+                )
+            if ids:
+                words += f", the first standing of each strategy being {', '.join(ids)}"
+            if retired:
+                words += (
+                    f". {', '.join(retired)} says its strategy is retired, which `ithildin halt "
+                    f"clear` refuses: {RETIRED_STANDS}"
+                )
+            if strays:
+                words += (
                     f". {', '.join(strays)} holds as well, a blob no clear can name. The owner "
                     "reads it, and since the bucket refuses every delete in a halts folder, "
                     "removing it waits on #11"
-                    if strays
-                    else ""
-                ),
-            )
+                )
+            self._raise(HALT_STANDS, words)
         return held
 
     # Starting
@@ -737,7 +770,12 @@ class Supervisor:
                 not missing
                 and not owed
                 and not unrecorded
-                and (not self._trading or (now >= end + STOP_AFTER_CLOSE and self._matched(last)))
+                and (
+                    not self._trading
+                    or (
+                        now >= end + STOP_AFTER_CLOSE and self._matched(last) and not self._unjudged
+                    )
+                )
             )
             if ready and self._trading:
                 # A waiting instance's halt may land after its decision's send result, so it is
@@ -758,7 +796,8 @@ class Supervisor:
             unmatched = (
                 close is not None and now >= close + STALL_AFTER_CLOSE and not self._matched(last)
             )
-            if self._trading and (results or pings or unmatched or blobs):
+            unjudged = stalled and self._unjudged
+            if self._trading and (results or pings or unmatched or blobs or unjudged):
                 # A waiting instance's halt is read above only once nothing else keeps the stop
                 # out, so the tick that stalls reads it here, and its alarm names its blobs.
                 # `waits` gives what `owed` gave, less any blob that landed since, and where that
@@ -777,6 +816,11 @@ class Supervisor:
                     parts.append(
                         f"the outcome match of {plan.run} has not run since thirty minutes after "
                         "the close, an hour after it"
+                    )
+                if unjudged and not unmatched:
+                    parts.append(
+                        f"the retiring check has not judged {plan.run}'s session an hour after "
+                        "the close"
                     )
                 parts += [
                     f"monitoring has not recorded {plan.run}'s ping-only entry at "
@@ -835,7 +879,9 @@ class Supervisor:
                     MATCH_STOPPED,
                     f"{self._deployment}: the outcome match and the retiring check could not "
                     f"run: {_said(error)}. The supervisor tries again on each tick. While they "
-                    "cannot, a request lost without a record halts nothing, the run's stop waits, "
+                    "cannot, a request lost without a record halts nothing, a losing strategy is "
+                    f"not retired, execution refuses new orders once their record is "
+                    f"{MATCH_BOUND // timedelta(minutes=1)} minutes old, the run's stop waits, "
                     "and the stall alarms an hour after the close",
                 )
             self._match_fault = fault
@@ -845,6 +891,11 @@ class Supervisor:
     def _matched(self, last: datetime | None) -> bool:
         """Whether a match run finished at or past `last`, or there is no decision to wait on."""
         return last is None or (self._matched_at is not None and self._matched_at >= last)
+
+    @property
+    def _unjudged(self) -> bool:
+        """Whether the retiring check has still to judge today for a strategy with a sample."""
+        return self._match is not None and self._match.owes
 
     def _beat(self, now: datetime) -> None:
         """Store this instance's heartbeat, which monitoring reads to tell that a supervisor runs.

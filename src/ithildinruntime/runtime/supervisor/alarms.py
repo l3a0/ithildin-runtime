@@ -38,6 +38,12 @@ __all__ = [
     "RUN_HALT_UNSTORED",
     "STALL",
     "STARTS_UNREAD",
+    "REGISTRATION_MISSING",
+    "RETIRE_MISSED",
+    "RETIRE_REACHED",
+    "RETIRE_UNMEASURED",
+    "SAMPLE_ENDED",
+    "SAMPLE_RECORDS",
     "START_UNRECORDED",
     "START_UNWRITTEN",
     "STOP_ASKED",
@@ -54,14 +60,15 @@ _START = "A start that could not be recorded"
 _SAMPLES = "Alarms on strategy samples"
 # The step a page gives for a held strategy's book, which `hold.book_steps` gives in full,
 # with the day's cutoff, in the reason the journal and the stored halt keep.
-_HELD_STEP = (
-    "A held strategy sends no new order, and nothing on the platform cancels its working "
+_HELD_REST = (
+    "nothing on the platform cancels its working "
     "orders. At the broker's site, cancel each working order of a held strategy that adds to "
     f"a position by today's cancel cutoff, {CANCEL_CUTOFF} minutes before the close. Where the "
     "cutoff has passed, or the day has no session, confirm that none rests into the next "
     f"session and cancel any that does, {BUT_A_CLOSES}. {READ_REASON}, with each order's broker "
     f"id. {ON_SHADOW}"
 )
+_HELD_STEP = f"A held strategy sends no new order, and {_HELD_REST}"
 # The step a page gives where a run's halt could not be stored. `runtime.supervisor`'s
 # `RUN_HALT_ENTRY` names the entry, which a test holds equal.
 _RUN_HALT_STEP = (
@@ -205,6 +212,42 @@ OUTCOME_MISMATCH = Kind(
 # The match could not run, at a start or once a fault begins on the tick. Monitoring's own alarm
 # on the newest record's age pages under the same row where the supervisor cannot.
 MATCH_STOPPED = Kind("supervisor.match-stopped", _SAMPLES, _STOPPED)
+# What the retiring check pages. Each is scoped by strategy too, and the first two name what the
+# strategy holds nowhere, as every page does.
+_RETIRED = "A strategy's retiring result was reached, or its measure could not be computed"
+RETIRE_REACHED = Kind(
+    "supervisor.retired",
+    _SAMPLES,
+    _RETIRED,
+    EXPLAIN,
+    Clears.OWNER,
+    "A retired strategy sends no new order but those of a close after a broker's own trade, and "
+    f"{_HELD_REST}. No command clears this halt before a newer registration's sample starts",
+)
+RETIRE_UNMEASURED = Kind(
+    "supervisor.retiring-unmeasured", _SAMPLES, _RETIRED, EXPLAIN, Clears.BY_MODE, _HELD_STEP
+)
+# The first session in a row the check could not measure, which halts nothing.
+RETIRE_MISSED = Kind(
+    "supervisor.retiring-missed",
+    _SAMPLES,
+    "A session's retiring check could not be measured, which alone halts nothing",
+    STATUS,
+)
+REGISTRATION_MISSING = Kind(
+    "supervisor.registration-lost",
+    _SAMPLES,
+    "An invalid stress move, or a lost registration",
+    EXPLAIN,
+    Clears.BY_MODE,
+    _HELD_STEP,
+)
+SAMPLE_ENDED = Kind("supervisor.sample-ended", _SAMPLES, "A strategy's registered sample ended")
+SAMPLE_RECORDS = Kind(
+    "supervisor.sample-records",
+    _SAMPLES,
+    "The journal and the stored records name different open samples",
+)
 
 
 def raised(kind: Kind, reason: str, *, deployment: str, live: bool, within: str = "") -> Alarm:

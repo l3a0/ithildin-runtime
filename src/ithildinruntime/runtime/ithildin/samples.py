@@ -31,7 +31,7 @@ command's own checks are what stand between a merged file and a counted run.
    `sample withdraw` closes it with a `SampleNeverOpened`, once that session has closed.
 
 A halt that retired the strategy under an earlier registration refuses no opening. The
-supervisor ends it once the journal holds the newer opening, so nothing here clears it.
+supervisor ends it at the first session of the newer sample, so nothing here clears it.
 
 What this cannot see is a VM whose files are older than its release's commit, which #505
 records.
@@ -76,7 +76,7 @@ from ithildinruntime.core import (
     drill_records_prefix,
     encode,
     is_registration_name,
-    is_retirement,
+    is_retired_firing,
     load_end,
     load_registration,
     load_registrations,
@@ -110,6 +110,7 @@ _RULES = (
     "core/drills.py",
     "core/registration.py",
     "core/page_routes.py",
+    "core/retiring.py",
     "core/samples.py",
     "runtime/ithildin/samples.py",
 )
@@ -314,6 +315,13 @@ def sample_withdraw(tools: Tools, account: Account, name: str, reason: str, say:
     first, last = sample_opened_key(account.name, name), sample_ended_key(account.name, name)
     opened = _opened(tools.store, account, name)
     if opened is None:
+        # A lost record is no sign that nothing opened, so the journal answers first.
+        held = _held(_view(tools.journal(account)), name)
+        if held is not None:
+            raise Refused(
+                f"entry {held} opened the sample {name}, and {first} is not stored, so that "
+                "record is lost. Withdraw and declare nothing, and tell the owner"
+            )
         raise Refused(f"{first} is not stored, so no opening of {name} was begun on {account.name}")
     ended = _read(tools.store, last)
     if ended is not None:
@@ -747,7 +755,7 @@ def _stops_nothing(key: str | None, firing: str | None, registration: Registrati
         return False
     if firing.partition("/")[0] != registration.strategy:
         return True
-    return is_retirement(firing, registration.strategy)
+    return is_retired_firing(firing)
 
 
 def _caps(store: BlobStore, account: Account) -> tuple[bytes, str]:

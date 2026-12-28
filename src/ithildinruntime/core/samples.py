@@ -12,7 +12,7 @@ sample reading as open.
 2. `ended.json` is a `SampleEnded`, which the supervisor stores after its
    `sample_ended` entry is in the journal, and which names that entry.
 
-`ithildin sample open` writes the first, and #915 builds what writes the second.
+`ithildin sample open` writes the first, and `runtime.supervisor.retiring` the second.
 `open_samples` below reads both, for the promotion job through `runtime.sample` and for the
 `ithildin` tool, which may not import `runtime.sample`.
 
@@ -38,20 +38,16 @@ from .ports import BlobStore
 from .storage import BlobMissing, StoreError
 
 __all__ = [
-    "RETIRED",
     "SAMPLE_FORMAT",
     "OpenSample",
     "SampleEnded",
     "SampleNeverOpened",
     "SampleOpened",
-    "is_retirement",
     "open_samples",
     "replays_owed",
 ]
 
 SAMPLE_FORMAT = 1
-# The cause of the strategy halt that retires a strategy, and of the sample's end with it.
-RETIRED = "retired"
 
 
 @dataclass(frozen=True)
@@ -185,8 +181,3 @@ def _record[T](store: BlobStore, key: str, *kinds: type[T]) -> T | str:
         except CodecError:
             continue
     return "it is not one this release reads"
-
-
-def is_retirement(firing: str, strategy: str) -> bool:
-    """Whether `firing` is a halt that retired `strategy`, by the name its key gives it."""
-    return firing.startswith(f"{strategy}/supervisor-{RETIRED}-")

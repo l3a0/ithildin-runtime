@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from ithildinruntime.core import (
+    RETIRED_STANDS,
     Account,
     BlobMissing,
     BlobStore,
@@ -39,6 +40,7 @@ from ithildinruntime.core import (
     encode,
     find_in,
     is_firing,
+    is_retired_firing,
     loss_stop_key,
     newest_match,
     open_firings,
@@ -104,12 +106,12 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
 
     It refuses a decision's result key, a firing no list of the account's open
     firings shows, a halt over a capture not yet stored or whose blob it cannot
-    read, a clear while the newest run holds a restart cap's record, as
-    `_capped` says, an account whose hard caps are missing or unreadable, and the hold
-    after an unclean stop until the outcome match has run since the hold was
-    written and judged past it, as `_matched_past_hold` says. On an
-    account whose caps set `release_needs_blob` it writes the owner's release
-    blob first.
+    read, a clear while the newest run holds a restart cap's record, as `_capped`
+    says, the halt of a retired strategy before the supervisor has journaled its own
+    clear of it, an account whose hard caps are missing or unreadable, and the hold
+    after an unclean stop until the outcome match has run since the hold was written
+    and judged past it, as `_matched_past_hold` says. On an account whose caps set
+    `release_needs_blob` it writes the owner's release blob first.
     """
     firing = given.strip()
     if (result := _RESULT.fullmatch(firing)) is not None:
@@ -147,6 +149,12 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
             "release a halt that takes the name later. Run `ithildin halt clear` only for a firing "
             f"that stands. The firings that stand are: {ids}{held}"
         )
+    # This command refuses the first clear of a retired halt, so one that is there is the
+    # supervisor's, and what still holds the halt is the owner's release blob, which this command
+    # stores. After a clear an older release's tool wrote, the supervisor halts the strategy again.
+    if is_retired_firing(firing) and firing not in view.clears:
+        strategy = firing.partition("/")[0]
+        raise Refused(f"{firing} says {strategy} is retired: {RETIRED_STANDS}")
     _capped(tools, account)
     key = standing[firing].key
     if key is not None:

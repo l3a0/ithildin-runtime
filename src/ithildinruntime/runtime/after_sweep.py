@@ -75,6 +75,7 @@ from ithildinruntime.core import (
 from ithildinruntime.execution.close import on_the_close_working
 
 from . import entry, loop
+from .cost_worker import stated_costs
 from .deployment import AFTER_SWEEP_EVERY, AFTER_SWEEP_FIRST, AFTER_SWEEP_LAST
 from .execution_worker import ExecutionWorker
 from .loop import Item, Table
@@ -378,6 +379,7 @@ def run(
         if filled is None:
             _say(component, "no evening read waits on the match, so nothing runs")
             return 0
+        table = entry.deployment_table(place.deployment)
         match = Match(
             store=store,
             storage=storage,
@@ -389,7 +391,8 @@ def run(
             sessions=load_sessions(),
             now=now,
             alarm=raiser(alerts, deployment=deployment, live=place.mode is Mode.LIVE),
-            strategies=[s.name for s in entry.deployment_table(place.deployment).strategies],
+            strategies=table.strategies,
+            costs=stated_costs(table),
         )
         ran = match.run(record=True)
         _say(component, f"the match ran at {ran.isoformat()} through entry {match.through}")

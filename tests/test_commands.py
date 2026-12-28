@@ -30,6 +30,7 @@ from pathlib import Path
 import pytest
 
 from ithildinruntime.core import Alarm, BeforeClose, Mode
+from ithildinruntime.cost import LinearCostModel
 from ithildinruntime.execution.runner import Runner
 from ithildinruntime.runtime import entry
 from ithildinruntime.runtime.alarms import SETTING
@@ -891,6 +892,9 @@ def test_the_supervisors_command_wires_its_environment(tmp_path: Path, boot: Pat
     assert dict(made._schedules) == dict(ENVIRONMENTS["shadow"].deployment.schedules)
     # Every 20 minutes from 10:00 to 15:40 New York time on a full day.
     assert len(made._schedules["drill_rest"]) == 18
+    # Its retiring check charges the same terms the cost stage charges a decision.
+    (config,) = [s for s in made._table.strategies if s.name == "drill_rest"]
+    assert made._costs("drill_rest") == LinearCostModel(config).stated()
     # It reports to its own deployment's session-ready check.
     assert made._ready._deployment == "shadow"
     # #651: it reads its own environment's restart switches from Parameter Store, in one call.
