@@ -24,7 +24,8 @@ says.
    made as a test runs and so is not collected. Each call must name a fixture in
    `AT_RUN_TIME`, by a literal.
 6. The ninth checks pytest's own printout, the one no test moved, against
-   `SLOWEST_RUN` and ci.yml, by the same arithmetic as the third.
+   `SLOWEST_RUN` and ci.yml, by the same arithmetic as the third. So it catches a
+   changed setting, and like the third it sees no run grow past its figure.
 """
 
 from __future__ import annotations
@@ -94,7 +95,8 @@ LATEST_SETUP = {
     "replication": 15 * 60,
 }
 # The slowest of the first four arm64 runs of each job here, in seconds from the job's
-# start. A test that uses no long fixture can start as late as the end of such a run.
+# start: run 52394534028 for `test` and run 52394523218 for `slow-data`. A test that uses no
+# long fixture can start as late as the end of such a run.
 SLOWEST_RUN = {"test": 13.0 * 60, "slow-data": 3.5 * 60}
 
 MOVED = """\
@@ -469,9 +471,9 @@ PLANTED_OUTSIDE = {
 def outside_the_group(found: dict[str, tuple[set[str], set[str]]]) -> set[str]:
     """Each `test`-job user of a long fixture that is not in the replication group alone.
 
-    The `test` bound in `LATEST_SETUP` rests on xdist handing that group out first,
-    and a test in any other group, or in none, is a unit of its own that can start
-    at any time in the step.
+    The `test` bound in `LATEST_SETUP` rests on xdist handing that group to a worker at
+    the start, and a test in any other group, or in none, is a unit of its own that can
+    start at any time in the step.
     """
     return {
         i for i, (jobs, groups) in found.items() if "test" in jobs and groups != {"replication"}
@@ -558,6 +560,8 @@ def test_a_hang_at_the_end_of_a_run_prints_before_the_job_ends() -> None:
     pytests = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["pytest"]
     timeout = pytests["ini_options"]["faulthandler_timeout"]
     jobs = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]
+    # `replication`'s bound is in `LATEST_SETUP`, and pyproject.toml says why `aws` has none.
+    assert set(SLOWEST_RUN) == set(split.jobs()) - {"replication", "aws"}
     for name, ran in SLOWEST_RUN.items():
         ceiling = jobs[name]["timeout-minutes"] * 60
         assert ran + timeout <= ceiling - 60, f"a hang in {name} prints {ran + timeout}s in"

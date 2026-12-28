@@ -25,16 +25,15 @@ jobs:
   test:
     runs-on: ubuntu-26.04-arm
     # A ceiling far above the real runtime, so it fires on a hang rather than
-    # on a slow day. It replaces GitHub's six-hour default. The first three runs on arm64,
-    # 52394523218, 52394534028 and 52394538306, took 12.6, 13.0 and 12.7 minutes on four
-    # workers, each building the replication's run. The fourth, 52398789711, restored it and
-    # took 8.6. On x64 the 42 successful runs before them took 14.8 to 25.8 minutes on two
-    # workers. 30 is over twice the slowest arm64 run. On x64 the job's time about doubled
-    # from 2026-11-30, when #290's first run took 10.2 minutes, to 2026-12-28. So measure
-    # again before the job passes about 19 minutes, which is where pyproject.toml's comment
-    # on faulthandler_timeout stops holding. 30 also lets the stack printout that
-    # tests/support/printout.py moves to 21 minutes print before the job ends.
-    # tests/test_printout.py checks both printouts.
+    # on a slow day. It replaces GitHub's six-hour default. The first four runs on arm64 took
+    # 8.6 to 13.0 minutes on four workers, and 30 is over twice the slowest, 52394534028. On
+    # x64 the 42 successful runs before them took 14.8 to 25.8 minutes on two workers. The
+    # job grows as the suite does. Its median on x64 rose from 8.0 minutes in the day after
+    # #290 merged, on 2026-11-30, to 20.2 on 2026-12-28. So measure again before it passes
+    # about 19 minutes, which is where pyproject.toml's comment on faulthandler_timeout
+    # stops holding. No test notices that. 30 also lets the stack printout that
+    # tests/support/printout.py moves to 21 minutes print before the job ends, which
+    # tests/test_printout.py checks.
     timeout-minutes: 30
     steps:
       # Two commits, so tests/test_registration.py can compare the tracked registrations
@@ -161,11 +160,10 @@ jobs:
   # tests/test_suite_split.py fails when a combination of markers runs in no job.
   slow-data:
     runs-on: ubuntu-26.04-arm
-    # The first three runs on arm64, the ones named above `test`'s limit, took 3.3 to 3.5
-    # minutes on four workers. pyproject.toml's faulthandler_timeout prints a hung test's
-    # stack 10 minutes after that test starts, and a test can start over 3 minutes into the
-    # job. 25 lets the stack print before the job ends, and is about seven times the
-    # slowest run.
+    # The first four runs on arm64 took 3.3 to 3.5 minutes on four workers.
+    # pyproject.toml's faulthandler_timeout prints a hung test's stack 10 minutes after
+    # that test starts, and a test can start over 3 minutes into the job. 25 lets the stack
+    # print before the job ends, and is about seven times the slowest run.
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7

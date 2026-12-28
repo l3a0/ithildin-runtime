@@ -121,13 +121,12 @@ addopts = "-ra --strict-markers -m 'not aws and not replication and not slow_dat
 # A parallel run prints no test names, so a test that hangs until a job's ceiling
 # would leave nothing in the log. Past 10 minutes pytest prints the stack of every
 # thread and lets the test go on. ci.yml's `test` job took up to 13.0 minutes on its
-# first three arm64 runs, against a ceiling of 30. So a test that hangs at the end of a
+# first four arm64 runs, against a ceiling of 30. So a test that hangs at the end of a
 # run that long prints its stack about 23 minutes in, before the job ends. That stops
 # holding once tests start about 19 minutes into the job, which leaves the printout a
-# minute to spare. The `slow-data` job took up to
-# 3.5 minutes against 25, and the `replication` job has its own bound in
-# tests/test_printout.py. The push-only aws job ends at 15 minutes, so a hang that starts
-# late there can end the job first.
+# minute to spare. The `slow-data` job took up to 3.5 minutes against 25, and the
+# `replication` job has its own bound in tests/test_printout.py. The push-only aws job
+# ends at 15 minutes, so a hang that starts late there can end the job first.
 #
 # The printout can hang a slow test for good. On 2026-11-29, on uv's CPython 3.12.13
 # for macOS arm64, it stopped partway through a frame and spun at 100% CPU, and the
