@@ -7,6 +7,7 @@ the command is for, or the file its run will save. Tests 1 to 6 are the issue's.
 from __future__ import annotations
 
 import io
+import json
 import logging
 import math
 import re
@@ -218,6 +219,10 @@ def test_5_the_rehearsal_meets_each_event_and_reports_it(ran) -> None:
     assert f"the result is saved in the work folder as 000001.json, at SHA-256 {sha}\n" in out
     assert f"the bucket holds the result, at SHA-256 {sha}\n" in out
     assert figures["saved"]["sha256"] == sha
+    # The record stays in the bucket for good, so it says who loaded and from which commit.
+    record = json.loads(asked.store.get(saved.load))
+    assert (record["by"], record["repeats"], record["reason"]) == (rehearsing.BY, None, None)
+    assert record["commit"] == saved.commit == asked.github.head
 
 
 def test_5_the_saved_file_gives_the_same_report_with_the_lake_gone(ran, monkeypatch) -> None:
@@ -391,11 +396,24 @@ def test_5_every_figure_of_the_report_is_the_saved_runs_own(ran) -> None:
             "runs": later_figures.RUNS,
         },
     }
-    # A test of its own holds each of these.
-    apart = {"interval", "a_year_interval", "flags", "gap_too_low"}
-    apart |= {"positions", "open_at_the_end", "won", "average_win", "average_loss"}
-    apart |= {"best_five", "longest_losing_streak"}
-    assert {key: figures[key] for key in figures if key not in apart} == expected
+    # A test of its own holds what each of these three works out.
+    expected |= later_figures._positions(run) | later_figures._intervals(run)
+    expected["gap_too_low"] = later_figures._gap_too_low(saved, record)
+    # The next tests hold what a flag reads as.
+    assert {key: figures[key] for key in figures if key != "flags"} == expected
+
+
+def test_5_the_report_reads_the_committed_record_of_splits_where_none_is_given(
+    ran, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real run gives none, and by then its result is saved."""
+    saved = later.read(ran[0].saved().read_bytes())
+    asked: list[int] = []
+    monkeypatch.setattr(
+        later_figures, "split_record", lambda: asked.append(1) or rehearsing.short_record()
+    )
+    later_figures.work_out(saved, "", {})
+    assert asked == [1]
 
 
 def test_5_the_report_prints_each_figure_on_the_row_that_names_it() -> None:
@@ -462,6 +480,10 @@ def test_5_the_report_prints_each_figure_on_the_row_that_names_it() -> None:
         "| 2010-06-03 | USO | a rule, close | 60 | a fill |"
         in (later_figures.tables({**figures, "flags": [flag]})["flags"])
     )
+    assert "2010-01-04 to 2010-12-31" in later_figures.tables(figures)["verdict"].splitlines()[0]
+    absent = ("interval", "a_year_interval", "average_win", "average_loss", "best_five")
+    empty = later_figures.tables({**figures, **dict.fromkeys(absent)})["result"].splitlines()
+    assert sum(row.endswith("| none |") for row in empty) == len(absent)
     for verdict, outcome in (("fail", "Fail"), ("neither", "Neither, because too few were made")):
         said = later_figures.tables({**figures, "verdict": verdict})["verdict"]
         assert f"| Outcome | {outcome} |" in said
@@ -498,7 +520,17 @@ def test_5_the_report_names_each_flag_and_the_code_that_worked_it_out(ran) -> No
     assert flag.price == rehearsing.short_closes()["USO"][SHOCK]
     assert str(flag.price) not in out and str(flag.against) not in out
     assert figures["worked_out"] == {"commit": asked.github.head, "uncommitted": False}
-    assert set(figures["gap_too_low"]) == {"GLD", "USO"}
+
+
+def test_5_a_flagged_close_a_fill_and_a_position_both_used_names_both(ran) -> None:
+    saved = later.read(ran[0].saved().read_bytes())
+    run, _ = later_figures.run_of(saved, rehearsing.short_record())
+    held = {d: d_ for d, d_ in zip(run.sessions, run.dollars, strict=True) if all(d_)}
+    day = next(d for f in saved.fills if (d := load_sessions().opened_by(f.at).day) in held)
+    (flag,) = saved.flagged
+    saved = replace(saved, flagged=(replace(flag, leg=GLD, session=day),))
+    ((*_, used),) = later_figures._flags(saved, run)
+    assert used == "a fill and the position's value"
 
 
 @pytest.mark.parametrize(
@@ -523,6 +555,15 @@ def test_the_gap_is_counted_as_too_low_under_a_half_cent_a_share(
     saved = replace(saved, closes=(later.DayCloses(day, closes),))
     found = later_figures._gap_too_low(saved, rehearsing.short_record())
     assert found == {"GLD": 0, "USO": int(counted)}
+
+
+def test_every_session_with_too_low_a_gap_is_counted(ran) -> None:
+    saved = later.read(ran[0].saved().read_bytes())
+    closes = {GLD: Decimal(1000), USO: Decimal(1)}
+    saved = replace(saved, closes=tuple(later.DayCloses(day, closes) for day in SHORT[57:62]))
+    # The first two come before the first decision.
+    found = later_figures._gap_too_low(saved, rehearsing.short_record())
+    assert found == {"GLD": 0, "USO": 3}
 
 
 def refusing(asked: Rehearsal, **parts: object) -> str:
@@ -650,7 +691,8 @@ def test_5_the_hash_is_on_the_disk_before_the_result(
 
     monkeypatch.setattr(later, "_write_whole", full)
     code, _, err = fresh.run()
-    assert code == 1 and "OSError" in err
+    # An error the code did not expect gives its kind alone, since its words can hold a value.
+    assert (code, err) == (1, "later: OSError\n")
     assert [p.name for p in fresh.work().glob("0*")] == ["000001.sha256"]
 
 
@@ -893,6 +935,21 @@ def test_a_command_that_cannot_run_asks_for_what_it_lacks(
     assert later.main(["--bucket", "b", *argv], err=err) == 1 and said in err.getvalue()
 
 
+def test_the_command_loads_the_window_the_written_test_names(
+    fresh: Rehearsal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: list[object] = []
+
+    def run(*span: object, **_: object) -> Path:
+        given.extend(span)
+        raise engine.Halt("a stand-in loads nothing")
+
+    monkeypatch.setattr(later, "run", run)
+    argv = ("--bucket", "b", "--prefix", "p", "--work", "w", "--by", "x")
+    later.main(argv, store=fresh.store, lake=fresh.bucket, err=io.StringIO())
+    assert given == [date(2012, 4, 10), date(2026, 9, 3), later.TEST]
+
+
 def test_a_message_names_no_bucket_and_no_folder(fresh: Rehearsal) -> None:
     given = later._arguments(["--bucket", "a-bucket", "--saved", "/a/b/1.json"])
     said = later._said(engine.Halt(f"a-bucket lacks /a/b/1.json and {Path.home()}/x"), given)
@@ -1015,6 +1072,9 @@ def test_5_and_6_a_fault_voids_the_run_and_shows_no_number(
         )
         assert (code, err) == (0, "") and out.startswith("load 2 is recorded")
         assert rehearsing.figures_of(out)["earlier"]["loads"] == 1
+        record = json.loads(fresh.store.get(fresh.keys()[-1]))
+        assert (record["by"], record["repeats"]) == (rehearsing.BY, 1)
+        assert record["reason"] == "a price file was gone"
 
 
 def crossed_on(bad: date, monkeypatch: pytest.MonkeyPatch) -> None:

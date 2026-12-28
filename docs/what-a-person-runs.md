@@ -1291,7 +1291,7 @@ The last line that step 5's command printed says whether the window was loaded a
 
 | The last line printed | Was the window loaded? | May it be loaded again? |
 | --- | --- | --- |
-| None, or only a refusal | No, unless the message says a record may still land or step 3's command lists a new load | Yes, once the refusal is mended, and as a repeat where step 3's command lists the load |
+| None, or only a refusal | No, unless the message says a record may still land or step 3's command lists a new load | Yes, once the refusal is mended. Where step 3's command lists a new load, tell the owner instead |
 | `load <number> is recorded, and the run begins`, or any later line before `the result is saved`, such as a count of decisions or a void run | Yes | Check that the run has ended, then look in the work folder. Where it holds `<number>.json`, no. Send that file. Where it holds only another file named `<number>`, such as `<number>.part`, stop and tell the owner. Otherwise yes, as a repeat |
 | `the result is saved in the work folder` or any line after it | Yes | No. Send the saved file |
 
