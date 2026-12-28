@@ -983,6 +983,13 @@ READERS = {
     ("execution/holds.py", "journal_holds"): False,
     ("runtime/supervisor/__init__.py", "Supervisor._name_standing_halts"): True,
     ("runtime/supervisor/__init__.py", "Supervisor._owed_run_halt"): False,
+    # The retiring check asks `released` of each retired halt by name, to clear one that is not.
+    ("runtime/supervisor/retiring.py", "Retiring._release"): False,
+    # It asks whether a sample ever raised a retired halt, released or not, and `write_halts` then
+    # asks the test of that firing before it raises another.
+    ("runtime/supervisor/retiring.py", "Retiring._keep_retired"): False,
+    # It asks when each account halt stopped standing, so it asks `released` of each clear.
+    ("runtime/supervisor/retiring.py", "Retiring._pauses"): False,
     ("core/firings.py", "open_firings"): True,
     # A result key's halt ended with its decision, so `halt clear` lists the account's folder only
     # to name the hold its fault wrote, and releases nothing by what it finds.

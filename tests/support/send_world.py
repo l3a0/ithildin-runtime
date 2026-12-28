@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -36,12 +36,14 @@ from ithildinruntime.core import (
     Book,
     Broker,
     Constraints,
+    CostSchedule,
     DecisionResult,
     GateInputs,
     Halt,
     HaltRecord,
     HardCaps,
     Limit,
+    MatchRecord,
     OutputFile,
     Retry,
     SendOutcome,
@@ -89,6 +91,11 @@ EXECUTION = '[execution]\norder = "market_on_close"\n'
 
 def strategy(name: str = CHAN, execution: str = EXECUTION) -> StrategyConfig:
     return parse_strategy(name, f'instruments = ["GLD", "USO"]\n{execution}'.encode())
+
+
+def no_costs(strategy: str) -> CostSchedule:
+    """The cost terms of a match whose account holds no sample, which nothing may ask for."""
+    raise AssertionError(f"nothing measures {strategy}, so nothing reads its costs")
 
 
 def risked(made: StrategyConfig, stop: Decimal) -> StrategyConfig:
@@ -169,6 +176,8 @@ class SendWorld(RecoverWorld):
     waited: list[datetime] = field(default_factory=list)
     # What the send stage's wait does beyond counting, such as the servers' first answers.
     on_wait: Callable[[], None] | None = None
+    # The newest match record's reader, or `None` for an account that reads none.
+    matched: Callable[[date], MatchRecord | None] | None = None
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -202,6 +211,7 @@ class SendWorld(RecoverWorld):
             mode=self.mode,
             runner=runner,
             caller=self.caller,
+            matched=self.matched,
         )
         return made
 

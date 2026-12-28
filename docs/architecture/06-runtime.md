@@ -710,11 +710,12 @@ The steps run in this order.
      6. Each strategy that is off.
      7. Each strategy whose late forecast reads as no change.
    - **What the target must name.** A target portfolio names every leg of its strategy's forecast, with a flat leg as an explicit zero. Portfolio construction halts on an instrument the strategy holds that the forecast does not name, so a target names everything its strategy's book holds, and execution halts on one that leaves an instrument out.
-   - **What a strategy that is off gets.** A strategy that is off when this step reads it gets no planned orders, cancels or replacements. So its resting orders are left to the sort, and the entry names it as off. A strategy is off when either of two things holds, the same two things the check before each send reads.
+   - **What a strategy that is off gets.** A strategy that is off when this step reads it gets no planned orders, cancels or replacements. So its resting orders are left to the sort, and the entry names it as off. A strategy is off when any of three things holds, the same three the check before each send reads.
      1. Its off switch is set.
      2. By this doc's proposal in [How a sort runs](../halts-and-drills.md#how-a-sort-runs), a strategy halt of its is unreleased.
+     3. The newest match record is too old, as [When execution refuses orders on an old record](#when-execution-refuses-orders-on-an-old-record) says.
 
-     Being off never reads as a target of zero, so nothing it holds is sold, and the close after a broker's trade still goes out. An off switch or a strategy halt this step cannot read halts the decision. A switch set after this step is caught by the check before each send, as [What is checked right before a broker call](../design.md#rule-9-fourth-item-what-is-checked-right-before-a-broker-call) says.
+     Being off never reads as a target of zero, so nothing it holds is sold. The close after a broker's trade still goes out past the switch-off that trade made and past the retiring check's halt at its limit, and any other halt or an old match record holds it. An off switch, a strategy halt or a match record this step cannot read halts the decision. A switch set after this step is caught by the check before each send, as [What is checked right before a broker call](../design.md#rule-9-fourth-item-what-is-checked-right-before-a-broker-call) says.
    - **What a strategy whose late forecast reads as no change gets.** It also gets no planned orders, cancels or replacements, so its positions and working orders stand, and the entry names it as read as no change. A late forecast reads as no change where the owner's written age under hard limit 3 is above 0 and the strategy's last stored forecast is within it, counted from that forecast's decision. [#54](https://github.com/l3a0/ithildin-runtime/issues/54) holds how.
 5. **Ask the gate about the whole plan.** First every quote the plan's gate checks will mark, of each instrument the account holds, has a working order in or the plan orders, must still pass its check at 5 seconds for each order of the plan past the clock's `now`, from a judged reading. A reading past the clock's bound ends the plan there with nothing sent and every order of it journaled `Abandoned`, and writes no `quote_aged` hold. Where any of them already fails at that `now`, the whole plan is left to the gate. Where every one passes and one would not last, the decision halts before anything is asked, and every order of the plan is journaled `Abandoned`. A store that stops answering stops those abandons at the first it refuses, a journal that cannot be read takes none, and the next recover journals the rest where any order of the plan has an entry. On shadow and paper that halt holds no account, as [When the age is measured](03-context-and-scope.md#when-the-age-is-measured) says. Before any order is journaled as intended, the risk gate is asked about each planned order in turn, with each approved one counted open in the book the next is asked on. Nothing is stored by the asking. Where one order is refused or its check halts, nothing is sent and the decision halts. Each order then ends with one recorded outcome: the steps up to the gate's `verdict` run again for each order up to the refused one, every order still approved is journaled `Abandoned` with the reason that a partner was refused, and each order after it gets an `intent` and that `Abandoned`. Where the journal stops answering or cannot be read, the next recover journals those abandons instead, and a plan none of whose orders has an entry stays as it is, with nothing sent. The caps can be rewritten between the two asks, so an order the second ask approves is abandoned too. Where every order passes, each is asked again right before its own send, as the path always does.
 6. **Check the cutoff.** Execution confirms that the market-on-close cutoff has not passed. Its clock is compared with the broker's before each new order instead, in step 9 of [Send, once per order](#send-once-per-order), so a pause after this step cannot carry an order past a cutoff the broker has passed.
@@ -749,7 +750,7 @@ Each order goes through the order path alone, and the journal gains a line befor
 1. Take the account's lease, as [The account's lease, around each submit](#the-accounts-lease-around-each-submit) says. A lease another handler holds ends the order here with nothing journaled, and the send stage journals it `Abandoned` and halts the decision with the holder named.
 2. View the journal, find the order in its plan, a `decision` or a `close` entry, and read the hard caps afresh. An order in no plan, of a decision that is not the journal's newest, whose book an `outside_fill` moved after the decision's read of the broker, on an account with a fill journaled in dispute after that read, or off the account's share step, halts here with nothing journaled. One that has an entry already is not sent again, and one left `Intended` or `Approved` halts, and the next decision's recover journals it `Abandoned`, as [How recover settles an unfinished plan](#how-recover-settles-an-unfinished-plan) says.
 3. Journal the intent. A number another writer took starts the order over, at most five times.
-4. Check the kill switch, the halts, this decision's send result and the strategy's switch.
+4. Check the kill switch, the halts, this decision's send result, the strategy's switch and the age of the newest match record.
 5. Read the snapshot, the constraints and the valuation, and halt unless each is the file the plan was made from.
 6. View the journal a second time, so the risk gate sees every order already approved, and then read the loss stop. Then read the clock once, judged, and check the order's last moment on that reading: its market-on-close cutoff or its session's close.
 7. Ask the risk gate at that same reading's time, and journal its answer. A quote it marked ends the order's last moment sooner, where the quote reaches its maximum age first. A refusal ends the order there. One that read a loss past its stop, or a loss stop that stands or cannot be read, halts the decision too. An order of the close after a broker's trade goes past the first two, as [Which orders a stop refuses](#which-orders-a-stop-refuses) says.
@@ -766,7 +767,7 @@ A fault in steps 4 to 9 journals the order `Abandoned`. The exceptions are an or
 | Check | What it reads | Passes when |
 | --- | --- | --- |
 | 1 | The kill switch | It is absent |
-| 2 | The order's strategy | It is not switched off, and no halt of its is stored |
+| 2 | The order's strategy | It is not switched off, no halt of its is stored, and the newest match record is not too old |
 | 3 | The run's and the account's halts, and the plan's lease | No halt is stored, and the lease says the run is running, once [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds it |
 | 4 | The decision's own send result | It is still empty |
 | 5 | The account's lease | It still carries this handler's own last tag, which a rewrite on that tag proves and which moves its expiry a period on |
@@ -774,7 +775,7 @@ A fault in steps 4 to 9 journals the order `Abandoned`. The exceptions are an or
 | 7 | The hard caps | Their limits are the ones the gate was handed |
 | 8 | One judged reading of the clock, and the order's last moment: its market-on-close cutoff or its session's close, or the moment a quote the gate marked reaches its written maximum age where that is sooner | The reading is within the clock's bound, and the moment has not passed |
 
-Any check that fails journals the order `Abandoned` and halts the decision. One exception is a switched-off strategy, whose orders are abandoned while the account's other strategies keep sending. The checks on the strategy are read after every other blob, so a switch hides no halt that a blob read ahead of it would give. Until the two leases are read, no mode but a backtest may run, as [Which modes build a broker](#which-modes-build-a-broker) says. An order under a valid close entry reads these checks as [What is checked right before a broker call](../design.md#rule-9-fourth-item-what-is-checked-right-before-a-broker-call) says.
+Any check that fails journals the order `Abandoned` and halts the decision. The exception is check 2, where the strategy is switched off or halted, or the match record is too old. That abandons the strategy's orders, and it halts the decision only where an order of that strategy's plan has already reached the broker. A switch-off or a halt leaves the account's other strategies sending, while an old record stops each of them the same way. The checks on the strategy are read after every other blob, so a switch hides no halt that a blob read ahead of it would give. Until the two leases are read, no mode but a backtest may run, as [Which modes build a broker](#which-modes-build-a-broker) says. An order under a valid close entry reads these checks as [What is checked right before a broker call](../design.md#rule-9-fourth-item-what-is-checked-right-before-a-broker-call) says.
 
 Every reading of the clock that checks an order's last moment or hands the gate its `now` is judged against the time servers before its time is used. The lease's take and renewal and each entry's time stamp read the clock unjudged. A reading past its bound journals the order `Abandoned`, with each server's offset, error and age in its reason, and halts the decision. It writes no `quote_aged` hold, unlike a quote that aged past the order's last moment, because a clock gone wrong says nothing about the quote. On shadow and paper the next decision on a good clock goes on. On live the hold every halt waits on from [#11](https://github.com/l3a0/ithildin-runtime/issues/11) applies to it as to any other, as [a halt is final for its decision](../design.md#rule-7-a-halt-is-final-for-its-decision) says.
 
@@ -963,7 +964,7 @@ Once the send stage has a result for a session's last decision, the day ends in 
 2. Execution stores `after_close.json`, naming each order the session's decisions and closes planned as settled or still open, and then the stage's result.
 3. Monitoring reads that result, a halt included, and writes the session's daily report once, under `monitoring/report/`. It shows the reconciliation the read found, or the reason the read halted, and five figures it reads from the account's journal and the session's last decision's stored inputs, as `monitoring/report.py` lists them. A part it cannot read shows as missing and pages, except a figure missing by construction on a backtest or shadow, and its own halt pages too, since monitoring's stage never reads this row's result. It also compares the journal's checkpoints with the entries, and pages what differs, as [How the daily report checks each checkpoint](08-crosscutting-concepts.md#how-the-daily-report-checks-each-checkpoint) says. Each later entry reads whether the report was written, as [What a missing daily report pages](#what-a-missing-daily-report-pages) says.
 4. The supervisor's outcome match judges each request of the session once it leaves flight, thirty minutes after the close for an order on the close, or thirty minutes after the next session's close for one the broker still holds working, as [The outcome match and the retiring check](#the-outcome-match-and-the-retiring-check) says. On shadow an order on the close is still working here, and the evening step after marketlake's sweep fills it, as [After the sweep, on shadow](#after-the-sweep-on-shadow) says.
-5. The supervisor stores the run's stop once every stage, these two and the comparison with a replay of the same day included, has a result for every decision, every blob a stored halt names is stored, the run's end has passed, monitoring has recorded each ping-only entry and the outcome match has run at or after thirty minutes past the close, as design.md's [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says.
+5. The supervisor stores the run's stop once every stage, these two and the comparison with a replay of the same day included, has a result for every decision, every blob a stored halt names is stored, the run's end has passed, monitoring has recorded each ping-only entry, the outcome match has run at or after thirty minutes past the close, and the retiring check has judged the session of each strategy with a sample, as design.md's [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says.
 
 At a session's other decisions the stage reads nothing and stores its result at once, since the session's last decision reads. Recover's row follows this stage within a plan, so in a backtest a later session's first read of the broker comes after it. In shadow, paper and live a run is one session, and the next one starts the next morning, after this run's stop or its stall an hour after the close. Monitoring's own stage reads none of its results, so no decision's ping waits for the close, and the daily report reads them in a row of its own. A read that halts still lets the stop be stored, as [When the read after the close goes wrong](#when-the-read-after-the-close-goes-wrong) says, unless its halt names a blob storage does not hold.
 
@@ -1085,7 +1086,7 @@ A decision with no difference is `matched`. A difference that a record of shadow
 | Record standing at the decision | The differences it explains |
 | --- | --- |
 | A halt shadow's send stage stored, where the replay's send stage halted too | A verdict one side never gave, where the replay did not stop. The send stage journals its plan before either halt and asks the gate after, so the halt can leave an order unjudged and changes no order and no other verdict |
-| A `hold` no clear names, a kill switch pull that the journal's fold of the switch holds standing, a loss stop fired and not cleared, or a strategy switched off from the decision on | A difference where shadow stopped. The loss stop explains none in the orders or verdicts of a close after a broker's trade, which goes out past a fired stop. So a close pages where it was held because the stop could not be read, because the store refused a firing's writes, or because a halt of its strategy stood. So does one that a switch-on between the decision's time and its close ended |
+| A `hold` no clear names, a kill switch pull that the journal's fold of the switch holds standing, a loss stop fired and not cleared, or a strategy switched off from the decision on | A difference where shadow stopped. The loss stop explains none in the orders or verdicts of a close after a broker's trade, which goes out past a fired stop. So a close pages where it was held because the stop could not be read, because the store refused a firing's writes, or because a halt of its strategy, other than the retiring check's at its limit, or an old match record stood. So does one that a switch-on between the decision's time and its close ended |
 | A strategy switched off before the decision and not back on | A difference where shadow stopped in that strategy's orders or verdicts alone, other than those of a close after a broker's trade, which goes out only while its strategy is off |
 | A takeover, a broker's own trade or order the journal keeps unmatched, or an `outside_fill` that brings one in, journaled from the decision on | A difference in the orders or the verdicts where the replay did not stop, and a halt shadow stored alone |
 | An order of the decision that shadow planned and never sent, abandoned for a quote's age | A difference where shadow stopped in that order alone, since shadow's gate read the wall clock after the decision's time and the replay's reads that time |
@@ -1189,9 +1190,9 @@ The price of the last row is that a bug which halts only paper's send stage read
 
 A loss stop cleared between a decision's time and its send makes a false found error. The replay starts from the journal as it stood at the decision's time, so its send stage halts on that stop before it plans, while paper sends its orders. The decision's `why` then says that send stage halted with "loss stop stands" on the replay alone, and `ithildin status` names the clear and its time. Such a decision shows nothing about the code, so the next session's comparison is the one that judges it.
 
-A close after a broker's trade that paper never planned makes a false found error too, because no entry of the journal says why it was not planned. The replay starts from the journal as it stood at the decision's time and reads no halt of a strategy, so it emits the close. Two things do this.
+A close after a broker's trade that paper never planned makes a false found error too, because no entry of the journal says why it was not planned. The replay starts from the journal as it stood at the decision's time and reads no halt of a strategy, so it emits the close. Two kinds of thing do this.
 
-1. **A halt of the strategy that stands as its close would be planned.** The page that a leg of the close stays open names it.
+1. **A halt of the strategy, other than the retiring check's at its limit, or an old match record that stands as its close would be planned.** The page that a leg of the close stays open names it.
 2. **A switch-off or a switch-on of the strategy between the decision's time and that plan.** Either ends the close, and no page goes out. `ithildin status` says a later switch-off ended it, and the journal holds each switch.
 
 Where either comes after the close is planned, each leg not yet sent ends `abandoned`, which explains it.
@@ -1259,23 +1260,136 @@ The supervisor runs the match at its start, before it writes the release file th
 2. For each strategy with no outcome, it writes the strategy's halt with the cause `outcome_match`, at the decision's time. Execution's controls then refuse that strategy's new orders, and each strategy no mismatch halts trades on.
 3. It pages each strategy under a cause of its own, so the forwarder holds none as a repeat of another, naming the strategy, the decision and why. It names no position, quantity or order, because a page leaves the platform for a third-party channel, so its reason counts the orders a request planned, while the halt's reason names each. It tells a person to compare the strategy's positions and working orders at the broker's site with what `ithildin halt explain` lists on the laptop, and to cancel there before today's cancel cutoff each working order of it that adds to a position, until [#306](https://github.com/l3a0/ithildin-runtime/issues/306) cancels them. A page sent at or after the cutoff says it passed and tells a person to confirm at the broker's site that no working order of the strategy rests into the next session, and to cancel any that does, other than an order of a close after a broker's own trade. On shadow it says instead that no step waits at a broker, and gives no time.
 4. It moves its position past every entry it judged, matched or not. So each request is judged once, and a halt a person cleared is not raised again for the same request.
-5. It stores a `MatchRecord` naming the position, how many targets it judged and what the retiring check measured, at `runs/<deployment>/<run>/match/<UTC time>.json`. It stores one each time the position moves, and at least every five minutes, `MATCH_EVERY`.
+5. It stores a `MatchRecord` naming the position, how many targets it judged and what [the retiring check](#the-retiring-check) found, at `runs/<deployment>/<run>/match/<UTC time>.json`. It stores one each time the position or what the retiring check found changes, and at least every five minutes, `MATCH_EVERY`.
 
 A run that crashes between a halt and its record judges the request again from the last record. The halt's key is set by the decision's time and still holds an unreleased firing, so no second firing is raised, and only the page repeats. The first start of the release that builds the match finds no record in the fourteen days before it, `MATCH_LOOK_BACK`, so it starts at the journal's head and judges nothing older.
 
 #### The retiring check
 
-No strategy has a registration yet, and [#915](https://github.com/l3a0/ithildin-runtime/issues/915) builds the check that reads one. So the retiring check runs in the same pass, records in each `MatchRecord` that it measured nothing, and halts nothing.
+A strategy that is losing for good has to stop on a rule set in advance, from its sample's first session on. A **registered sample** is a paper run whose size, measures and limits one tracked file, its registration, fixed before it opened, as design.md's [A strategy is judged over a sample, and runs unchanged through it](../design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) says. The retiring check, in `runtime/supervisor/retiring.py`, runs in the same pass as the match, for the newest sample each strategy opened. Where a newer sample is opened before its first session, the check goes on judging the earlier one through the day before that session. It goes on past a sample's end while this release runs the strategy, or while the strategy holds a position or has an order out. An account that never opened a sample records that nothing was measured and trades on.
+
+##### What the retiring check compares
+
+It compares one fall with one limit. The fall is how far the strategy's net result stands below its highest point since the sample opened. The limit is the fall the registration names, and a fall at the limit reaches it. A sample that made 300 dollars and now stands at 180 has fallen 120.
+
+The net result comes from [the one function that works out a strategy's daily result](05-building-blocks.md#a-strategys-daily-result-comes-from-one-function), over every position since the opening, with three choices of the check's own.
+
+1. An open position is marked at the session's last decision, and is charged what closing it would cost.
+2. A session whose mark was refused is marked at its official close instead, once a later session's stored bars hold that close. So one refused quote leaves one session not measured, rather than every session after it.
+3. A record the broker booked on its own, such as interest or a dividend, is left out of the fall. Each `MatchRecord` lists the amounts by kind.
+
+A mark taken at the last decision is not a mark at the close, which is what the registered measure uses. A fill in the closing auction also comes after that mark, so the fall holds the move between the two. The price is that this fall and one measured close to close can differ within a session, so a registration's limit has to allow for that difference. [#917](https://github.com/l3a0/ithildin-runtime/issues/917) sets the first one, from the figures of [the retiring limit](../research-log.md#the-retiring-limit) in the research log.
+
+Each judging works out every session of the sample at the cost terms of the release that runs it, so a release with new costs moves past falls too.
+
+##### When a session is judged
+
+Each session is judged once, after its read after the close has stored a result, so that day's fills are in. The run's stop waits for it. A session nobody judged, such as one whose supervisor died, is judged at the next start, before any worker is released, unless [an entry has to wait](#in-what-order-the-check-writes). Several such sessions are judged one at a time, oldest first, each on its own counts and its own fall and with no trade or fill of a later one, so the bound reached first is the one that ends the sample. What the journal shows ended it, such as a trade the broker made itself, counts from the session of its entry, which is the last one that had opened when the entry was made. The `MatchRecord` keeps the last session judged, so a halt a person cleared does not come back for that session.
+
+**Table:** What judging a session leads to
+
+| What the check finds | What it does |
+| --- | --- |
+| The fall is below the limit | Records the fall and the sample's counts |
+| The fall reached the limit in any session of the sample | Halts the strategy as `retired`, ends the sample if it is still open, and pages the owner. A later session at the limit pages no more |
+| An input is missing: a mark, the read after the close, a cost term, or a journal that holds an unmatched fill or one in dispute nobody has cleared | Records why the session was not measured and pages, and one such session alone halts nothing. The second such session in a row, `RETIRING_MISSES`, halts the strategy as `retiring_unmeasured` |
+| The registration is missing, or is not the file the opening names | Halts the strategy as `registration_lost` at the start that finds it, once in each run while that lasts, and pages. An ended sample of a strategy this release no longer runs, with no position and no order out, halts nothing |
+
+Where the supervisor was off for several sessions, each session it cannot measure counts toward the two. A row of such sessions holds one halt, however long it runs, and a session missed after a person cleared it raises another. Where it lost its own place too, such as after a rollback, they count as one and only the last is judged, because the check cannot tell how many it had already judged. The sample's cause can then be a later one's.
+
+A session judged late is also judged with what has arrived since: a trade the broker made after its close, a later close for a mark that was refused, or a fill no order explains. So the fall, the cause, or whether the session could be measured, can differ from what its own evening would have found. A trade the broker made after the close at a better price can even bring a fall back below the limit, and then no `retired` halt comes. A fall still at the limit halts the strategy once a session can be measured, because each judging looks at every session of the sample.
+
+A strategy this release no longer runs states no cost terms, so its fall is not measured while it still holds a position. Its sample has ended, it sends no order, and the check pages each session and holds it.
+
+##### What ends a sample
+
+The first of these ends the sample. A `sample_ended` entry in the journal records the cause.
+
+**Table:** The cause each end of a sample is journaled under
+
+| What happened | Cause |
+| --- | --- |
+| The strategy reached the registration's limit | `retired` |
+| The sample reached its registered size, in closed trades or in sessions the strategy decided in | `registered_size` |
+| Its closed trades reached their upper bound | `most_trades` |
+| It ran its longest span in sessions, pauses included | `longest_span` |
+| The release's version of the strategy's decision path is not the one the sample opened on, or the release no longer runs the strategy | `decision_path` |
+| A hard cap of the strategy's stood above its value at the opening | `raised_limit` |
+| The stress move stood below its value at the opening | `lowered_stress_move` |
+| The broker traded the strategy itself, so the sample has no verdict | `broker_trade` |
+| The owner declared the end in a file beside the registration | The cause that file gives |
+
+The caps are read from the account's caps blob and from every verdict journaled since the opening. So a cap raised and lowered again between two reads still ends the sample. A cut, a limit returned to its opening value and a net cap that follows the account's value keep it open.
+
+**Table:** Which sessions count toward the registered size
+
+| What covered the session's decision | Does it count |
+| --- | --- |
+| Nothing | Yes |
+| A person's switch-off, or a pull of the kill switch, whoever made it | Yes, so a pause a person starts cannot stretch the sample. It ends no sample and counts as no override |
+| A halt of the whole account, or the loss stop | No, from the first decision after it was raised to the clear that released it |
+| A halt of the strategy, or [an old record](#when-execution-refuses-orders-on-an-old-record) execution refused its orders on | No, unless a person had switched the strategy off as well |
+
+Every session counts toward the longest span. A session whose fall could not be measured counts toward the size as well, so a sample can end on its size there, and a fall at the limit found later still halts the strategy. A trade the broker made itself ends the sample only once the owner has confirmed that the trade was the broker's own.
+
+##### In what order the check writes
+
+Each pass looks for ends in this order, and the first it finds is the sample's cause.
+
+1. Each session still to judge, oldest first: what the journal shows of that session or an earlier one, then the fall, then the counts. The journal shows a verdict whose caps stood above the opening's, or a trade the broker made itself.
+2. What the journal shows of a later session.
+3. What stands now: a declared end, the decision path, and the caps.
+
+A pass that finds an order on its way to the broker writes no journal entry for that strategy's samples, and the next tick goes on from there. A session's `retired` halt takes no number in the journal, so it is written before any entry of that session, and another strategy's wait never holds it back. The halt for sessions that could not be measured comes after that entry, so it can wait with it. A session after one whose entry waits is judged on the pass that writes the entry, at most five minutes later. An order is on its way from its `intent` entry until its `sending` entry, and an entry written between the two would make execution give the order up. An `intent` more than five minutes old holds nothing back, because the process that wrote it has died.
+
+A pass can die between any two writes, so the next pass has to finish the rest without doing anything twice.
+
+1. The strategy's `retired` halt, whose key comes from the sample's opening. A second pass finds it already there.
+2. The `sample_ended` entry, skipped where the journal already holds the end.
+3. The sample's `ended.json`, which [the promotion job reads](08-crosscutting-concepts.md#the-two-records-of-a-sample).
+4. The page.
+5. The `MatchRecord`, whose `retiring` text says which sessions were judged and which ends have paged.
+
+A pass that dies between the page and the record pages once more. One that dies before the record can also raise once more a halt that was cleared meanwhile. A person clears it again. The check itself clears a retired one again, and where the caps ask for the owner's release, the owner gives it again. Once a run, the check also compares the stored records with the journal, and pages where they name different open samples.
+
+##### What releases a retired strategy
+
+Only the first session of a newer registration's sample does. `ithildin halt clear` refuses the halt. A `clear` that a tool of an older release wrote does not last, because each pass before that session halts the strategy again, and sends no page for it. A pass reads the stored halts to know that a sample retired. The price is that the strategy can trade until the next pass that finishes, which is seconds later while the supervisor is well. Once the newer sample's first session has come, the supervisor journals a `clear` of the halt, naming the person who opened that sample. That holds even where the newer sample has ended by then, such as on a changed decision path, and the strategy then trades under the newer registration's own limit. On an account whose caps set `release_needs_blob`, as live's do, that `clear` alone releases nothing. There the owner runs `ithildin halt clear` after it, which then stores the owner's release, so switching the strategy back on stays the owner's.
+
+##### What the check leaves undone
+
+1. The rest of what [#919](https://github.com/l3a0/ithildin-runtime/issues/919) lists for a registration: the largest share of decisions scored by replay, the longest total pause and the most overrides. The check reads none of the three.
+2. No halt cancels a working order, until [#306](https://github.com/l3a0/ithildin-runtime/issues/306) builds that.
+3. A retired strategy keeps its position until a broker's own trade starts a close of it, which the check's halt does not hold, or a person closes it, which [#738](https://github.com/l3a0/ithildin-runtime/issues/738) builds. The check goes on measuring that position.
+4. A release that adds a field to the hard caps cannot read the caps an older opening kept. The check then stops for the whole account, every strategy's included, and says so under [When the match cannot run](#when-the-match-cannot-run).
+
+##### When execution refuses orders on an old record
+
+The supervisor runs both checks, so a supervisor that died leaves nothing to stop a strategy that is losing. Execution therefore reads the newest `MatchRecord`'s time before the plan, before the gate and before the broker call, in `execution/matched.py`.
+
+**Table:** What execution does with the newest record's age
+
+| The newest record | Before the plan | Before the gate and the broker call |
+| --- | --- | --- |
+| At most twenty-five minutes old | Plans | Sends |
+| Over twenty-five and at most thirty minutes old | Refuses each strategy's new orders | Sends |
+| Over thirty minutes old, `MATCH_BOUND`, or none in the fourteen days before | Refuses each strategy's new orders | Refuses the order |
+| Stamped more than a minute ahead of this machine's clock | Refuses each strategy's new orders | Refuses the order |
+| One that cannot be read | Halts the decision | Halts the decision |
+
+The table's first row and its last three hold for a close after a broker's trade too, and a refused leg of one is planned again at the next decision. Its second does not, because each leg of a close stands alone, so execution plans one on a record up to thirty minutes old. For the decision's own orders the plan asks for five minutes more, `PLAN_MARGIN`, because a pair's second order can go minutes after its first. Without them a record could go stale between the two and leave half a pair. A record stamped ahead says that one of two clocks is wrong, so its age is not known. The decision's stored result says why each order was refused.
+
+Execution pages once for each record that goes stale. It stores no halt and cancels nothing, so orders go again as soon as the supervisor records a run, or, after a record stamped ahead, once this machine's clock passes that stamp. Until then a correct record of the same run does not replace the one stamped ahead, because the newest is the one stamped last. So a supervisor whose clock ran three hours fast stops orders for up to three hours after it is put right, and execution's page says so at the start. From that stamp the record stands for thirty minutes, even where the supervisor has died since. A limit on how many times a session that may happen waits, because it has never happened yet. The price is that a dead supervisor also refuses an order that would close a position. A backtest and a replay read no record, because no supervisor runs beside them.
 
 #### When the match cannot run
 
 1. The supervisor alarms once as the fault starts, and tries again on each tick. While the match cannot run, a request lost without a record halts nothing.
-2. The run's stop waits for a match run at or after thirty minutes past the close. A match that has not run since then by an hour after the close stalls the run, so the next session's start holds every strategy. A run that finished counts even where a request still in flight held its position, since the supervisor's own deadlines bound that request and the next process goes on from the record.
-3. Monitoring reads the newest record's age at each decision and ping-only entry, in `monitoring/jobs.py`, and pages once a record is older than thirty minutes, `MATCH_BOUND`, or is missing or unreadable.
+2. The run's stop waits for a match run at or after thirty minutes past the close. A match that has not run since then by an hour after the close stalls the run, so the next session's start holds every strategy. It also waits until the retiring check has judged the session of each strategy with a sample, under the same hour. A run that finished counts even where a request still in flight held its position, since the supervisor's own deadlines bound that request and the next process goes on from the record.
+3. Monitoring reads the newest record's age at each decision and ping-only entry, in `monitoring/jobs.py`, and pages once a record is older than thirty minutes, `MATCH_BOUND`, or is missing or unreadable. It pages nothing for a record stamped ahead, which execution does.
 
 The price of the stop's wait is a run that ends about twenty-five minutes later each session, while a lost request pages the same evening.
 
-The stale halt, which stops a strategy's orders while its match is older than a written time, is [#33](https://github.com/l3a0/ithildin-runtime/issues/33)'s. A strategy that decides more often than its own time in flight fails its settings check under [#392](https://github.com/l3a0/ithildin-runtime/issues/392), not yet built, and no strategy today does.
+[When execution refuses orders on an old record](#when-execution-refuses-orders-on-an-old-record) says what an old record stops. A strategy that decides more often than its own time in flight fails its settings check under [#392](https://github.com/l3a0/ithildin-runtime/issues/392), not yet built, and no strategy today does.
 
 #### Clearing a hold waits for the match
 
@@ -1717,7 +1831,7 @@ An entry covers an order when all three of these are true.
 
 A failed read must not open the exception, so an unreadable stop holds the close too. Anything but an answer that no firing stands stops a decision's order, and the state `OrderPath` hands the gate keeps fired and unreadable apart.
 
-A covered order goes past those two checks and no other. Every limit still refuses it, and it then ends `Refused` on the limit that refused it. A loss that cannot be computed, the kill switch, and every halt and control hold it as they hold any order.
+Of the loss stop's checks, a covered order goes past those two and no other. Every limit still refuses it, and it then ends `Refused` on the limit that refused it. A loss that cannot be computed, the kill switch, and every other halt and control hold it as they hold any order. The two that do not are the switch-off its own trade made and the retiring check's halt at its limit, as [A fill is measured from the decision](../design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control) says.
 
 ##### Which firings still hold a close
 
@@ -2218,7 +2332,7 @@ The run's stop waits for four things, as design.md's [Who stores the stop, and w
 1. Every decision has a result.
 2. In shadow, paper and live, every blob a stored halt of the run names is stored, such as a fired loss stop's blob that S3 refused while the process holding it lives. An execution instance that waited on another's claim on a send, and whose read of the day's loss halted while it held a blob S3 has not stored, such as that firing's, stores a halt of its own beside the send result for this, which the supervisor reads once nothing else keeps the stop out, and at a stall, so the stall's alarm names its blobs. The latch tries `stop.json` on every exit that still holds a firing the journal never took, so the halt that comes with such a firing names it wherever S3 has not stored it. A halt the receive loop drops no longer keeps the stop waiting for its blobs, and its `HALT_DROPPED` alarm's reason names them, with the kill-switch step for `stop.json`, as [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says.
 3. Monitoring has recorded each of the plan's ping-only entries.
-4. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close, monitoring's daily report and its comparison with a replay of the same day each have a result at the session's last decision, a halted one included, as [When the read after the close goes wrong](#when-the-read-after-the-close-goes-wrong) says. The outcome match has also run at or after thirty minutes past the close, as [The outcome match and the retiring check](#the-outcome-match-and-the-retiring-check) says.
+4. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close, monitoring's daily report and its comparison with a replay of the same day each have a result at the session's last decision, a halted one included, as [When the read after the close goes wrong](#when-the-read-after-the-close-goes-wrong) says. The outcome match has also run at or after thirty minutes past the close, and the retiring check has judged the session of each strategy with a sample, as [The outcome match and the retiring check](#the-outcome-match-and-the-retiring-check) says.
 
 So execution serves a pull of the kill switch until the last moment a cancel could land, and the closing auction's fills are reconciled the same evening.
 

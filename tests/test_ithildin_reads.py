@@ -14,7 +14,7 @@ import io
 import json
 import re
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -30,8 +30,10 @@ from ithildinruntime.core import (
     Heartbeat,
     Lease,
     LossReading,
+    MatchRecord,
     OrderType,
     RunHalt,
+    SampleState,
     StopBlob,
     StoredBlob,
     StoreUnavailable,
@@ -49,14 +51,18 @@ from ithildinruntime.core import (
     kill_switch_key,
     load_claim_key,
     loss_stop_key,
+    match_key,
     off_switch_key,
     order_id,
     release_key,
     release_pin_key,
     result_key,
+    retiring_text,
     run_cap_key,
     run_halt_key,
+    run_part,
     sha256_of,
+    strategy_halt_key,
     supervisor_start_key,
     wait_halt_key,
 )
@@ -67,6 +73,8 @@ from ithildinruntime.journal import (
     IntentEntry,
     Journal,
     RowCancelEntry,
+    SampleEndedEntry,
+    SampleOpenedEntry,
     StopClearedEntry,
     StopFiredEntry,
     StopStoredEntry,
@@ -233,6 +241,7 @@ def test_status_on_a_quiet_account_says_each_item_in_a_line_naming_the_account()
     for said in (
         "kill switch: not pulled",
         "strategy drill_rest: on, since no off switch is stored",
+        "samples: none was ever opened",
         "loss stop: not fired, and no blob is stored",
         "lease: none stored, so the first send takes it",
         "open halts: none",
@@ -315,6 +324,112 @@ def test_status_shows_a_fired_stop_with_the_command_that_clears_it() -> None:
         f"minutes ago. Clear it with `ithildin stop clear --account {NAME} --fired {seq} --reason "
         "<why>`"
     ]
+
+
+def _sampled(state: SampleState | None = None, ended: bool = False) -> Memory:
+    store, journal = base()
+    opened = SampleOpenedEntry(
+        "chan-1", "a" * 64, "drill_rest", "b" * 64, date(2026, 11, 2), b"{}", "c" * 64, BY
+    )
+    journal.record(journal.view(), opened, NOW)
+    if ended:
+        end = SampleEndedEntry(2, "registered_size", "it holds the 40 trades it registered")
+        journal.record(journal.view(), end, NOW)
+    if state is not None:
+        run_ = run_part(SHADOW.mode, NOW.date(), NOW.date())
+        text = retiring_text((state,))
+        made = MatchRecord(1, SHADOW.deployment, run_, 2, 0, 0, text, NOW)
+        put(store, match_key(SHADOW.deployment, run_, NOW), encode(made))
+    return store
+
+
+CHECKED = SampleState(
+    "drill_rest",
+    "chan-1",
+    2,
+    judged=date(2026, 11, 30),
+    measured=date(2026, 11, 27),
+    unmeasured=1,
+    why="no quote of GLD",
+    fall=Decimal("12.5000"),
+    limit=Decimal(500),
+    trades=12,
+    decided=19,
+    sessions=20,
+    counted_in="trades",
+    registered=40,
+    most_trades=60,
+    longest_sessions=250,
+)
+
+
+def test_status_shows_an_open_sample_against_its_bounds_as_interim() -> None:
+    code, out, _ = run(_sampled(CHECKED), "status")
+    assert code == ithildin.DONE
+    assert lines_of(out, "sample ") == [
+        f"{NAME} sample chan-1 of drill_rest: open since session 2026-11-02, by entry 2, interim. "
+        "Judged through 2026-11-30: 12 of at most 60 trades and 20 of at most 250 sessions, with "
+        "12 of the 40 trades it registered. At 2026-11-27 its net result stood 12.5000 below its "
+        "peak, and 500 retires it. Sessions in a row not measured: 1, where 2 halt it. "
+        "The last was not because no quote of GLD"
+    ]
+
+
+def test_status_counts_a_sample_registered_in_sessions_by_the_ones_it_decided_in() -> None:
+    state = replace(CHECKED, counted_in="sessions", unmeasured=0, why="")
+    (line,) = lines_of(run(_sampled(state), "status")[1], "sample ")
+    assert "with 19 of the 40 sessions it registered" in line and "in a row" not in line
+
+
+def test_status_shows_the_earlier_sample_the_check_still_judges() -> None:
+    store = _sampled(CHECKED, ended=True)
+    newer = SampleOpenedEntry(
+        "chan-2", "a" * 64, "drill_rest", "b" * 64, date(2026, 12, 7), b"{}", "c" * 64, BY
+    )
+    add(Journal(store, NAME, WRITER), newer)
+    first, second = lines_of(run(store, "status")[1], "sample ")
+    assert "sample chan-1 of drill_rest: ended" in first and "12.5000 below its peak" in first
+    assert "sample chan-2 of drill_rest: open since session 2026-12-07" in second
+
+
+def test_status_says_an_open_sample_nothing_has_checked() -> None:
+    (line,) = lines_of(run(_sampled(), "status")[1], "sample ")
+    assert line.endswith("interim. No check of it is recorded")
+
+
+def test_status_shows_an_ended_sample_with_its_cause_and_never_as_interim() -> None:
+    (line,) = lines_of(run(_sampled(CHECKED, ended=True), "status")[1], "sample ")
+    assert "ended at entry 3, cause registered_size: it holds the 40 trades" in line
+    assert "interim" not in line
+
+
+def test_status_says_a_retired_halt_holds_no_close_and_says_it_of_no_other() -> None:
+    store, _ = base()
+    for cause in ("retired", "retiring_unmeasured"):
+        key = strategy_halt_key(NAME, "drill_rest", "supervisor", cause, STORED, 1)
+        halt = StrategyHalt(1, NAME, "drill_rest", cause, "lost", "2026-09-30", STORED)
+        put(store, key, encode(halt))
+    lines = lines_of(run(store, "status")[1], "open halt ")
+    (retired,) = [line for line in lines if "supervisor-retired-" in line]
+    (other,) = [line for line in lines if "supervisor-retiring_unmeasured-" in line]
+    assert "This halt holds no order of a close after a broker's own trade. Read it with" in retired
+    assert "of a close" not in other
+
+
+def test_explain_of_a_retired_halt_names_the_clear_only_after_the_supervisors() -> None:
+    store, journal = base()
+    key = strategy_halt_key(NAME, "drill_rest", "supervisor", "retired", STORED, 1)
+    halt = StrategyHalt(1, NAME, "drill_rest", "retired", "lost", "2026-09-30", STORED)
+    put(store, key, encode(halt))
+    firing = "drill_rest/supervisor-retired-20261001T194000Z-1"
+    _, out, _ = run(store, "halt", "explain", "--account", NAME, firing)
+    (said,) = [line for line in out if "released: " in line]
+    assert "newer registration" in said and firing not in said
+    # The caps ask for the owner's release, which the supervisor's clear does not name.
+    add(journal, ClearEntry(firing, None, "a newer sample opened", BY))
+    _, out, _ = run(store, "halt", "explain", "--account", NAME, firing)
+    (said,) = [line for line in out if "released: " in line]
+    assert f"ithildin halt clear --account {NAME} {firing}" in said and "retired:" not in said
 
 
 def test_status_names_the_leases_holder_and_when_it_expires() -> None:

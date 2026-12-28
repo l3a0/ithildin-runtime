@@ -47,6 +47,7 @@ __all__ = [
     "LONE_LEG_UNTIMED",
     "LOSS_FIRED",
     "LOSS_PAST",
+    "MATCH_STALE",
     "MOVED_BY_ANOTHER",
     "NOT_SETTLED",
     "NOTHING_SENT",
@@ -70,6 +71,7 @@ __all__ = [
 _ORDER = "Alarms on the order path"
 _LEASE = "Alarms on leases and takeover"
 _FILL = "Alarms on a fill and a quote"
+_SAMPLES = "Alarms on strategy samples"
 
 IN_DOUBT = Kind(
     "execution.in-doubt",
@@ -123,6 +125,12 @@ LOSS_FIRED = Kind(
 )
 LOSS_PAST = Kind(
     "execution.loss-past", _ORDER, "The day's loss read past its stop", STATUS, Clears.BY_MODE
+)
+# The supervisor's own page says why the match stopped, where it still runs to send one.
+MATCH_STALE = Kind(
+    "execution.match-stale",
+    _SAMPLES,
+    "A retiring check, an outcome match, or the check of orders back to their causes has stopped",
 )
 MOVED_BY_ANOTHER = Kind(
     "execution.moved-by-another",
@@ -285,9 +293,10 @@ CLOSE_LEG_OPEN = Kind(
     step=(
         f"{READ_REASON}. {_CLOSE_STEP}. Then act on the cause it names. For a cap that refuses "
         "the leg at every decision, only the owner raising that cap lets it out. For a halt of the "
-        "strategy, clear it once its cause has ended. For the kill switch or a hold of the "
-        "account, the close waits for its clear. For a loss stop nobody could read, find why the "
-        "read failed. For a rejection, tell the owner which journal entry holds the broker's "
+        "strategy, clear it once its cause has ended. For a match record too old, find why the "
+        "supervisor runs no match. For the kill switch or a hold of the account, the close "
+        "waits for its clear. For a loss stop nobody could read, find why the read failed. For a "
+        "rejection, tell the owner which journal entry holds the broker's "
         "answer. Where `ithildin status` says no decision closes what is left, tell the owner that"
     ),
 )
@@ -301,7 +310,7 @@ LONE_LEG_STANDS = Kind(
         f"{READ_REASON}. It names each leg. The platform halted nothing and sent nothing for it. "
         "Trade neither leg by hand at the broker's console, because the strategy's next "
         "decision plans from what the account holds. A halt with a page of its own holds that "
-        "decision until its clear. None follows with the kill switch pulled, or with the strategy "
+        "decision while it stands. None follows with the kill switch pulled, or with the strategy "
         "off and not closing what a broker's own trade left, so the owner then decides"
     ),
 )

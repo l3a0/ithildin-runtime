@@ -724,7 +724,7 @@ STANDS = (
     f"paper execution: A lone leg a written time after its pair's first fill. {READ}"
     "It names each leg. The platform halted nothing and sent nothing for it. Trade neither leg "
     "by hand at the broker's console, because the strategy's next decision plans from what the "
-    "account holds. A halt with a page of its own holds that decision until its clear. None "
+    "account holds. A halt with a page of its own holds that decision while it stands. None "
     "follows with the kill switch pulled, or with the strategy off and not closing what a "
     "broker's own trade left, so the owner then decides"
 )

@@ -34,6 +34,7 @@ import secrets
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import Enum
+from typing import TYPE_CHECKING
 
 from ithildinruntime.core import (
     BlobMissing,
@@ -46,7 +47,17 @@ from ithildinruntime.core import (
     decode,
 )
 
-from .entries import Record, StopClearedEntry, StopFiredEntry, StopStoredEntry, VerdictEntry
+from .entries import (
+    Record,
+    StopClearedEntry,
+    StopFiredEntry,
+    StopStoredEntry,
+    VerdictEntry,
+    record_of,
+)
+
+if TYPE_CHECKING:
+    from .chain import Journal
 
 __all__ = [
     "LATCH_KINDS",
@@ -62,6 +73,7 @@ __all__ = [
     "read_stop",
     "refusal",
     "stop_blob",
+    "stop_spans",
     "verdict_firing",
 ]
 
@@ -329,3 +341,19 @@ def orphan_firing(
     return StopFiredEntry(
         firing, blob.deployment, blob.run, blob.decision_at, blob.reading, blob.reason
     )
+
+
+def stop_spans(journal: Journal, latch: Latched) -> tuple[tuple[int, int | None], ...]:
+    """Each time the stop stood: its firing's entry, and its clear's or `None` while it stands.
+
+    The supervisor's retiring check leaves a decision made in one of them out of a
+    sample's count.
+    """
+    spans: dict[int, int | None] = {}
+    for number in sorted(latch.entries):
+        record = record_of(next(iter(journal.read(after=number - 1))))
+        if isinstance(record, StopFiredEntry):
+            spans[number] = None
+        elif isinstance(record, StopClearedEntry):
+            spans[record.fired] = number
+    return tuple(spans.items())

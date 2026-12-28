@@ -140,6 +140,7 @@ from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.close import CloseStage
 from ithildinruntime.execution.lease import MARGIN, PERIOD
 from ithildinruntime.execution.lone_leg import LoneLegCheck
+from ithildinruntime.execution.matched import NewestMatch
 from ithildinruntime.execution.recover import RecoverStage
 from ithildinruntime.execution.runner import Runner
 from ithildinruntime.execution.send import SendStage
@@ -228,7 +229,11 @@ class ExecutionWorker:
     send, as `execution.outside_pull` says. `executions` is how many execution
     instances the VM's settings say run across the deployment, which its share
     of the broker's rate limit divides by, or `None` where the VM's units came
-    from a table by its VM apply, and the release's own count stands.
+    from a table by its VM apply, and the release's own count stands. `matched`
+    gives the newest record of the outcome match and the retiring check, whose
+    age refuses new orders past its bound. A backtest, a replay and shadow's
+    evening read pass none, since no supervisor keeps one beside them or they
+    send nothing.
     """
 
     def __init__(
@@ -259,6 +264,7 @@ class ExecutionWorker:
         ended: Path | None = None,
         caller: Callable[[], str] | None = None,
         executions: int | None = None,
+        matched: NewestMatch | None = None,
     ) -> None:
         if brokers is not None and (
             Mode(mode) not in (Mode.SHADOW, Mode.PAPER) or type(brokers) is not StoredBrokers
@@ -315,6 +321,7 @@ class ExecutionWorker:
             breakers=self.breakers,
             # A replay pulls no switch, since its answers are a past decision's.
             caller=caller if brokers is None else None,
+            matched=matched if brokers is None else None,
         )
         self._wait = wait
         self._runner = runner
@@ -1019,6 +1026,7 @@ def _account(
     runner: Runner | None,
     breakers: Breakers | None = None,
     caller: Callable[[], str] | None = None,
+    matched: NewestMatch | None = None,
 ) -> Account:
     """One execution process's `Account`, which both workers build the same way.
 
@@ -1042,6 +1050,7 @@ def _account(
         runner=runner,
         breakers=breakers,
         caller=caller,
+        matched=matched,
     )
 
 

@@ -300,6 +300,9 @@ HALTS = [
     "supervisor.stop-asked-before-halt",
     "supervisor.run-halt-stored",
     "supervisor.run-halt-unread",
+    "supervisor.retired",
+    "supervisor.retiring-unmeasured",
+    "supervisor.registration-lost",
 ]
 
 

@@ -296,17 +296,6 @@ def test_the_table_of_routes_names_the_drills_an_opening_takes() -> None:
     assert [paths[run], paths["The forwarder on the host"]] == named
 
 
-FIRST = "**Table:** The row the first sample may open without, and the issue that builds it"
-
-
-def test_the_rows_the_first_sample_may_open_without_are_those_the_command_excepts() -> None:
-    table = DOC.read_text().split(FIRST, 1)[1].split("\n\n", 2)[1]
-    rows = [re.match(r"\| (.+) \| \[#(\d+)\]", line) for line in table.splitlines()[2:]]
-    assert {(row[1], int(row[2])) for row in rows if row} == {
-        (alarm.row, alarm.waits_on) for alarm in OPENING_ALARMS if alarm.first_may_open
-    }
-
-
 def test_each_drill_the_table_of_paths_names_records_a_push_the_tool_records() -> None:
     # Paper's gate reads a carried row's record under the drill this table names, so a name
     # the tool never records, or a drill whose record shows no push, would show no path.
@@ -367,6 +356,11 @@ def test_each_row_that_points_at_the_table_of_paths_names_its_paths_drill() -> N
         ("An execution start that took too long to serve the kill switch", ["switch-cancel-late"]),
         ("The comparison with the replay halts", ["stored-halt"]),
         ("The forwarder's unit fails", ["supervisor-restarted"]),
+        ("A strategy's retiring result was reached, or its measure cou", ["switch-cancel-late"]),
+        ("A session's retiring check could not be measured, which alon", ["switch-cancel-late"]),
+        ("An invalid stress move, or a lost registration", ["switch-cancel-late", "stored-halt"]),
+        ("A strategy's registered sample ended", ["switch-cancel-late"]),
+        ("The journal and the stored records name different open sampl", ["switch-cancel-late"]),
         ("A decision is not compared with the replay", ["stored-halt"]),
         ("A decision differs from its replay", ["stored-halt"]),
         ("A paper session's comparison with its replay found an error", ["stored-halt"]),
@@ -2240,25 +2234,29 @@ def test_the_alarms_an_opening_needs_are_the_docs_rows_in_the_docs_order() -> No
         assert row == alarm.row or row.startswith(f"{alarm.row}. "), row
 
 
-def test_the_alarms_that_hold_every_sample_are_those_915_builds() -> None:
+def test_no_alarm_an_opening_needs_is_left_to_build() -> None:
     # An alarm marked built with nothing behind it would let a sample open that no one watches.
-    # The pull request that builds one takes it off this list.
-    waits = {
-        alarm.row: alarm.waits_on
-        for alarm in OPENING_ALARMS
-        if alarm.waits_on is not None and not alarm.first_may_open
-    }
-    assert waits == {
-        "A strategy's retiring result was reached, or its measure could not be computed": 915,
-        "A retiring check, an outcome match, or the check of orders back to their causes has "
-        "stopped": 915,
-        "An invalid stress move, or a lost registration": 915,
-    }
+    # A row that waits on an issue holds every opening, so one added here is a choice.
+    assert not [alarm.row for alarm in OPENING_ALARMS if alarm.waits_on is not None]
 
 
-def test_an_alarm_the_first_sample_may_lack_is_one_not_built() -> None:
+def test_an_alarm_no_drill_can_fire_is_built_and_its_row_names_its_tests() -> None:
     for alarm in OPENING_ALARMS:
-        assert alarm.waits_on is not None or not alarm.first_may_open, alarm.row
         if alarm.tests_alone:
             assert alarm.waits_on is None and (DOCS.parent / alarm.tests_alone).is_file()
             assert f"Tests alone, in `{alarm.tests_alone}`" in DOC.read_text()
+
+
+def test_each_row_an_opening_needs_that_no_drill_fires_names_its_tests_in_the_list() -> None:
+    listed = {alarm.row: alarm.tests_alone for alarm in OPENING_ALARMS if alarm.tests_alone}
+    lines = [line for line in DOC.read_text().splitlines() if line.startswith("| ")]
+    # An alarm's row has five cells.
+    cells = [cell for cell in (line[2:].split(" | ") for line in lines) if len(cell) == 5]
+    alone = {}
+    for alarm in OPENING_ALARMS:
+        # A row's first cell is the alarm's own words, which a further sentence may follow.
+        rows = [c for c in cells if c[0] == alarm.row or c[0].startswith(f"{alarm.row}. ")]
+        assert len(rows) == 1, alarm.row
+        if found := re.match(r"Tests alone, in `([^`]+)`", rows[0][2]):
+            alone[alarm.row] = found[1]
+    assert alone == listed
