@@ -198,8 +198,8 @@ changes none of them.
 
 Every quantitative-trading result is exploratory, meaning found by looking at
 the data, and this one is too. Test 1 uses it as a known answer for checking
-the engine. Reproducing it promotes nothing, because a strategy is promoted
-only by its registered test,
+the engine. Reproducing it checks the platform's version and does not promote
+the strategy, because a strategy is promoted only by its registered test,
 which runs on paper with its hypothesis committed before its sample opens. Registered means
 the hypothesis was committed in writing before the number was seen.
 

@@ -21,21 +21,23 @@ This page is section 10 of [the architecture](00-README.md), in the order of the
 Every test that asserts no order left pairs with an identical run that sends one, and asserts which check stopped it.
 
 Test 1 fills at the close of the day the signal used, because that is what
-Chan's script assumes. The paper run
-trades that close too, with market-on-close orders, so both fill at the same
-price. The two still decide at different times. Test 1's deployment decides
+Chan's script assumes. A deployment that decides at close−20 trades that close
+too, with market-on-close orders, so both fill at the same price. No account
+runs this strategy now, because it is
+[retired](01-introduction-and-goals.md#the-strategy-the-skeleton-runs). The two
+would still decide at different times. Test 1's deployment decides
 at the close, on the imported daily bars, through a simulated account whose
 cutoff is the close, because a close−20 decision there would halt: data reads a
-quote of each leg inside a session, and the vintages hold none. The paper deployment
+quote of each leg inside a session, and the vintages hold none. A deployed one
 decides at close−20, because no live decision can read a close that has not
 happened. Test 1 checks the engine against Chan's timing. A backtest of the
 deployed close−20 schedule needs minute history at that minute that the imported
 vintages lack, so it waits for marketlake's captured minutes to cover a long
-enough span, and shadow running measures the gap until then. A paper order also
+enough span. A paper order also
 needs whole shares, while test 1's account holds billionths of a share. So the
-two runs differ in two ways.
+two differ in two ways.
 
-1. **Price and timing of the signal.** The paper decision computes its signal on the
+1. **Price and timing of the signal.** The deployed decision computes its signal on the
    quote's midpoint at close−20, another kind of price and twenty minutes before
    the close the backtest's signal uses, and a price that moves in those minutes
    can flip the unit.
@@ -46,8 +48,6 @@ two runs differ in two ways.
    at a G of $10,000, which is exploratory. So test 1's
    account alone has a step of a billionth, as
    [The step a share count moves in](05-building-blocks.md#the-step-a-share-count-moves-in) says.
-
-Shadow running measures both gaps rather than leaving them to argument.
 
 The charter's paper gate also asks for every alarm to fire in a drill, which
 covers more than test 4 names. The reconciliation mismatch in [The book and the broker disagree](06-runtime.md#the-book-and-the-broker-disagree) is one such

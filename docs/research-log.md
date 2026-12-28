@@ -563,7 +563,7 @@ How many Chan ran while choosing the rule is unknown, so the true count is unkno
 2. **No setting changed**, and no other setting was run on these years.
 3. **The run and its figures came from one commit**, `7e03b20e538adec413a34e4a38c16e359b8cbf2a`, the merge of the written test.
 4. **The saved run stays private**, because it holds the price vendor's closes. Its SHA-256 is `9946cc402e3e36f5933e9c110b81dc66ce5261f179bddc7aea90f1b4658193fd`. [Work the one test's figures out again](what-a-person-runs.md#work-the-one-tests-figures-out-again) says how to check these figures against it.
-5. **The figures here are the ones the command printed.** `research/chan_bollinger/later_figures.json` holds them, and `tests/test_research_later_result.py` holds the tables and the figures quoted from it to that file. The backtest's figures, the 0.62 and the retiring limit come from Entry 1, and the test holds them to `figures.json`. No test holds what this entry says in words alone, such as that nothing was repeated, what the earlier reads covered, and the two facts [read by hand](#where-the-strategy-did-not-simply-trade). No check on a pull request can work them out again, because the saved run is private.
+5. **The figures here are the ones the command printed.** `research/chan_bollinger/later_figures.json` holds them, and `tests/test_research_later_result.py` compares the tables and the quoted figures with that file, or with `figures.json` where a figure comes from Entry 1. No test holds what this entry says in words alone, such as that nothing was repeated, what the earlier reads covered, and the two facts [read by hand](#where-the-strategy-did-not-simply-trade). No check on a pull request can work them out again, because the saved run is private.
 
 ### The outcome
 
@@ -627,7 +627,7 @@ On some sessions a limit or a stop got in the way of a plain trade, or a price w
 
 Two more facts were read by hand from the saved run, and the command does not print them. Every refusal names the limit on gross dollars, `risk.max_gross`, and the loss stop fired on the session of the flagged price.
 
-On two more sessions a limit cut the target, and the run traded the smaller one. The table's last two rows count sessions on which only the cost was too low, as [What these figures leave out](#what-these-figures-leave-out) says.
+On two more sessions a limit cut the target, and the run traded the smaller one. The table's last two rows are about the cost charged, not about trades that were stopped or changed, as [What these figures leave out](#what-these-figures-leave-out) says.
 
 Whether the refusals, the loss stop and the cuts raised or lowered the result is not known. Finding out would be another use of these years, so it was not worked out.
 

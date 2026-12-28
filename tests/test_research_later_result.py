@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from research.chan_bollinger import later, later_figures
+from research.chan_bollinger.runs import STRATEGY
 from research.chan_bollinger.tables import load, ratio, signed
 
 from ithildinruntime.data.held_out import HELD_OUT, load_held_out
@@ -54,7 +55,8 @@ def sentences() -> list[str]:
         f"on {LISTED.stored_at:%Y-%m-%d}, as load {LISTED.number}.",
         f"had a Sharpe ratio of {ratio(f['edge'])} after cost, against a bar of {ratio(f['bar'])}.",
         f"listed {f['earlier']['reads']} earlier reads when the test ran",
-        f"60 sessions of prices, so the first is on {f['first']}.",
+        f"{STRATEGY.sections['data']['lookback']} sessions of prices, "
+        f"so the first is on {f['first']}.",
         f"a fail or neither, and a pass or a fail needed at least "
         f"{d['needed']:,} decisions made. The strategy made {d['made']:,} of "
         f"{f['sessions']:,}, and",
@@ -64,15 +66,17 @@ def sentences() -> list[str]:
         f"{' to '.join(ratio(end) for end in load()['backtest']['interval'])}, overlaps this one.",
         "It holds zero, and it holds half the backtest's edge",
         f"with replacement {f['saved']['runs']:,} times, from the seed {f['saved']['seed']}.",
-        f"no edge passes about {100 * f['level']:.0f} percent of the time once",
+        f"no edge passes about {100 * once['blocks of 15']:.0f} percent of the time once",
         f"about {100 * once['drift kept']:.0f} percent if their drift of 2006 to 2012 came back, "
         f"and {100 * once['drift reversed']:.0f} percent if that drift reversed.",
         f"Before cost the ratio is {ratio(f['before_cost'])}, which is below the bar too.",
         f"fall was {signed(f['deepest_fall'])[:-1]} percent of G**, the ${later_figures.G:,}",
-        f"{100 * load()['retiring']['limit']:.0f} percent of G at closing prices",
+        f"{100 * load()['retiring']['limit']:.0f} percent of G at closing prices, "
+        "would have switched the strategy off.",
         f"five best made {f['best_five']:.1f} times the whole result, so the other "
         f"{f['positions'] - 5} lost",
         f"risk gate refused {refused} decisions",
+        f"On {({2: 'two'})[d['limit_cut']]} more sessions a limit cut the target",
         f"**The loss stop fired {({1: 'once'})[stopped]}.**",
         f"**One price was flagged**, {fund}'s close on {day},",
         f"on {f['gap_too_low']['GLD']:,} sessions for GLD and {f['gap_too_low']['USO']:,} for USO",
@@ -87,7 +91,7 @@ def test_the_entry_quotes_the_figure(sentence: str) -> None:
 
 
 def test_what_the_entry_says_in_words_holds() -> None:
-    """The figures behind the claims in words, whose wording `sentences` holds."""
+    """The figures behind claims the entry makes in words."""
     f, d = FIGURES, FIGURES["decisions"]
     assert (f["bar"], f["level"]) == (later_figures.BAR, later_figures.LEVEL)
     assert f["edge"] < f["before_cost"] < f["bar"] and d["made"] >= d["needed"]
