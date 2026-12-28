@@ -1291,7 +1291,7 @@ The last line that step 5's command printed says whether the window was loaded a
 
 | The last line printed | Was the window loaded? | May it be loaded again? |
 | --- | --- | --- |
-| None, or only a refusal | No, unless the message says a record may still land or step 3's command lists a new load | Yes, once the refusal is mended |
+| None, or only a refusal | No, unless the message says a record may still land or step 3's command lists a new load | Yes, once the refusal is mended, and as a repeat where step 3's command lists the load |
 | `load <number> is recorded, and the run begins`, or any later line before `the result is saved`, such as a count of decisions or a void run | Yes | Check that the run has ended, then look in the work folder. Where it holds `<number>.json`, no. Send that file. Where it holds only another file named `<number>`, such as `<number>.part`, stop and tell the owner. Otherwise yes, as a repeat |
 | `the result is saved in the work folder` or any line after it | Yes | No. Send the saved file |
 
@@ -1314,7 +1314,7 @@ The last line that step 5's command printed says whether the window was loaded a
 | The bucket's record is not the one this result came from | Load nothing. Check the bucket's name and the login. If both are right, stop and tell the owner |
 | The saved file is not the one its run wrote | Load nothing, and change nothing in the folder. Stop and tell the owner |
 | A mark is not above zero, or the daily results are all equal | Load nothing and mend nothing. The saved file gives no ratio, so stop and tell the owner |
-| The saved file is inside a git checkout, or `FileNotFoundError` from the command below | Correct the path, or copy the file and its `.sha256` to a folder outside the checkout and send the copy. Leave both originals where they are, because they are what stops a second load |
+| The saved file is inside a git checkout, or `FileNotFoundError` from the command below | Send the file from the work folder its run wrote it to. Where it was taken out, put it and its `.sha256` back there first, and leave no copy in a checkout |
 | Any other refusal, or an error's name alone, after `the result is saved` | Load nothing. A pull request mends the code that works the figures out and adds a dated line under `## Mends`. After its merge run the command below from the mended commit. Where the first code printed figures too, report both sets |
 | The bucket already holds the result | The test has been run. Work its figures out again with the command below |
 | The bucket holds another result, or another load's | Change nothing. Stop and tell the owner |

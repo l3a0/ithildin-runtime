@@ -33,6 +33,7 @@ from ithildinruntime.core import (
     InstrumentId,
     StoreUnavailable,
     load_sessions,
+    sharpe_ratio,
 )
 from ithildinruntime.cost import LinearCostModel
 from ithildinruntime.data import spikes
@@ -213,6 +214,10 @@ def test_5_the_rehearsal_meets_each_event_and_reports_it(ran) -> None:
     titles = [line for line in out.splitlines() if line.startswith("**Table:**")]
     assert len(titles) == 5 and all(later_figures.LABEL in title for title in titles)
     assert [day.session for day in saved.closes] == SHORT
+    sha = later.sha256_of(asked.saved().read_bytes())
+    assert f"the result is saved in the work folder as 000001.json, at SHA-256 {sha}\n" in out
+    assert f"the bucket holds the result, at SHA-256 {sha}\n" in out
+    assert figures["saved"]["sha256"] == sha
 
 
 def test_5_the_saved_file_gives_the_same_report_with_the_lake_gone(ran, monkeypatch) -> None:
@@ -296,31 +301,45 @@ def test_5_the_reports_figures_on_positions_worked_by_hand() -> None:
     # 60, 30, 10, 10 and the smallest loss, over the 40.
     assert found["best_five"] == pytest.approx(100 / 40)
     assert found["longest_losing_streak"] == 2
+    # A run that lost has no profit to share, and a position still open has lost nothing yet.
+    lost = SimpleNamespace(result=SimpleNamespace(positions=[positions[1], positions[4]]))
+    still = SimpleNamespace(net=Decimal(-5), closed=None)
+    lost.result.positions.append(still)
+    found = later_figures._positions(lost)
+    assert (found["best_five"], found["longest_losing_streak"]) == (None, 2)
     assert later_figures._longest([True, False, True, True, True, False]) == 3
     assert later_figures._longest([]) == 0
 
 
-def test_5_the_reports_figures_on_the_days_are_the_saved_runs_own(ran) -> None:
-    """Each worked out again here from the closes, the fills and each session's result."""
+def test_5_every_figure_of_the_report_is_the_saved_runs_own(ran) -> None:
+    """Each is worked out again here from the closes, the fills and each session's result."""
     saved, record = later.read(ran[0].saved().read_bytes()), rehearsing.short_record()
     run, _ = later_figures.run_of(saved, record)
-    kinds = zip(saved.sessions, (engine.CUT, engine.GATE, engine.GATE), strict=False)
-    saved = replace(saved, reads=2, events=tuple(engine.Event(day, k, "") for day, k in kinds))
-    figures = later_figures.work_out(saved, "", {}, record)
+    first, second, third, fourth = saved.sessions[:4]
+    kinds = ((first, engine.CUT), (second, engine.GATE), (third, engine.GATE))
+    # One session that both an unanswered model and the stop marked is counted under the stop.
+    both = ((fourth, engine.UNDECIDED), (fourth, engine.STOP))
+    flag = engine.Flagged(USO, second, spikes.MOVE, "close", Decimal(1), Decimal(2), (second,))
+    saved = replace(
+        saved,
+        loads=1,
+        reads=2,
+        settings=("lookback",),
+        events=tuple(engine.Event(day, kind, "") for day, kind in (*kinds, *both)),
+        flagged=(flag, replace(flag, rule=spikes.BELOW_LOW, read_on=(second, third))),
+    )
+    figures = later_figures.work_out(saved, "a hash", {"commit": "a commit"}, record)
     g, days = later_figures.GROSS, len(run.sessions)
-    net, before = ([float(getattr(d, k)) for d in run.result.days] for k in ("net", "before_cost"))
-    assert figures["a_year"] == pytest.approx(sum(net) / days * 252 / g)
-    assert figures["a_year"] != pytest.approx(sum(before) / days * 252 / g)
+    net = [float(day.net) for day in run.result.days]
+    before = [float(day.before_cost) for day in run.result.days]
     total, high, falls = 0.0, 0.0, []
     for made_that_day in net:
         total += made_that_day
         high = max(high, total)
         falls.append(high - total)
-    assert figures["deepest_fall"] == pytest.approx(max(falls) / g)
     below = "".join("x" if fall > 1e-9 else " " for fall in falls).split()
-    assert figures["longest_below_a_high"] == max(map(len, below))
     closes = {day.session: day.closes for day in saved.closes}
-    everyday = sorted(closes)
+    everyday, exposure, change = sorted(closes), {}, {}
     for leg in (GLD, USO):
         held, worth, moved = 0.0, 0.0, 0.0
         for day in run.sessions:
@@ -332,9 +351,51 @@ def test_5_the_reports_figures_on_the_days_are_the_saved_runs_own(ran) -> None:
                 if f.instrument == leg and load_sessions().opened_by(f.at).day == day
             )
             worth += held * float(closes[day][leg])
-        assert figures["exposure"][leg] == pytest.approx(worth / days / g)
-        assert figures["daily_change"][leg] == pytest.approx(moved / days)
-    assert figures["decisions"]["limit_cut"] == 1 and figures["earlier"]["reads"] == 2
+        exposure[leg], change[leg] = worth / days / g, moved / days
+    gross = later_figures.G
+    expected = {
+        "label": "exploratory and in-sample",
+        "worked_out": {"commit": "a commit"},
+        "earlier": {"loads": 1, "reads": 2, "settings": ["lookback"]},
+        "first": SHORT[59].isoformat(),
+        "last": SHORT[-1].isoformat(),
+        "sessions": days,
+        # Three missed leaves the 59 a pass or a fail needs, and the ratio is under the bar.
+        "verdict": "fail",
+        "bar": 0.4,
+        "level": 0.05,
+        "last_bar": False,
+        "edge": pytest.approx(sharpe_ratio(net, gross).ratio),
+        "standard_error": pytest.approx(sharpe_ratio(net, gross).standard_error),
+        "before_cost": pytest.approx(sharpe_ratio(before, gross).ratio),
+        "a_year": pytest.approx(sum(net) / days * 252 / g),
+        "cost_a_year": pytest.approx((sum(before) - sum(net)) / days * 252 / g),
+        "deepest_fall": pytest.approx(max(falls) / g),
+        "longest_below_a_high": max(map(len, below)),
+        "exposure": pytest.approx(exposure),
+        "daily_change": pytest.approx(change),
+        "decisions": {
+            "made": days - 3,
+            "needed": math.ceil(0.95 * days),
+            "not_made": {engine.GATE: 2, engine.STOP: 1},
+            "limit_cut": 1,
+            "read_a_flag": 2,
+        },
+        "saved": {
+            "sha256": "a hash",
+            "load": saved.load,
+            "load_sha256": saved.load_sha256,
+            "commit": saved.commit,
+            "config_hash": STRATEGY.config_hash,
+            "seed": later_figures.SEED,
+            "runs": later_figures.RUNS,
+        },
+    }
+    # A test of its own holds each of these.
+    apart = {"interval", "a_year_interval", "flags", "gap_too_low"}
+    apart |= {"positions", "open_at_the_end", "won", "average_win", "average_loss"}
+    apart |= {"best_five", "longest_losing_streak"}
+    assert {key: figures[key] for key in figures if key not in apart} == expected
 
 
 def test_5_the_report_prints_each_figure_on_the_row_that_names_it() -> None:
@@ -396,6 +457,11 @@ def test_5_the_report_prints_each_figure_on_the_row_that_names_it() -> None:
         ("Had a USO spread that cost more than was charged", "1,300"),
     ]
     assert rows["flags"] == [("none",) * 5]
+    flag = ("2010-06-03", "USO", "a rule, close", 60, "a fill")
+    assert (
+        "| 2010-06-03 | USO | a rule, close | 60 | a fill |"
+        in (later_figures.tables({**figures, "flags": [flag]})["flags"])
+    )
     for verdict, outcome in (("fail", "Fail"), ("neither", "Neither, because too few were made")):
         said = later_figures.tables({**figures, "verdict": verdict})["verdict"]
         assert f"| Outcome | {outcome} |" in said
@@ -599,6 +665,27 @@ def test_5_the_saved_file_counts_the_earlier_uses_the_label_names(
     fresh.run()
     saved = later.read(fresh.saved().read_bytes())
     assert (saved.loads, saved.reads, saved.settings) == (1, 2, ("lookback",))
+
+
+def test_5_the_command_asks_a_lake_that_does_not_answer_again(
+    fresh: Rehearsal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[str] = []
+
+    class Slow:
+        def list(self, prefix: str) -> list[str]:
+            return list(fresh.bucket.list(prefix))
+
+        def read(self, key: str, version: str | None = None) -> BucketObject:
+            asked.append(key)
+            if len(asked) == 1:
+                raise StoreUnavailable(key, "no answer")
+            return fresh.bucket.read(key, version)
+
+    monkeypatch.setattr(later, "_PAUSE", 0)
+    monkeypatch.setattr(engine, "trade", lambda *_, **__: engine.Traded(()))
+    fresh.run(lake=Slow())
+    assert asked[0] == asked[1] and fresh.saved().exists()
 
 
 def test_5_a_refused_read_the_trading_went_past_saves_nothing(
@@ -1080,6 +1167,8 @@ def test_5_the_loss_stop_can_fire_on_a_session_the_model_cannot_answer(tmp_path:
     figures = later_figures.work_out(saved, "", {}, rehearsing.short_record())
     lost = {e.session for e in saved.events if e.kind in engine.NOT_MADE}
     assert figures["decisions"]["made"] == len(saved.sessions) - len(lost)
+    stopped = {e.session for e in saved.events if e.kind == engine.STOP}
+    assert day in stopped and figures["decisions"]["not_made"][engine.STOP] == len(stopped)
 
 
 def test_5_an_order_the_gate_refuses_is_a_decision_not_made(tmp_path: Path) -> None:
@@ -1268,7 +1357,7 @@ def test_the_page_quotes_the_figures_and_the_code() -> None:
         f"{gaps[GLD] * 100:.4f} percent for GLD and {gaps[USO] * 100:.3f} percent for USO",
         f"a GLD share cost less than about ${too_low[GLD]}, "
         f"or a USO share less than about ${too_low[USO]}.",
-        f"the seed {later_figures.SEED}",
+        f"runs {later_figures.RUNS:,} times from the seed {later_figures.SEED}",
     ):
         assert re.sub(r"(\d)%", r"\1 percent", said) in page, said
 

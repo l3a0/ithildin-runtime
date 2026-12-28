@@ -246,7 +246,7 @@ def _load_and_trade(
     )
     decode(data, Saved)
     path = work / Path(loaded.stored.key).name
-    # First, so that a result under its own name always has its hash beside it.
+    # First, so that a run that dies between the two leaves no result without its hash.
     _write_whole(path.with_suffix(_HASH), sha256_of(data).encode())
     _write_whole(path, data)
     # The two names are on the disk only once the folder is. Last, so that a folder that will
