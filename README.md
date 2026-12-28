@@ -63,7 +63,8 @@ which suits the check before a push. `-n 4` splits them across four processes
 with pytest-xdist. A plain `uv run pytest` runs the default selection one test at
 a time, which suits running one file or one test, and `-p no:xdist` for a
 debugger. Four workers leave room on a
-shared laptop, and CI's `-n auto` starts one per CPU. `--dist loadgroup` keeps
+shared laptop, and CI's `-n auto` starts one per CPU core, which is four on its
+arm64 runners. `--dist loadgroup` keeps
 the modules that read the replication's run on one worker, so a cold run builds
 it once. That run is kept under `.pytest_cache` between runs and is built again
 whenever its code, its files, Python or the machine change. `pytest --cache-clear`

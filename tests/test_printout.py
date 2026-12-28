@@ -63,7 +63,8 @@ AT_RUN_TIME = {"emulator", "every_session"}
 # is still under the 10, but a hang later in the same job could then print too late.
 QUICK = {"request", "tmp_path_factory", "vintages"}
 # A job's time before its pytest step starts, for checkout and install, in seconds.
-# It took 8 and 11 seconds in the `replication` and `test` jobs of run 46397025010.
+# On arm64 it took 13 seconds at most in the `test` job's first three runs, and 29 at most
+# in the `replication` job's first six.
 BEFORE_THE_STEP = 60
 # Test 1's slowest measured setup, in seconds, on 2026-11-30 at #298's first head.
 SLOWEST = 1_120.85
@@ -72,13 +73,12 @@ SLOWEST = 1_120.85
 LATEST_SETUP = {
     # xdist's default `--loadscope-reorder` hands out the largest unit first, and the
     # replication group is the only unit with more than one test. So its first test
-    # asks for `replicated` once the workers start, which took 16.5 seconds in run
-    # 46400531834, and `every_session` is set up, which took 30 to 38 seconds in
-    # #298's review. That holds while each test in this job that uses a long fixture
-    # is in the replication group alone under `--dist loadgroup`, which the sixth test
-    # checks, and while that
-    # group's first test asks for `replicated`, which
-    # `tests/test_alpha_replication.py`'s first test does.
+    # asks for `replicated` once the workers start, which took 32 seconds in each of the
+    # job's first three arm64 runs, such as run 52394534028, and `every_session` is set up,
+    # which took 30 to 38 seconds in #298's review. That holds while each test in this job
+    # that uses a long fixture is in the replication group alone under `--dist loadgroup`,
+    # which the sixth test checks, and while that group's first test asks for `replicated`,
+    # which `tests/test_alpha_replication.py`'s first test does.
     "test": 2 * 60,
     # `test_the_units_are_the_replications` asks for `replicated`, and the job's last test,
     # in `tests/test_replication_costs.py`, asks for `traded_at_cost`, so the last ask is the
