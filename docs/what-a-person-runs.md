@@ -1265,7 +1265,7 @@ A second load by the same strategy and written test names the newest earlier one
 
 The run saved what its figures come from, so they can be checked, or worked out again after a mend, without another load. These steps read no price of the lake and leave the bucket as it is.
 
-1. Make a clean checkout of `main`. Where step 3's command says the strategy's file changed since the run, use commit `7e03b20e538adec413a34e4a38c16e359b8cbf2a` instead, whose file holds the costs the run was charged.
+1. Make a clean checkout of commit `7e03b20e538adec413a34e4a38c16e359b8cbf2a`, which made the run. The strategy's file on `main` has changed since, so the command there refuses the saved run.
 2. Sign in as above, and fetch the saved file into a new folder outside every git checkout. It holds the vendor's prices, so it goes in no repository, issue or pull request.
 
    ```bash
@@ -1278,13 +1278,13 @@ The run saved what its figures come from, so they can be checked, or worked out 
    uv run --locked --all-extras --all-groups python -m research.chan_bollinger.later --bucket <marketlake's backup bucket> --saved <new folder>/000001.json
    ```
 
-   Where the SHA-256 differs, use none of the figures, change nothing in the bucket, and tell the owner. Where it matches, compare the figures with `main`'s copy of `research/chan_bollinger/later_figures.json`, which step 1's older commit does not hold. Only `worked_out` may differ, which names the commit that worked them out. Where another figure differs, tell the owner.
+   Where the SHA-256 differs, use none of the figures, change nothing in the bucket, and tell the owner. Where it matches, compare the figures with `main`'s copy of `research/chan_bollinger/later_figures.json`, which that older commit does not hold. Only `worked_out` may differ, which names the commit that worked them out. Where another figure differs, tell the owner.
 
 4. Sign out with `aws logout --profile <the profile>`, and delete the folder.
 
-Where the command refuses for any reason but step 1's changed strategy file, change nothing in the bucket. Check the file's path, the bucket's name and the login, and if all three are right, stop and tell the owner.
+Where the command refuses, change nothing in the bucket. Check the commit, the file's path, the bucket's name and the login, and if all four are right, stop and tell the owner.
 
-A mistake in how the figures are worked out is mended by a pull request that adds a dated line under `## Mends` of the written test and reports both sets of figures. A mistake in how the run traded goes to the owner.
+A mistake in how the figures are worked out is mended by a pull request that adds a dated line under `## Mends` of the written test and reports both sets of figures. The mended code runs on a commit made on top of step 1's. A mistake in how the run traded goes to the owner.
 
 #### List a load
 

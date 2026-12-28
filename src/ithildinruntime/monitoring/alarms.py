@@ -36,6 +36,7 @@ __all__ = [
     "JOURNAL_MOVED_ENTRY",
     "LOAD_NEAR",
     "LOAD_PLANNING",
+    "LONE_LEG_CHECK_LATE",
     "MATCH_LATE",
     "MOVE_FLAG",
     "PAPER_DIFFERS",
@@ -119,6 +120,9 @@ MATCH_LATE = Kind(
     "monitoring.match-late",
     _SAMPLES,
     "A retiring check, an outcome match, or the check of orders back to their causes has stopped",
+)
+LONE_LEG_CHECK_LATE = Kind(
+    "monitoring.lone-leg-check-late", _FILLS, "The check of fills went silent"
 )
 JOB_UNREAD = Kind("monitoring.job-unread", _MONITORING, "Monitoring cannot tell whether a job ran")
 _CHECKPOINT_ROW = "A checkpoint of the journal does not match the journal's own entry at its number"

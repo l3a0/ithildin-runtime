@@ -819,7 +819,7 @@ No cutoff, kill switch, stored halt, loss stop or off switch stops a cancel, and
 
 1. **Check every leg.** Each order of a close after a broker's trade stands alone, so what follows is about the orders of a `decision` entry. Where a leg failed while another of its strategy was accepted, execution settles a partner left in doubt once, by the broker's order list and a lookup by the broker's id. A partner that settle finds accepted leaves the pair whole. Otherwise execution cancels each accepted leg, journaling each cancel first, and looks a cancel whose answer is lost up once and never sends it again. The cancel of a leg whose plan cancel was stopped after its partner's was confirmed is [#272](https://github.com/l3a0/ithildin-runtime/issues/272)'s.
 2. **Store the send's outcome** and execution's send result.
-3. **Read each job's age, then ping.** Monitoring reads the age of the jobs that run apart from a decision, the daily report first, and pages on one past its bound, as [Faults are expected](../design.md#faults-are-expected-and-the-platform-checks-itself-while-it-runs) says. It pings the heartbeat service last, so a decision that dies or hangs never pings.
+3. **Read each job's age, then ping.** Monitoring reads the age of the jobs that run apart from a decision, the daily report first and [the check for a lone leg](#the-check-for-a-lone-leg) among them, and pages on one past its bound, as [Faults are expected](../design.md#faults-are-expected-and-the-platform-checks-itself-while-it-runs) says. It pings the heartbeat service last, so a decision that dies or hangs never pings.
 
 ### What the sync thread does between decisions
 
@@ -910,6 +910,44 @@ A hung process is the host's watchdog's, which kills a worker whose heartbeat is
 
 The window [#585](https://github.com/l3a0/ithildin-runtime/issues/585) gives the outcome match counts 5 minutes from the later of the decision's last acknowledgement and the time the store stored its send result, so it starts no earlier than the stored result. The thread wakes once its worker's write of that result returns, and every fill is journaled before any lookup, so a pass journals the fill within its 4 minutes, inside the window. `tests/test_sync_thread.py` pins that the pass's limit stays under the window.
 
+#### The check for a lone leg
+
+A pair whose first leg filled and whose second did not leaves an exposure its decision never asked for. The read after the close looks for one, but it judges none where it halts. So each execution instance runs a second check about once a minute, `LoneLegCheck` in `execution/lone_leg.py`, on a thread of its own from its start until its end. An instance that came up halted past its restarts serves the kill switch alone and runs none. It runs whether or not a halt holds the account. It asks the broker nothing, writes nothing to the journal, halts nothing and sends no order.
+
+1. **It pages a strategy with no written time.** Each strategy that lists two or more instruments writes how long a lone leg may stand, as `page_after_minutes` under `[lone_leg]` in its file. One without it pages at each decision.
+2. **It reads the journal**, and finds each pair whose legs have not filled the same share of what they asked. It judges the decisions of the latest session to have opened, so before the open it judges the session before. It also judges an older pair with a fill that reached the platform 20 minutes or more after the last close before that session, since the check of its own session may have ended by then.
+3. **It pages a pair still lone at its written time**, counted from the first fill, whose time is the broker's own or the platform's read of it, whichever is earlier. A restart or a later fill does not start that time again. A pair whose strategy writes no time, or is no longer traded as a pair, pages at 20 minutes. A pair already past its time when its first fill is read waits one more minute, because the journal takes its two fills one after the other. That wait counts from the first fill alone, so a pair whose last fills are read late, some time after its first, can page once with nothing wrong in the moment between them.
+4. **It stores a `LoneLegRun`** under the run about every 5 minutes, `LONE_LEG_EVERY`. A run that could not read the journal stores none.
+
+Its calls of the store count on no breaker, because a breaker that opens refuses new orders, and this check may stop none. A call the store refuses pages nothing by itself. The error goes to the host's journal, the next run tries again, and monitoring's alarm below says when the check has gone silent. The check shares the process's one reading of the journal with the other threads, so a stage can wait behind one slow call of its.
+
+**Table:** What bounds the written time
+
+| Bound | Minutes | What sets it |
+| --- | --- | --- |
+| A fill at the close reaches the journal, at the latest | a little over 10 | The standby instance reads after the close 10 minutes past it |
+| The time each tracked strategy writes | 15 | This page proposes it, for [#920](https://github.com/l3a0/ithildin-runtime/issues/920) |
+| The longest time a strategy may write | 20 | It comes due before the run can stop, 30 minutes past the close |
+
+##### When a lone leg pages more than once
+
+Each execution process raises the alarm once. Two instances raise it within a minute or so of each other, and the phone gets one page, because the host's forwarder holds a repeat of a cause back. A process that starts before the next open pages a pair that still stands again, and so does one started during the next session where a fill of the pair was read late. The read after the close pages the same pair too where it found it. So a page in the morning can be about the session before, and its reason names the decision. The check judges each decision's own orders alone, so such a page can also name a leg that a later decision has traded since.
+
+##### What the check cannot see
+
+The check sees only the fills the journal holds. A partner in doubt makes the sync thread's passes skip, and a broker that does not answer leaves nothing to journal, so a fill can wait outside the journal past its written time. The order in doubt and the halted read after the close each page on their own, and the check judges the pair once a later read journals the fill.
+
+The written time says how soon a page comes, and caps no exposure. What a lone leg may lose, and an order that would act on one, are [#124](https://github.com/l3a0/ithildin-runtime/issues/124)'s.
+
+##### How monitoring knows the check ran
+
+Monitoring reads the check's records at each decision and ping-only entry, and pages in two cases.
+
+1. **The run's own newest record is older than 15 minutes**, `LONE_LEG_BOUND`, or is missing or unreadable.
+2. **The session before's newest record is older than 20 minutes past its close**, the latest a leg filled at the close can come due. On a full day no entry comes after the close, so the next session's first entry judges whether the check outlasted it. It looks back one session, and the dead-man check pages a session in which monitoring did not run. A session with no record at all is not judged again, since its own entries paged that.
+
+One instance's record answers for both instances. The price of the second case is that a check that stopped after the last decision pages at the next session's first entry, up to a day later, or on Monday for one that stopped on Friday.
+
 ### After the close
 
 Once the send stage has a result for a session's last decision, the day ends in five steps. Execution's stage `execution/close` takes the first two, monitoring's stage `monitoring/report` the third, and the supervisor the last two.
@@ -921,7 +959,7 @@ Once the send stage has a result for a session's last decision, the day ends in 
    3. It reconciles, with each late order a takeover of the lease named.
    4. It reads the account's settings, stores them as `settings.json`, and judges them as recover does. A difference halts and pages, and holds nothing, as every halt of this read does.
 
-   It sorts nothing, because the sort waits for [#306](https://github.com/l3a0/ithildin-runtime/issues/306), which is deferred until the Live step. A lone leg in one decision's legs pages and halts nothing, and a read that halts judges none and says so. Each closing strategy that still holds something pages too, and halts nothing. That is one check at the close, and the check a written time after a first fill, which alerts whether or not a halt holds, is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s, as [#50](https://github.com/l3a0/ithildin-runtime/issues/50) asks. A difference halts and pages with its reason, and holds nothing there, as the owner ruled on 2026-12-01, because the next recover reads the same fills before any order and holds the account where the difference still stands.
+   It sorts nothing, because the sort waits for [#306](https://github.com/l3a0/ithildin-runtime/issues/306), which is deferred until the Live step. A lone leg in one decision's legs pages and halts nothing, and a read that halts judges none and says so. Each closing strategy that still holds something pages too, and halts nothing. That is one check at the close. [The check for a lone leg](#the-check-for-a-lone-leg) is the other, which pages whether or not a halt holds. A difference halts and pages with its reason, and holds nothing there, as the owner ruled on 2026-12-01, because the next recover reads the same fills before any order and holds the account where the difference still stands.
 
 2. Execution stores `after_close.json`, naming each order the session's decisions and closes planned as settled or still open, and then the stage's result.
 3. Monitoring reads that result, a halt included, and writes the session's daily report once, under `monitoring/report/`. It shows the reconciliation the read found, or the reason the read halted, and five figures it reads from the account's journal and the session's last decision's stored inputs, as `monitoring/report.py` lists them. A part it cannot read shows as missing and pages, except a figure missing by construction on a backtest or shadow, and its own halt pages too, since monitoring's stage never reads this row's result. It also compares the journal's checkpoints with the entries, and pages what differs, as [How the daily report checks each checkpoint](08-crosscutting-concepts.md#how-the-daily-report-checks-each-checkpoint) says. Each later entry reads whether the report was written, as [What a missing daily report pages](#what-a-missing-daily-report-pages) says.

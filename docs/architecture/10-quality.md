@@ -21,7 +21,7 @@ This page is section 10 of [the architecture](00-README.md), in the order of the
 Every test that asserts no order left pairs with an identical run that sends one, and asserts which check stopped it.
 
 Test 1 fills at the close of the day the signal used, because that is what
-Chan's script assumes. Its deployment decides
+Chan's script assumes. Test 1's deployment decides
 at the close, on the imported daily bars, through a simulated account whose
 cutoff is the close, because a close−20 decision there would halt: data reads a
 quote of each leg inside a session, and the vintages hold none. So test 1 checks
@@ -38,9 +38,12 @@ schedule differs from test 1 in three ways.
    quote's midpoint, another kind of price and twenty minutes before
    the close the backtest's signal uses, and a price that moves in those minutes
    can flip the unit.
-2. **Price of the fill.** Test 1 fills at the recorded official close.
+2. **Price of the fill, on paper.** Both send market-on-close orders. Test 1
+   fills them at the session's official close, and so does shadow, as
+   [What fills, and when](05-building-blocks.md#what-fills-and-when) says. Paper
+   fills them at the quote near the close, as
    [How each mode fills a market-on-close order](09-decisions.md#how-each-mode-fills-a-market-on-close-order)
-   says what the other modes fill at.
+   says.
 3. **Rounding.** A paper order needs whole shares, while test 1's account holds
    billionths of a share. Portfolio construction rounds each leg to the nearest step of
    the account's share step, so a whole-share leg is off by up to half a share,

@@ -164,6 +164,19 @@ exit = 0
 [execution]
 order = "market_on_close"
 
+# How long after a pair's first fill a leg that has not filled its share pages,
+# in minutes. `execution/lone_leg.py` holds the form. It changes no order, but a
+# change to it changes this file's hash, so it closes a registered sample, and it
+# is reviewed like a change to a limit. The basis is every fill paper journaled
+# from a decision up to 2026-12-28, all of one instrument: the longest took 10
+# seconds to reach the journal between decisions and 306 seconds at the close,
+# where the read after the close journals it. Where the standby reads instead, a
+# fill at the close takes a little over 10 minutes. The run can stop from 30
+# minutes after the close. No pair had filled by then, so the time between two
+# legs' fills is not measured.
+[lone_leg]
+page_after_minutes = 15
+
 # G, the gross dollars a position of either direction is sized to. It is set so
 # that test 1's largest net exposure, 1.45 G, fits the net cap s × V ÷ m: the
 # share s of 5%, V the account's value, which stays out of this file, and m the

@@ -42,6 +42,9 @@ format 1, except `SupervisorStart`, which is at `SUPERVISOR_START_FORMAT`.
    `execution_start_key`: its boot, the count systemd handed it, whether it
    came up halted and why, and how long it took from its unit's start to
    serving the kill switch.
+8. **`LoneLegRun`** is one run of execution's timed lone-leg check, at
+   `lone_leg_key`. Monitoring reads the newest one's age, so a check that
+   stopped pages.
 
 `CANCEL_CUTOFF` is how many minutes before the close the exchange's closing
 auction stops taking cancels, as 06-runtime.md's `#### The cancel cutoff`
@@ -78,6 +81,13 @@ may be when monitoring reads it at a decision or a ping-only entry, and when
 execution reads it before an order. Six records fit inside the bound, so one
 write the store refused pages nothing.
 
+`LONE_LEG_EVERY` and `LONE_LEG_BOUND` are the same two times for the timed
+lone-leg check. Three records fit inside the bound, so one write the store
+refused pages nothing. `LONE_LEG_MOST` is the longest time a strategy may write
+before its lone leg pages. A leg filled at the close comes due that long after
+it, so monitoring asks each session's newest record to reach that far past its
+close. A change to any of the three is reviewed like a change to a limit.
+
 `newest_match` finds the newest such record of a deployment, in the run of a
 given day or one up to `MATCH_LOOK_BACK` before it. The supervisor's first match
 run of a process starts from it, execution asks its age before an order, `ithildin
@@ -111,6 +121,10 @@ __all__ = [
     "KILL_SWITCH_CANCELS",
     "LAUNCH_REFRESH",
     "LAUNCH_UNPLANNED",
+    "LONE_LEG_BOUND",
+    "LONE_LEG_EVERY",
+    "LONE_LEG_MOST",
+    "LoneLegRun",
     "MATCH_EVERY",
     "MATCH_LOOK_BACK",
     "MATCH_BOUND",
@@ -145,6 +159,12 @@ KILL_SWITCH_CANCELS = 3
 # and how old the newest record may be at a decision or a ping-only entry before monitoring pages.
 MATCH_EVERY = timedelta(minutes=5)
 MATCH_BOUND = timedelta(minutes=30)
+# The same two for execution's timed lone-leg check, which runs on a thread of its own.
+LONE_LEG_EVERY = timedelta(minutes=5)
+LONE_LEG_BOUND = timedelta(minutes=15)
+# The longest a strategy may let a lone leg stand before it pages. The run stops no sooner than
+# 30 minutes past the close, so 10 minutes are left for the check's last records.
+LONE_LEG_MOST = timedelta(minutes=20)
 # How far back a reader looks for the newest match record, from the run of a given day.
 MATCH_LOOK_BACK = timedelta(days=14)
 
@@ -367,6 +387,24 @@ class MatchRecord(_Record):
     checked: int
     unmatched: int
     retiring: str
+    ran_at: datetime
+
+
+@dataclass(frozen=True)
+class LoneLegRun(_Record):
+    """One run of the timed lone-leg check, which an execution instance writes.
+
+    - `through` is the journal's newest entry the run read.
+    - `lone` is how many pairs the run judged as past their written time with
+      their legs filled in different shares.
+    - `ran_at` is when the run read the clock, before it read the journal.
+    """
+
+    format: int
+    deployment: str
+    run: str
+    through: int
+    lone: int
     ran_at: datetime
 
 

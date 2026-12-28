@@ -139,6 +139,7 @@ from ithildinruntime.execution.brokers.prices import StoredPrices
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.close import CloseStage
 from ithildinruntime.execution.lease import MARGIN, PERIOD
+from ithildinruntime.execution.lone_leg import LoneLegCheck
 from ithildinruntime.execution.matched import NewestMatch
 from ithildinruntime.execution.recover import RecoverStage
 from ithildinruntime.execution.runner import Runner
@@ -451,6 +452,19 @@ class ExecutionWorker:
             release=release,
             config_hashes=dict(hashes),
         )
+        # The timed lone-leg check, on a thread of its own. A backtest's clock jumps from one
+        # decision to the next, and monitoring reads no job's age there, so it runs none.
+        self._lone_leg: LoneLegCheck | None = None
+        if mode != Mode.BACKTEST:
+            self._lone_leg = LoneLegCheck(
+                self.account,
+                storage,
+                clock,
+                strategies=table.strategies,
+                decisions=decisions,
+                deployment=deployment,
+                run=run,
+            )
         self._watch = SyncWatch(
             lambda alarm: self.account.alarm(alarm, lambda: None),
             process,
@@ -571,6 +585,10 @@ class ExecutionWorker:
         `execution/sync_thread.py` says. Once the loop ends, the worker waits
         for it at most `_SYNC_JOIN` seconds before the last settle.
 
+        The timed lone-leg check runs on a third thread from the same moment, as
+        `execution/lone_leg.py` says. The worker waits for no run of it, since it
+        journals nothing and the next process judges the same pairs again.
+
         An answer of a broker's that the journal has not taken is known to this
         process alone. So the worker pages before its last tries, naming each
         entry it owes. One that still cannot be stored alarms again, naming each
@@ -595,6 +613,10 @@ class ExecutionWorker:
             target=self._sync, args=(loop, ending), name="execution-sync", daemon=True
         )
         sync.start()
+        if self._lone_leg is not None:
+            threading.Thread(
+                target=self._lone_legs, args=(loop, ending), name="execution-lone-leg", daemon=True
+            ).start()
         try:
             loop.run()
         finally:
@@ -619,6 +641,14 @@ class ExecutionWorker:
             return ending.is_set()
 
         SyncThread(self.sync, self._watch, wait=wait, ending=ending.is_set).run()
+
+    def _lone_legs(self, loop: ReceiveLoop, ending: threading.Event) -> None:
+        """Run the timed lone-leg check once the loop has started, until the process ends."""
+        while not loop.wait_started(1.0):
+            if ending.is_set():
+                return
+        if self._lone_leg is not None:
+            self._lone_leg.run(ending.wait)
 
     def _start(self, loop: ReceiveLoop, ending: threading.Event) -> None:
         """Run the start's lookups once the loop has started, and page any fault they meet."""

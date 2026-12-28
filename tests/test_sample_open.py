@@ -816,21 +816,12 @@ def test_an_alarm_not_built_refuses_and_names_its_issue(world: World, monkeypatc
     ]
 
 
-def test_the_first_sample_alone_opens_without_the_alarms_it_may(world: World, monkeypatch) -> None:
-    _alarms(monkeypatch, OpeningAlarm("A lone leg", waits_on=7, first_may_open=True))
-    code, out, _ = world.open("--check")
-    assert code == ithildin.DONE and "The first sample may open without it" in out
-    _ended_sample(world)
-    code, out, _ = world.open("--check")
-    assert code == ithildin.REFUSED and "the alarm 'A lone leg' is not built" in refusals(out)[0]
-
-
 def test_the_alarms_this_release_holds_refuse_by_the_issues_they_wait_on(
     world: World, monkeypatch
 ) -> None:
     _alarms(monkeypatch, *OPENING_ALARMS)
     _, out, _ = world.open("--check")
-    waits = [one for one in OPENING_ALARMS if one.waits_on is not None and not one.first_may_open]
+    waits = [one for one in OPENING_ALARMS if one.waits_on is not None]
     assert refusals(out) == [
         f"refuses: the alarm {one.row!r} is not built, which issue #{one.waits_on} does"
         for one in waits

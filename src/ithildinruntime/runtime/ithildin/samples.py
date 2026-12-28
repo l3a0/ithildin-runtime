@@ -214,7 +214,7 @@ def sample_open(
             "whether every running release reads the opening",
             lambda: check(tools.store, account, ["sample_opened"], tools.github, tools.now()),
         )
-        _alarms(answers, view)
+        _alarms(answers)
         for route_name, route in PAGE_ROUTES.items():
             answers.ask(
                 f"the {route_name} route",
@@ -825,20 +825,14 @@ def _gaps(answers: _Answers, registration: Registration) -> None:
         )
 
 
-def _alarms(answers: _Answers, view: View) -> None:
-    """Each alarm that must exist before an opening. The first sample may open without some."""
-    first = not view.samples
+def _alarms(answers: _Answers) -> None:
+    """Each alarm that must exist before an opening."""
     built = 0
     for alarm in OPENING_ALARMS:
         if alarm.waits_on is None:
             built += 1
             if alarm.tests_alone:
                 answers.note(f"no drill can fire the alarm {alarm.row!r}. {alarm.tests_alone} does")
-        elif alarm.first_may_open and first:
-            answers.note(
-                f"the alarm {alarm.row!r} is not built, which issue #{alarm.waits_on} does. The "
-                "first sample may open without it"
-            )
         else:
             answers.refuses(
                 f"the alarm {alarm.row!r} is not built, which issue #{alarm.waits_on} does"

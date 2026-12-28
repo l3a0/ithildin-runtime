@@ -46,6 +46,7 @@ from ithildinruntime.core import (
 from ithildinruntime.core import OutputFile as File
 from ithildinruntime.monitoring import (
     JOB_UNREAD,
+    LONE_LEG_CHECK_LATE,
     MATCH_LATE,
     REPLAY_LATE,
     REPORT_FIGURE,
@@ -599,12 +600,46 @@ def test_a_shadow_worker_runs_the_report_and_pages_a_late_one(world: World) -> N
     result = world.decide(plan.decisions[-1].at)
     assert result.halt is None and world.channel.pings == 1
     # No supervisor stored a match record of this run either, and no comparison of Friday's
-    # session with its replay, so the outcome match and the comparison page too.
+    # session with its replay, so the outcome match and the comparison page too. Neither did
+    # execution store a run of its lone-leg check.
     assert [a.row for a in world.channel.alarms] == [
         REPORT_LATE.row,
         MATCH_LATE.row,
+        LONE_LEG_CHECK_LATE.row,
         REPLAY_LATE.row,
     ]
+
+
+@pytest.mark.parametrize(
+    ("mode", "watched"),
+    [(Mode.SHADOW, True), (Mode.PAPER, True), (Mode.LIVE, True), (Mode.BACKTEST, False)],
+)
+def test_monitoring_reads_the_lone_leg_checks_age_wherever_a_broker_trades(
+    world: World, mode: Mode, watched: bool
+) -> None:
+    """At each decision entry and each ping-only entry alike."""
+    from ithildinruntime.monitoring import LoneLegJob
+    from ithildinruntime.runtime.monitoring_worker import MonitoringWorker
+
+    made = MonitoringWorker(
+        mode=mode,
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        timer=world.timer,
+        clock=None,
+        plan=plan_of(THURSDAY),
+        deployment=DEPLOYMENT,
+        table=TABLE,
+        record=world.lines.append,
+    )
+    readers = [made.handlers[MONITORING_STAGE]]
+    if watched:
+        assert made.watch is not None
+        readers.append(made.watch._ping_only)  # noqa: SLF001
+    for reader in readers:
+        jobs = () if reader._jobs is None else reader._jobs._jobs  # noqa: SLF001
+        assert any(isinstance(job, LoneLegJob) for job in jobs) is watched
 
 
 def test_a_shadow_workers_ping_only_entry_pages_a_late_report(world: World) -> None:
@@ -630,6 +665,7 @@ def test_a_shadow_workers_ping_only_entry_pages_a_late_report(world: World) -> N
     assert [a.row for a in world.channel.alarms] == [
         REPORT_LATE.row,
         MATCH_LATE.row,
+        LONE_LEG_CHECK_LATE.row,
         REPLAY_LATE.row,
     ]
     assert world.channel.pings == 1

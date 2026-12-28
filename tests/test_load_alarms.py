@@ -613,10 +613,12 @@ def test_a_refused_load_page_on_the_tick_withholds_a_ping_only_entry_due_on_it(
     rather than the run's stop landing over a page nobody saw."""
     from ithildinruntime.core import (
         RUN_RECORD_FORMAT,
+        LoneLegRun,
         MatchRecord,
         PingEntry,
         decode,
         encode,
+        lone_leg_key,
         match_key,
         ping_entry_key,
         sha256_of,
@@ -625,11 +627,14 @@ def test_a_refused_load_page_on_the_tick_withholds_a_ping_only_entry_due_on_it(
     ping = datetime(2026, 12, 25, 20, 40, tzinfo=UTC)
     world = World(tmp_path)
     world.timer.at = ping
-    # The supervisor's outcome match ran a minute before, so its own job owes no page.
+    # The supervisor's outcome match and execution's lone-leg check ran a minute before, so
+    # neither job owes a page.
     ran = ping - timedelta(minutes=1)
     made_record = MatchRecord(RUN_RECORD_FORMAT, DEPLOYMENT, "2026-12-25", 0, 0, 0, "nothing", ran)
     data = encode(made_record)
     world.store.create(match_key(DEPLOYMENT, "2026-12-25", ran), data, sha256_of(data))
+    data = encode(LoneLegRun(RUN_RECORD_FORMAT, DEPLOYMENT, "2026-12-25", 0, 0, ran))
+    world.store.create(lone_leg_key(DEPLOYMENT, "2026-12-25", ran), data, sha256_of(data))
     world.channel.refuse = True
     plan = Plan(
         format=1,

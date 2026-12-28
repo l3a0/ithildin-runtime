@@ -43,6 +43,8 @@ __all__ = [
     "LEASE_TAKEN",
     "LEGS_STAND",
     "LONE_LEG",
+    "LONE_LEG_STANDS",
+    "LONE_LEG_UNTIMED",
     "LOSS_FIRED",
     "LOSS_PAST",
     "MATCH_STALE",
@@ -299,6 +301,26 @@ CLOSE_LEG_OPEN = Kind(
     ),
 )
 LONE_LEG = Kind("execution.lone-leg", _FILL, "A lone leg after the close", STATUS, Clears.BY_MODE)
+# The check a written time after a first fill halts nothing, so nobody needs to clear either page.
+LONE_LEG_STANDS = Kind(
+    "execution.lone-leg-stands",
+    _FILL,
+    "A lone leg a written time after its pair's first fill",
+    step=(
+        f"{READ_REASON}. It names each leg. Trade neither leg by hand at the broker's console. The "
+        "platform sends no order of its own for the leg until a later decision, which plans from "
+        "what the account holds"
+    ),
+)
+LONE_LEG_UNTIMED = Kind(
+    "execution.lone-leg-untimed",
+    _FILL,
+    "A lone-leg time or bound is missing",
+    step=(
+        f"{READ_REASON}. It names the strategy and what is wrong. Until its file writes the time, "
+        "a lone leg of it pages at the longest time a file may write"
+    ),
+)
 # The page before the process's last tries, and the one after them, are two kinds, so a
 # pager never holds the outcome as a repeat of the attempt.
 PROCESS_ENDING = Kind(

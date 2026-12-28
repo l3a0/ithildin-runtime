@@ -135,8 +135,7 @@ marketlake seals a day at the close plus fifteen minutes, and runs its validatio
 battery after that. So the runtime may read the day's data before marketlake
 seals it, as a provisional read, and it checks that data twice: its own minimum
 checks before anything decides, and a comparison with the sealed day afterwards.
-The skeleton decides this way because it trades the close, so its fill lands on
-the close the backtest fills at.
+The skeleton decides this way because it trades the close.
 
 The figure below is a C4 dynamic diagram.
 
