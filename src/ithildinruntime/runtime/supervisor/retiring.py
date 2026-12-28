@@ -15,19 +15,21 @@ A session whose marks were refused is marked at its official close once a later
 session's stored bars hold it, so one refused quote leaves one session unmeasured
 and not each one after it.
 
-**One pass, in order**, for the sample each strategy is judged on: its newest one
+**One pass, in order**, for the sample each strategy is judged on: the newest one
 whose first session has come, ended or not. A sample opened for a later session
 leaves the one before it judged until then, and a session of the earlier one that
 nobody judged is judged before the newer one starts.
 
-1. A retired halt of an earlier sample is cleared. The `clear` names the person
-   whose opening released it.
-2. A registration that is missing, or is not the one the opening names, halts the
+1. A registration that is missing, or is not the one the opening names, halts the
    strategy, once in each run while that lasts.
-3. While the sample is open, what the journal already shows ends it: a trade the
-   broker made itself, and a limit a verdict read above its value at the opening.
-4. Each session not judged yet is judged, once and in order, as the next paragraph
-   says, so a session that reached a bound ends the sample before anything later.
+2. Each session not judged yet is judged, once and in order, as the next paragraph
+   says. A fall at the limit halts the strategy. Then the first of these ends an
+   open sample: an entry of that session or an earlier one, the fall, and the size.
+   The entry is a trade the broker made itself, or a verdict that read a limit above
+   its value at the opening.
+3. A retired halt of an earlier sample is cleared. The `clear` names the person
+   whose opening released it.
+4. An entry of a later session ends a sample still open.
 5. While the sample is still open, what holds now ends it: a declared end, a
    changed decision path, and a raised limit or lowered stress move in the caps.
 6. An end the journal holds gets its `ended.json` where it has none, and its page.
@@ -302,6 +304,9 @@ class Retiring:
         # A writer of its own, since each `Journal` that appends draws one.
         self._journal = Journal(store, account, secrets.token_hex(16))
         self._states: dict[str, SampleState] = {}
+        # The strategies whose newest record named no sample. It lasts the run, whose first judged
+        # session is the one that has others behind it.
+        self._lost_place: set[str] = set()
         self._owes = False
         # What this process has read once and cannot change under it, or has done.
         self._snapshots: dict[date, Snapshot | str] = {}
@@ -311,8 +316,7 @@ class Retiring:
         self._released: set[int] = set()
         self._recorded: set[int] = set()
         self._compared = False
-        # The caps the journal's verdicts kept, by their SHA-256 with the last entry that kept
-        # each, and the entry read through.
+        # The caps the journal's verdicts kept, with the entries that kept each.
         self._caps: GateCaps | None = None
 
     @property
@@ -330,7 +334,7 @@ class Retiring:
         self._states = {state.strategy: state for state in read_retiring(text)}
 
     def run(self) -> None:
-        """One pass over the newest sample of each strategy that opened one."""
+        """One pass over the sample judged for each strategy that opened one."""
         view = self._journal.view()
         if not view.samples:
             self._states, self._owes = {}, False
@@ -349,12 +353,19 @@ class Retiring:
         for seq, opened in view.samples.items():
             samples[opened.strategy].append((seq, opened))
         self._states = {name: one for name, one in self._states.items() if name in samples}
-        owes = False
+        owes = waits = False
         for strategy, opened_since in sorted(samples.items()):
-            for (seq, opened), until in self._followed_now(strategy, opened_since):
-                view, state = self._sample(view, seq, opened, until)
-                self._states[strategy] = state
+            try:
+                for (seq, opened), until in self._followed_now(strategy, opened_since):
+                    view, state = self._sample(view, seq, opened, until)
+                    self._states[strategy] = state
+            except _Waits:
+                # The next strategy's halt does not wait for this one's entry.
+                waits = True
+                continue
             owes = owes or self._due_today(view, state, opened)
+        if waits:
+            raise _Waits
         self._owes = owes
         return view
 
@@ -363,9 +374,10 @@ class Retiring:
 
         An entry of this check's between the two would take the number the order
         path is about to use, and it gives up the decision then, which can leave a
-        pair with one leg. So an entry waits for the next pass, seconds later, while a
-        halt, which takes no number, waits for nothing. An order left there longer
-        than `_SENDING_FOR` belongs to a process that died.
+        pair with one leg. So an entry waits for the next pass, seconds later. The
+        retired halt of a session takes no number and is written before any entry of
+        its own, and one strategy's wait holds back no other's halt. An order left
+        there longer than `_SENDING_FOR` belongs to a process that died.
         """
         return any(
             order.state in NOT_SENT
@@ -405,20 +417,21 @@ class Retiring:
         """
         strategy = opened.strategy
         state = self._states.get(strategy)
-        lost_place = state is None
+        if state is None:
+            self._lost_place.add(strategy)
         if state is None or state.opened != seq:
             state = SampleState(strategy, opened.registration, seq)
-        view = self._release(view, seq, opened)
         state, registration = self._registered(view, state, opened)
         self._states[strategy] = state
-        if self._open(view, seq):
-            view = self._ends(view, seq, self._journaled_cause(view, seq, opened))
+        cause = self._journaled_cause(view, seq, opened) if self._open(view, seq) else None
         due = self._to_judge(view, state, opened, until)
-        for day in due[-1:] if lost_place else due:
-            view, state = self._judge_one(view, state, opened, registration, day, due[-1])
+        for day in due[-1:] if strategy in self._lost_place else due:
+            view, state = self._judge_one(view, state, opened, registration, day, due[-1], cause)
             self._states[strategy] = state
+        view = self._release(view, seq, opened)
         if self._open(view, seq):
-            view = self._ends(view, seq, self._standing_cause(seq, opened, registration))
+            found = cause and cause[1:]
+            view = self._ends(view, seq, found or self._standing_cause(seq, opened, registration))
         return self._finish(view, state)
 
     # The registration
@@ -472,33 +485,45 @@ class Retiring:
 
     def _journaled_cause(
         self, view: View, seq: int, opened: SampleOpenedEntry
-    ) -> tuple[str, str] | None:
-        """What the journal shows has ended the sample already, whatever a session came to."""
+    ) -> tuple[date, str, str] | None:
+        """The first entry since the opening that ended the sample, by its session and cause.
+
+        It ends the sample before what that session or a later one came to, and
+        after what an earlier one did. An entry's session is the last one that had
+        opened when it was made, so one made after a close counts in that session.
+        """
         if self._caps is None:
             self._caps = GateCaps(self._journal, min(view.samples))
-        read = self._caps.since(seq, view.through.seq)
-        return self._limit_raised(seq, opened, read) or self._broker_traded(view, seq, opened)
+        found = list(self._broker_traded(view, seq, opened))
+        for at, caps in self._caps.since(seq, view.through.seq):
+            if (end := self._limit_raised(seq, opened, caps)) is not None:
+                found.append((at, *end))
+        if not found:
+            return None
+        at, end, reason = min(found)
+        return self._sessions.opened_by(self._built_at(at)).day, end, reason
 
     def _standing_cause(
         self, seq: int, opened: SampleOpenedEntry, registration: Registration | None
     ) -> tuple[str, str] | None:
         """What this release and the account's caps say now, after each session was judged."""
+        caps = self._caps_now()
         return (
             self._declared(registration)
             or self._path_changed(opened)
-            or self._limit_raised(seq, opened, self._caps_now())
+            or (None if caps is None else self._limit_raised(seq, opened, caps))
         )
 
-    def _caps_now(self) -> tuple[HardCaps, ...]:
-        """The account's caps, or none where the blob is missing or cannot be read.
+    def _caps_now(self) -> HardCaps | None:
+        """The account's caps, or `None` where the blob is missing or cannot be read.
 
         Such a blob ends nothing, since the gate refuses every order on it.
         """
         data = self._storage.find_blob(caps_key(self._account))
         try:
-            return () if data is None else (parse_caps(data, self._account),)
+            return None if data is None else parse_caps(data, self._account)
         except Halt:
-            return ()
+            return None
 
     def _declared(self, registration: Registration | None) -> tuple[str, str] | None:
         end = None if registration is None else load_end(self._folder, registration)
@@ -518,38 +543,33 @@ class Retiring:
         )
 
     def _limit_raised(
-        self, seq: int, opened: SampleOpenedEntry, found: Sequence[HardCaps]
+        self, seq: int, opened: SampleOpenedEntry, caps: HardCaps
     ) -> tuple[str, str] | None:
-        """A limit of the caps in `found` above its value at the opening."""
-        if not found:
-            return None
+        """A limit of `caps` above its value at the opening."""
         try:
             then = decode(opened.caps, HardCaps)
         except CodecError as error:
             raise Halt(f"the caps entry {seq} keeps are none this release reads: {error}") from None
         config = self._strategies.get(opened.strategy)
         traded = config.instruments if config is not None else ()
-        for caps in found:
-            if raised := _raised(then, caps, traded):
-                return RAISED_LIMIT, f"{', '.join(raised)} went past its value at the opening"
-        if any(caps.stress_move < then.stress_move for caps in found):
+        if raised := _raised(then, caps, traded):
+            return RAISED_LIMIT, f"{', '.join(raised)} went past its value at the opening"
+        if caps.stress_move < then.stress_move:
             return LOWERED_STRESS, "the stress move fell below its value at the opening"
         return None
 
     def _broker_traded(
         self, view: View, seq: int, opened: SampleOpenedEntry
-    ) -> tuple[str, str] | None:
+    ) -> Iterator[tuple[int, str, str]]:
+        """Each entry since the opening that brought in the broker's own trade of the strategy."""
         for number, one in view.outside_fills.items():
             entry = one.entry
             if view.releases.get(number, "") is not None:
                 # The owner has not confirmed it, so it is no trade yet and holds the account.
                 continue
             if number > seq and entry.strategy == opened.strategy and entry.source == SOURCE_BROKER:
-                return BROKER_TRADE, (
-                    f"the broker traded {opened.strategy} itself, which entry {number} brought "
-                    "in, so the sample has no verdict"
-                )
-        return None
+                said = f"the broker traded {opened.strategy} itself, which entry {number} brought"
+                yield number, BROKER_TRADE, f"{said} in, so the sample has no verdict"
 
     # A session's judging
 
@@ -600,14 +620,19 @@ class Retiring:
         registration: Registration | None,
         last: date,
         known: date,
+        cause: tuple[date, str, str] | None,
     ) -> tuple[View, SampleState]:
-        """Judge the session `last`, where stored bars through `known` may hold a missing mark."""
+        """Judge the session `last`, where stored bars through `known` may hold a missing mark.
+
+        `cause` is what the journal shows ended the sample, with its session. A
+        retired halt goes first, since it waits for no order and an entry may.
+        """
         strategy = opened.strategy
         days = self._span(opened, last)
         # What `positions` reads may be newer than this view, never older.
         view = self._journal.view()
         counts = self._count(view, state.opened, strategy, days)
-        found = counts if isinstance(counts, str) else None
+        found, retired = counts if isinstance(counts, str) else None, False
         state = replace(state, judged=last, sessions=len(days))
         if not isinstance(counts, str):
             state = replace(state, trades=counts.trades, decided=counts.decided)
@@ -630,23 +655,33 @@ class Retiring:
             )
             assert registration is not None
             limit = registration.retiring.fall
-            if any(day.fall >= limit for day in result.days):
-                view, state = self._retire(view, state, opened)
+            retired = any(day.fall >= limit for day in result.days)
         else:
             state = replace(state, unmeasured=state.unmeasured + 1, why=found)
+        if retired:
+            # The key comes from the opening's own time, so each pass finds the one halt it raised.
+            at = self._built_at(state.opened)
+            self._halt(view, strategy, RETIRED, _fell(state), at)
+        if cause is not None and cause[0] <= last and self._open(view, state.opened):
+            view = self._end(view, state.opened, *cause[1:])
+        if retired:
+            view, state = self._retire(view, state, opened)
         if registration is not None and self._open(view, state.opened):
             if (end := _size_reached(registration, state)) is not None:
                 view = self._end(view, state.opened, *end)
         # A lost registration has halted and paged already. Of several sessions missed in one
-        # pass, the one that reaches the number halts and the last one does, and no other, since
-        # each halt takes a clear of its own.
+        # pass, the one that reaches the number pages and the last one does, and no other.
         if found is not None and registration is not None:
             if state.unmeasured <= RETIRING_MISSES or last == known:
                 self._unmeasured(view, state, strategy)
         return view, state
 
     def _count(self, view: View, seq: int, strategy: str, days: Sequence[date]) -> _Counts | str:
-        """The positions, sessions and fills since entry `seq`, or why none can be told."""
+        """The positions, sessions and fills since entry `seq`, or why none can be told.
+
+        #914's command opens a sample only once the session before its first has
+        closed, so none of these comes before that first session.
+        """
         try:
             _ = view.book
             found = [
@@ -757,8 +792,6 @@ class Retiring:
         strategy, first, last = opened.strategy, days[0], days[-1]
         if registration is None:
             raise Halt(f"the registration {opened.registration} is lost")
-        if self._exposed(view, strategy):
-            self._read_after(last)
         # A fill after `last`, on a session still to be judged, is held out of both sides.
         inside = [fill for fill in fills if self._sessions.opened_by(fill.at).day <= last]
         later: dict[InstrumentId, list[Decimal]] = defaultdict(list)
@@ -770,6 +803,8 @@ class Retiring:
             one: exact_total(f"the shares of {one}", (shares.get(one, _ZERO), *later.get(one, ())))
             for one in {*shares, *later}
         }
+        if any(held.values()) or self._working(view, strategy):
+            self._read_after(last)
         marks = _Marks(
             known,
             (fill.instrument for fill in inside),
@@ -799,7 +834,11 @@ class Retiring:
     def _exposed(self, view: View, strategy: str) -> bool:
         """Whether the strategy holds a share or has an order that has left."""
         shares = view.book.positions_by_strategy.get(strategy, {})
-        return any(shares.values()) or any(
+        return any(shares.values()) or self._working(view, strategy)
+
+    def _working(self, view: View, strategy: str) -> bool:
+        """Whether an order of the strategy's has left and not ended."""
+        return any(
             order.intent.strategy == strategy and order.state not in NOT_SENT
             for order in view.live.values()
         )
@@ -817,28 +856,24 @@ class Retiring:
             )
             return
         reason = f"{said}, for {state.unmeasured} sessions in a row: {state.why}"
-        at = self._sessions.session(state.judged).close
-        self._halt(view, strategy, UNMEASURED, reason, at)
+        # The key comes from where the row of missed sessions starts, so one row holds one halt,
+        # and a new one only after a clear.
+        start = state.measured or self._span(view.samples[state.opened], state.judged)[0]
+        self._halt(view, strategy, UNMEASURED, reason, self._sessions.session(start).close)
         self._page(
             RETIRE_UNMEASURED,
             strategy,
             f"{reason}. A halt holds {strategy}, so it sends no new order. {self._book(strategy)}. "
-            f"{who(self._mode)}, with `ithildin halt clear` once the missing input is found",
+            f"{who(self._mode)}, with `ithildin halt clear` once that input is back",
         )
 
     def _retire(
         self, view: View, state: SampleState, opened: SampleOpenedEntry
     ) -> tuple[View, SampleState]:
-        """Halt the strategy as retired, end the sample while it is open, and page once."""
+        """End a halted strategy's sample while it is open, or page once where it had ended."""
         strategy, seq = opened.strategy, state.opened
-        reason = (
-            f"{strategy}'s net result fell from its peak by the limit of {state.limit} that the "
-            f"registration {opened.registration} names, or by more"
-        )
-        # The key comes from the opening's own time, so each pass finds the one halt it raised.
-        self._halt(view, strategy, RETIRED, reason, self._built_at(seq))
         if self._open(view, seq):
-            return self._end(view, seq, RETIRED, reason), state
+            return self._end(view, seq, RETIRED, _fell(state)), state
         if state.retired or self._ended(view, seq)[1].cause == RETIRED:
             return view, state
         self._page(
@@ -1103,6 +1138,13 @@ def _closed_trade(
 def _raised_at(firing: str) -> datetime:
     """The UTC second a halt's id carries."""
     return datetime.strptime(firing.split("-")[-2], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+
+
+def _fell(state: SampleState) -> str:
+    return (
+        f"{state.strategy}'s net result fell from its peak by the limit of {state.limit} that the "
+        f"registration {state.registration} names, or by more"
+    )
 
 
 def _size_reached(registration: Registration, state: SampleState) -> tuple[str, str] | None:

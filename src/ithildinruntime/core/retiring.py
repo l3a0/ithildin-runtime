@@ -1,4 +1,4 @@
-"""Where the retiring check stands with each strategy's newest sample, as its record holds it.
+"""Where the retiring check stands with the sample it judges for each strategy.
 
 The supervisor's retiring check compares a strategy's fall with the limit its
 registration names, once for each session. docs/architecture/06-runtime.md's
@@ -15,8 +15,8 @@ nothing. A change to it is a change to a limit.
 
 Three words name what the check does in a halt's key or in a `sample_ended` entry.
 
-1. `RETIRED` is the cause of the halt at the limit, and of the end it makes. No
-   `ithildin halt clear` ends that halt.
+1. `RETIRED` is the cause of the halt at the limit, and of the end it makes.
+   `RETIRED_STANDS` says what ends that halt.
 2. `UNMEASURED` is the cause of the halt after `RETIRING_MISSES`.
 3. `REGISTRATION_LOST` is the cause of the halt on a registration that is
    missing, or is not the one the opening names.
@@ -64,7 +64,7 @@ _RETIRED = f"supervisor-{RETIRED}-"
 
 @dataclass(frozen=True)
 class SampleState(_Record):
-    """Where the check stands with the sample a strategy opened last, which may have ended.
+    """Where the check stands with the sample it judged last for a strategy, ended or not.
 
     - `opened` is the number of its `sample_opened` entry, and `registration` its
       registration's name.

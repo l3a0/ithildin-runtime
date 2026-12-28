@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -177,7 +177,7 @@ class SendWorld(RecoverWorld):
     # What the send stage's wait does beyond counting, such as the servers' first answers.
     on_wait: Callable[[], None] | None = None
     # The newest match record's reader, or `None` for an account that reads none.
-    matched: Callable[[date], MatchRecord | None] | None = None
+    matched: Callable[[datetime], MatchRecord | None] | None = None
 
     def __post_init__(self) -> None:
         super().__post_init__()

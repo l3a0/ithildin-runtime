@@ -913,7 +913,7 @@ Once the send stage has a result for a session's last decision, the day ends in 
 2. Execution stores `after_close.json`, naming each order the session's decisions and closes planned as settled or still open, and then the stage's result.
 3. Monitoring reads that result, a halt included, and writes the session's daily report once, under `monitoring/report/`. It shows the reconciliation the read found, or the reason the read halted, and five figures it reads from the account's journal and the session's last decision's stored inputs, as `monitoring/report.py` lists them. A part it cannot read shows as missing and pages, except a figure missing by construction on a backtest or shadow, and its own halt pages too, since monitoring's stage never reads this row's result. It also compares the journal's checkpoints with the entries, and pages what differs, as [How the daily report checks each checkpoint](08-crosscutting-concepts.md#how-the-daily-report-checks-each-checkpoint) says. Each later entry reads whether the report was written, as [What a missing daily report pages](#what-a-missing-daily-report-pages) says.
 4. The supervisor's outcome match judges each request of the session once it leaves flight, thirty minutes after the close for an order on the close, or thirty minutes after the next session's close for one the broker still holds working, as [The outcome match and the retiring check](#the-outcome-match-and-the-retiring-check) says. On shadow an order on the close is still working here, and the evening step after marketlake's sweep fills it, as [After the sweep, on shadow](#after-the-sweep-on-shadow) says.
-5. The supervisor stores the run's stop once every stage, these two and the comparison with a replay of the same day included, has a result for every decision, every blob a stored halt names is stored, the run's end has passed, monitoring has recorded each ping-only entry and the outcome match has run at or after thirty minutes past the close, as design.md's [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says.
+5. The supervisor stores the run's stop once every stage, these two and the comparison with a replay of the same day included, has a result for every decision, every blob a stored halt names is stored, the run's end has passed, monitoring has recorded each ping-only entry, the outcome match has run at or after thirty minutes past the close, and the retiring check has judged the session of each strategy with a sample, as design.md's [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says.
 
 At a session's other decisions the stage reads nothing and stores its result at once, since the session's last decision reads. Recover's row follows this stage within a plan, so in a backtest a later session's first read of the broker comes after it. In shadow, paper and live a run is one session, and the next one starts the next morning, after this run's stop or its stall an hour after the close. Monitoring's own stage reads none of its results, so no decision's ping waits for the close, and the daily report reads them in a row of its own. A read that halts still lets the stop be stored, as [When the read after the close goes wrong](#when-the-read-after-the-close-goes-wrong) says, unless its halt names a blob storage does not hold.
 
@@ -1224,7 +1224,7 @@ A mark taken at the last decision is not a mark at the close, which is what the 
 
 ##### When a session is judged
 
-Each session is judged once, after its read after the close has stored a result, so that day's fills are in. The run's stop waits for it. A session nobody judged, such as one whose supervisor died, is judged at the next start, before any worker is released. Several such sessions are judged one at a time, oldest first, each on its own counts and its own fall and with no trade or fill of a later one, so the bound reached first is the one that ends the sample. The `MatchRecord` keeps the last session judged, so a halt a person cleared does not come back for that session.
+Each session is judged once, after its read after the close has stored a result, so that day's fills are in. The run's stop waits for it. A session nobody judged, such as one whose supervisor died, is judged at the next start, before any worker is released, unless [an entry has to wait](#in-what-order-the-check-writes). Several such sessions are judged one at a time, oldest first, each on its own counts and its own fall and with no trade or fill of a later one, so the bound reached first is the one that ends the sample. What the journal shows ended it, such as a trade the broker made itself, counts from the session of its entry, which is the last one that had opened when the entry was made. The `MatchRecord` keeps the last session judged, so a halt a person cleared does not come back for that session.
 
 **Table:** What judging a session leads to
 
@@ -1235,7 +1235,9 @@ Each session is judged once, after its read after the close has stored a result,
 | An input is missing: a mark, the read after the close, a cost term, or a journal that holds an unmatched fill or one in dispute nobody has cleared | Records why the session was not measured and pages, and one such session alone halts nothing. The second such session in a row, `RETIRING_MISSES`, halts the strategy as `retiring_unmeasured` |
 | The registration is missing, or is not the file the opening names | Halts the strategy as `registration_lost` at the start that finds it, once in each run while that lasts, and pages. An ended sample of a strategy this release no longer runs, with no position and no order out, halts nothing |
 
-Where the supervisor was off for several sessions, each session it cannot measure counts toward the two, and the second one and the last one each raise a halt. Where it lost its own place too, such as after a rollback, they count as one, because the check cannot tell how many it had already judged.
+Where the supervisor was off for several sessions, each session it cannot measure counts toward the two. A row of such sessions holds one halt, however long it runs, and a session missed after a person cleared it raises another. Where it lost its own place too, such as after a rollback, they count as one and only the last is judged, because the check cannot tell how many it had already judged. The sample's cause can then be a later one's.
+
+A strategy this release no longer runs states no cost terms, so its fall is not measured while it still holds a position. Its sample has ended, it sends no order, and the check pages each session and holds it.
 
 ##### What ends a sample
 
@@ -1262,21 +1264,21 @@ The caps are read from the account's caps blob and from every verdict journaled 
 | What covered the session's decision | Does it count |
 | --- | --- |
 | Nothing | Yes |
-| A person's switch-off, or a person's pull of the kill switch | Yes, so a pause a person starts cannot stretch the sample. It ends no sample and counts as no override |
+| A person's switch-off, or a pull of the kill switch, whoever made it | Yes, so a pause a person starts cannot stretch the sample. It ends no sample and counts as no override |
 | A halt of the whole account, or the loss stop | No, from the first decision after it was raised to the clear that released it |
 | A halt of the strategy, or [an old record](#when-execution-refuses-orders-on-an-old-record) execution refused its orders on | No, unless a person had switched the strategy off as well |
 
-Every session counts toward the longest span. A trade the broker made itself ends the sample only once the owner has confirmed that the trade was the broker's own.
+Every session counts toward the longest span. A session whose fall could not be measured counts toward the size as well, so a sample can end on its size there, and a fall at the limit found later still halts the strategy. A trade the broker made itself ends the sample only once the owner has confirmed that the trade was the broker's own.
 
 ##### In what order the check writes
 
 Each pass looks for ends in this order, and the first it finds is the sample's cause.
 
-1. What the journal already shows: a verdict whose caps stood above the opening's, then a trade the broker made itself.
-2. Each session still to judge, oldest first: the fall, then the counts.
+1. Each session still to judge, oldest first: what the journal shows of that session or an earlier one, then the fall, then the counts. The journal shows a verdict whose caps stood above the opening's, or a trade the broker made itself.
+2. What the journal shows of a later session.
 3. What stands now: a declared end, the decision path, and the caps.
 
-A pass that finds an order on its way to the broker writes no journal entry for the samples, and the next tick goes on from there. A halt takes no number in the journal, so it is written at once. An order is on its way from its `intent` entry until its `sending` entry, and an entry written between the two would make execution give the order up. An `intent` more than five minutes old holds nothing back, because the process that wrote it has died.
+A pass that finds an order on its way to the broker writes no journal entry for that strategy's samples, and the next tick goes on from there. A session's `retired` halt takes no number in the journal, so it is written before any entry of that session, and another strategy's wait never holds it back. A session after one whose entry waits is judged on the pass that writes the entry, at most five minutes later. An order is on its way from its `intent` entry until its `sending` entry, and an entry written between the two would make execution give the order up. An `intent` more than five minutes old holds nothing back, because the process that wrote it has died.
 
 A pass can die between any two writes, so the next pass has to finish the rest without doing anything twice.
 
@@ -1310,12 +1312,11 @@ The supervisor runs both checks, so a supervisor that died leaves nothing to sto
 | At most twenty-five minutes old | Plans | Sends |
 | Over twenty-five and at most thirty minutes old | Refuses each strategy's new orders | Sends |
 | Over thirty minutes old, `MATCH_BOUND`, or none in the fourteen days before | Refuses each strategy's new orders | Refuses the order |
-| Stamped more than a minute ahead of this machine's clock | Refuses each strategy's new orders | Refuses the order |
 | One that cannot be read | Halts the decision | Halts the decision |
 
-The plan asks for five minutes more, `PLAN_MARGIN`, because a pair's second order can go minutes after its first. Without them a record could go stale between the two and leave half a pair. A record stamped ahead says that one of two clocks is wrong, so its age is not known. The decision's stored result says why each order was refused.
+The plan asks for five minutes more, `PLAN_MARGIN`, because a pair's second order can go minutes after its first. Without them a record could go stale between the two and leave half a pair. A record stamped more than a minute ahead of this machine's clock was written while one of two clocks was wrong, so execution passes over it and asks the newest of the rest, until its own clock reaches that stamp. The price is that such a record can then stand, for thirty minutes, for a supervisor that has died since. The decision's stored result says why each order was refused.
 
-Execution pages once for each record that goes stale. It stores no halt and cancels nothing, so orders go again as soon as the supervisor records a run, or, after a record stamped ahead, once this machine's clock passes that stamp. A limit on how many times a session that may happen waits, because it has never happened yet. The price is that a dead supervisor also refuses an order that would close a position. A backtest and a replay read no record, because no supervisor runs beside them.
+Execution pages once for each record that goes stale. It stores no halt and cancels nothing, so orders go again as soon as the supervisor records a run. A limit on how many times a session that may happen waits, because it has never happened yet. The price is that a dead supervisor also refuses an order that would close a position. A backtest and a replay read no record, because no supervisor runs beside them.
 
 #### When the match cannot run
 

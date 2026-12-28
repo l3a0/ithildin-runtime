@@ -104,7 +104,7 @@ from ithildinruntime.runtime.supervisor.alarms import (
     raised,
 )
 from ithildinruntime.runtime.supervisor.match import Match
-from ithildinruntime.runtime.supervisor.retiring import NOTHING
+from ithildinruntime.runtime.supervisor.retiring import NOTHING, _Waits
 from tests.support import gates
 from tests.support.journals import (
     ACCOUNT,
@@ -139,6 +139,7 @@ DAYS = [one.day for one in SESSIONS.between(FIRST, date(2026, 12, 31))]
 NAME = "chan-1"
 (CONFIG,) = load_strategies(STRATEGIES, [CHAN])
 PATH = decision_path_version(CONFIG)
+OTHER = "zz_other"
 LIMIT = Decimal(450)
 CENT = Decimal("0.01")
 
@@ -559,15 +560,21 @@ def test_2_a_missed_session_past_its_limit_retires_once_its_close_is_read(sample
     assert sample.halts(RETIRED) and sample.state.fall == 0
 
 
+def _clear(sample: Sample) -> None:
+    """Clear the strategy's one halt, on caps that ask for no release blob of the owner's."""
+    _asks_for_a_release(sample, False)
+    (key,) = sample.store.list(strategy_halts_prefix(ACCOUNT, CHAN), None)
+    firing = f"{CHAN}/{key.rsplit('/', 1)[1].removesuffix('.json')}"
+    add(sample.journal, ClearEntry(firing, None, "looked at", BY), sample.at)
+
+
 def test_2_a_halt_a_person_cleared_does_not_come_back_for_the_same_session(
     sample: Sample,
 ) -> None:
     sample.play(DAYS[0], 1000, 1)
     _no_mark(sample, DAYS[1])
     _no_mark(sample, DAYS[2])
-    (key,) = sample.store.list(strategy_halts_prefix(ACCOUNT, CHAN), None)
-    firing = f"{CHAN}/{key.rsplit('/', 1)[1].removesuffix('.json')}"
-    add(sample.journal, ClearEntry(firing, None, "the quote is back", BY), sample.at)
+    _clear(sample)
     sample.start(DAYS[2])
     sample.tick(DAYS[2])
     assert len(sample.halts()) == 1
@@ -627,6 +634,17 @@ def test_2_a_lost_registration_of_a_strategy_with_nothing_left_to_judge_halts_no
     assert sample.halts() == [] and sample.paged(REGISTRATION_MISSING) == []
 
 
+def test_2_a_registration_lost_after_the_sample_ended_halts_a_strategy_still_followed(
+    sample: Sample,
+) -> None:
+    sample.play(DAYS[0], 1000, 1)
+    add(sample.journal, SampleEndedEntry(sample.opened, "declared", "the owner's"), sample.at)
+    (sample.folder / f"{NAME}.toml").unlink()
+    sample.start(DAYS[1])
+    (halt,) = sample.halts()
+    assert halt.cause == REGISTRATION_LOST and len(sample.paged(REGISTRATION_MISSING)) == 1
+
+
 def test_2_a_place_lost_to_a_rollback_counts_as_one_session(sample: Sample) -> None:
     sample.play(DAYS[0], 1000, 1)
     for key in [k for k in sample.store.blobs if "/match/" in k]:
@@ -650,6 +668,15 @@ def test_2_a_dropped_strategy_still_holding_reads_its_missing_costs_as_no_measur
     sample.play(DAYS[1], 1000)
     assert CHAN in sample.state.why and sample.state.unmeasured == 1
     assert _cause(sample) == "decision_path" and len(sample.records()) > made
+
+
+def test_2_a_dropped_strategy_whose_book_cannot_be_read_is_still_judged(sample: Sample) -> None:
+    sample.play(DAYS[0], 1000, 1)
+    sample.strategies = ()
+    sample.play(DAYS[1], 1000)
+    assert _cause(sample) == "decision_path"
+    _in_dispute(sample, DAYS[2])
+    assert sample.state.judged == DAYS[2] and sample.state.unmeasured == 1
 
 
 def test_2_an_order_still_out_needs_the_read_after_the_close(sample: Sample) -> None:
@@ -799,14 +826,131 @@ def test_3_the_first_sessions_missed_count_each_where_a_record_names_the_sample(
     sample.snapshot(day, 1000)
     sample.trade(day, 1, 1000)
     sample.start(DAYS[3])
-    assert sample.state.unmeasured == 3 and len(sample.halts(UNMEASURED)) == 2
+    assert sample.state.unmeasured == 3 and len(sample.halts(UNMEASURED)) == 1
 
 
-def test_3_many_missed_sessions_raise_two_halts_and_not_one_each(sample: Sample) -> None:
+def test_3_a_row_of_missed_sessions_holds_one_halt_until_a_person_clears_it(
+    sample: Sample,
+) -> None:
     sample.play(DAYS[0], 1000, 1)
-    sample.start(DAYS[9])
-    assert sample.state.unmeasured == 8 and len(sample.halts(UNMEASURED)) == 2
+    sample.start(DAYS[7])
+    assert sample.state.unmeasured == 6 and len(sample.halts(UNMEASURED)) == 1
+    # The first alone, the one that reached the number and the last.
     assert len(sample.paged()) == 3
+    _no_mark(sample, DAYS[7])
+    assert len(sample.halts(UNMEASURED)) == 1 and len(sample.paged()) == 4
+    _clear(sample)
+    _no_mark(sample, DAYS[8])
+    assert len(sample.halts(UNMEASURED)) == 2
+
+
+def test_3_a_row_after_a_measured_session_holds_a_halt_of_its_own(sample: Sample) -> None:
+    sample.play(DAYS[0], 1000, 1)
+    stated = sample.schedule
+    for count, day in ((1, 1), (2, 4)):
+        _no_costs(sample, DAYS[day])
+        _no_costs(sample, DAYS[day + 1])
+        assert len(sample.halts(UNMEASURED)) == count
+        sample.schedule = stated
+        sample.play(DAYS[day + 2], 1000)
+        assert sample.state.unmeasured == 0
+
+
+def test_3_a_row_from_an_opening_on_a_day_with_no_session_halts_the_strategy(
+    tmp_path: Path,
+) -> None:
+    made = Sample(tmp_path, open_it=False)
+    sunday = DAYS[1] - timedelta(days=1)
+    assert sunday not in SESSIONS.sessions
+    made.open(session=sunday)
+    made.start(DAYS[1])
+    made.trade(DAYS[1], 1, 1000)
+    made.start(DAYS[3])
+    assert made.state.unmeasured == 2 and len(made.halts(UNMEASURED)) == 1
+
+
+def _brokers(sample: Sample, day: date) -> None:
+    made = fill(f"theirs-{day}", "b-theirs", 1, 1000, at=sample.at)
+    bring_in(sample.journal, made, source="broker", at=sample.at)
+
+
+def _raise_read(sample: Sample, day: date) -> None:
+    _under(sample, day, replace(sample.caps, max_gross=Decimal(2000)))
+
+
+@pytest.mark.parametrize("later", [_brokers, _raise_read])
+@pytest.mark.parametrize("bound", [RETIRED, "registered_size"])
+def test_3_what_a_later_session_journaled_takes_no_end_from_a_bound_reached_before_it(
+    tmp_path: Path, later: Callable[[Sample, date], None], bound: str
+) -> None:
+    retires = bound == RETIRED
+    made = Sample(tmp_path, registered=60 if retires else 1, least_trades=1, most_trades=60)
+    made.play(DAYS[0], 1000, 1)
+    # Nobody judged this evening, on which the sample came to its bound.
+    _missed(made, DAYS[1], 1000 - LIMIT if retires else 1000, 0 if retires else -1)
+    made.at = made.decided(DAYS[2])
+    later(made, DAYS[2])
+    made.start(DAYS[3])
+    assert _cause(made) == bound
+
+
+def test_3_an_entry_of_an_earlier_session_ends_the_sample_before_a_later_ones_size(
+    tmp_path: Path,
+) -> None:
+    made = Sample(tmp_path, registered=1, least_trades=1, most_trades=60)
+    made.play(DAYS[0], 1000, 1)
+    _missed(made, DAYS[1], 1000)
+    made.at = SESSIONS.session(DAYS[1]).close
+    _brokers(made, DAYS[1])
+    _missed(made, DAYS[2], 1000, -1)
+    made.start(DAYS[3])
+    assert _cause(made) == "broker_trade"
+
+
+def test_3_the_first_entry_that_ends_a_sample_names_the_cause(tmp_path: Path) -> None:
+    """The first missed evening reached the size too, and the second held more of each cause."""
+    made = Sample(tmp_path, registered=1, least_trades=1, most_trades=60)
+    made.play(DAYS[0], 1000, 1)
+    # Each verdict from here on read a raised limit.
+    made.caps = replace(made.caps, max_gross=Decimal(2000))
+    _missed(made, DAYS[1], 1000, -1)
+    made.at = made.decided(DAYS[2]) - timedelta(minutes=1)
+    _brokers(made, DAYS[2])
+    _missed(made, DAYS[2], 1000, 1)
+    made.start(DAYS[3])
+    assert _cause(made) == "raised_limit"
+
+
+def test_3_a_session_that_held_nothing_needs_no_read_for_a_later_ones_shares(
+    sample: Sample,
+) -> None:
+    sample.start(DAYS[0])
+    for day in DAYS[:2]:
+        sample.plan(day)
+        sample.snapshot(day, 1000)
+        sample.trade(day, 0, 1000)
+    _missed(sample, DAYS[2], 1000, 1)
+    sample.start(DAYS[3])
+    assert sample.state.unmeasured == 0 and sample.paged() == []
+
+
+def test_3_a_place_lost_stays_lost_until_a_session_is_judged(sample: Sample) -> None:
+    sample.play(DAYS[0], 1000, 1)
+    for key in [k for k in sample.store.blobs if "/match/" in k]:
+        old = decode(sample.store.blobs[key], MatchRecord)
+        sample.store.blobs[key] = encode(replace(old, retiring="nothing: an older release"))
+    live = sample.match(DAYS[4])
+    sample.at = SESSIONS.session(DAYS[4]).close - timedelta(hours=6)
+    judged, live._retiring._judge_one = live._retiring._judge_one, _unanswered
+    with pytest.raises(StoreUnavailable):
+        live.run(record=True)
+    live._retiring._judge_one = judged
+    live.run(record=True)
+    assert sample.state.unmeasured == 1 and sample.halts() == []
+
+
+def _unanswered(*given: object) -> None:
+    raise StoreUnavailable("k", "the store did not answer")
 
 
 def test_3_a_missed_session_is_judged_without_a_later_ones_fills(sample: Sample) -> None:
@@ -866,7 +1010,10 @@ def test_3_an_earlier_samples_last_session_is_judged_before_the_newer_one_starts
     assert len(sample.journal.view().clears) == 1
 
 
-def test_3_a_pass_waits_while_an_order_is_on_its_way_to_the_broker(sample: Sample) -> None:
+@pytest.mark.parametrize("approved", [False, True], ids=["intent", "verdict"])
+def test_3_a_pass_waits_while_an_order_is_on_its_way_to_the_broker(
+    sample: Sample, approved: bool
+) -> None:
     """An entry between an order's `intent` and its `sending` would make the send give it up."""
     from ithildinruntime.journal import IntentEntry
 
@@ -876,6 +1023,10 @@ def test_3_a_pass_waits_while_an_order_is_on_its_way_to_the_broker(sample: Sampl
     order = planned(1, 1, at=at)
     seq = sample.decide(day, order)
     add(sample.journal, IntentEntry(seq, order), at)
+    if approved:
+        kept = encode(sample.caps)
+        said = replace(verdict(order.client_order_id), caps=kept, caps_sha256=sha256_of(kept))
+        add(sample.journal, said, at)
     sample.write_caps(replace(sample.caps, max_gross=Decimal(1001)))
     assert sample.live is not None
     sample.live.run()
@@ -890,7 +1041,10 @@ def test_3_a_pass_waits_while_an_order_is_on_its_way_to_the_broker(sample: Sampl
     assert len(sample.paged(REGISTRATION_MISSING)) == 1 and sample.ends() == []
     file.write_bytes(kept)
     # One left there by a process that died holds nothing back for long.
-    sample.at += timedelta(minutes=5)
+    sample.at = at + timedelta(minutes=5) - timedelta(microseconds=1)
+    sample.live.run()
+    assert sample.ends() == [] and sample.live.owes
+    sample.at = at + timedelta(minutes=5)
     sample.live.run()
     assert _cause(sample) == "raised_limit"
 
@@ -901,6 +1055,103 @@ def test_3_a_pass_waits_while_an_order_is_on_its_way_to_the_broker(sample: Sampl
 def _round_trip(sample: Sample, first: int) -> None:
     sample.play(DAYS[first], 1000, 1)
     sample.play(DAYS[first + 1], 1000, -1)
+
+
+def _on_its_way(sample: Sample, day: date) -> None:
+    """An order between its `intent` and its `sending`, at the time the clock reads."""
+    from ithildinruntime.journal import IntentEntry
+
+    order = planned(1, 1, at=sample.decided(day))
+    add(sample.journal, IntentEntry(sample.decide(day, order), order), sample.at)
+
+
+def test_3_a_retired_halt_waits_for_no_entry_of_its_session(sample: Sample) -> None:
+    """The caps a verdict read end the sample, so the fall's halt has another cause's entry."""
+    sample.play(DAYS[0], 1000, 1)
+    sample.plan(DAYS[1])
+    sample.snapshot(DAYS[1], 1000 - LIMIT)
+    sample.at = sample.decided(DAYS[1])
+    _raise_read(sample, DAYS[1])
+    sample.after_close(DAYS[1])
+    sample.at = SESSIONS.session(DAYS[2]).close - timedelta(hours=7)
+    _on_its_way(sample, DAYS[2])
+    live = sample.match(DAYS[2])
+    live.run(record=True)
+    assert len(sample.halts(RETIRED)) == 1 and sample.ends() == [] and live.owes
+    sample.at += timedelta(minutes=5)
+    live.run()
+    assert len(sample.halts(RETIRED)) == 1 and _cause(sample) == "raised_limit"
+
+
+def test_3_a_missed_session_pages_once_though_a_later_ones_entry_waits(sample: Sample) -> None:
+    sample.play(DAYS[0], 1000, 1)
+    _missed(sample, DAYS[2], 1000 - LIMIT)
+    sample.at = SESSIONS.session(DAYS[3]).close - timedelta(hours=7)
+    _on_its_way(sample, DAYS[3])
+    live = sample.match(DAYS[3])
+    live.run(record=True)
+    live.run()
+    assert sample.ends() == [] and len(sample.halts(RETIRED)) == 1
+    assert len(sample.paged(RETIRE_MISSED)) == 1
+
+
+def test_3_another_strategys_newer_sample_does_not_say_this_one_trades_on(
+    sample: Sample,
+) -> None:
+    sample.play(DAYS[0], 1000, 1)
+    _hand_over(sample)
+    sample.play(DAYS[1], 1000 - LIMIT)
+    (page,) = sample.paged(RETIRE_REACHED)
+    assert "`ithildin halt clear` refuses this halt" in page and "trades on" not in page
+
+
+def _hand_over(sample: Sample) -> None:
+    """The sample ends and another strategy's opens, since an account holds one open at a time.
+
+    The other's registration is in no folder, so the check halts that strategy.
+    """
+    add(sample.journal, SampleEndedEntry(sample.opened, "declared", "the owner's"), sample.at)
+    caps = encode(sample.caps)
+    opened = SampleOpenedEntry("gone", "a" * 64, OTHER, PATH, FIRST, caps, sha256_of(caps), BY)
+    add(sample.journal, opened, sample.at)
+
+
+def test_3_one_strategys_wait_holds_back_no_other_strategys_halt(sample: Sample) -> None:
+    sample.strategies = (CONFIG, replace(CONFIG, name=OTHER))
+    _hand_over(sample)
+    live = sample.match(DAYS[0])
+    judged = live._retiring._sample
+
+    def waits(view: object, seq: int, opened: SampleOpenedEntry, until: date) -> object:
+        if opened.strategy == CHAN:
+            raise _Waits
+        return judged(view, seq, opened, until)
+
+    live._retiring._sample = waits
+    sample.at = SESSIONS.session(DAYS[0]).close - timedelta(hours=6)
+    live.run(record=True)
+    assert sample.store.list(strategy_halts_prefix(ACCOUNT, OTHER), None) and live.owes
+
+
+@pytest.mark.parametrize("same", [False, True], ids=["another entry", "the same end"])
+def test_9_an_entry_another_writer_beat_is_viewed_again_and_never_written_twice(
+    sample: Sample, same: bool
+) -> None:
+    live = sample.match(DAYS[0])
+    sample.at = SESSIONS.session(DAYS[0]).close - timedelta(hours=6)
+    sample.write_caps(replace(sample.caps, max_gross=Decimal(1001)))
+    beat: list[int] = []
+
+    def between(view: object) -> bool:
+        # Asked after the view and before the write, which is where another writer can land.
+        if not beat:
+            ended = SampleEndedEntry(sample.opened, "raised_limit", "another process's")
+            beat.append(add(sample.journal, ended if same else read(sample.at), sample.at))
+        return False
+
+    live._retiring._sending = between
+    live.run(record=True)
+    assert beat and [one.cause for one in sample.ends()] == ["raised_limit"]
 
 
 @pytest.mark.parametrize("bound", ["registered", "most_trades"])
@@ -997,26 +1248,28 @@ def _firing(sample: Sample, day: date) -> str:
     return key.rsplit("/", 1)[1].removesuffix(".json")
 
 
+@pytest.mark.parametrize("needs", [False, True], ids=["released", "the owner's release missing"])
 def test_4_a_session_the_accounts_halt_or_loss_stop_covers_is_no_part_of_the_size(
-    sample: Sample,
+    sample: Sample, needs: bool
 ) -> None:
-    _asks_for_a_release(sample, False)
+    _asks_for_a_release(sample, needs)
     sample.play(DAYS[0], 1000)
     firing = _firing(sample, DAYS[1])
     sample.play(DAYS[1], 1000)
     assert (sample.state.decided, sample.state.sessions) == (1, 2)
     add(sample.journal, ClearEntry(firing, None, "the book agrees", BY), sample.at)
     sample.play(DAYS[2], 1000)
-    # The clear lets the later session count, and the one it covered stays out.
-    assert sample.state.decided == 2
+    # A clear that releases the halt lets the later session count, and the covered one stays out.
+    counted = 1 if needs else 2
+    assert sample.state.decided == counted
     stop = StopFiredEntry("a" * 32, None, None, None, None, "the day's loss read past it")
     fired = add(sample.journal, stop, sample.at)
     add(sample.journal, StopStoredEntry(fired, '"tag"'), sample.at)
     sample.play(DAYS[3], 1000)
-    assert sample.state.decided == 2
+    assert sample.state.decided == counted
     add(sample.journal, StopClearedEntry(fired, "looked at", BY), sample.at)
     sample.play(DAYS[4], 1000)
-    assert (sample.state.decided, sample.state.sessions) == (3, 5)
+    assert (sample.state.decided, sample.state.sessions) == (1 if needs else 3, 5)
 
 
 def test_4_a_session_a_persons_kill_switch_covers_counts(sample: Sample) -> None:
@@ -1228,7 +1481,7 @@ def test_8_a_switch_off_keeps_the_sample_its_count_and_a_held_positions_result(
     made.start(day)
     made.plan(day)
     made.snapshot(day, 900)
-    # A halt, not a person, switched the strategy off here, such as the loss stop.
+    # A halt of the strategy, and no person, kept it off here.
     made.trade(day, 0, 900, off=(CHAN,))
     made.after_close(day)
     made.tick(day)
@@ -1368,7 +1621,7 @@ def test_a_page_names_no_position_quantity_or_order(sample: Sample) -> None:
     assert len(sample.paged()) == 2
     for page in sample.paged():
         assert not any(name in page for name in orders)
-        assert not re.search(r"(?<![\w.-])7(?![\w.-])", page) and "share" not in page
+        assert not re.search(r"(?<![\w.-])7(?![.-]?\w)", page) and "share" not in page
 
 
 def test_every_pass_that_cannot_finish_leaves_no_fresh_record(sample: Sample) -> None:

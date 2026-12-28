@@ -2522,7 +2522,27 @@ def test_a_retired_halt_is_named_at_a_start_with_no_command_to_clear_it(world: W
     (alarm,) = world.alarms()
     assert f"{CHAN} is still held by a halt no clear has released" in alarm
     assert f"{CHAN}/supervisor-retired-" in alarm and "newer registration" in alarm
+    assert "is retired, which `ithildin halt clear` refuses" in alarm
     assert "for each halt" not in alarm
+
+
+def test_a_retired_halt_beside_another_strategys_keeps_the_others_command(world: World) -> None:
+    world.opened()
+    world.ran()
+    both = {CHAN: (BeforeClose(20),), OTHER: (BeforeClose(20),)}
+    folder = world.root / "strategies"
+    folder.mkdir()
+    for strategy in both:
+        shutil.copyfile(STRATEGIES / f"{CHAN}.toml", folder / f"{strategy}.toml")
+    table = deployment_table(Deployment(DEPLOYMENT, ACCOUNT, both), folder)
+    for strategy, cause in ((CHAN, "retired"), (OTHER, "unclean_shutdown")):
+        key = strategy_halt_key(ACCOUNT, strategy, "supervisor", cause, DECIDED[TODAY], 1)
+        world.put(key, b"{}")
+    world.supervisor(table=table, schedules=both).run(TODAY)
+    (alarm,) = [one for one in world.alarms() if "is still held by a halt" in one]
+    command, _, refused = alarm.partition(" for each halt")
+    assert f"--account {ACCOUNT} <id> --reason <why>`" in command
+    assert f"{OTHER}/supervisor-unclean_shutdown-" in refused and "is retired" in refused
 
 
 def test_a_retired_halt_the_supervisor_cleared_names_the_owners_command(world: World) -> None:

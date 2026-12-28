@@ -682,7 +682,11 @@ def run_execution(
                 executions=worker.executions,
                 # A backtest runs no outcome match, so it keeps no record whose age could be read.
                 matched=(
-                    (lambda day: newest_match(worker.store, worker.deployment, worker.mode, day))
+                    (
+                        lambda by: newest_match(
+                            worker.store, worker.deployment, worker.mode, by.date(), by
+                        )
+                    )
                     if measured
                     else None
                 ),

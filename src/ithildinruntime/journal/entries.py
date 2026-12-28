@@ -708,8 +708,8 @@ class ClearEntry:
     nothing of, which releases nothing that does not stand, and an unmatched
     entry or a fill in dispute counts only the clears journaled after it.
     `runtime.ithildin`'s `halt clear` builds one, and so does
-    `runtime.supervisor.retiring` for a retired strategy's halt, once a newer
-    registration's sample opens, with that opening's person as `by`.
+    `runtime.supervisor.retiring` for a retired strategy's halt, once the first
+    session of a newer registration's sample has come, with that opening's person as `by`.
     """
 
     firing: str

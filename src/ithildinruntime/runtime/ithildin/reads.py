@@ -488,7 +488,7 @@ def _strategies(read: _Reader, account: Account, view: View | None, now: datetim
 
 
 def _samples(read: _Reader, account: Account, view: View | None, now: datetime) -> None:
-    """The newest sample of each strategy, open or ended, with where the retiring check stands.
+    """Each strategy's newest sample, and an earlier one the retiring check still judges.
 
     The counts and the fall are the newest match record's, so they are as of the
     last session it judged. An open sample's are `interim`, since nothing is
@@ -507,8 +507,10 @@ def _samples(read: _Reader, account: Account, view: View | None, now: datetime) 
         record = None
     states = {one.opened: one for one in read_retiring(record.retiring)} if record else {}
     ends = {end.opened: (seq, end) for seq, end in reversed(list(view.sample_ends.items()))}
-    newest = {opened.strategy: (seq, opened) for seq, opened in view.samples.items()}
-    for strategy, (seq, opened) in sorted(newest.items()):
+    newest = {opened.strategy: seq for seq, opened in view.samples.items()}
+    shown = {seq for seq in view.samples if seq in states} | set(newest.values())
+    for strategy, seq in sorted((view.samples[seq].strategy, seq) for seq in shown):
+        opened = view.samples[seq]
         said = f"sample {opened.registration} of {strategy}: "
         if seq in ends:
             at, end = ends[seq]

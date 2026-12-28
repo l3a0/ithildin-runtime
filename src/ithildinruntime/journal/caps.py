@@ -1,4 +1,4 @@
-"""The hard caps each `verdict` of an account was judged under, by the entry that last names them.
+"""The hard caps each `verdict` of an account was judged under, by the entries that name them.
 
 A `verdict` keeps the canonical bytes of the caps the gate read, so a cap that
 was raised and lowered again between two reads of the blob still shows here. The
@@ -22,20 +22,26 @@ class GateCaps:
     def __init__(self, journal: Journal, after: int) -> None:
         self._journal = journal
         self._read = after
-        self._caps: dict[str, tuple[int, HardCaps]] = {}
+        self._caps: dict[str, tuple[list[int], HardCaps]] = {}
 
-    def since(self, seq: int, through: int) -> tuple[HardCaps, ...]:
+    def since(self, seq: int, through: int) -> list[tuple[int, HardCaps]]:
         """Each version of the caps a verdict numbered above `seq` names, read up to `through`.
 
+        Each comes with the number of the first such verdict.
         An entry whose caps this release cannot decode raises `Halt`.
         """
         if through > self._read:
             for entry in self._journal.read(after=self._read):
                 record = record_of(entry)
                 if isinstance(record, VerdictEntry):
-                    self._caps[record.caps_sha256] = (entry.seq, self._decoded(entry.seq, record))
+                    caps = self._decoded(entry.seq, record)
+                    self._caps.setdefault(record.caps_sha256, ([], caps))[0].append(entry.seq)
                 self._read = entry.seq
-        return tuple(caps for last, caps in self._caps.values() if last > seq)
+        return [
+            (min(one for one in numbers if one > seq), caps)
+            for numbers, caps in self._caps.values()
+            if numbers[-1] > seq
+        ]
 
     def _decoded(self, seq: int, record: VerdictEntry) -> HardCaps:
         if (known := self._caps.get(record.caps_sha256)) is not None:

@@ -8,21 +8,26 @@ before the plan, before the gate and before the broker call. One exactly
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from ithildinruntime.core import (
     MATCH_BOUND,
     MatchRecord,
+    Mode,
     StoreUnavailable,
     StrategyEnd,
+    encode,
+    match_key,
+    newest_match,
 )
 from ithildinruntime.core.storage import STORE_OUTAGE
 from ithildinruntime.execution import matched
 from ithildinruntime.execution.alarms import MATCH_STALE
-from ithildinruntime.execution.matched import MATCH_AHEAD, PLAN_MARGIN, MatchAge
+from ithildinruntime.execution.matched import PLAN_MARGIN, MatchAge
 from ithildinruntime.runtime import entry
+from tests.support.journals import Memory
 from tests.support.send_world import CHAN, SendWorld
 from tests.support.sim_world import FULL, GLD, USO, close_of
 
@@ -37,13 +42,13 @@ class Records:
 
     ran_at: datetime | None
     error: Exception | None = None
-    asked: list[date] = field(default_factory=list)
+    asked: list[datetime] = field(default_factory=list)
 
-    def __call__(self, day: date) -> MatchRecord | None:
-        self.asked.append(day)
+    def __call__(self, by: datetime) -> MatchRecord | None:
+        self.asked.append(by)
         if self.error is not None:
             raise self.error
-        if self.ran_at is None:
+        if self.ran_at is None or self.ran_at > by:
             return None
         return MatchRecord(1, "shadow", "2026-12-01", 1, 0, 0, "nothing", self.ran_at)
 
@@ -61,13 +66,13 @@ def _stale(made: SendWorld) -> list[str]:
 @pytest.mark.parametrize(
     ("age", "goes"),
     [
-        (MATCH_BOUND - PLAN_MARGIN, True),
+        (timedelta(minutes=25), True),
         # Fresh now, and not for as long as the plan's orders may take to go.
-        (MATCH_BOUND - PLAN_MARGIN + STEP, False),
-        (MATCH_BOUND + STEP, False),
+        (timedelta(minutes=25) + STEP, False),
+        (timedelta(minutes=30) + STEP, False),
         # Stamped ahead of this clock, by as much as two clocks may differ and by more.
-        (-MATCH_AHEAD, True),
-        (-MATCH_AHEAD - STEP, False),
+        (timedelta(minutes=-1), True),
+        (timedelta(minutes=-1) - STEP, False),
         (None, False),
     ],
     ids=["inside", "inside the margin", "past", "just ahead", "ahead", "none stored"],
@@ -90,12 +95,12 @@ def test_a_record_goes_stale_between_the_plan_and_the_first_order() -> None:
     records = Records(None)
     made = _world(records)
     # Fresh for the margin at the plan, and a minute past it no longer.
-    records.ran_at = made.clock.now() - MATCH_BOUND + PLAN_MARGIN
+    records.ran_at = made.clock.now() - timedelta(minutes=25)
     planned = made.clock.now()
 
     def before(number: int, op: str, key: str) -> None:
         if op == "create" and key.startswith("journal/") and made.kinds()[-1:] == ["decision"]:
-            made.clock.at = planned + PLAN_MARGIN + STEP
+            made.clock.at = planned + timedelta(minutes=5) + STEP
 
     made.store.before = before
     outcome = made.outcome(made.send_attempt())
@@ -135,7 +140,7 @@ def test_the_bound_is_met_exactly_and_the_store_is_read_only_past_it() -> None:
     records, clock, paged = Records(ran), _Clock(ran), []
     age = MatchAge(records, clock, paged.append)  # type: ignore[arg-type]
     assert age.stale(_tries) is None and len(records.asked) == 1  # type: ignore[arg-type]
-    clock.at = ran + MATCH_BOUND
+    clock.at = ran + timedelta(minutes=30)
     assert age.stale(_tries) is None and len(records.asked) == 1  # type: ignore[arg-type]
     clock.at += timedelta(microseconds=1)
     for _ in range(3):
@@ -147,8 +152,41 @@ def test_the_bound_is_met_exactly_and_the_store_is_read_only_past_it() -> None:
     clock.at += MATCH_BOUND + STEP
     assert age.stale(_tries) is not None and len(paged) == 2  # type: ignore[arg-type]
     records.ran_at = clock.at + timedelta(hours=1)
-    assert "still to come" in (age.stale(_tries) or "")  # type: ignore[arg-type]
-    assert len(paged) == 3 and "once this machine's clock passes that time" in paged[2].reason
+    assert "have no record" in (age.stale(_tries) or "")  # type: ignore[arg-type]
+    assert len(paged) == 3 and "its clock or this one is wrong" in paged[2].reason
+    # A clock set back leaves the record already read ahead of it.
+    records.ran_at = clock.at
+    assert age.stale(_tries) is None  # type: ignore[arg-type]
+    clock.at -= timedelta(hours=1)
+    assert age.stale(_tries) is not None  # type: ignore[arg-type]
+
+
+def test_a_record_stamped_ahead_is_passed_over_for_the_newest_of_the_rest() -> None:
+    store, at = Memory(), datetime(2026, 12, 1, 19, 40, tzinfo=UTC)
+    run = "2026-12-01"
+    for ran in (at - 2 * STEP, at - STEP, at + timedelta(hours=3)):
+        made = MatchRecord(1, "shadow", run, 1, 0, 0, "nothing", ran)
+        store.create(match_key("shadow", run, ran), encode(made), "")
+    found = newest_match(store, "shadow", Mode.SHADOW, at.date(), at)
+    assert found is not None and found.ran_at == at - STEP
+    newest = newest_match(store, "shadow", Mode.SHADOW, at.date())
+    assert newest is not None and newest.ran_at == at + timedelta(hours=3)
+    assert newest_match(store, "shadow", Mode.SHADOW, at.date(), at - timedelta(hours=1)) is None
+
+
+def test_orders_go_on_the_newest_correct_record_beside_one_stamped_ahead() -> None:
+    store, at = Memory(), datetime(2026, 12, 1, 19, 40, tzinfo=UTC)
+    run = "2026-12-01"
+    for ran in (at - timedelta(minutes=5), at + timedelta(minutes=5)):
+        made = MatchRecord(1, "shadow", run, 1, 0, 0, "nothing", ran)
+        store.create(match_key("shadow", run, ran), encode(made), "")
+    paged: list[object] = []
+    age = MatchAge(
+        lambda by: newest_match(store, "shadow", Mode.SHADOW, by.date(), by),
+        _Clock(at),  # type: ignore[arg-type]
+        paged.append,
+    )
+    assert age.stale(_tries) is None and paged == []  # type: ignore[arg-type]
 
 
 def test_one_stale_record_pages_once_though_the_plan_asks_more_of_it_than_the_order_does() -> None:
@@ -195,7 +233,7 @@ def test_the_entry_point_hands_execution_the_record_of_its_deployment(
     tmp_path, monkeypatch, measured: bool
 ) -> None:
     from ithildinruntime.adapters import HistoryClock
-    from ithildinruntime.core import Mode, Plan
+    from ithildinruntime.core import Plan
     from tests.test_entry_points import DEPLOYMENT, Run
 
     run = Run(tmp_path, tmp_path / "lake")
@@ -218,6 +256,6 @@ def test_the_entry_point_hands_execution_the_record_of_its_deployment(
     if not measured:
         assert seen["matched"] is None
         return
-    day = date(2026, 11, 25)
-    seen["matched"](day)
-    assert asked == [(worker.store, worker.deployment, worker.mode, day)]
+    by = datetime(2026, 11, 25, 19, 40, tzinfo=UTC)
+    seen["matched"](by)
+    assert asked == [(worker.store, worker.deployment, worker.mode, by.date(), by)]

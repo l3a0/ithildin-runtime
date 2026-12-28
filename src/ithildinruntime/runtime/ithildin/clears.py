@@ -106,13 +106,12 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
 
     It refuses a decision's result key, a firing no list of the account's open
     firings shows, a halt over a capture not yet stored or whose blob it cannot
-    read, a clear while the newest run holds a restart cap's record, as
-    `_capped` says, the halt of a retired strategy, which only a newer
-    registration's opening ends, an account whose hard caps are missing or unreadable, and the hold
-    after an unclean stop until the outcome match has run since the hold was
-    written and judged past it, as `_matched_past_hold` says. On an
-    account whose caps set `release_needs_blob` it writes the owner's release
-    blob first.
+    read, a clear while the newest run holds a restart cap's record, as `_capped`
+    says, the halt of a retired strategy before the supervisor has journaled its own
+    clear of it, an account whose hard caps are missing or unreadable, and the hold
+    after an unclean stop until the outcome match has run since the hold was written
+    and judged past it, as `_matched_past_hold` says. On an account whose caps set
+    `release_needs_blob` it writes the owner's release blob first.
     """
     firing = given.strip()
     if (result := _RESULT.fullmatch(firing)) is not None:

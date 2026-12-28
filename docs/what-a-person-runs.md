@@ -191,7 +191,7 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
 
    - whether the kill switch is pulled, and when, and each of its entries by name, with each pull's reason and its stored time and journal entry, or the tool's time marked as not journaled. It ends with 1 where the entries cannot be read, or where the journal says a pull stands under a name the body lacks
    - which strategies are switched off, and the reason the newest `strategy_off` gives
-   - the newest registered sample of each strategy: open since which session, with the word interim, or ended and why. Beside it stand the last session [the retiring check](architecture/06-runtime.md#the-retiring-check) judged, the trades and sessions so far against their bounds, the fall against its limit, and how many sessions in a row it could not measure
+   - the newest registered sample of each strategy: open since which session, with the word interim, or ended and why. Beside it stand the last session [the retiring check](architecture/06-runtime.md#the-retiring-check) judged, the trades and sessions so far against their bounds, the fall against its limit, and how many sessions in a row it could not measure. An earlier sample the check still judges shows on a line of its own
    - whether a loss stop has fired, why, and the `ithildin stop clear` that clears it. It leaves out a firing a process holds and could not store, which that process's own halt names. Where `stop.json` holds no firing of the account, the line says so, because execution then holds a close after a broker's trade too
    - who holds the account's lease, and when it expires
    - every open halt, with its reason, its age, why it still holds, and the `ithildin halt explain` that shows it

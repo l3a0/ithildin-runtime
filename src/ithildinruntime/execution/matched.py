@@ -5,7 +5,9 @@ The supervisor runs both and stores one `MatchRecord` for the two, at least ever
 for good, or whose requests are being lost, would then trade on with nothing to
 stop it. So each order is refused while the newest record is older than
 `MATCH_BOUND`, which monitoring pages at too. One exactly that old is fresh, and
-one stamped more than `MATCH_AHEAD` past this clock is stale. Monitoring does not
+one stamped more than `MATCH_AHEAD` past this clock is passed over for the newest
+of the rest, until this clock reaches its stamp. Such a record can then stand for
+a supervisor that has died since, for `MATCH_BOUND` at most. Monitoring does not
 ask that, since a slow decision's record is stamped after the time it judges.
 
 Nothing is stored, so orders go again once a new record lands. It holds a
@@ -25,7 +27,7 @@ costs one list and one read each half hour rather than two an order.
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 
 from ithildinruntime.core import MATCH_BOUND, Alarm, Clock, MatchRecord
 
@@ -38,11 +40,12 @@ __all__ = ["MATCH_AHEAD", "PLAN_MARGIN", "MatchAge", "NewestMatch"]
 # every `MATCH_EVERY`, so only a supervisor that missed several is refused by it.
 PLAN_MARGIN = timedelta(minutes=5)
 # How far ahead of this clock a record may be stamped. One further ahead was written while one of
-# the two clocks was wrong, so its age says nothing.
+# the two clocks was wrong, so it is passed over until this clock comes this near its stamp.
 MATCH_AHEAD = timedelta(minutes=1)
 
-# The newest match record of the run of a day, or of one before it, or `None` where there is none.
-type NewestMatch = Callable[[date], MatchRecord | None]
+# The newest match record stamped by a time, of that day's run or one before it, or `None` where
+# there is none.
+type NewestMatch = Callable[[datetime], MatchRecord | None]
 
 
 class MatchAge:
@@ -66,7 +69,7 @@ class MatchAge:
         """
         now = self._clock.now()
         if not self._fresh(now, margin):
-            found = tries(lambda: self._newest(now.date()))
+            found = tries(lambda: self._newest(now + MATCH_AHEAD))
             ran_at = None if found is None else found.ran_at
             self._paged = self._paged and ran_at == self._ran_at
             self._ran_at = ran_at
@@ -74,23 +77,16 @@ class MatchAge:
             return None
         bound = (MATCH_BOUND - margin) // timedelta(minutes=1)
         ran = "have no record"
-        again = "once the supervisor records a new run. Find why its supervisor stopped"
         if self._ran_at is not None:
             ran = f"last ran at {self._ran_at.isoformat()}, more than {bound} minutes ago"
-            if self._ran_at > now:
-                ran = f"say they last ran at {self._ran_at.isoformat()}, which is still to come"
-                # The newest record is the one stamped last, so a correct one does not replace it.
-                again = (
-                    "once this machine's clock passes that time. Either this machine's clock or "
-                    "the supervisor's is wrong, so check both"
-                )
         why = f"the outcome match and the retiring check {ran}"
         if not self._paged:
             self._paged = True
             self._alarm(
                 MATCH_STALE(
                     f"{why}, so no strategy sends a new order. Nothing is stored and nothing was "
-                    f"cancelled, and orders go again {again}"
+                    "cancelled, and orders go again once the supervisor records a new run. Find "
+                    "why its supervisor stopped, or whether its clock or this one is wrong"
                 )
             )
         return why

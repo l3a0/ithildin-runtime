@@ -74,13 +74,14 @@ contract-suite run started on the run's day before the open is the run's own.
 
 `MATCH_EVERY` is how often the supervisor records a run of the outcome match
 while nothing new moves its position, and `MATCH_BOUND` how old the newest record
-may be when monitoring reads it at a decision or a ping-only entry. Six records
-fit inside the bound, so one write the store refused pages nothing.
+may be when monitoring reads it at a decision or a ping-only entry, and when
+execution reads it before an order. Six records fit inside the bound, so one
+write the store refused pages nothing.
 
 `newest_match` finds the newest such record of a deployment, in the run of a
 given day or one up to `MATCH_LOOK_BACK` before it. The supervisor's first match
-run of a process starts from it, and `ithildin halt clear` reads it before it
-clears a hold.
+run of a process starts from it, execution asks its age before an order, `ithildin
+halt clear` reads it before it clears a hold, and `ithildin status` shows it.
 
 `KILL_SWITCH_CANCELS` is how many cancels the kill switch's pass sends one order
 in one pull, a cancel the broker refused counting as one, before it leaves the
@@ -96,7 +97,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
 from .codec import CodecError, decode
-from .keys import match_keys, match_prefix, run_part
+from .keys import match_key, match_keys, match_prefix, run_part
 from .ports import BlobStore
 from .records import Mode, _Record
 from .sessions import BeforeClose, SessionTable, load_sessions, to_utc
@@ -353,9 +354,9 @@ class MatchRecord(_Record):
       none past it has. A request still in flight holds it below its entry.
     - `checked` is how many requests this run judged, and `unmatched` how many
       of those it found with no outcome, whose strategies it halted.
-    - `retiring` says where the retiring check left each strategy's newest
-      sample, in the text `core.retiring` writes and reads. An older release's
-      text reads as no place.
+    - `retiring` says where the retiring check left the sample it judges for
+      each strategy, in the text `core.retiring` writes and reads. An older
+      release's text reads as no place.
     - `ran_at` is when the run finished.
     """
 
@@ -369,16 +370,22 @@ class MatchRecord(_Record):
     ran_at: datetime
 
 
-def newest_match(store: BlobStore, deployment: str, mode: Mode, today: date) -> MatchRecord | None:
+def newest_match(
+    store: BlobStore, deployment: str, mode: Mode, today: date, by: datetime | None = None
+) -> MatchRecord | None:
     """The newest match record of the run of `today`, or of one up to `MATCH_LOOK_BACK` before.
 
     It reads each day's run from `today` back, and stops at the first that holds
-    a record. A store's error, and a record that is not one, are raised.
+    a record. With `by`, it passes over a record stamped after that time. A
+    store's error, and a record that is not one, are raised.
     """
     day = today
     while day >= today - MATCH_LOOK_BACK:
-        prefix = match_prefix(deployment, run_part(mode, day, day))
+        run = run_part(mode, day, day)
+        prefix = match_prefix(deployment, run)
         keys = match_keys(store.list(prefix, None), prefix)
+        if by is not None:
+            keys = [key for key in keys if key <= match_key(deployment, run, by)]
         if keys:
             return decode(store.get(keys[-1]), MatchRecord)
         day -= timedelta(days=1)

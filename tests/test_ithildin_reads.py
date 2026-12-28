@@ -368,6 +368,17 @@ def test_status_counts_a_sample_registered_in_sessions_by_the_ones_it_decided_in
     assert "with 19 of the 40 sessions it registered" in line and "in a row" not in line
 
 
+def test_status_shows_the_earlier_sample_the_check_still_judges() -> None:
+    store = _sampled(CHECKED, ended=True)
+    newer = SampleOpenedEntry(
+        "chan-2", "a" * 64, "drill_rest", "b" * 64, date(2026, 12, 7), b"{}", "c" * 64, BY
+    )
+    add(Journal(store, NAME, WRITER), newer)
+    first, second = lines_of(run(store, "status")[1], "sample ")
+    assert "sample chan-1 of drill_rest: ended" in first and "12.5000 below its peak" in first
+    assert "sample chan-2 of drill_rest: open since session 2026-12-07" in second
+
+
 def test_status_says_an_open_sample_nothing_has_checked() -> None:
     (line,) = lines_of(run(_sampled(), "status")[1], "sample ")
     assert line.endswith("interim. No check of it is recorded")

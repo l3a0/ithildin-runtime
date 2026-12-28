@@ -2670,7 +2670,7 @@ An arrow means "may import". The diagram draws four rules.
      - after a stop that left no clean-shutdown record, a halt in each strategy's halts folder and one `pause` journal entry, as `runtime/supervisor/hold.py` says;
      - where the run's halt cannot be stored, a halt in each strategy's halts folder that stands in for it, from which a later start of the same run stores the run's halt;
      - its outcome match records, under the run, and on a request with no recorded outcome a halt in that strategy's halts folder, as `runtime/supervisor/match.py` says;
-     - what the retiring check finds, as `runtime/supervisor/retiring.py` says: a halt in the strategy's halts folder, the `sample_ended` entry and the sample's `ended.json`, and a `clear` of a retired strategy's halt once a newer registration's sample opens;
+     - what the retiring check finds, as `runtime/supervisor/retiring.py` says: a halt in the strategy's halts folder, the `sample_ended` entry and the sample's `ended.json`, and a `clear` of a retired strategy's halt once the first session of a newer registration's sample has come;
      - the run's stop;
      - once the stop is stored, outside a backtest, each of the journal's checkpoints that is due and not there, as [What a start reads from the journal's checkpoints](08-crosscutting-concepts.md#what-a-start-reads-from-the-journals-checkpoints) says.
 

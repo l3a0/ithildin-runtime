@@ -570,8 +570,8 @@ class Supervisor:
                 words += f", the first standing of each strategy being {', '.join(ids)}"
             if retired:
                 words += (
-                    f". {', '.join(retired)} says its strategy is retired, which that command "
-                    f"refuses: {RETIRED_STANDS}"
+                    f". {', '.join(retired)} says its strategy is retired, which `ithildin halt "
+                    f"clear` refuses: {RETIRED_STANDS}"
                 )
             if strays:
                 words += (
