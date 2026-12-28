@@ -82,6 +82,8 @@ from .names import (
     is_sha256,
     shows_instrument,
 )
+from .page_routes import *  # noqa: F403
+from .page_routes import __all__ as _page_routes
 from .plan import (
     PLAN_FORMAT,
     BuiltPlan,
@@ -277,6 +279,7 @@ __all__ = [
     *_holding,
     *_keys,
     *_limits,
+    *_page_routes,
     *_ports,
     *_queue,
     *_quotes,

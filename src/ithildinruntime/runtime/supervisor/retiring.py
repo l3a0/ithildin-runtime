@@ -685,7 +685,7 @@ class Retiring:
     def _count(self, view: View, seq: int, strategy: str, days: Sequence[date]) -> _Counts | str:
         """The positions, sessions and fills since entry `seq`, or why none can be told.
 
-        #914's command opens a sample only once the session before its first has
+        `ithildin sample open` opens a sample only once the session before its first has
         closed, so none of these comes before that first session.
         """
         try:

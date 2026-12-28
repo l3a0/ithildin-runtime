@@ -12,14 +12,18 @@ sample reading as open.
 2. `ended.json` is a `SampleEnded`, which the supervisor stores after its
    `sample_ended` entry is in the journal, and which names that entry.
 
-#914 writes the first and `runtime.supervisor.retiring` the second. `open_samples` below
-reads both, for the promotion job through `runtime.sample` and for `ithildin pin set`,
-which may not import `runtime`.
+`ithildin sample open` writes the first, and `runtime.supervisor.retiring` the second.
+`open_samples` below reads both, for the promotion job through `runtime.sample` and for the
+`ithildin` tool, which may not import `runtime.sample`.
+
+An opening that stopped between its two writes, and whose session has since passed, can
+never be journaled. `ithildin sample withdraw` closes it with a `SampleNeverOpened` at
+`ended.json`, which names no entry because the journal holds none.
 
 A sample is open from the moment its `opened.json` is stored, and closed only by an
-`ended.json` that names the same registration and the journal entry that ended it. Any
-other state counts as open, because missing input means stop: a record that cannot be
-read, an end with no opening, and a key this release does not know.
+`ended.json` that names the same registration, and the journal entry that ended it or that
+the sample never opened. Any other state counts as open, because missing input means stop: a
+record that cannot be read, an end with no opening, and a key this release does not know.
 """
 
 from __future__ import annotations
@@ -37,6 +41,7 @@ __all__ = [
     "SAMPLE_FORMAT",
     "OpenSample",
     "SampleEnded",
+    "SampleNeverOpened",
     "SampleOpened",
     "open_samples",
     "replays_owed",
@@ -71,6 +76,22 @@ class SampleEnded:
     opened: int
     entry: int
     at: datetime
+
+
+@dataclass(frozen=True)
+class SampleNeverOpened:
+    """An opening no journal entry follows, which a person closed once its session had passed."""
+
+    format: int
+    account: str
+    registration: str
+    registration_sha256: str
+    # The newest entry of the journal, which held no opening of this registration.
+    through: int
+    at: datetime
+    # The ARN AWS's STS gave for the login that closed it, and why.
+    by: str
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -129,8 +150,8 @@ def _open(store: BlobStore, account: str, name: str, keys: list[str]) -> OpenSam
         return OpenSample(name, "its opening is another sample's or of another format", True)
     if last not in held:
         return OpenSample(name, "it has opened and has not ended")
-    ended = _record(store, last, SampleEnded)
-    if not isinstance(ended, SampleEnded):
+    ended = _record(store, last, SampleEnded, SampleNeverOpened)
+    if isinstance(ended, str):
         return OpenSample(name, f"its end could not be read: {ended}", True)
     if (ended.format, ended.account, ended.registration, ended.registration_sha256) != (
         SAMPLE_FORMAT,
@@ -139,18 +160,24 @@ def _open(store: BlobStore, account: str, name: str, keys: list[str]) -> OpenSam
         opened.registration_sha256,
     ):
         return OpenSample(name, "its end is another sample's or of another format", True)
+    if isinstance(ended, SampleNeverOpened):
+        return None
     if not 1 <= ended.opened < ended.entry:
         return OpenSample(name, "its end names no journal entry after its opening's", True)
     return None
 
 
-def _record[T](store: BlobStore, key: str, kind: type[T]) -> T | str:
-    """The record at `key`, or why it could not be read."""
+def _record[T](store: BlobStore, key: str, *kinds: type[T]) -> T | str:
+    """The record at `key`, as the first of `kinds` its fields are, or why it could not be read."""
     try:
-        return decode(store.get(key), kind)
+        data = store.get(key)
     except BlobMissing:
         return "it was listed and is gone"
     except StoreError as error:
         return error.answer
-    except CodecError:
-        return "it is not one this release reads"
+    for kind in kinds:
+        try:
+            return decode(data, kind)
+        except CodecError:
+            continue
+    return "it is not one this release reads"

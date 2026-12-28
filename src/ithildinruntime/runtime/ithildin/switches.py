@@ -61,6 +61,7 @@ from ithildinruntime.core import (
     SwitchPull,
     body_bytes,
     cancel_cutoff,
+    is_retired_firing,
     is_switch_name,
     kill_switch_key,
     off_switch_key,
@@ -808,10 +809,12 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
     """Journal `strategy_on` naming the `off.json` it deletes, then delete it on its tag.
 
     It refuses a strategy with an unreleased firing of a strategy halt, naming
-    each, and one with an order of a close at the broker or unanswered, since
-    its fill would land in the target the next decision reopens. Otherwise it
-    ends a close still under way, and says so. Nothing records a retired
-    strategy yet, so it says it did not check that.
+    each, other than a halt that retired it. Only a newer registration's opening
+    ends that one, and the opening needs the strategy switched on, so refusing
+    here would leave neither possible. It refuses one with an order of a close at
+    the broker or unanswered too, since its fill would land in the target the next
+    decision reopens, and a retired one still closing, since nothing would then
+    sell what is left. Otherwise it ends a close still under way, and says so.
     """
     _named(account, strategy, stopping=False)
     by = _caller(tools)
@@ -826,7 +829,7 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
             said = f", and entry {last[0]} switched it on, by {_who(last[1].by)}" if last else ""
             say(f"nothing to do: {strategy} is not off on {account.name}{said}")
             return
-        _no_halt(tools, account, strategy, view)
+        retired = _no_halt(tools, account, strategy, view)
         version = (strategy, stored.etag, stored.stored_at)
         done = _newest(
             view, StrategyOnEntry, lambda e, v=version: (e.strategy, e.off, e.stored_at) == v
@@ -835,6 +838,14 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
         ends = closing is not None and closing.left != () and not closing.declined
         if done is None:
             _no_close_order(account, strategy, view)
+            if retired and ends:
+                raise Refused(
+                    f"the close of what the broker's own trade left {strategy} is not done, and "
+                    f"{', '.join(retired)} retired it. A switch-on would end the close, and that "
+                    "halt then stops every order, so nothing would sell what is left. Leave the "
+                    f"strategy off. `ithildin status --account {account.name}` says where "
+                    "that close stands"
+                )
             record = StrategyOnEntry(strategy, stored.etag, stored.stored_at, reason, by)
             _bounds(record)
             try:
@@ -866,10 +877,11 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
                 f"entry {done[0]} already journals this switch-on, by {_who(done[1].by)}, so this "
                 "run only deletes"
             )
-        say(
-            "not checked: whether the strategy is retired under the sample rules, since nothing "
-            "records it yet"
-        )
+        if retired:
+            say(
+                f"{strategy} still sends no order: {', '.join(retired)} retired it, and only a "
+                "newer registration's opening ends that. Not checked: whether main holds one"
+            )
         _delete(
             tools.store,
             key,
@@ -1393,12 +1405,17 @@ def _named(account: Account, strategy: str, *, stopping: bool) -> None:
         )
 
 
-def _no_halt(tools: Tools, account: Account, strategy: str, view: View) -> None:
-    """Refuse while a firing of the strategy's halts stands, naming each and its clear."""
+def _no_halt(tools: Tools, account: Account, strategy: str, view: View) -> tuple[str, ...]:
+    """Refuse while a firing of the strategy's halts stands, naming each and its clear.
+
+    A halt that retired the strategy refuses nothing, and each such firing comes back by its id.
+    """
     prefix = strategy_halts_prefix(account.name, strategy)
-    standing = [f for f in _open(tools, account, view) if f.key and f.key.startswith(prefix)]
+    found = [f for f in _open(tools, account, view) if f.key and f.key.startswith(prefix)]
+    retired = tuple(f.firing for f in found if f.firing and is_retired_firing(f.firing))
+    standing = [f for f in found if f.firing not in retired]
     if not standing:
-        return
+        return retired
     named = [f.firing for f in standing if f.firing is not None]
     strays = [str(f.key) for f in standing if f.firing is None]
     said = "; ".join(

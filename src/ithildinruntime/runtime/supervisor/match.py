@@ -25,8 +25,9 @@ against what execution journaled for that decision.
    until the time below.
 3. **Each order traces to a target.** An order whose strategy portfolio's file
    does not name is unmatched. An order another entry plans, such as a close
-   after a broker's trade, is the check of orders back to their causes', which
-   stays with #33.
+   after a broker's trade, is judged by the journal's fold instead. It refuses an
+   intent that is not one its own entry plans, and a cancel that names no earlier
+   entry, so every reader's view halts.
 
 A strategy whose target the entry copies and that planned no order, such as a
 change that rounds to zero shares, is matched by the entry itself. A second end

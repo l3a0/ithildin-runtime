@@ -15,8 +15,8 @@
 # one control that holds against a lifecycle rule.
 #
 # A multipart upload under a create-only prefix, runs/, journal/, sim/, release/deploys/,
-# each halts folder and drills/, is refused at its start, because its first requests cannot carry
-# If-None-Match.
+# each halts folder, each samples folder and drills/, is refused at its start, because its
+# first requests cannot carry If-None-Match.
 #
 # A read from another account, such as paper's promotion role reading shadow's records,
 # needs an Allow here as well as in the reader's own policy, so cross_account_reads adds one
@@ -48,10 +48,12 @@ locals {
   # The prefixes nobody may rewrite or delete, but for the owner's plain delete under
   # runs/ below: a run's records, the journal, the simulated broker's accounts, the deploy
   # records, every halt, an account's and a strategy's, since `*` in an ARN also matches
-  # `/`, and each drill's record, which a gate reads.
+  # `/`, each registered sample's opening and its end, which say whether a sample is open,
+  # and each drill's record, which a gate reads.
   create_only = [
-    for prefix in ["runs", "journal", "sim", "release/deploys", "accounts/*/halts", "drills"] :
-    "${local.bucket_arn}/${prefix}/*"
+    for prefix in [
+      "runs", "journal", "sim", "release/deploys", "accounts/*/halts", "accounts/*/samples", "drills",
+    ] : "${local.bucket_arn}/${prefix}/*"
   ]
 
   # One exception to the refused delete: the owner may make a plain delete under runs/,

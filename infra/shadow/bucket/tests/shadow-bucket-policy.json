@@ -44,6 +44,7 @@
         "arn:aws:s3:::ithildin-runtime-shadow/sim/*",
         "arn:aws:s3:::ithildin-runtime-shadow/release/deploys/*",
         "arn:aws:s3:::ithildin-runtime-shadow/accounts/*/halts/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/accounts/*/samples/*",
         "arn:aws:s3:::ithildin-runtime-shadow/drills/*"
       ],
       "Sid": "RefuseCreateOnlyWritesWithoutIfNoneMatch"
@@ -60,6 +61,7 @@
         "arn:aws:s3:::ithildin-runtime-shadow/sim/*",
         "arn:aws:s3:::ithildin-runtime-shadow/release/deploys/*",
         "arn:aws:s3:::ithildin-runtime-shadow/accounts/*/halts/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/accounts/*/samples/*",
         "arn:aws:s3:::ithildin-runtime-shadow/drills/*"
       ],
       "Sid": "RefuseCreateOnlyDeletes"
