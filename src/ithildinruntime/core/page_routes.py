@@ -26,8 +26,9 @@ own to read its data, or that pushes another way, is a route of its own and join
 
 What it cannot see is left out on purpose or for want of a record. It leaves out what every
 process of the image or the host shares, such as the `Dockerfile` and its packages, the host's
-users, folders and firewall, and the policies of the bucket and of the store of parameters. It
-also cannot see files on a VM that differ from the repository's, which #505 records.
+users, folders and firewall, its signed calls to AWS, and the policies of the bucket and of the
+store of parameters. It also cannot see files on a VM that differ from the repository's, which
+#505 records.
 """
 
 from __future__ import annotations

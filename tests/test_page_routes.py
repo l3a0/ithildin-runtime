@@ -203,8 +203,13 @@ def test_the_code_that_writes_the_address_is_listed() -> None:
         if name in reached or name in HOST_APART:
             continue
         reached.add(name)
-        todo += [n.id for n in ast.walk(held[name]) if isinstance(n, ast.Name) and n.id in held]
-    assert reached == {one for one in page_routes._ADDRESS if "." not in one}
+        for node in ast.walk(held[name]):
+            if isinstance(node, ast.Name) and node.id in held:
+                todo.append(node.id)
+            # The one call it makes through `aws` is the read of the address.
+            if isinstance(node, ast.Attribute) and ast.unparse(node.value) == "aws":
+                reached.add(f"Aws.{node.attr}")
+    assert reached == set(page_routes._ADDRESS)
 
 
 def test_no_part_of_a_route_differs_from_paper_to_shadow_today() -> None:

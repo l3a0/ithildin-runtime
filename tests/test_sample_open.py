@@ -498,10 +498,12 @@ ALONE: dict[str, tuple[Callable[[World], object], tuple[str, ...]]] = {
         ("chan_bollinger is switched off",),
     ),
     "the kill switch": (
-        lambda w: put(w.paper, kill_switch_key(PAPER), b"{}"), ("the kill switch: it is pulled",),
+        lambda w: put(w.paper, kill_switch_key(PAPER), b"{}"),
+        ("the kill switch: it is pulled",),
     ),
     "the loss stop": (
-        lambda w: put(w.paper, loss_stop_key(PAPER), b"{}"), ("the loss stop: it reads as",),
+        lambda w: put(w.paper, loss_stop_key(PAPER), b"{}"),
+        ("the loss stop: it reads as",),
     ),
     "an account halt": (_account_halt, ("execution-book_differs-",)),
     "a strategy halt": (_strategy_halt, ("chan_bollinger/supervisor-unclean_stop-",)),
@@ -512,7 +514,9 @@ ALONE: dict[str, tuple[Callable[[World], object], tuple[str, ...]]] = {
     "an unmatched order": (
         _unmatched, ("3 holds: ", "the strategy's positions and orders: journal paper1"),
     ),
-    "a position": (_position, ("chan_bollinger holds a position in GLD",)),
+    "a position": (
+        _position, ("chan_bollinger holds a position in GLD",),
+    ),
     "a working order": (_working, ("chan_bollinger has 1 working orders",)),
     "another sample in the journal": (
         _another_sample, ("entry 2 opened the sample other-1, which has not ended",),
@@ -562,6 +566,30 @@ def test_1_each_refusal_alone_by_its_line(case: str, world: World) -> None:
     for line, words in zip(found, said, strict=True):
         assert words in line
     assert f"{len(said)} of the answers above refuse the opening of chan-1. Nothing was" in err
+
+
+@pytest.mark.parametrize(
+    ("case", "command"),
+    [
+        ("switched off", "`ithildin strategy on` ends that"),
+        ("the kill switch", "`ithildin switch clear` ends a pull"),
+        ("the loss stop", "`ithildin stop clear` clears a firing"),
+        ("a position", "`ithildin strategy off` keeps it so"),
+    ],
+)
+def test_a_refusal_names_the_command_that_goes_with_it(
+    case: str, command: str, world: World
+) -> None:
+    ALONE[case][0](world)
+    (line,) = refusals(world.open("--check")[1])
+    assert command in line
+
+
+def test_a_sample_the_journal_opened_is_never_one_to_withdraw(world: World) -> None:
+    _another_sample(world)
+    _others_record(world)
+    out = world.open("--check")[1]
+    assert "the sample other-1 counts as open" in out and "sample withdraw" not in out
 
 
 @pytest.mark.parametrize("at", [datetime(2026, 12, 28, 21, 0, tzinfo=UTC), RUN_AT - SECOND])
@@ -1032,6 +1060,22 @@ def test_4_an_entry_that_came_first_sends_the_accounts_checks_round_again(
     _races(world, monkeypatch, journals.read())
     code, _, err = world.open()
     assert (code, err) == (ithildin.DONE, "") and len(world.opened()) == 1
+
+
+def test_4_another_runs_opening_of_this_sample_during_the_downloads_is_reported(
+    world: World, monkeypatch
+) -> None:
+    real = Hub.tree
+
+    def writes(self: Hub, ref: str, into: Path) -> Path:
+        if ref == DRILLED:
+            add(world.journal("e" * 32), _entry(NAME), NOW)
+        return real(self, ref, into)
+
+    monkeypatch.setattr(Hub, "tree", writes)
+    code, out, err = world.open()
+    assert (code, err) == (ithildin.DONE, "") and OPENED_KEY not in world.paper.blobs
+    assert "nothing to do: entry 2 opened the sample chan-1" in out
 
 
 @pytest.mark.parametrize(
