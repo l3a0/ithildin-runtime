@@ -1121,10 +1121,12 @@ digest that fails.
   it was used. The price is that the build rests on two outside services, and
   neither promises to serve it. Google
   [does not guarantee](https://docs.cloud.google.com/artifact-registry/docs/pull-cached-dockerhub-images)
-  that its copy keeps an image, so a refusal can still fail the job.
+  that its copy keeps an image, so a refusal can still fail the job. Running the
+  failed job again starts it on a new runner, which Amazon may serve. For a
+  `Publish` run,
   [When a Publish run fails](../what-a-person-runs.md#when-a-publish-run-fails)
-  says what to do then. A digest new on Docker Hub may also reach either copy
-  late.
+  says how to tell that case from a fault in the build. A digest new on Docker
+  Hub may also reach either copy late.
 - That base and the uv image it installs with are each pinned by digest in the
   `Dockerfile`, and Dependabot's `docker` entry proposes each new digest. That
   entry ignores a new Ubuntu release, such as 26.10, because the base follows the
