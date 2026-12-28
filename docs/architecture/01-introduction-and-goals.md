@@ -18,18 +18,20 @@ Acceptance test 1 asks the backtest to reproduce a strategy that
 already replicated. A mismatch then points at the platform rather than the
 idea, because the strategy's numbers are already pinned there.
 
-The strategy is retired, and no account runs it. It stays as the known answer
-the engine is checked against.
-[What a pin on this data cannot show](#what-a-pin-on-this-data-cannot-show) says
-what its one test on later years found.
-
 The strategy is Chan's Bollinger band on the price spread between GLD, a gold
 ETF, and USO, an oil ETF. It is Example 3.2 of *Algorithmic Trading* and
 [Entry 26](https://github.com/l3a0/quantitative-trading/blob/19aadbeb9730bf34f724af5688669b6bc208d136/docs/replication-log.md#entry-26-bollinger-bands-on-gld-and-uso-chans-algorithmic-trading) of that repository's replication log, and
 [a post in its blog](https://github.com/l3a0/quantitative-trading/blob/main/blog/bollinger-band-lessons.md)
 walks through it. A Bollinger band is a moving
 average with a band of one standard deviation on each side, and this strategy
-trades when the spread leaves its band. Read at quantitative-trading's commit
+trades when the spread leaves its band.
+
+The strategy is retired, and no account runs it. It stays as the known answer
+the engine is checked against.
+[What a pin on this data cannot show](#what-a-pin-on-this-data-cannot-show) says
+what its one test on later years found.
+
+Read at quantitative-trading's commit
 `19aadbeb`, the rule is four steps.
 
 1. Each day, fit the hedge ratio `h`, the number of GLD shares that offset one
@@ -196,8 +198,8 @@ changes none of them.
 
 Every quantitative-trading result is exploratory, meaning found by looking at
 the data, and this one is too. Test 1 uses it as a known answer for checking
-the engine. Running it on paper promotes the platform's version, not the
-strategy, because a strategy is promoted only by its registered test,
+the engine. Reproducing it promotes nothing, because a strategy is promoted
+only by its registered test,
 which runs on paper with its hypothesis committed before its sample opens. Registered means
 the hypothesis was committed in writing before the number was seen.
 

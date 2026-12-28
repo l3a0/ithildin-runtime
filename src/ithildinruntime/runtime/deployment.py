@@ -265,11 +265,10 @@ class Environment:
 _SHADOW = ACCOUNTS["shadow1"]
 _PAPER = ACCOUNTS["paper1"]
 # Paper runs shadow's strategies on shadow's schedules, to confirm the release shadow ran, so
-# both rows read these two values and cannot drift apart. Both run the drill strategy alone
-# until #11 lifts the risk stage's halt on two strategies, as `core.accounts` says. The drill
-# decides every 20 minutes from 10:00 to 15:40 New York time, 18 times on a full day. A half day
-# drops the times at and after its 13:00 close and keeps 9, as `core.plan.decision_on` says. The
-# drill's `[alpha]` section states the same grid, which `tests/test_drill_strategy.py` holds equal
+# both rows read these two values and cannot drift apart. Both run the drill strategy alone,
+# as `core.accounts` says. The drill decides every 20 minutes from 10:00 to 15:40 New York time,
+# 18 times on a full day. A half day drops the times at and after its 13:00 close and keeps 9, as
+# `core.plan.decision_on` says. The drill's `[alpha]` section states the same grid, which `tests/test_drill_strategy.py` holds equal
 # to this one. The cron names each minute and each hour, because `tests/test_schedules.py` reads
 # only that form.
 _SHADOWS_SCHEDULES = {

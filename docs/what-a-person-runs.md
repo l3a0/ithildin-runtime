@@ -1278,11 +1278,11 @@ The run saved what its figures come from, so they can be checked, or worked out 
    uv run --locked --all-extras --all-groups python -m research.chan_bollinger.later --bucket <marketlake's backup bucket> --saved <new folder>/000001.json
    ```
 
-   Where the SHA-256 differs, use none of the figures, change nothing in the bucket, and tell the owner. Where it matches, compare the figures with `research/chan_bollinger/later_figures.json`. Only `worked_out` may differ, which names the commit that worked them out. Where another figure differs, tell the owner.
+   Where the SHA-256 differs, use none of the figures, change nothing in the bucket, and tell the owner. Where it matches, compare the figures with `main`'s copy of `research/chan_bollinger/later_figures.json`, which step 1's older commit does not hold. Only `worked_out` may differ, which names the commit that worked them out. Where another figure differs, tell the owner.
 
 4. Sign out with `aws logout --profile <the profile>`, and delete the folder.
 
-Where the command refuses, change nothing in the bucket. Check the file's path, the bucket's name and the login, and if all three are right, stop and tell the owner.
+Where the command refuses for any reason but step 1's changed strategy file, change nothing in the bucket. Check the file's path, the bucket's name and the login, and if all three are right, stop and tell the owner.
 
 A mistake in how the figures are worked out is mended by a pull request that adds a dated line under `## Mends` of the written test and reports both sets of figures. A mistake in how the run traded goes to the owner.
 

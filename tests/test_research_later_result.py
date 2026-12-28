@@ -3,10 +3,9 @@
 `later_figures.json` holds the figures the one test's command printed on 2026-12-28. The run
 they come from is private, because it holds the vendor's prices, so nothing here works them out
 again. These tests hold the log to that file, and the file to the written test and the list of
-loads. Two claims of the entry are held by no test, because no file here holds them: what the
-earlier reads covered, and the two facts read by hand from the saved run, which are the limit
-that refused 27 decisions and the session the loss stop fired on. Every figure is exploratory
-and in-sample.
+loads. No test holds what the entry says in words alone, such as that nothing was repeated, what
+the earlier reads covered, and the two facts read by hand from the saved run. Every figure is
+exploratory and in-sample.
 """
 
 from __future__ import annotations
@@ -27,6 +26,7 @@ FIGURES = json.loads(FIGURES_FILE.read_text())
 LOG = (ROOT / "docs/research-log.md").read_text(encoding="utf-8")
 ENTRY = "\n## Entry 2: " + LOG.split("\n## Entry 2: ")[1].split("\n## Entry ")[0]
 (LISTED,) = (row for row in load_held_out(HELD_OUT).loads if row.number == 1)
+(WINDOW,) = (row for row in load_held_out(HELD_OUT).windows if row.name == "gld-uso-2012-2026")
 # A mend of the figures moves this with the file, under a dated line in the written test.
 PRINTED = "8c499bfc8cdcf9701da4e7fa34825de32953b393811b833f4dab2d0b2c9e827f"
 
@@ -46,26 +46,34 @@ def sentences() -> list[str]:
     f, d = FIGURES, FIGURES["decisions"]
     refused, stopped = d["not_made"].values()
     ((day, fund, *_),) = f["flags"]
+    once = load()["once"]["passes"]
     return [
         "**The test failed.**",
         "below the bar, so the result is a fail.",
-        f"were loaded once**, on {LISTED.stored_at:%Y-%m-%d}, as load {LISTED.number}.",
+        f"from {WINDOW.first} to {WINDOW.last} were loaded once**, "
+        f"on {LISTED.stored_at:%Y-%m-%d}, as load {LISTED.number}.",
         f"had a Sharpe ratio of {ratio(f['edge'])} after cost, against a bar of {ratio(f['bar'])}.",
         f"listed {f['earlier']['reads']} earlier reads when the test ran",
-        f"at least {d['needed']:,} decisions made. The strategy made {d['made']:,} of "
+        f"60 sessions of prices, so the first is on {f['first']}.",
+        f"a fail or neither, and a pass or a fail needed at least "
+        f"{d['needed']:,} decisions made. The strategy made {d['made']:,} of "
         f"{f['sessions']:,}, and",
         f"interval runs from {ratio(f['interval'][0])} to {ratio(f['interval'][1])}.**",
         f"half the backtest's edge, {ratio(load()['backtest']['edge'] / 2)}. "
         f"It leaves out the backtest's own {ratio(load()['backtest']['edge'])}, whose interval, "
         f"{' to '.join(ratio(end) for end in load()['backtest']['interval'])}, overlaps this one.",
+        "It holds zero, and it holds half the backtest's edge",
         f"with replacement {f['saved']['runs']:,} times, from the seed {f['saved']['seed']}.",
-        f"no edge passes about {100 * f['level']:.0f} percent of the time",
-        f"Before cost the ratio is {ratio(f['before_cost'])}, which",
+        f"no edge passes about {100 * f['level']:.0f} percent of the time once",
+        f"about {100 * once['drift kept']:.0f} percent if their drift of 2006 to 2012 came back, "
+        f"and {100 * once['drift reversed']:.0f} percent if that drift reversed.",
+        f"Before cost the ratio is {ratio(f['before_cost'])}, which is below the bar too.",
         f"fall was {signed(f['deepest_fall'])[:-1]} percent of G**, the ${later_figures.G:,}",
         f"{100 * load()['retiring']['limit']:.0f} percent of G at closing prices",
         f"five best made {f['best_five']:.1f} times the whole result, so the other "
         f"{f['positions'] - 5} lost",
         f"risk gate refused {refused} decisions",
+        f"**The loss stop fired {({1: 'once'})[stopped]}.**",
         f"**One price was flagged**, {fund}'s close on {day},",
         f"on {f['gap_too_low']['GLD']:,} sessions for GLD and {f['gap_too_low']['USO']:,} for USO",
         f"`{f['saved']['commit']}`",
@@ -79,7 +87,7 @@ def test_the_entry_quotes_the_figure(sentence: str) -> None:
 
 
 def test_what_the_entry_says_in_words_holds() -> None:
-    """The claims that quote no figure of their own."""
+    """The figures behind the claims in words, whose wording `sentences` holds."""
     f, d = FIGURES, FIGURES["decisions"]
     assert (f["bar"], f["level"]) == (later_figures.BAR, later_figures.LEVEL)
     assert f["edge"] < f["before_cost"] < f["bar"] and d["made"] >= d["needed"]

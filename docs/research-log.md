@@ -542,9 +542,9 @@ How many Chan ran while choosing the rule is unknown, so the true count is unkno
 
 ## Entry 2: the one test of chan_bollinger on 2012 to 2026
 
-**The test failed.** On the years after its backtest `chan_bollinger` had a Sharpe ratio of 0.08 after cost, against a bar of 0.40. The strategy is retired. It gets no registered sample, and the platform's first sample waits for another strategy.
+**The test failed.** On the years after its backtest `chan_bollinger` had a Sharpe ratio of 0.08 after cost, against a bar of 0.40. The strategy is retired. It gets no registered sample, and the platform's first sample waits for another strategy. [Entry 1](#entry-1-what-a-first-sample-of-chan_bollinger-could-show) explains the strategy, the Sharpe ratio and what a sample is.
 
-**Every figure in this entry is exploratory and in-sample.** Part of these years had been read before the test, so no figure here can support the strategy, or count as evidence from data nobody had seen. [`held_out.toml`](../src/ithildinruntime/data/held_out.toml) listed 23 earlier reads when the test ran, and a read nobody listed is unknown. None of the 23 ran a strategy on USO, or on the pair, inside these years. One of them did work out the pair's 20-session z-scores, the signal the strategy trades on, over all of them, and the lookback was chosen after it. Eight of the strategy's settings came from those reads.
+**Every figure in this entry is exploratory and in-sample.** Part of these years had been read before the test, so no figure here can support the strategy, or count as evidence from data nobody had seen. [`held_out.toml`](../src/ithildinruntime/data/held_out.toml) listed 23 earlier reads when the test ran, and a read nobody listed is unknown. None of the 23 ran a strategy on USO, or on the pair, inside these years. One of them did work out the pair's 20-session z-scores, the signal the strategy trades on, over all of them, and the 60-session lookback, how much history each decision reads, was chosen after it. Eight of the strategy's settings came from those reads.
 
 1. `data.lookback`, how many sessions of prices each decision reads.
 2. `data.spike_multiple`, how large a price move is flagged.
@@ -563,7 +563,7 @@ How many Chan ran while choosing the rule is unknown, so the true count is unkno
 2. **No setting changed**, and no other setting was run on these years.
 3. **The run and its figures came from one commit**, `7e03b20e538adec413a34e4a38c16e359b8cbf2a`, the merge of the written test.
 4. **The saved run stays private**, because it holds the price vendor's closes. Its SHA-256 is `9946cc402e3e36f5933e9c110b81dc66ce5261f179bddc7aea90f1b4658193fd`. [Work the one test's figures out again](what-a-person-runs.md#work-the-one-tests-figures-out-again) says how to check these figures against it.
-5. **The figures here are the ones the command printed.** `research/chan_bollinger/later_figures.json` holds them, and `tests/test_research_later_result.py` holds the tables and the figures quoted here to that file. No test holds what this entry says the earlier reads covered, or the two facts [read by hand](#where-the-strategy-did-not-simply-trade). No check on a pull request can work them out again, because the saved run is private.
+5. **The figures here are the ones the command printed.** `research/chan_bollinger/later_figures.json` holds them, and `tests/test_research_later_result.py` holds the tables and the figures quoted from it to that file. The backtest's figures, the 0.62 and the retiring limit come from Entry 1, and the test holds them to `figures.json`. No test holds what this entry says in words alone, such as that nothing was repeated, what the earlier reads covered, and the two facts [read by hand](#where-the-strategy-did-not-simply-trade). No check on a pull request can work them out again, because the saved run is private.
 
 ### The outcome
 
@@ -584,7 +584,7 @@ The test could end in a pass, a fail or neither, and a pass or a fail needed at 
 
 ### What the result says, and what it does not
 
-1. **No edge of the size this test can find was shown.** The smallest edge that passes 4 times in 5 is a ratio of 0.62. A strategy with half the backtest's edge fails about 4 times in 10, so a failure does not show that there is none. A strategy with no edge passes about 5 percent of the time. These rates come from simulations of the results of 2006 to 2012, and assume a strategy that decides every session.
+1. **No edge of the size this test can find was shown.** The smallest edge that passes 4 times in 5 is a ratio of 0.62. A strategy with half the backtest's edge fails about 4 times in 10, so a failure does not show that there is none. A strategy with no edge passes about 5 percent of the time once the two funds' own drift is taken out. It passes about 1 percent if their drift of 2006 to 2012 came back, and 17 percent if that drift reversed. These rates come from simulations of the results of 2006 to 2012, and assume a strategy that decides every session.
 2. **The 90 percent interval runs from −0.43 to 0.58.** It holds zero, and it holds half the backtest's edge, 0.47. It leaves out the backtest's own 0.95, whose interval, 0.33 to 1.59, overlaps this one. The interval comes from drawing whole positions with replacement 10,000 times, from the seed 922001.
 3. **Costs are not what failed it.** Before cost the ratio is 0.11, which is below the bar too.
 4. **The deepest fall was 58.2 percent of G**, the $9,936 each position is sized to. No limit on the fall applied in this test. [The retiring limit](#the-retiring-limit) that Entry 1 works out, 45 percent of G at closing prices, would have switched the strategy off.
@@ -619,7 +619,7 @@ The test could end in a pass, a fail or neither, and a pass or a fail needed at 
 
 ### Where the strategy did not simply trade
 
-On some sessions a limit, a stop or a suspect price got in the way of a plain trade. The written test fixed what the run does then, before any price was read.
+On some sessions a limit or a stop got in the way of a plain trade, or a price was flagged as suspect. The written test fixed what the run does then, before any price was read.
 
 1. **The risk gate refused 27 decisions.** The gate is the check every order passes before it is sent.
 2. **The loss stop fired once.** It ends trading for the day after a set loss.
@@ -627,7 +627,9 @@ On some sessions a limit, a stop or a suspect price got in the way of a plain tr
 
 Two more facts were read by hand from the saved run, and the command does not print them. Every refusal names the limit on gross dollars, `risk.max_gross`, and the loss stop fired on the session of the flagged price.
 
-Whether these sessions raised or lowered the result is not known. Finding out would be another use of these years, so it was not worked out.
+On two more sessions a limit cut the target, and the run traded the smaller one. The table's last two rows count sessions on which only the cost was too low, as [What these figures leave out](#what-these-figures-leave-out) says.
+
+Whether the refusals, the loss stop and the cuts raised or lowered the result is not known. Finding out would be another use of these years, so it was not worked out.
 
 **Table:** The sessions on which the strategy did not simply trade, exploratory and in-sample
 
@@ -650,5 +652,5 @@ Whether these sessions raised or lowered the result is not known. Finding out wo
 
 1. **Holding overnight is not charged.** The fee to borrow a fund sold short, the interest on a debit and what short proceeds earn are left out.
 2. **Each trade fills at the close its decision read**, a price no live order reaches. The gap to an auction's own price is left out.
-3. **The gap from the midpoint to a fill is charged too low on part of the window.** Half of the narrowest spread the market can quote costs more than was charged on 2,931 sessions for GLD and 1,939 for USO. So the result is flattered wherever the strategy traded or held that fund on those sessions.
+3. **The gap from the midpoint to a fill is charged too low on part of the window.** Half of the narrowest spread the market can quote costs more than was charged on 2,931 sessions for GLD and 1,939 for USO. So the trades of those sessions flatter the result.
 4. **The interval takes no account of how the settings were chosen.** No p-value is quoted, because nobody knows how many settings were tried before these.
