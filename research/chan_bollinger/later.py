@@ -287,7 +287,7 @@ def _mark(number: int) -> str:
 
 
 def _refuse_a_saved_result(repeats: int, after: Path | None) -> None:
-    """Halt on a repeat of a load whose own folder shows that a result was written.
+    """Halt on a repeat of a load whose own folder shows that a result was begun.
 
     The step takes only the newest load, so no other folder can hold a later result.
     """
@@ -303,10 +303,10 @@ def _refuse_a_saved_result(repeats: int, after: Path | None) -> None:
         except BlockingIOError:
             raise Halt("the load it follows is still running, so nothing is loaded again") from None
     # The hash and the unfinished file are named after the load too, so any of them says that
-    # a result was written here, wherever it is now.
-    if begun := sorted(p.name for p in after.glob("[0-9]*")):
+    # a result was begun here, wherever it is now.
+    if begun := sorted(p.name for p in after.glob(f"{repeats:06d}.*")):
         raise Halt(
-            f"that folder holds {begun[0]}, so a result was written. Send the .json file with "
+            f"that folder holds {begun[0]}, so a result was begun. Send the .json file with "
             "--saved. Where there is none, the owner rules"
         )
 

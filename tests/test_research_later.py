@@ -819,8 +819,16 @@ def test_5_a_contradictory_bar_near_the_end_leaves_the_last_position_held(
     # On the last session nothing later puts a wrong close right, so the owner rules.
     record, last = recorded.all_covered(["GLD", "USO"]), saved.sessions[-1]
     (crossed,) = [f for f in saved.flagged if f.rule == spikes.CONTRADICT]
-    for leg, day, ruled in ((USO, last, True), (USO, saved.sessions[-2], False)):
-        ended = replace(saved, flagged=(replace(crossed, leg=leg, session=day),))
+    alone = replace(
+        saved, fills=tuple(f for f in saved.fills if f.instrument == GLD), held={GLD: held[GLD]}
+    )
+    for run, changed, ruled in (
+        (saved, {"session": last}, True),
+        (saved, {"session": saved.sessions[-2]}, False),
+        (saved, {"session": last, "rule": spikes.MOVE}, False),
+        (alone, {"session": last}, False),
+    ):
+        ended = replace(run, flagged=(replace(crossed, **changed),))
         figures = later_figures.work_out(ended, "", {}, record)
         assert figures["last_bar"] is ruled
         said = "The owner rules, because the last bar contradicts itself"
