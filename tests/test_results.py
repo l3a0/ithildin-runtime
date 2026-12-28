@@ -99,8 +99,11 @@ def result(
     last: date = FRI,
     held: dict[InstrumentId, D] | None = None,
     records: tuple[BrokerRecord, ...] = (),
+    later: dict[date, CostSchedule] | None = None,
 ) -> StrategyResult:
-    return strategy_result(fills, marks, schedule, first, last, held=held or {}, records=records)
+    return strategy_result(
+        fills, marks, schedule, first, last, held=held or {}, records=records, later=later
+    )
 
 
 def record(kind: RecordKind, amount: str, day: date = MON) -> BrokerRecord:
@@ -244,6 +247,45 @@ def test_an_order_filled_in_parts_pays_its_fixed_cost_once() -> None:
         [fill(MON, 10, 100), fill(TUE, -4, 100), fill(TUE, -6, 100)], gld(mon=100), last=TUE
     )
     assert two.positions[0].cost == D("3.10")
+
+
+def by_the_share(rate: str, fixed: str = "0") -> CostSchedule:
+    return CostSchedule(
+        {GLD: (term(CostKind.CHARGE, fixed=fixed, per_share=rate), term(CostKind.GAP))}
+    )
+
+
+def test_a_later_schedule_charges_from_its_session_on_and_takes_back_the_old_estimate() -> None:
+    flat = gld(tue=100, wed=100, thu=100)
+    dear, cheap = by_the_share("0.08"), by_the_share("0.01")
+    # Tuesday buys 10 for 80 cents, and selling them would cost 80 more. On Wednesday selling
+    # them would cost a dime, so 70 cents come back. Thursday's sale costs that dime.
+    held = [fill(TUE, 10, 100), fill(THU, -10, 100)]
+    found = result(held, flat, schedule=dear, later={WED: cheap})
+    assert nets(found) == [ZERO, D("-1.60"), D("0.70"), ZERO, ZERO]
+    assert found.positions == (PositionResult(TUE, THU, ZERO, D("0.90")),)
+    # A fill of the session the schedule names is charged on the new one.
+    found = result(held, flat, schedule=dear, later={TUE: cheap, THU: dear})
+    assert nets(found) == [ZERO, D("-0.20"), ZERO, D("-0.70"), ZERO]
+    # Two changes, each until the next, and one named for the first session.
+    found = result(held, flat, schedule=dear, later={MON: cheap, WED: dear, THU: cheap})
+    assert nets(found) == [ZERO, D("-0.20"), D("-0.70"), D("0.70"), ZERO]
+
+
+def test_an_order_filled_across_a_change_of_schedule_pays_one_fixed_cost() -> None:
+    parts = [fill(TUE, 5, 100, order="one"), fill(WED, 5, 100, order="one")]
+    dear, cheap = by_the_share("0", fixed="4"), by_the_share("0", fixed="1")
+    found = result(
+        parts, gld(tue=100, wed=100), dear, last=WED, held={GLD: D(10)}, later={WED: cheap}
+    )
+    # The $4 its first fill paid, and the $1 that closing it would cost on the new schedule.
+    assert found.positions == (PositionResult(TUE, None, ZERO, D(5)),)
+
+
+def test_a_schedule_for_a_day_outside_the_span_halts() -> None:
+    for day in (date(2026, 11, 7), date(2026, 11, 9), date(2026, 10, 30)):
+        with pytest.raises(Halt, match=f"takes over on {day}, which is no session of the span"):
+            result([], {}, later={day: FREE})
 
 
 def test_what_the_broker_booked_stands_beside_the_result_and_changes_none() -> None:

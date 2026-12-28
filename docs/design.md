@@ -4169,14 +4169,14 @@ Chan's earlier book supplies the rules in [A backtest uses nothing it could not 
 
 ### Research on past data runs the platform's own functions
 
-A figure about a strategy is worth having only if the strategy measured is the one that trades. So research calls the platform's code, and writes for itself only the steps item 3 lists.
+A figure about a strategy is worth having only if the strategy measured is the one that trades. So research calls the platform's code, and writes for itself the steps item 3 lists and the statistics worked out from the results, such as an interval or the test of a link.
 
 1. **Where it lives.** Code sits in `research/`, one folder for each study. No module under `src/` imports it, which a test checks, and no release ships it. Each study is an entry in [the research log](research-log.md). Where a registration will use a figure, its rule is committed before the figure is computed.
 2. **What it calls.** Each decision comes from the strategy's alpha model, on a snapshot of the closes. Each of the strategy's targets comes from portfolio construction's `size`, with every limit out of reach. Test helpers build the snapshot, the book and the limits. Each daily result comes from `strategy_result` in `core/results.py`, at the cost model's own schedule.
 3. **What it may do itself.** It may fill each target at the close. The platform's simulated broker does that too, but only inside a whole run, which takes minutes. It may alter a run where its entry's rules ask for one, such as by delaying its shares, raising its costs or holding a constant exposure. It may also simulate, by scrambling or rejoining results the platform's functions made.
 4. **What it may not do.** It writes no second copy of a forecast, a target, a cost or a daily result. It opens a held-out window only through [the step that records the load](#a-backtest-is-judged-against-its-position-bias-and-a-significance-test-is-built-where-its-null-holds).
 
-The price is that a limit, a halt or a rounding to whole shares is not in these figures. A result quoted as evidence for a strategy still comes from the engine's backtest.
+The price is that a limit, a halt or a rounding to whole shares is not in these figures. So a run on a held-out window takes no such shortcut. It goes through every stage, from data to the simulated broker, and `research/` adds only what the run does after a halt and what it saves. A result quoted as evidence for a strategy still comes from the engine's backtest.
 
 ### A backtest is judged against its position bias, and a significance test is built where its null holds
 

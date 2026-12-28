@@ -2,7 +2,7 @@
 
 It reads source with `ast` and reports two reaches.
 
-1. **In `src/`, `tests/` and `scripts/`**, a reference to one of `CALLS`, as an
+1. **In `src/`, `tests/`, `scripts/` and `research/`**, a reference to one of `CALLS`, as an
    attribute or a match pattern, and one spelled as text to `getattr` and its
    kin or as a key of an object's own dictionary.
 2. **In `src/` alone**, the text of one of those names, the class of an entry
@@ -189,7 +189,7 @@ class Hit(NamedTuple):
 def sweep(root: Path) -> list[Hit]:
     """Every hit in the repository at `root`, the exempt ones included."""
     hits: list[Hit] = []
-    for folder in ("src", "tests", "scripts"):
+    for folder in ("src", "tests", "scripts", "research"):
         for path in sorted((root / folder).rglob("*.py")):
             where = path.relative_to(root).as_posix()
             hits.extend(found_in(path.read_text(encoding="utf-8"), where))

@@ -117,6 +117,14 @@ def test_3_nothing_in_the_tree_reaches_a_broker_around_the_path() -> None:
     assert not hits, "\n".join(f"{h.path}:{h.line}: {h.kind} {h.what}" for h in hits)
 
 
+@pytest.mark.parametrize("folder", ["src", "tests", "scripts", "research"])
+def test_3_a_call_planted_in_any_folder_of_code_is_caught(tmp_path: Path, folder: str) -> None:
+    planted = tmp_path / folder / "deep" / "planted.py"
+    planted.parent.mkdir(parents=True)
+    planted.write_text("def go(broker, order):\n    return broker.submit(order)\n")
+    assert [hit.path for hit in sweep(tmp_path)] == [f"{folder}/deep/planted.py"]
+
+
 def test_3_every_exemption_is_used_and_so_is_each_name_in_it() -> None:
     hits = sweep(REPO)
     used = {exemption(hit) for hit in hits}

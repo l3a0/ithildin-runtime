@@ -14,9 +14,10 @@ a price. How it runs, in order. Every refusal is an exception to the run.
    one that holds no load. So the store must hold the newest saved split answer
    data/split_answers.csv lists, and every load data/held_out.toml lists, with
    the same bytes. The numbers of its records must run from 1 with no gap, and
-   each record must read. A load whose strategy, configuration and written test
-   match a stored one's must name that load, whatever its span, and why it is
-   loaded again.
+   each record must read. A load by the strategy and the written test of a stored
+   one must name that load, whatever its span, and why it is loaded again. The
+   written test is told by its path, because a mend of the run's code may add a
+   line to it, and that line must not hide the earlier load.
 3. **The lake.** Its manifest, which holds no price, must list a partition for
    each instrument and session, from the file the window's entry names. So no
    load is spent on the wrong folder.
@@ -110,6 +111,7 @@ __all__ = [
     "STRATEGIES",
     "StoredLoad",
     "check_place",
+    "commit_of",
     "label_of",
     "load",
     "load_key",
@@ -154,6 +156,10 @@ class GitHub(Protocol):
         """The bytes of the file at `path` in `commit`, or `None` where it holds no such file."""
         ...
 
+    def last_change(self, path: str) -> str | None:
+        """The newest commit of `main` that changed the file at `path`, or `None` for none."""
+        ...
+
 
 class GhMain:
     """GitHub through the `gh` command, under the person's own login.
@@ -195,7 +201,25 @@ class GhMain:
         except (ValueError, binascii.Error):
             raise Halt(f"GitHub gave {path} in a form the step does not read") from None
 
+    def last_change(self, path: str) -> str | None:
+        # GitHub lists the newest commit first, and the head of `main` is where it starts.
+        asked = f"commits?path={quote(path, safe='')}&sha=main&per_page=1"
+        found = self._answer(asked)
+        if found is None or found == []:
+            return None
+        newest = found[0] if isinstance(found, list) else None
+        sha = newest.get("sha") if isinstance(newest, dict) else None
+        if not isinstance(sha, str) or _COMMIT.fullmatch(sha) is None:
+            raise Halt(f"GitHub named no commit that changed {path}")
+        return sha
+
     def _api(self, path: str) -> Mapping[str, object] | None:
+        found = self._answer(path)
+        if found is None or isinstance(found, dict):
+            return found
+        raise Halt(f"GitHub answered {path} with a list, which the step does not read")
+
+    def _answer(self, path: str) -> dict[str, object] | list[object] | None:
         """GitHub's answer at `path`, or `None` where it answers that it holds no such thing.
 
         `gh` prints GitHub's own answer as JSON beside its failure, which tells
@@ -214,11 +238,10 @@ class GhMain:
             found = json.loads(done.stdout)
         except ValueError:
             found = None
-        if isinstance(found, dict):
-            if done.returncode == 0:
-                return found
-            if found.get("status") in _ABSENT:
-                return None
+        if isinstance(found, dict | list) and done.returncode == 0:
+            return found
+        if isinstance(found, dict) and found.get("status") in _ABSENT:
+            return None
         raise Halt(
             "GitHub did not answer through gh. Sign in with gh auth login, or try again once "
             "GitHub answers"
@@ -238,8 +261,8 @@ class LoadRecord:
     `core.vintage_of` the partitions loaded, the form a stress record's vintage
     takes, and confirms later whether a set of bars is the one loaded. `sources`
     names each instrument's files as the manifest does. `by` is a GitHub login.
-    `repeats` is an earlier load of the same strategy, configuration and written
-    test, whatever its span, and `reason` says why this one follows it.
+    `repeats` is an earlier load of the same strategy and written test, whatever
+    its span, and `reason` says why this one follows it.
     `run_clock` is the run's own clock. `id` tells the run's own record from an
     equal one.
     """
@@ -583,12 +606,12 @@ def load(
 
     `strategy` names the tracked strategy that will run, `test` the written test
     by its path in the repository, and `by` the GitHub login of who runs it.
-    `repeats` and `reason` name an earlier load of the same strategy,
-    configuration and written test, over this span or another, and why it is
-    loaded again. `by` and `reason` stay in the record for good, so neither holds
-    a path or anything private. `mirror` is an empty folder of the caller's,
-    where the lake's files are copied as they are read. `clock` and `timer` are
-    the run's own, as `LakeSource` takes them.
+    `repeats` and `reason` name an earlier load of the same strategy and written
+    test, over this span or another, and why it is loaded again. `by` and
+    `reason` stay in the record for good, so neither holds a path or anything
+    private. `mirror` is an empty folder of the caller's, where the lake's files
+    are copied as they are read. `clock` and `timer` are the run's own, as
+    `LakeSource` takes them.
     `github`, `checkout`, `wall`, `kinds` and `splits` are for tests. The record
     names none of them, so a run passes none.
     """
@@ -620,7 +643,7 @@ def load(
 
     def earlier() -> tuple[StoredLoad, ...]:
         loads = stored_loads(store, listed)
-        _refuse_unnamed_repeat(loads, config, sha256_of(test_bytes), repeats)
+        _refuse_unnamed_repeat(loads, config.name, test_path.as_posix(), repeats)
         return loads
 
     check_place(store, answers)
@@ -710,24 +733,21 @@ def _settings(
 
 
 def _refuse_unnamed_repeat(
-    loads: Sequence[StoredLoad], config: StrategyConfig, test_sha256: str, repeats: int | None
+    loads: Sequence[StoredLoad], strategy: str, test: str, repeats: int | None
 ) -> None:
     """Halt on a run already loaded that does not say so, and on one that names another run."""
     same = [
-        s.record.number
-        for s in loads
-        if (s.record.strategy, s.record.config_hash, s.record.test_sha256)
-        == (config.name, config.config_hash, test_sha256)
+        s.record.number for s in loads if (s.record.strategy, s.record.test) == (strategy, test)
     ]
     if repeats is None and same:
         raise Halt(
-            f"load {same[-1]} is of the same strategy, configuration and written test, so this "
-            "one names that load and why it is loaded again"
+            f"load {same[-1]} is of the same strategy and written test, so this one names that "
+            "load and why it is loaded again"
         )
     if repeats is not None and repeats not in same:
         raise Halt(
-            f"no load {repeats} of the same strategy, configuration and written test is stored, "
-            "so this one is no second load"
+            f"no load {repeats} of the same strategy and written test is stored, so this one is "
+            "no second load"
         )
 
 
@@ -792,7 +812,7 @@ def _checked_out(checkout: Path, github: GitHub, read: Mapping[Path, bytes]) -> 
     """The clean commit that runs and `main`'s, once `main` holds each file as it was read."""
     if _git(checkout, "status", "--porcelain", "--untracked-files=normal"):
         raise Halt("the checkout holds uncommitted changes, so no commit names what would run")
-    commit = _git(checkout, "rev-parse", "HEAD").strip()
+    commit = commit_of(checkout)
     if _COMMIT.fullmatch(commit) is None or not github.holds(commit):
         raise Halt(f"GitHub does not hold the commit that would run, {commit}. Push it first")
     main = github.main_head()
@@ -803,6 +823,11 @@ def _checked_out(checkout: Path, github: GitHub, read: Mapping[Path, bytes]) -> 
                 "is merged, or main is, before a load"
             )
     return commit, main
+
+
+def commit_of(checkout: Path) -> str:
+    """The commit a checkout is at."""
+    return _git(checkout, "rev-parse", "HEAD").strip()
 
 
 def _git(checkout: Path, *argv: str) -> str:

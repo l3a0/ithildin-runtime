@@ -1205,18 +1205,56 @@ A read found later is a new `[[read]]` entry, added the same way. Write a bound 
 
 #### Load a window
 
-A run reaches a window only through `load` in `runtime.held_out_load`, and [#922](https://github.com/l3a0/ithildin-runtime/issues/922) builds the first run that calls it. Before a run:
+A run reaches a window only through `load` in `runtime.held_out_load`, and [the one test of chan_bollinger on later years](#run-the-one-test-of-chan_bollinger-on-later-years) is the first run that calls it. Before a run:
 
 1. Merge the written test, and every entry the list needs. The step compares both files with the ones GitHub's `main` holds at that moment.
 2. Run from a clean checkout, with `gh` signed in, on a commit of `main` or of an open pull request. The record names that commit, and GitHub can drop one no branch or pull request holds.
-3. Have a folder that holds a copy of marketlake's lake, with a partition for each instrument and session of the span, and a second, empty folder for the files the step copies from it. Each try needs a new empty folder, because a refused one can leave files there.
+3. Have a lake with a partition for each instrument and session of the span, which is marketlake's bucket itself or a folder that holds a copy of it, and a separate, empty folder for the files the step copies from it. Each try needs a new empty folder, because a refused one can leave files there.
 4. Sign in to marketlake's AWS account as above.
 5. Run the command above, which tries the login and the bucket before a load depends on them.
 6. Name who runs it by GitHub login. That name, and the reason where there is one, stay in the record for good, so neither holds a path, a price or anything private.
 
 A run decides from the first session the step names, the first whose lookback fits the span. It saves what its figures are computed from, with the load's key, because reading the prices again is another load. It reports no figure where the step says a read was refused, because the receive loop turns a refused read into one halted decision and goes on.
 
-A second load by the same strategy, configuration and written test names the earlier one and the reason, whatever its span. It may be a repeat after a fault, or another span of the window, and the reason says which. It gets a record of its own, and the first one stays. Sign out as above once the loads are done.
+A second load by the same strategy and written test names the earlier one and the reason, whatever its span. The written test is told by its path, so a repeat after a mend to it still names the earlier load. It may be a repeat after a fault, or another span of the window, and the reason says which. It gets a record of its own, and the first one stays. Sign out as above once the loads are done.
+
+#### Run the one test of chan_bollinger on later years
+
+[The written test](../research/chan_bollinger/later_years.md) says what this run decides and what follows. The run spends the window, so it is made once.
+
+1. Check that the pull request holding the written test has merged. Its merge is the approval.
+2. Make a clean checkout at the commit of `main` that last changed the written test, which this command names. The run refuses any other.
+
+   ```bash
+   gh api "repos/l3a0/ithildin-runtime/commits?path=research/chan_bollinger/later_years.md&sha=main&per_page=1" --jq '.[0].sha'
+   ```
+
+3. Sign in as above, and run the command under [See whether a span is spent](#see-whether-a-span-is-spent).
+4. Keep the machine awake and on power. The run reads the lake from the bucket itself and takes from twenty minutes to about an hour, and `caffeinate -i` stops a Mac from sleeping while the command runs.
+5. Run it, with a work folder that is new, empty and outside the repository.
+
+   ```bash
+   caffeinate -i uv run --locked --all-extras --all-groups python -m research.chan_bollinger.later --bucket <marketlake's backup bucket> --prefix <the lake's prefix> --work <new folder> --by <GitHub login>
+   ```
+
+6. Keep the work folder until the report's pull request has merged. It holds the vendor's prices, so nothing in it goes in this repository, an issue or a pull request.
+
+**Table:** What the run says when it stops, and what to do
+
+| What it says | What to do |
+| --- | --- |
+| The checkout is at another commit, the work folder is not empty or is inside the repository, or no AWS login was found | Mend it, and run again. Nothing was loaded |
+| Any other refusal before `load <number> is recorded` | [When a load is refused](#when-a-load-is-refused) says what each asks |
+| The run is void and reports no figure | The load counts. Find the fault, and mend it by a pull request where it is in the code. Then run again with `--repeats <number> --reason <text>` and a new work folder |
+| The bucket did not answer, after `the result is saved in the work folder` | Load nothing. Sign in again, and send the saved file with the command below |
+| The bucket already holds the result | The test has been run. Work its figures out again with the command below |
+| The bucket holds another result at the number | Change nothing. Stop and tell the owner |
+
+This command sends a saved file the bucket lacks and works the figures out from it. It reads no price of the lake.
+
+```bash
+uv run --locked --all-extras --all-groups python -m research.chan_bollinger.later --bucket <marketlake's backup bucket> --saved <new folder>/<number>.json
+```
 
 #### List a load
 
@@ -1242,7 +1280,7 @@ Every refusal of a load comes before a price is read. A run already under way ca
 | The store is not the place, or holds other bytes than are listed | Check the bucket's name and the login. If both are right, stop and tell the owner |
 | A record is missing | Put it back, as the next section says |
 | A record cannot be read, or differs from the list | Change nothing at its key. Stop and tell the owner |
-| An earlier load is of the same strategy, configuration and written test | Name that load, and why this one follows it |
+| An earlier load is of the same strategy and written test | Name that load, and why this one follows it |
 | The folder the step copies files into is not empty | Give it a new empty folder. Leave the copy of the lake alone |
 | This load's record would not read back | Nothing was stored. Mend the cause, such as a written test whose file name holds a character that cannot be printed |
 | The lake lacks a session, or holds bars from another file than the window names | Copy the right lake, or add a window on the new file |
