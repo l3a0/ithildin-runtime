@@ -791,9 +791,8 @@ READ = (
 )
 STANDS = (
     f"paper execution: A lone leg a written time after its pair's first fill. {READ}"
-    "It names each leg. Trade neither leg by hand at the broker's console. The platform halted "
-    "nothing, and it sends no order of its own for the leg until a later decision, which plans "
-    "from what the account holds"
+    "It names each leg. Trade neither leg by hand at the broker's console. The platform sends no "
+    "order of its own for the leg until a later decision, which plans from what the account holds"
 )
 UNTIMED = (
     f"paper execution: A lone-leg time or bound is missing. {READ}"

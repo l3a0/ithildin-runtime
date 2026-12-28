@@ -308,8 +308,8 @@ LONE_LEG_STANDS = Kind(
     "A lone leg a written time after its pair's first fill",
     step=(
         f"{READ_REASON}. It names each leg. Trade neither leg by hand at the broker's console. The "
-        "platform halted nothing, and it sends no order of its own for the leg until a later "
-        "decision, which plans from what the account holds"
+        "platform sends no order of its own for the leg until a later decision, which plans from "
+        "what the account holds"
     ),
 )
 LONE_LEG_UNTIMED = Kind(
