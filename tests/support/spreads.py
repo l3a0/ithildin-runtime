@@ -1,7 +1,7 @@
 """Snapshots of two legs' daily bars and quotes, for the alpha model's tests.
 
-Every price here is written in a test or drawn from a seeded generator. None is
-a vendor's.
+Every price here is written in a test or drawn from a seeded generator, and none
+is a vendor's. `research/` passes the same helpers the closes it reads.
 """
 
 from __future__ import annotations
