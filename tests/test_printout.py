@@ -95,7 +95,7 @@ LATEST_SETUP = {
     "replication": 15 * 60,
 }
 # The slowest of the first four arm64 runs of each job here, in seconds from the job's
-# start: run 52394534028 for `test` and run 52394523218 for `slow-data`. A test that uses no
+# start: run 52394534028 for `test` and run 52394538306 for `slow-data`. A test that uses no
 # long fixture can start as late as the end of such a run.
 SLOWEST_RUN = {"test": 13.0 * 60, "slow-data": 3.5 * 60}
 
@@ -559,6 +559,7 @@ def test_a_run_time_ask_outside_the_quick_fixtures_is_refused(tmp_path: Path) ->
 def test_a_hang_at_the_end_of_a_run_prints_before_the_job_ends() -> None:
     pytests = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["pytest"]
     timeout = pytests["ini_options"]["faulthandler_timeout"]
+    assert timeout > 0, "a hung test prints no stack at all"
     jobs = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]
     # `replication`'s bound is in `LATEST_SETUP`, and pyproject.toml says why `aws` has none.
     assert set(SLOWEST_RUN) == set(split.jobs()) - {"replication", "aws"}
