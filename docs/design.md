@@ -2772,18 +2772,20 @@ strategy's legs and first sessions. The price is that a stale or missing USO
 input halts the drill too. Before it,
 `chan_bollinger` sent an order only when its z-score crossed a threshold or its
 held unit flipped, and on 2026-12-07 neither happened, so no drill could run.
-`chan_bollinger` returns beside the drill strategy once the risk stage's halt
-on two strategies is lifted, as the first item below says. A live account never
+`chan_bollinger` is retired and does not come back
+([the research log](research-log.md#entry-2-the-one-test-of-chan_bollinger-on-2012-to-2026)).
+The strategy picked in its place can run beside the drill strategy once the
+risk stage's halt on two strategies is lifted, as the first item below says. A live account never
 lists a drill strategy, which `core/accounts.py` refuses by name, and
 `runtime/deployment.py` refuses a live environment that runs one. The price is
-that shadow's daily comparison of `chan_bollinger` stops meanwhile. This
+that shadow compares the drill strategy's decisions alone until then. This
 release deploys on a session when `chan_bollinger` holds no share and no open
 order, because portfolio construction halts on a position or open order held
 under a strategy the deployment does not run. On shadow the drill holds one of
 the two after every session that sent an order: the order on the close until
 the evening step after marketlake's sweep fills it at the official close, as
 [After the sweep, on shadow](architecture/06-runtime.md#after-the-sweep-on-shadow)
-says, and the share it bought after that. So putting `chan_bollinger` back keeps the drill strategy beside it,
+says, and the share it bought after that. So adding another strategy keeps the drill strategy beside it,
 once [#11](https://github.com/l3a0/ithildin-runtime/issues/11) lifts the halt on two strategies, or first empties the drill as
 [#561](https://github.com/l3a0/ithildin-runtime/issues/561) tracks.
 
@@ -5387,6 +5389,7 @@ This section lists every decision made on the project, oldest first, one heading
 ### 2026-12-28
 
 1. Settled in the build of [#922](https://github.com/l3a0/ithildin-runtime/issues/922): what a run on a held-out window saves, both closes of every session and every fill, goes in marketlake's private backup bucket beside the load's record, and this repository gets only summary figures and the saved file's SHA-256. The metric was whether a mistake in the figures could be mended without a second load, while no price series of the vendor's enters a public repository. Turned down: committing the daily results, which would show the vendor's prices in part, and saving only the figures, which would make any mend another load. The price is that no check on a pull request can work the figures out again, so a person with a sign-in to that bucket has to. It governs [Work the one test's figures out again](what-a-person-runs.md#work-the-one-tests-figures-out-again) in what-a-person-runs.md.
+2. The owner ruled that `chan_bollinger` is retired and that another strategy is picked for the first sample, [answering](https://github.com/l3a0/ithildin-runtime/issues/922#issuecomment-8155957683) "ok" to "Retire it and pick another strategy for the first sample. The cost is starting over on that strategy's research and registration." The ruling followed the one test on 2012 to 2026, whose Sharpe ratio after cost was 0.08 against a bar of 0.40. It is the ruling that entry 17 of [2026-12-26](#2026-12-26) left to the owner. The strategy gets no registration and no sample. Its file, code, research and tests stay on `main`, because the backtest on 2006 to 2012 is still the engine's known answer. No account runs it, so nothing is switched off. The price is new research, new cost terms and a new registration for the strategy picked in its place. It governs [What a pin on this data cannot show](architecture/01-introduction-and-goals.md#what-a-pin-on-this-data-cannot-show) and [Strategies, schedules and decisions](#strategies-schedules-and-decisions).
 
 ## Considered and rejected
 

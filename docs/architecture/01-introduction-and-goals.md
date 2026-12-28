@@ -331,8 +331,9 @@ these tests are exploratory.
 
 USO holds oil futures, so its price also carries the roll return, which is what
 a fund gains or loses as it replaces an expiring contract with the next one.
-Who the strategy trades against, and what kind each price is, go on its
-registration, [#41](https://github.com/l3a0/ithildin-runtime/issues/41).
+A registration says who a strategy trades against and what kind each price is.
+This strategy is retired and gets none, as
+[What a pin on this data cannot show](#what-a-pin-on-this-data-cannot-show) says.
 
 ### What a pin on this data cannot show
 
@@ -351,7 +352,9 @@ shows. That finding is exploratory too.
 
 On the years after these vintages, 2012 to 2026, the strategy failed the one
 test it was given ([the research log](../research-log.md#entry-2-the-one-test-of-chan_bollinger-on-2012-to-2026)).
-That result is exploratory and in-sample.
+That result is exploratory and in-sample. The strategy is retired, so it opens no
+sample on paper. Its file, code and research stay, because acceptance test 1
+still checks the engine against its known answer.
 
 A backtest quoted as evidence names the corrections its vintage can carry, and
 tests that each value it was given was knowable before its first decision, as

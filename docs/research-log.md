@@ -35,6 +35,8 @@ Each entry has two parts. Its rules come first and are committed before any figu
 
 `chan_bollinger` trades the price spread between GLD, a fund that holds gold, and USO, a fund that holds oil futures. The board has to choose how long its first registered sample on paper runs and how sure its answer has to be. This entry works out what each choice buys, from the strategy's own past results. [#916](https://github.com/l3a0/ithildin-runtime/issues/916) holds the scope, and [#41](https://github.com/l3a0/ithildin-runtime/issues/41) the four pairs of level and power the board was first given.
 
+**The strategy is retired, so this sample never opens.** It failed the one test on later years, as [Entry 2](#entry-2-the-one-test-of-chan_bollinger-on-2012-to-2026) says. The rest of this entry stands as it was written before that test.
+
 **Every figure in this entry is exploratory.** The rule comes from Ernest Chan's *Algorithmic Trading* (Wiley, 2013), Example 3.2. He chose it and its 20-session lookback on these same years, so the strategy's result here is flattered by that choice. The pair is hand-picked too. The settings are in [`chan_bollinger.toml`](../src/ithildinruntime/strategies/chan_bollinger.toml).
 
 ### What has to be chosen, and where each answer is
@@ -540,7 +542,7 @@ How many Chan ran while choosing the rule is unknown, so the true count is unkno
 
 ## Entry 2: the one test of chan_bollinger on 2012 to 2026
 
-**The test failed.** On the years after its backtest `chan_bollinger` had a Sharpe ratio of 0.08 after cost, against a bar of 0.40. So its first registered sample does not open until the owner rules on the strategy. The failure does not retire the strategy by itself.
+**The test failed.** On the years after its backtest `chan_bollinger` had a Sharpe ratio of 0.08 after cost, against a bar of 0.40. The strategy is retired. It gets no registered sample, and the platform's first sample waits for another strategy.
 
 **Every figure in this entry is exploratory and in-sample.** Part of these years had been read before the test, so no figure here can support the strategy, or count as evidence from data nobody had seen. [`held_out.toml`](../src/ithildinruntime/data/held_out.toml) listed 23 earlier reads when the test ran, and a read nobody listed is unknown. None of the 23 ran a strategy on USO, or on the pair, inside these years. Eight of the strategy's settings came from those reads.
 

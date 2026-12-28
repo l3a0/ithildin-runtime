@@ -139,4 +139,4 @@ None.
 
 ## The result
 
-The test ran once, on 2026-12-28, and failed. [Entry 2](../../docs/research-log.md#entry-2-the-one-test-of-chan_bollinger-on-2012-to-2026) of the research log holds every figure. No rule above changed after the prices were loaded.
+The test ran once, on 2026-12-28, and failed. [Entry 2](../../docs/research-log.md#entry-2-the-one-test-of-chan_bollinger-on-2012-to-2026) of the research log holds every figure. No rule above changed after the prices were loaded. On 2026-12-28 the strategy was retired, so its sample never opens.
