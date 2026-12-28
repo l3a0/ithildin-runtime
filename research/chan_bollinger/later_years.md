@@ -1,6 +1,6 @@
 # The one test of chan_bollinger on later years
 
-`chan_bollinger` trades the price spread between GLD, a fund that holds gold, and USO, a fund that holds oil futures. Its trading rule comes from prices up to 2012-04-09. This page says how it is tested once on the years after, before it spends years on paper in a **sample**, a stretch of paper trading whose length and bar are written down before it starts. It is merged before any price is loaded for the test, so no rule here can be fitted to the answer. [#922](https://github.com/l3a0/ithildin-runtime/issues/922) holds the scope, [Entry 1](../../docs/research-log.md#entry-1-what-a-first-sample-of-chan_bollinger-could-show) of the research log holds the work behind the bar, and [Run the one test of chan_bollinger on later years](../../docs/what-a-person-runs.md#run-the-one-test-of-chan_bollinger-on-later-years) has the steps a person takes.
+`chan_bollinger` trades the price spread between GLD, a fund that holds gold, and USO, a fund that holds oil futures. Its trading rule comes from prices up to 2012-04-09. This page says how it is tested once on the years after, before it spends years on paper in a **sample**, a stretch of paper trading whose length and bar are written down before it starts. It is merged before any price is loaded for the test, so no rule here can be fitted to the answer. [#922](https://github.com/l3a0/ithildin-runtime/issues/922) holds the scope, [Entry 1](../../docs/research-log.md#entry-1-what-a-first-sample-of-chan_bollinger-could-show) of the research log holds the work behind the bar, and [Work the one test's figures out again](../../docs/what-a-person-runs.md#work-the-one-tests-figures-out-again) has the steps a person takes now that the test has run.
 
 The merge of this page approves loading the window. No setting changes after the load.
 
@@ -136,3 +136,7 @@ The same command ran from the load to the printed report before this page was me
 ## Mends
 
 None.
+
+## The result
+
+The test ran once, on 2026-12-28, and failed. [Entry 2](../../docs/research-log.md#entry-2-the-one-test-of-chan_bollinger-on-2012-to-2026) of the research log holds every figure. No rule above changed after the prices were loaded.

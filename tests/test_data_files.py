@@ -1040,7 +1040,12 @@ HELD_OUT_ROWS = {
             "fc2dd21af043bd5a99b11add2559e6b650992ddfbe1d3dda275d26a042ef2a63",
         ),
     ],
-    "load": [],
+    "load": [
+        (
+            "load 1",
+            "92bd57052b085c9e5485576b38724ff43685b43bba434ff3a26d22648240a3a7",
+        ),
+    ],
 }
 
 

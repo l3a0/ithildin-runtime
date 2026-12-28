@@ -349,6 +349,10 @@ The windows matter most. Moving both by five sessions either way removes the
 edge, as [the research log](../research-log.md#the-result-rests-on-the-20-session-windows)
 shows. That finding is exploratory too.
 
+On the years after these vintages, 2012 to 2026, the strategy failed the one
+test it was given ([the research log](../research-log.md#entry-2-the-one-test-of-chan_bollinger-on-2012-to-2026)).
+That result is exploratory and in-sample.
+
 A backtest quoted as evidence names the corrections its vintage can carry, and
 tests that each value it was given was knowable before its first decision, as
 [A backtest uses nothing it could not have known](../design.md#a-backtest-uses-nothing-it-could-not-have-known-and-each-figure-it-quotes-has-one-definition)

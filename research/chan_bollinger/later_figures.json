@@ -1,0 +1,90 @@
+{
+ "label": "exploratory and in-sample",
+ "saved": {
+  "sha256": "9946cc402e3e36f5933e9c110b81dc66ce5261f179bddc7aea90f1b4658193fd",
+  "load": "ithildin-runtime/held-out/loads/000001.json",
+  "load_sha256": "f0856a951283fac8a18bc31958c4c906e17bb7c7b5d511018482d21b6ccd77ee",
+  "commit": "7e03b20e538adec413a34e4a38c16e359b8cbf2a",
+  "config_hash": "26e5e993771fe18cc533001155efbf2c8490770d3dcc6070a57bc25b3d57a31b",
+  "seed": 922001,
+  "runs": 10000
+ },
+ "worked_out": {
+  "commit": "7e03b20e538adec413a34e4a38c16e359b8cbf2a",
+  "uncommitted": false
+ },
+ "earlier": {
+  "loads": 0,
+  "reads": 23,
+  "settings": [
+   "chan_bollinger.data.lookback",
+   "chan_bollinger.data.spike_multiple",
+   "chan_bollinger.portfolio.gross",
+   "chan_bollinger.risk.loss_stop",
+   "chan_bollinger.risk.max_gross",
+   "chan_bollinger.risk.max_net",
+   "chan_bollinger.risk.max_order_qty",
+   "chan_bollinger.risk.max_position"
+  ]
+ },
+ "first": "2012-07-03",
+ "last": "2026-09-03",
+ "sessions": 3563,
+ "verdict": "fail",
+ "bar": 0.4,
+ "level": 0.05,
+ "decisions": {
+  "made": 3535,
+  "needed": 3385,
+  "not_made": {
+   "the gate refused an order past a limit on shares or dollars": 27,
+   "the loss stop fired": 1
+  },
+  "limit_cut": 2,
+  "read_a_flag": 1
+ },
+ "flags": [
+  [
+   "2020-03-09",
+   "USO",
+   "close-to-close move past the written multiple, close",
+   1,
+   "the position's value"
+  ]
+ ],
+ "last_bar": false,
+ "gap_too_low": {
+  "GLD": 2931,
+  "USO": 1939
+ },
+ "edge": 0.07819415805868263,
+ "standard_error": 0.2798232459446219,
+ "a_year": 0.014537419034028682,
+ "interval": [
+  -0.43333255014315214,
+  0.5829196307919642
+ ],
+ "a_year_interval": [
+  -0.07814871296032457,
+  0.11243870155806915
+ ],
+ "before_cost": 0.10577573366623291,
+ "cost_a_year": 0.005128131660789185,
+ "deepest_fall": 0.5820948986746354,
+ "longest_below_a_high": 1047,
+ "positions": 191,
+ "open_at_the_end": 0,
+ "won": 92,
+ "average_win": 0.04225489230380508,
+ "average_loss": -0.03719098120703755,
+ "best_five": 4.8011307084238775,
+ "longest_losing_streak": 6,
+ "exposure": {
+  "GLD": -0.2809217507240983,
+  "USO": -0.03154324918360628
+ },
+ "daily_change": {
+  "GLD": 0.00032691418464149706,
+  "USO": 0.00012190229159461156
+ }
+}
