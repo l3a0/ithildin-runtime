@@ -60,6 +60,7 @@ from ithildinruntime.journal import (
     Journal,
     Record,
     StrategyOffEntry,
+    StrategyOnEntry,
     SwitchClearEntry,
     SwitchClearNamedEntry,
     SwitchPullEntry,
@@ -1179,13 +1180,16 @@ def test_6_each_release_blob_a_clear_names_is_copied(made: Replaying) -> None:
     assert copied == [body]
 
 
-def _brokers_trade(made: Replaying) -> tuple[int, str]:
-    """Bring a trade of the broker's into the strategy's book before the session's decisions.
+def _brokers_trade(made: Replaying, day: int = 0, stands: bool = False) -> tuple[int, str]:
+    """Bring a trade of the broker's into the strategy's book before the decisions of `day`.
 
     It returns the number of the `outside_fill` and the SHA-256 of the owner's blob.
+    With `stands`, the switch-off it names is the one in force, so decisions close.
     """
+    from ithildinruntime.core import off_switch_key
+
     store = made.made.store
-    at = made.made.days[made.made.first]
+    at = made.made.days[made.made.first + day]
     now = datetime(at.year, at.month, at.day, 9, tzinfo=UTC)
     reading = journaled(made, read(now), now)
     # A fill bought and sold back at one price, so the broker's account needs no change.
@@ -1193,7 +1197,13 @@ def _brokers_trade(made: Replaying) -> tuple[int, str]:
         journaled(made, unmatched_fill(fill(name, name, qty, "45", at=now), reading), now)
         for name, qty in (("x-1", 1), ("x-2", -1))
     )
-    off = journaled(made, StrategyOffEntry(NAME, '"off-1"', now, "a trade", BY), now)
+    version = ('"off-1"', now)
+    if stands:
+        data = encode({"reason": "a trade"})
+        store.create(off_switch_key(ACCOUNT, NAME), data, sha256_of(data))
+        found = store.head(off_switch_key(ACCOUNT, NAME))
+        version = (found.etag, found.stored_at)
+    off = journaled(made, StrategyOffEntry(NAME, *version, "a trade", BY), now)
     body = confirmation(kept, NAME, account=ACCOUNT)
     sha = sha256_of(body)
     store.create(release_key(ACCOUNT, sha), body, sha)
@@ -1227,6 +1237,45 @@ def test_4_a_close_only_shadow_planned_differs(made: Replaying) -> None:
     one = only(made.compare(at))
     assert one.end is Compared.DIFFERS, one.why
     assert "shadow planned 1 orders and the replay 0" in one.why
+
+
+@pytest.mark.parametrize("told", [True, False])
+def test_4_a_close_shadow_sent_is_planned_by_the_replay_too(made: Replaying, told: bool) -> None:
+    """The replay's off switch reads as the version the trade names, so its close matches.
+
+    Under a tag of the replay's own it would read as a later switch-off, which ends the close.
+    """
+    from ithildinruntime.core import off_switch_key
+
+    made.decide(0)
+    # A switch-off and a switch-on before the trade, whose version the replay must not take.
+    day = made.made.days[made.made.first + 1]
+    early = datetime(day.year, day.month, day.day, 8, tzinfo=UTC)
+    journaled(made, StrategyOffEntry(NAME, '"off-0"', early, "a check", BY), early)
+    journaled(made, StrategyOnEntry(NAME, '"off-0"', early, "over", BY), early)
+    trade, _ = _brokers_trade(made, day=1, stands=True)
+    # A switch-off stored before the trade's own and journaled after it, which never stood.
+    late = datetime.combine(day, datetime.min.time(), UTC).replace(hour=9)
+    journaled(made, StrategyOffEntry(NAME, '"off-1"', early, "at once", BY), late)
+    at = made.decide(1)
+    # A person declines the close after the decision, under a version newer than the trade's.
+    after = made.made.store.head(off_switch_key(ACCOUNT, NAME)).stored_at + timedelta(days=1)
+    declined = StrategyOffEntry(NAME, '"off-2"', after, "leave it", BY)
+    journaled(made, declined, at + timedelta(minutes=5))
+    journal = Journal(made.made.store, ACCOUNT)
+    (entry,) = journal.view().closes.values()
+    assert entry.fill == trade and entry.decision_at == at and len(entry.orders) == 2
+    seen: list[ReplayInputs] = []
+
+    def change(inputs: ReplayInputs) -> ReplayInputs:
+        seen.append(inputs)
+        return inputs if told else replace(inputs, off_versions={})
+
+    one = only(made.compare(at, Changed(made.replayer, change)))
+    assert one.end is (Compared.MATCHED if told else Compared.DIFFERS), one.why
+    assert ("same 2 orders" in one.why) is told
+    stored = made.made.store.head(off_switch_key(ACCOUNT, NAME))
+    assert seen[0].off_versions == {NAME: (stored.etag, stored.stored_at)}
 
 
 def test_6_each_read_that_can_show_an_order_in_doubt_is_copied(

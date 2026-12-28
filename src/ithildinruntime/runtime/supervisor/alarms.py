@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from ithildinruntime.core import EXPLAIN, STATUS, Alarm, Clears, Kind, pull_step
 from ithildinruntime.core.broker_step import (
+    BUT_A_CLOSES,
     CANCEL_NOW,
     ON_SHADOW,
     READ_REASON,
@@ -58,7 +59,8 @@ _HELD_STEP = (
     "orders. At the broker's site, cancel each working order of a held strategy that adds to "
     f"a position by today's cancel cutoff, {CANCEL_CUTOFF} minutes before the close. Where the "
     "cutoff has passed, or the day has no session, confirm that none rests into the next "
-    f"session and cancel any that does. {READ_REASON}, with each order's broker id. {ON_SHADOW}"
+    f"session and cancel any that does, {BUT_A_CLOSES}. {READ_REASON}, with each order's broker "
+    f"id. {ON_SHADOW}"
 )
 # The step a page gives where a run's halt could not be stored. `runtime.supervisor`'s
 # `RUN_HALT_ENTRY` names the entry, which a test holds equal.

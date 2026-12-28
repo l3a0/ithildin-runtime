@@ -319,6 +319,7 @@ def test_a_start_past_its_limit_comes_up_halted_and_serves_the_kill_switch(
     )
     assert "where no instance trades and a leg may rest unhedged" in alarm.reason
     assert "reaches no stage at all" not in alarm.reason
+    assert "rests alone on purpose, so it is no reason to pull" in alarm.reason
     assert "`ithildin switch pull --account acct1 --name halted-start --reason " in alarm.reason
     assert "`ithildin switch clear --account acct1 --name halted-start --reason <why>`" in (
         alarm.reason

@@ -9,7 +9,7 @@ receive loop's kinds are in `runtime/loop/alarms.py`, and the supervisor's in
 from __future__ import annotations
 
 from ithildinruntime.core import Kind, pull_step
-from ithildinruntime.core.broker_step import ON_SHADOW, READ_REASON
+from ithildinruntime.core.broker_step import ON_SHADOW, READ_REASON, RESTS_ALONE
 
 __all__ = [
     "EXECUTION_HALTED",
@@ -56,8 +56,8 @@ EXECUTION_HALTED = Kind(
     step=(
         "Where no instance trades and a leg may rest unhedged, first pull the kill switch at "
         "once with "
-        f"{pull_step('<account>', 'halted-start')} for each account `ithildin status` lists, "
-        f"then look each planned order up at the broker's site. {ON_SHADOW}"
+        f"{pull_step('<account>', 'halted-start')} for each account `ithildin status` lists. "
+        f"{RESTS_ALONE}. Then look each planned order up at the broker's site. {ON_SHADOW}"
     ),
 )
 

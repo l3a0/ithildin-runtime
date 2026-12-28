@@ -26,6 +26,12 @@ One order goes out past a loss stop that fired: a leg of the close after a
 broker's own trade, which the gate let through. For it a blob that holds a
 firing of the account stops nothing, and one that cannot be read, or whose bytes
 hold no such firing, stops it as it stops any order.
+
+That leg also goes out while its strategy's off switch stands, since the trade
+switched the strategy off. It goes only while `off.json` is the version the
+confirmed trade names, so a later switch-off ends the close. The strategy's
+halts are read for it too, though for any other order the off switch ends the
+read before them.
 """
 
 from __future__ import annotations
@@ -52,7 +58,7 @@ from ithildinruntime.journal import NoFiringHeld, read_firing
 
 from .patience import Tries, code_of
 
-__all__ = ["Clears", "Controls", "Stopping", "Where"]
+__all__ = ["Clears", "Controls", "OffVersion", "Stopping", "Where"]
 
 # The journal's clears, read only when a halts folder lists a blob. It raises where the
 # journal cannot be read, and the folder then reads as unreadable, which halts the decision.
@@ -72,12 +78,21 @@ class Stopping(NamedTuple):
     """A control that stops an order, and whether it halts the decision too.
 
     `down` says the store did not answer by the deadline, so the stop is an
-    outage the order path pages once.
+    outage the order path pages once. `declined` says an off switch other than
+    the one a close names ended that close, or that none stands.
     """
 
     reason: str
     halts: bool
     down: bool = False
+    declined: bool = False
+
+
+class OffVersion(NamedTuple):
+    """One version of a strategy's `off.json`, as its `strategy_off` entry names it."""
+
+    etag: str
+    stored_at: datetime
 
 
 class _Read(NamedTuple):
@@ -110,15 +125,16 @@ class Controls:
         *,
         with_stop: bool,
         clears: Clears,
-        closing: bool = False,
+        closing: OffVersion | None = None,
     ) -> Stopping | None:
         """The first control that stops an order, or `None` where every one read as absent.
 
         `with_stop` reads the loss stop too. The check ahead of the gate leaves
         it out, because the gate is handed the stop's state and names it.
-        `clears` gives the journal's clears for the release test. `closing` says
-        the order is a leg of a close the gate let past a fired stop, so a stop
-        that reads as fired is passed over, and the strategy's own are still read.
+        `clears` gives the journal's clears for the release test. `closing` is
+        given for a leg of a close, which the gate lets past a fired stop, so a
+        stop that reads as fired is passed over. It is the version of the
+        strategy's off switch the close goes out under, as `strategy` reads it.
         """
         account, (strategy, deployment, run, at) = self._account, where
         halting: list[tuple[str, str, bool]] = [
@@ -137,27 +153,49 @@ class Controls:
             read = self._stop(tries)
             if read.error is not None:
                 return Stopping(f"loss stop unreadable: {read.error}", True, read.down)
-            if read.found is not None and not closing:
+            if read.found is not None and closing is None:
                 return Stopping("loss stop stands", True)
-        return self.strategy(strategy, tries, clears)
+        return self.strategy(strategy, tries, clears, closing)
 
-    def strategy(self, strategy: str, tries: Tries, clears: Clears) -> Stopping | None:
+    def strategy(
+        self, strategy: str, tries: Tries, clears: Clears, closing: OffVersion | None = None
+    ) -> Stopping | None:
         """The strategy's own control that stops its orders, or `None` where neither stands.
 
         Its off switch and its halts stop the strategy and not the decision. One
-        that cannot be read halts the decision.
+        that cannot be read halts the decision. Given `closing`, the off switch
+        stops the order only where it is not that version, an absent one
+        included, and the halts are read after it all the same.
         """
         account = self._account
         for name, key, folder in (
             ("strategy off switch", off_switch_key(account, strategy), False),
             ("strategy halt", strategy_halts_prefix(account, strategy), True),
         ):
-            read = self._read(key, folder, tries, clears)
+            if closing is not None and not folder:
+                read = self._version(key, tries, closing)
+                if read.found is not None:
+                    return Stopping(f"the close is over: {read.found}", False, declined=True)
+            else:
+                read = self._read(key, folder, tries, clears)
             if read.error is not None:
                 return Stopping(f"{name} unreadable: {read.error}", True, read.down)
             if read.found is not None:
                 return Stopping(f"strategy off: {name} stands{read.found}", False)
         return None
+
+    def _version(self, key: str, tries: Tries, closing: OffVersion) -> _Read:
+        """Why the off switch at `key` ends a close under `closing`, or nothing found."""
+        try:
+            stands = tries(lambda: self._store.head(key))
+            same = (stands.etag, stands.stored_at) == closing
+        except BlobMissing:
+            return _Read("the strategy's off switch no longer stands", None)
+        except StoreError as error:
+            return _Read(None, code_of(error), True)
+        except Exception as error:
+            return _Read(None, code_of(error))
+        return _Read(None if same else "the strategy was switched off again since", None)
 
     def _stop(self, tries: Tries) -> _Read:
         """The loss stop's blob, found only where its bytes hold a firing of this account."""

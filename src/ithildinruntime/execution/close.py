@@ -51,7 +51,8 @@ for it, and keeps the plan's order. Its handler works in this order.
    `settings.json` before it is judged. A difference halts and pages and holds
    nothing, as step 7's does, since the next recover runs the same check before
    any order.
-9. An alarm for each lone leg, which halts nothing.
+9. An alarm for each lone leg, and for each closing strategy that still holds
+   something, which halts nothing.
 10. `after_close.json`, naming each order of the session's decisions as settled
    or still open, each order of a close among them, and the result.
 
@@ -94,11 +95,18 @@ from ithildinruntime.core import (
     load_sessions,
     stand_by,
 )
-from ithildinruntime.journal import ENDED, View, lone_legs, planned_orders, session_orders
+from ithildinruntime.journal import (
+    ENDED,
+    View,
+    lone_legs,
+    open_closes,
+    planned_orders,
+    session_orders,
+)
 
 from .account import Account, broker_at
 from .account_check import checked_settings
-from .alarms import CLOSE_READ, LONE_LEG
+from .alarms import CLOSE_LEG_OPEN, CLOSE_READ, LONE_LEG
 from .recover import fills_since
 from .sync import UNSETTLED, checked_read, same_cause
 
@@ -305,6 +313,8 @@ class CloseStage:
             raise Halt(f"after the close of {day.isoformat()}, {why}")
         for scope, reason in lone_legs(view, planned_orders(view, day), day):
             self._alarm(LONE_LEG, reason, scope, report)
+        for strategy, reason in open_closes(view, day):
+            self._alarm(CLOSE_LEG_OPEN, reason, f"{strategy}:after-close", report)
         names = [o.client_order_id for o in session_orders(view, day)]
         orders = [view.orders[name] for name in names if name in view.orders]
         closed = AfterClose(

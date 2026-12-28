@@ -251,14 +251,12 @@ OPENING_ALARMS: tuple[OpeningAlarm, ...] = (
     OpeningAlarm("A report figure is missing"),
     OpeningAlarm("The check of fills went silent", waits_on=920, first_may_open=True),
     OpeningAlarm("Execution's sync thread has finished no pass for 6 minutes"),
-    OpeningAlarm(
-        "A close after a broker's trade is first planned", waits_on=152, first_may_open=True
-    ),
+    OpeningAlarm("A close after a broker's trade is first planned"),
     OpeningAlarm("A close under a fired loss stop", tests_alone="tests/test_close_past_stop.py"),
     OpeningAlarm(
         "A close of a strategy its retiring check switched off", waits_on=33, first_may_open=True
     ),
-    OpeningAlarm("A leg of a close stays open", waits_on=152, first_may_open=True),
+    OpeningAlarm("A leg of a close stays open"),
 )
 
 

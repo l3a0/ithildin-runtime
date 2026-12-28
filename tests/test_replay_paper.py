@@ -15,7 +15,7 @@ import os
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -1466,3 +1466,61 @@ def test_a_real_send_halt_with_every_order_sent_is_no_error(run) -> None:  # noq
     one = only(run.compare(at))
     assert one.end is Compared.EXPLAINED and one.why.startswith("no order differs, and ")
     assert run.channel.alarms == []
+
+
+@pytest.mark.parametrize(
+    ("halted", "end", "said", "rows"),
+    [
+        (None, Compared.MATCHED, "paper sent the 2 orders the replay emitted", []),
+        # The halt keeps the close from being planned, and no entry of the journal says so.
+        ("before the plan", Compared.DIFFERS, "no record explains it", [PAPER_DIFFERS.row]),
+        ("before the send", Compared.EXPLAINED, "which its abandoned entry explains", []),
+        # A fired loss stop halts both sides, but only once the close has gone.
+        ("by the loss stop", Compared.MATCHED, "paper sent the 2 orders the replay emitted", []),
+    ],
+)
+def test_a_real_close_after_a_brokers_trade_is_judged_by_what_the_journal_holds(
+    run,  # noqa: ANN001
+    halted: str | None,
+    end: Compared,
+    said: str,
+    rows: list[str],
+) -> None:
+    from ithildinruntime.core import (
+        DecisionResult,
+        decode,
+        encode,
+        sha256_of,
+        strategy_halts_prefix,
+    )
+    from tests.support.trading import DEPLOYMENT as TRADED
+    from tests.support.trading import RUN
+    from tests.test_replay import NAME, _brokers_trade, journaled
+
+    run.decide(0)
+    _brokers_trade(run, day=1, stands=True)
+    store, create = run.made.store, run.made.store.create
+    data = encode({"why": "a check"})
+    halt = f"{strategy_halts_prefix(run.account, NAME)}a-check.json", data, sha256_of(data)
+    if halted == "before the plan":
+        create(*halt)
+    if halted == "by the loss stop":
+        when = datetime.combine(run.made.days[run.made.first + 1], time(9), tzinfo=UTC)
+        fired = StopFiredEntry("a" * 32, None, None, None, None, "the loss passed its limit")
+        journaled(run, fired, when)
+
+    def halting(key: str, body: bytes, sha256: str) -> object:
+        made = create(key, body, sha256)
+        if halted == "before the send" and b'"kind":"close"' in body:
+            create(*halt)
+        return made
+
+    store.create = halting
+    at = run.decide(1)
+    assert len(Journal(store, run.account).view().closes) == (halted != "before the plan")
+    sent = decode(store.get(result_key(TRADED, RUN, at, SEND_STAGE)), DecisionResult)
+    stops = None if sent.halt is None else sent.halt.reason
+    assert ("loss stop stands" in (stops or "")) is (halted == "by the loss stop"), stops
+    one = only(run.compare(at))
+    assert one.end is end and said in one.why, one.why
+    assert [a.row for a in run.channel.alarms] == rows

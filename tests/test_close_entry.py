@@ -1,9 +1,9 @@
 """The `close` entry, which plans the exit of a position the broker's own trade left (#152).
 
 A trade of the broker's own has no exit: its strategy is off, and no decision asked for what it
-left. #152's second pull request plans one `close` for each such strategy at a decision. This
-release reads the kind first, and holds everything that settles, takes over, looks up or compares
-a decision's plan to do the same for a close. So each close here is recorded by hand.
+left. The send stage plans one `close` for each such strategy at a decision, which
+`tests/test_send_close.py` holds. These tests hold everything that settles, takes over, looks up
+or compares a decision's plan to do the same for a close, so each close here is recorded by hand.
 """
 
 from __future__ import annotations
@@ -102,6 +102,7 @@ from tests.support.journals import (
     read,
     route,
     started,
+    switch_off,
     verdict,
 )
 from tests.support.order_world import DEPLOYMENT, PLANNER, RUN, World, order
@@ -412,7 +413,7 @@ def _world(*orders: OrderIntent) -> tuple[World, int]:
     journal = Journal(world.store, ACCOUNT, PLANNER)  # type: ignore[arg-type]
     add(journal, opening())
     add(journal, read())
-    seq = bring_in(journal, fill("x::1", "x-1", 10), strategy=gates.CHAN)
+    seq = bring_in(journal, fill("x::1", "x-1", 10), strategy=gates.CHAN, switch=True)
     # The plan is made on a read of the broker after the trade came into the book.
     made = close(
         *world.orders,
@@ -460,11 +461,13 @@ def test_the_gate_is_handed_no_close_on_a_decisions_order() -> None:
     assert made.close_entry is None
 
 
-def test_an_order_of_a_close_is_abandoned_while_its_strategy_is_off() -> None:
-    """The second pull request teaches the controls the close, so until then none passes them."""
+@pytest.mark.parametrize("ends", ["a later switch-off", "no switch-off stands"])
+def test_a_close_goes_out_only_under_the_switch_off_its_trade_names(ends: str) -> None:
     world, _ = _world()
-    data = encode({"off": True})
-    world.store.create(off_switch_key(ACCOUNT, gates.CHAN), data, sha256_of(data))
+    if ends == "a later switch-off":
+        switch_off(world.store, gates.CHAN, why="the strategy is stopped for good")
+    else:
+        world.store.drop(off_switch_key(ACCOUNT, gates.CHAN))
     assert world.send() is OrderState.ABANDONED
     assert world.submits == 0 and "verdict" not in world.kinds()
 
