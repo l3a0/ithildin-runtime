@@ -587,14 +587,36 @@ def test_a_refusal_names_the_command_that_goes_with_it(
 
 def test_a_check_after_a_missed_session_tells_the_three_cases_apart(world: World) -> None:
     """docs/what-a-person-runs.md's `#### When the session was missed` reads these lines."""
-    begun, done = "note: an opening of chan-1 was begun", "nothing to do: entry 2 opened the sample"
+    lines = (
+        "holds: no opening of chan-1 was begun",
+        "note: an opening of chan-1 was begun",
+        "nothing to do: entry 2 opened the sample",
+    )
     said = []
     for step in (lambda: None, lambda: _begun(world), lambda: add(world.journal(), _entry(NAME))):
         step()
         world.now = LATE
         out = world.open("--check")[1]
-        said.append((begun in out, done in out))
-    assert said == [(False, False), (True, False), (False, True)]
+        said.append([one in out for one in lines])
+    assert said == [[True, False, False], [False, True, False], [False, False, True]]
+
+
+@pytest.mark.parametrize("begun", [False, True])
+def test_a_check_with_no_main_to_read_still_says_whether_an_opening_was_begun(
+    begun: bool, world: World
+) -> None:
+    if begun:
+        _begun(world)
+    del world.hub.trees["main"]
+    out = world.open("--check")[1]
+    assert ("note: an opening of chan-1 was begun" in out) == begun
+    assert ("holds: no opening of chan-1 was begun" in out) != begun
+
+
+def test_a_check_that_cannot_read_the_opening_names_no_case(world: World) -> None:
+    put(world.paper, OPENED_KEY, b"{")
+    code, out, _ = world.open("--check")
+    assert code == ithildin.REFUSED and "opening of chan-1 was begun" not in out
 
 
 def test_a_sample_the_journal_opened_is_never_one_to_withdraw(world: World) -> None:
