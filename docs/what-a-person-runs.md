@@ -1291,7 +1291,7 @@ The last line that step 5's command printed says whether the window was loaded a
 
 | The last line printed | Was the window loaded? | May it be loaded again? |
 | --- | --- | --- |
-| None, or only a refusal | No, unless the message says a record may still land | Yes, once the refusal is mended |
+| None, or only a refusal | No, unless the message says a record may still land or step 3's command lists a new load | Yes, once the refusal is mended |
 | `load <number> is recorded, and the run begins`, or any later line before `the result is saved`, such as a count of decisions or a void run | Yes | Check that the run has ended, then look in the work folder. Where it holds `<number>.json`, no. Send that file. Where it holds only another file named `<number>`, such as `<number>.part`, stop and tell the owner. Otherwise yes, as a repeat |
 | `the result is saved in the work folder` or any line after it | Yes | No. Send the saved file |
 
@@ -1303,18 +1303,18 @@ The last line that step 5's command printed says whether the window was loaded a
 | Uncommitted changes | Make a fresh checkout at the commit step 2 names. Committing them would leave the commit the merge approved |
 | The list or the written test differs from GitHub's `main` | A merge changed one of them. Where it was the list, a pull request adds a dated line under `## Mends` of the written test. Then start again at step 2 |
 | Any other refusal before `load <number> is recorded` | [When a load is refused](#when-a-load-is-refused) says what each asks |
-| The run is void, or an error's name alone, such as `OSError` for a full disk, before `the result is saved` | The load counts once `load <number> is recorded` was printed. Find the fault under [the rules for a void run](../research/chan_bollinger/later_years.md#what-is-saved-and-what-may-be-repeated), which bar working out a result from its folder. Where the cause is the machine or the network, mend it and repeat, unless the folder holds a file named after the load, such as `000001.part`. Where it is in the code, a pull request mends it and adds a dated line under `## Mends` of the written test. After its merge start again at step 2, whose command then names the mended commit. Where it is neither, stop and tell the owner |
+| The run is void, or an error's name alone, such as `OSError` for a full disk, before `the result is saved` | The load counts if step 3's command prints it. Find the fault under [the rules for a void run](../research/chan_bollinger/later_years.md#what-is-saved-and-what-may-be-repeated), which bar working out a result from its folder. Where the cause is the machine or the network, mend it and repeat. Where the folder holds a file whose name starts with the load's number, such as `000001.part`, do as the table above says instead. Where the cause is in the code, a pull request mends it and adds a dated line under `## Mends` of the written test. After its merge start again at step 2, whose command then names the mended commit. Where it is neither, stop and tell the owner |
 | Nothing, because the machine stopped, or `stopped by hand` | Read the table above |
 | The load it follows is still running | Let that run end |
 | No load of that number is of this test | Give `--repeats` the newest number step 3 prints for this test, or leave it out where step 3 prints none |
-| Another load is the newest of this test | Look in that load's work folder first, as the table above says. Repeat that load only where it holds no file named after it |
+| Another load is the newest of this test | Look in that load's work folder first, as the table above says. Repeat that load only where it holds no file whose name starts with the load's number, such as `000001.part` |
 | A repeat names the work folder of the load it follows | Name with `--after` the folder that holds the load's mark, a file such as `load-000001`. Where no folder holds it, stop and tell the owner |
 | That folder holds a file, so a result was begun | Load nothing. Send the folder's `.json` file with the command below. Where it holds none, stop and tell the owner |
 | The bucket did not answer, after `the result is saved in the work folder` | Load nothing. Sign in again, and send the saved file with the command below |
 | The bucket's record is not the one this result came from | Load nothing. Check the bucket's name and the login. If both are right, stop and tell the owner |
 | The saved file is not the one its run wrote | Load nothing, and change nothing in the folder. Stop and tell the owner |
-| A mark is not above zero, `DivisionByZero`, `InvalidOperation`, or the daily results are all equal | Load nothing and mend nothing. The saved prices give no figure, so stop and tell the owner |
-| The saved file is inside a git checkout, or `FileNotFoundError` from the command below | Correct the path, or move the file and its `.sha256` out of the checkout, and send it again |
+| A mark is not above zero, or the daily results are all equal | Load nothing and mend nothing. The saved file gives no ratio, so stop and tell the owner |
+| The saved file is inside a git checkout, or `FileNotFoundError` from the command below | Correct the path, or copy the file and its `.sha256` to a folder outside the checkout and send the copy. Leave both originals where they are, because they are what stops a second load |
 | Any other refusal, or an error's name alone, after `the result is saved` | Load nothing. A pull request mends the code that works the figures out and adds a dated line under `## Mends`. After its merge run the command below from the mended commit. Where the first code printed figures too, report both sets |
 | The bucket already holds the result | The test has been run. Work its figures out again with the command below |
 | The bucket holds another result, or another load's | Change nothing. Stop and tell the owner |

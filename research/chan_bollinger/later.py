@@ -249,6 +249,13 @@ def _load_and_trade(
     # First, so that a result under its own name always has its hash beside it.
     _write_whole(path.with_suffix(_HASH), sha256_of(data).encode())
     _write_whole(path, data)
+    # The two names are on the disk only once the folder is. Last, so that a folder that will
+    # not sync loses no result.
+    folder = os.open(work, os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
     return path
 
 
@@ -260,12 +267,6 @@ def _write_whole(path: Path, data: bytes) -> None:
         held.flush()
         os.fsync(held.fileno())
     os.replace(part, path)
-    # The new name is on the disk only once the folder is.
-    folder = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(folder)
-    finally:
-        os.close(folder)
 
 
 def _tracked(folder: Path) -> bool:
