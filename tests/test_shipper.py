@@ -661,6 +661,7 @@ def test_the_traceback_paths_of_the_sweep_are_the_ones_planted_here() -> None:
         if whole.search(text)
     )
     assert [place for place, logged in found if not logged] == [
+        "ithildinruntime/execution/lone_leg.py",
         "ithildinruntime/execution/switch.py",
         "ithildinruntime/execution/sync_thread.py",
         "ithildinruntime/runtime/execution_worker.py",
@@ -770,6 +771,23 @@ def test_a_credential_in_the_sync_threads_traceback_reaches_no_shipped_line(monk
     except RuntimeError as error:
         _write_traceback(error)
     written = err.getvalue()
+    assert PLANTED[3] in written
+    shipped = shipped_text(written)
+    assert "RuntimeError" in shipped and not any(secret in shipped for secret in PLANTED)
+
+
+def test_a_credential_in_the_lone_leg_checks_traceback_reaches_no_shipped_line(capsys) -> None:
+    from ithildinruntime.execution.lone_leg import LoneLegCheck
+
+    class Broken(LoneLegCheck):
+        def __init__(self) -> None:
+            pass
+
+        def __call__(self) -> None:
+            raise planted_error()
+
+    Broken().run(lambda seconds: True)
+    written = capsys.readouterr().err
     assert PLANTED[3] in written
     shipped = shipped_text(written)
     assert "RuntimeError" in shipped and not any(secret in shipped for secret in PLANTED)

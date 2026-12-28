@@ -218,7 +218,7 @@ def _write(why: str, error: Exception | None = None) -> None:
     if error is not None:
         said += "".join(traceback.format_exception(error))
     with suppress(OSError, ValueError):
-        sys.stderr.write(textwrap.indent(said, "| "))
+        sys.stderr.write(textwrap.indent(said, "| ", lambda line: True))
 
 
 def _quiet() -> None:
