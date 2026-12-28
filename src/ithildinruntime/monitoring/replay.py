@@ -78,8 +78,10 @@ carries. These explain one.
    standing, a loss stop fired and not cleared, or a strategy switched off from
    the decision on, explains a difference where shadow stopped. The loss stop
    explains none in the orders or verdicts of a `close`, which goes out past it.
-   So a close pages where it was held because the stop could not be read, or
-   because the store refused a firing's writes.
+   So a close pages where it was held because the stop could not be read,
+   because the store refused a firing's writes, or because a halt of its
+   strategy stood, which the replay does not read. So does one a switch-on
+   between the decision's time and its close ended.
 3. A strategy switched off before the decision and not back on explains a
    difference where shadow stopped in that strategy's orders or verdicts
    alone, other than those of a `close`, which goes out only while it is off.
@@ -119,7 +121,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Protocol
@@ -368,6 +370,10 @@ class ReplayInputs:
     - `earlier` holds each earlier decision of the session whose recover reached
       its read in `journal`, oldest first, which the replayed recover reads on
       its way to the session's valuation.
+    - `off_versions` holds the tag and the stored time of the newest switch-off
+      `journal` holds of each strategy in `off`, which a close reads to tell a
+      later switch-off from the one its trade names. The run's own `off.json`
+      cannot be copied, since a store gives each blob it creates a new tag.
     - `settings` names recover's `settings.json` where its result lists one,
       and `predates` says recover's result is of a format before #659's account
       check, so its decision read no settings.
@@ -386,6 +392,7 @@ class ReplayInputs:
     settings: BlobRef | None = None
     predates: bool = False
     doubted: tuple[BlobRef, ...] = ()
+    off_versions: Mapping[str, tuple[str, datetime]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -746,6 +753,12 @@ class _Comparing:
         # The owner's blobs: a clear's release, and the confirmation an `outside_fill` counts by.
         owners = [r.release for r in before if isinstance(r, ClearEntry)]
         owners += [r.record for r in before if isinstance(r, OutsideFillEntry)]
+        off = tuple(dict.fromkeys((*(planned.off if planned is not None else ()), *closes)))
+        # The newest write is the one that stands, and two can be journaled out of order.
+        offs = sorted(
+            (r for r in before if isinstance(r, StrategyOffEntry)), key=lambda r: r.stored_at
+        )
+        versions = {r.strategy: (r.off, r.stored_at) for r in offs}
         return ReplayInputs(
             decision_at=at,
             journal=tuple(prefix),
@@ -754,12 +767,13 @@ class _Comparing:
             clocks=clocks,
             caps_sha256=frozenset(v.caps_sha256 for v in verdicts),
             releases=tuple(dict.fromkeys(sha for sha in owners if sha is not None)),
-            off=tuple(dict.fromkeys((*(planned.off if planned is not None else ()), *closes))),
+            off=off,
             snapshot=named.inputs.get("snapshot") if named is not None else None,
             earlier=earlier_in_session(before, RECOVER_STAGE, at),
             settings=settings,
             predates=predates,
             doubted=doubted_reads(stage.account or "", prefix),
+            off_versions={name: versions[name] for name in off if name in versions},
         )
 
     def _judged(self, at: datetime, shadow: _Shadow, made: Replayed) -> DecisionCompared:
@@ -1048,9 +1062,15 @@ def _explaining(
     if ours is not None and theirs is not None:
         found.append(_Explaining("the halt shadow's send stage stored", _in_orders))
     held: dict[str, int] = {}
+    # A hold found with no entry is journaled after the `clear` that released it, so what ends
+    # one is judged by the firing the clear names, never by where its entry sits.
+    cleared: set[str] = set()
     # Every entry under the bound, which the switch's fold reads for its four kinds.
     read: list[tuple[int, Record]] = []
-    off: dict[tuple[str, str], tuple[int, bool]] = {}
+    off: dict[tuple[str, str], tuple[int, bool, datetime]] = {}
+    # Each strategy's newest switch-off a switch-on ended. A second switch-off writes over the
+    # first, so it ended each one stored no later too, as `paper._controls` reads it.
+    on: dict[str, datetime] = {}
     fired: dict[int, int] = {}
     for entry, record in shadow.entries:
         if entry.built_at > bound:
@@ -1060,11 +1080,13 @@ def _explaining(
             case HoldEntry():
                 held.setdefault(record.firing, entry.seq)
             case ClearEntry():
-                held.pop(record.firing, None)
+                cleared.add(record.firing)
             case StrategyOffEntry():
-                off[(record.strategy, record.off)] = entry.seq, entry.seq > through
+                off[record.strategy, record.off] = entry.seq, entry.seq > through, record.stored_at
             case StrategyOnEntry():
-                off.pop((record.strategy, record.off), None)
+                on[record.strategy] = max(
+                    record.stored_at, on.get(record.strategy, record.stored_at)
+                )
             case StopFiredEntry():
                 fired[entry.seq] = entry.seq
             case StopClearedEntry():
@@ -1080,7 +1102,11 @@ def _explaining(
                 if AGED_WORDS in gone[1]:
                     said = f"the quote's age that ended {gone[0]}"
                     found.append(_Explaining(said, _touches(gone[0])))
-    found += [_Explaining(f"the hold at entry {seq}", stopped) for seq in held.values()]
+    found += [
+        _Explaining(f"the hold at entry {seq}", stopped)
+        for firing, seq in held.items()
+        if firing not in cleared
+    ]
     # The journal's one fold of the switch's kinds says which pulls stand, as the tool's clear
     # reads it. A clear journaled whose write never landed removes its pull here while the blob
     # still holds it, so the difference reads as unexplained, which pages. A pull stored in the
@@ -1095,7 +1121,8 @@ def _explaining(
     # the decision on stops shadow alone, as a hold does, even where its send halts mid-pair.
     found += [
         _Explaining(f"{name} switched off at entry {seq}", stopped if late else _of_strategy(name))
-        for (name, _), (seq, late) in off.items()
+        for (name, _), (seq, late, stored) in off.items()
+        if name not in on or stored > on[name]
     ]
     # A fired stop lets a close out, so it hides none that shadow did not send.
     found += [

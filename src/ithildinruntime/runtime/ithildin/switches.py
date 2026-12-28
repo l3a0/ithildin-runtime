@@ -81,7 +81,9 @@ from ithildinruntime.journal import (
     SwitchPullNamedEntry,
     View,
     cancels_done,
+    closing_of,
     standing_pulls,
+    working_closes,
 )
 
 from .clears import Say, Tools, _bounds, _caller, _open, _store_said, _view, _who
@@ -697,7 +699,9 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
     version deletes nothing. Each run is a switch-off of its own, so a version
     an earlier run left unjournaled is replaced and stays unjournaled. No sort
     runs yet, since #306 builds it, so it lists the orders the journal holds
-    open for the strategy.
+    open for the strategy. Where it ended a close after a broker's own trade
+    with something still held, it says that no decision closes the rest until
+    another trade of the broker's own is confirmed.
     """
     _named(account, strategy, stopping=True)
     key = off_switch_key(account.name, strategy)
@@ -780,6 +784,23 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
             f"{stays}, and entry {seq} journals it, but its open orders could not be listed: "
             f"{error}. Meanwhile, {where}"
         ) from None
+    closing = closing_of(view, strategy)
+    if closing is not None and closing.declined and closing.left != ():
+        left = "anything it still holds" if closing.left is None else ", ".join(closing.left)
+        may = (
+            " An order of the close the broker already took may still fill, and `ithildin strategy "
+            "on` refuses until it ends."
+            if closing.working
+            else ""
+        )
+        say(
+            f"the close of what the broker's own trade left {strategy} is over, so until "
+            f"another trade of the broker's own is confirmed, no decision closes {left} and no "
+            f"page after a session's close names it.{may} "
+            f"`ithildin strategy on --account {account.name} --strategy {strategy} --reason <why>` "
+            "makes the next decision trade to its full target again, once nothing else stops the "
+            "account"
+        )
     say(_resting(view, strategy, account.mode))
 
 
@@ -787,8 +808,10 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
     """Journal `strategy_on` naming the `off.json` it deletes, then delete it on its tag.
 
     It refuses a strategy with an unreleased firing of a strategy halt, naming
-    each. Nothing records a retired strategy or a close still under way yet, so
-    it says it did not check those two.
+    each, and one with an order of a close at the broker or unanswered, since
+    its fill would land in the target the next decision reopens. Otherwise it
+    ends a close still under way, and says so. Nothing records a retired
+    strategy yet, so it says it did not check that.
     """
     _named(account, strategy, stopping=False)
     by = _caller(tools)
@@ -808,7 +831,10 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
         done = _newest(
             view, StrategyOnEntry, lambda e, v=version: (e.strategy, e.off, e.stored_at) == v
         )
+        closing = closing_of(view, strategy)
+        ends = closing is not None and closing.left != () and not closing.declined
         if done is None:
+            _no_close_order(account, strategy, view)
             record = StrategyOnEntry(strategy, stored.etag, stored.stored_at, reason, by)
             _bounds(record)
             try:
@@ -824,14 +850,25 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
                     "the switch-on was not journaled",
                 ) from None
             say(f"entry {ack.seq} journals the switch-on of {strategy}, by {_who(by)}")
+            if ends:
+                say(
+                    f"this ends the close of what the broker's own trade left {strategy}, so "
+                    "once nothing else stops the account, the next decision trades from what it "
+                    "still holds to its full target"
+                )
+            elif closing is not None:
+                say(
+                    "once nothing else stops the account, the next decision trades from what "
+                    f"{strategy} holds to its full target"
+                )
         else:
             say(
                 f"entry {done[0]} already journals this switch-on, by {_who(done[1].by)}, so this "
                 "run only deletes"
             )
         say(
-            "not checked: whether the strategy is retired under the sample rules, or has a close "
-            "still under way, since nothing records either yet"
+            "not checked: whether the strategy is retired under the sample rules, since nothing "
+            "records it yet"
         )
         _delete(
             tools.store,
@@ -848,6 +885,18 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
         )
         return
     raise Unreachable(f"other writers took the switch-on's number {_VIEWS} times in a row")
+
+
+def _no_close_order(account: Account, strategy: str, view: View) -> None:
+    """Refuse a switch-on while an order of a close of `strategy` is at the broker or unanswered."""
+    live = [order.intent.client_order_id for order in working_closes(view, strategy)]
+    if live:
+        raise Refused(
+            f"{strategy} has an order of a close at the broker or unanswered: {', '.join(live)}. "
+            "Its fill would land after the switch-on, in what the next decision trades from. "
+            f"Leave it to fill, see with `ithildin status --account {account.name}` that it has "
+            "ended, and run this again. Only the kill switch cancels it sooner"
+        )
 
 
 @dataclass(frozen=True)
@@ -1317,6 +1366,11 @@ def _resting(view: View, strategy: str, mode: Mode) -> str:
         if mode is Mode.SHADOW
         else f"the kill switch cancels what rests. A cancel at the broker's console alone {_ALONE}"
     )
+    if working_closes(view, strategy):
+        cancels += (
+            ". Leave each order of a close after the broker's own trade to fill, since it closes "
+            "what that trade left"
+        )
     return (
         f"the journal holds these open orders of {strategy}: {where}. No sort runs yet, since "
         "#306 builds it, so none is cancelled. Execution abandons each new order of the strategy "

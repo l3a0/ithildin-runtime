@@ -355,6 +355,62 @@ def test_each_figure_on_a_day_with_an_open_pair_and_a_lone_leg(world: World) -> 
     assert report.past_window == () and report.closed_results == ()
 
 
+def test_a_strategy_that_still_holds_what_a_brokers_trade_left_is_named(world: World) -> None:
+    from tests.support.journals import bring_in
+
+    account = Account.in_world(world)
+    account.traded(MON, 3, "200")
+    Session(world, MON).stored().report()
+    at = decided(TUE)
+    legs = [fill(f"x::{n}", f"x-{n}", qty, "200") for n, qty in enumerate((1, -1))]
+    bring_in(account.journal, *legs, at=at, read=account.put(read(at), at))
+    report = Session(world, TUE).stored().report()
+    (leg,) = report.lone_legs or ()
+    assert leg.scope == CHAN
+    assert f"{CHAN} still holds GLD after the close of {TUE.isoformat()}" in leg.reason
+    # No quantity of the book is on the report's line.
+    assert " 3" not in leg.reason and report.missing == ()
+
+
+@pytest.mark.parametrize("close", ["open", "declined", "none"])
+@pytest.mark.parametrize("paired", [True, False])
+def test_a_lone_leg_shows_though_an_unmatched_fill_leaves_the_journal_no_book(
+    world: World, paired: bool, close: str
+) -> None:
+    from ithildinruntime.journal import StrategyOffEntry
+    from tests.support.journals import BY, bring_in, unmatched_fill
+
+    account, closing = Account.in_world(world), close == "open"
+    account.traded(MON, 3, "200")
+    Session(world, MON).stored().report()
+    at = decided(TUE)
+    if paired:
+        lone, other = account.decide(TUE, (GLD, 2), (USO, -6))
+        account.send(TUE, lone, other)
+        account.fill(TUE, lone, 2, "205")
+    seq = account.put(read(at), at)
+    if close != "none":
+        bring_in(account.journal, fill("x::0", "x-0", 1, "200"), at=at, read=seq)
+    if close == "declined":
+        later = at + timedelta(days=1)
+        account.put(StrategyOffEntry(CHAN, '"later"', later, "leave it", BY), at)
+    account.put(unmatched_fill(fill("z::1", "z-1", 1, "200", at=at), seq), at)
+    report = Session(world, TUE).stored(close_halt="the book differs").report()
+    # The read after the close halts before its page, so the report is what names the leg.
+    if closing and not paired:
+        assert report.lone_legs is None
+    else:
+        named = [lone.client_order_id] if paired else []
+        assert [leg.scope for leg in report.lone_legs or ()] == named
+        assert report.lone_legs is not None
+    # With a strategy closing, what it still holds is unknown, and the figure's reason says so.
+    said = [(one.why, one.pages) for one in report.missing if one.figure == LONE_LEGS]
+    shown = "it lists the lone legs it found, but " if paired else ""
+    why = f"{shown}what a broker's own trade left to close could not be read: "
+    (cause,) = {one.why for one in report.missing if one.figure == FALL}
+    assert said == [(why + cause, True)] * closing and "unmatched fill" in cause
+
+
 def test_a_halted_close_still_shows_the_figures_beside_its_halt(world: World) -> None:
     Account.in_world(world)
     halt = "the broker did not answer the read after the close"
@@ -814,7 +870,7 @@ def test_each_figure_goes_missing_alone(world: World, monkeypatch: pytest.Monkey
     with monkeypatch.context() as patched:
         patched.setattr(module, "lone_legs", broken)
         report = Session(world, MON).stored().report()
-    assert missing(report) == {LONE_LEGS: True}
+    assert missing(report) == {LONE_LEGS: True} and report.lone_legs is None
     # A position whose opening order the view does not hold leaves the window missing alone.
     stray = Position(ACCOUNT, CHAN, 1, None, (Counted("no-such-order", 1, D(RISK)),))
     with monkeypatch.context() as patched:

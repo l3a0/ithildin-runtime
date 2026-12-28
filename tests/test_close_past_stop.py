@@ -31,6 +31,7 @@ from ithildinruntime.core import (
     account_lease_key,
     encode,
     kill_switch_key,
+    off_switch_key,
     run_halt_key,
     strategy_halts_prefix,
 )
@@ -46,12 +47,23 @@ from ithildinruntime.journal import (
     SendingEntry,
     StopClearedEntry,
     StopFiredEntry,
+    StrategyOnEntry,
     VerdictEntry,
 )
 from ithildinruntime.monitoring.replay import _explaining, _plan_differs, _plans, _Shadow
 from tests.support import gates, splits
 from tests.support.gates import CENT, CHAN, GLD, OTHER, QTY, USO, book, d
-from tests.support.journals import BY, ack, add, bring_in, close, decision, fill, read
+from tests.support.journals import (
+    BY,
+    ack,
+    add,
+    bring_in,
+    close,
+    decision,
+    fill,
+    read,
+    switch_off,
+)
 from tests.support.order_world import (
     ACCOUNT,
     AT,
@@ -348,7 +360,7 @@ def world_of(
             fill(f"{strategy}::{n}", f"{strategy}-{n}", qty, 1, name)
             for n, (name, qty) in enumerate(legs.items(), 1)
         ]
-        return bring_in(journal, *made, strategy=strategy)
+        return bring_in(journal, *made, strategy=strategy, switch=by == "close")
 
     if theirs:
         trade(OTHER, theirs)
@@ -588,8 +600,11 @@ ASKED_ON = max(n for n in VIEWS if n < VERDICT)
 BUSY = {*range(1, EVERY.index(("head", KEY)) + 1), *VIEWS}
 
 
-def test_6_a_close_and_a_decisions_order_make_the_same_calls() -> None:
-    assert _calls("decision") == EVERY
+def test_6_a_close_and_a_decisions_order_make_the_same_calls_but_for_the_off_switch() -> None:
+    """A close reads which switch-off stands, and a decision's order whether any does."""
+    off = off_switch_key(ACCOUNT, CHAN)
+    assert _calls("decision") == [("get", key) if key == off else (op, key) for op, key in EVERY]
+    assert EVERY.count(("head", off)) == 2 and ("get", off) not in EVERY
 
 
 @pytest.mark.parametrize(
@@ -943,6 +958,15 @@ def test_9_the_path_reads_each_leg_of_a_pair_alone() -> None:
 
 # 12. Every other control still stops a close under a fired stop
 
+
+def _switched_on(world: World) -> None:
+    """Journal the switch-on `ithildin strategy on` writes before it deletes `off.json`."""
+    off = world.store.head(off_switch_key(ACCOUNT, CHAN))
+    world.record(StrategyOnEntry(CHAN, off.etag, off.stored_at, "back on", BY))
+
+
+# Each one that ends the leg and halts nothing, since it stops this strategy alone.
+ENDS_THE_LEG = {"strategy halt", "later switch-off", "off switch deleted", "switch-on journaled"}
 CONTROLS: dict[str, tuple[Callable[[World], object], str]] = {
     "kill switch": (lambda w: w.store.put(kill_switch_key(ACCOUNT), b"{}"), "kill switch stands"),
     "account halt": (
@@ -958,6 +982,14 @@ CONTROLS: dict[str, tuple[Callable[[World], object], str]] = {
         lambda w: w.store.put(account_lease_key(ACCOUNT), encode(free_lease(9, False))),
         "lease",
     ),
+    # Each of these ends the close itself, at the check the path makes just before the call.
+    "later switch-off": (lambda w: switch_off(w.store, CHAN, ACCOUNT, "for good"), "switch"),
+    "off switch deleted": (lambda w: w.store.drop(off_switch_key(ACCOUNT, CHAN)), "switch"),
+    "switch-on journaled": (_switched_on, "the journal ended the close"),
+    "off switch unreadable": (
+        lambda w: w.store.refuse(("head", off_switch_key(ACCOUNT, CHAN))),
+        "off",
+    ),
     "changed caps": (
         lambda w: w.rewrite_caps(max_gross=d(1)),
         "the hard caps' limits changed since",
@@ -971,8 +1003,7 @@ def test_12_a_control_set_after_the_sending_stops_a_close_under_a_fired_stop(con
     world = world_of()
     assert fire_in(world) == ""
     world.store.after = _at_sending(world, lambda: land(world))
-    if control == "strategy halt":
-        # It ends the leg, and halts no other strategy.
+    if control in ENDS_THE_LEG:
         assert world.send() is OrderState.ABANDONED
     else:
         halted(world, said)

@@ -33,9 +33,10 @@ handler works in this order.
 The five figures each show on the report and page nothing of their own.
 
 1. **Each lone leg** the session's decisions left, from `journal.lone_legs`,
-   the function the close's alarm reads. Where the close's read halted, the
-   journal may lack the closing auction's fills, and the report's `close_halt`
-   says so beside it.
+   the function the close's alarm reads, and after them each closing strategy
+   that still holds something, from `journal.open_closes`. Where the
+   close's read halted, the journal may lack the closing auction's fills, and
+   the report's `close_halt` says so beside it.
 2. **Each open position's worst loss**, as `core.worst_loss` counts it, as a
    share of the account's value at the same marks. The marks are `core.mark`
    over data's snapshot at the session's last decision, with that decision's
@@ -69,7 +70,7 @@ unmatched entry or a fill in dispute, and the owner's confirmation of each
 `outside_fill`.
 Monitoring's role reads them on shadow and on paper, for this report and for
 the replay of each decision. Where a role reads none of them, such a journal
-leaves the journal's figures missing, which pages.
+leaves each figure that needs the book missing, which pages.
 """
 
 from __future__ import annotations
@@ -140,7 +141,14 @@ from ithildinruntime.core import (
     worth,
 )
 from ithildinruntime.core.switch import pull_step
-from ithildinruntime.journal import Comparison, Journal, View, lone_legs, planned_orders
+from ithildinruntime.journal import (
+    Comparison,
+    Journal,
+    View,
+    lone_legs,
+    open_closes,
+    planned_orders,
+)
 from ithildinruntime.journal.initial_risk import Position, positions, result_before_cost
 
 from .alarms import (
@@ -211,7 +219,11 @@ class Missing:
 
 @dataclass(frozen=True)
 class LoneLeg:
-    """A pair left with one leg: its first leg's client order id, and the close's alarm's reason."""
+    """A pair left with one leg, or a closing strategy that still holds something.
+
+    `scope` is the pair's first leg's client order id, or the strategy, and
+    `reason` is the one the read after the close pages.
+    """
 
     scope: str
     reason: str
@@ -315,7 +327,9 @@ class DailyReport:
       `None` where the previous report could not be read, read another
       account's journal or shows its closed results missing, so every closed
       result the journal holds is listed.
-    - Each figure is `None` where `missing` names it.
+    - Each figure is `None` where `missing` names it, except that
+      `lone_legs` still lists the legs found where only the closes could not be
+      read.
     """
 
     session: date
@@ -729,6 +743,14 @@ class _Figures:
         except Halt as halt:
             self._gap(LONE_LEGS, halt.reason, by_construction=False)
             return
+        try:
+            found += open_closes(view, self._day)
+        except Halt as halt:
+            shown = "it lists the lone legs it found, but " if found else ""
+            why = f"{shown}what a broker's own trade left to close could not be read"
+            self._gap(LONE_LEGS, f"{why}: {halt.reason}", by_construction=False)
+            if not found:
+                return
         self.fields["lone_legs"] = tuple(LoneLeg(scope, reason) for scope, reason in found)
 
     def _marked(

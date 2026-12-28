@@ -50,6 +50,7 @@ from ithildinruntime.core import (
     load_claim_key,
     loss_stop_key,
     off_switch_key,
+    order_id,
     release_key,
     release_pin_key,
     result_key,
@@ -76,12 +77,14 @@ from ithildinruntime.runtime import ithildin
 from ithildinruntime.runtime.ithildin import reads
 from ithildinruntime.runtime.ithildin.clears import KEEPS_FIRST, Tools
 from tests.support.journals import (
+    AT,
     BY,
     CHAN,
     Memory,
     add,
     bring_in,
     broker_record,
+    close,
     confirm,
     decision,
     disputed,
@@ -93,6 +96,7 @@ from tests.support.journals import (
     planned,
     read,
     route,
+    switch_off,
     unmatched_fill,
     unmatched_order,
     unmatched_record,
@@ -164,6 +168,9 @@ def run(store: Memory, *argv: str) -> tuple[int, list[str], str]:
 def put(store: Memory, key: str, data: bytes) -> None:
     store.blobs[key] = data
     store._keys = sorted(store.blobs)
+
+
+DRILL = "drill_rest"
 
 
 def base() -> tuple[Memory, Journal]:
@@ -254,7 +261,14 @@ def test_status_shows_what_holds_the_account_with_each_halts_reason_and_age() ->
     store, journal = base()
     put(store, kill_switch_key(NAME), b"")
     put(store, off_switch_key(NAME, "drill_rest"), b"")
-    add(journal, StrategyOffEntry("drill_rest", '"o"', STORED, "a found error", BY))
+    off = store.head(off_switch_key(NAME, "drill_rest"))
+    off_at = add(
+        journal, StrategyOffEntry("drill_rest", off.etag, off.stored_at, "a found error", BY)
+    )
+    # Two switch-offs at once can be journaled in the other order from their writes.
+    earlier = off.stored_at - timedelta(seconds=1)
+    add(journal, StrategyOffEntry("drill_rest", off.etag, earlier, "an older one", BY))
+    add(journal, StrategyOffEntry(CHAN, off.etag, off.stored_at, "another strategy's", BY))
     hold(store)
     stopped = StrategyHalt(
         1, NAME, "drill_rest", "unclean_stop", "the supervisor stopped uncleanly", RUN, NOW
@@ -264,14 +278,13 @@ def test_status_shows_what_holds_the_account_with_each_halts_reason_and_age() ->
         f"accounts/{NAME}/strategies/{STRATEGY_HALT.replace('/', '/halts/')}.json",
         encode(stopped),
     )
-    add(journal, read())
-    seq = add(journal, unmatched_record(broker_record("r1", "5000"), read=3))
+    seq = add(journal, unmatched_record(broker_record("r1", "5000"), read=add(journal, read())))
     code, out, _ = run(store, "status")
     assert code == ithildin.DONE
     assert f"{NAME} kill switch: pulled, stored 2026-10-01T19:40:00Z, 61 days 20 minutes ago" in out
     assert lines_of(out, "strategy drill_rest:") == [
         f"{NAME} strategy drill_rest: switched off, stored 2026-10-01T19:40:00Z, 61 days 20 "
-        f"minutes ago. The newest strategy_off names it, by {WHO}: a found error"
+        f"minutes ago. Entry {off_at} journals it, by {WHO}: a found error"
     ]
     halts = lines_of(out, "open halt ")
     assert halts[0] == (
@@ -465,6 +478,89 @@ def test_status_and_explain_show_a_confirmed_fill_in_the_book() -> None:
     )
 
 
+CLOSES = "held", "working", "done", "flat, working", "declined", "no book", "switch gone"
+CLOSES += "switch rewritten", "switch unread", "later trade", "none"
+CLOSES += ("declined, no book",)
+# An order of the close may still fill whatever ended it, and the pages count on its line.
+STILL = "declined", "no book", "declined, no book", "switch gone", "switch unread"
+CLOSES += tuple(f"{one}, still working" for one in STILL)
+
+
+@pytest.mark.parametrize("case", CLOSES)
+def test_status_says_how_far_a_close_after_a_brokers_trade_is(case: str) -> None:
+    still = case.endswith(", still working")
+    case = case.removesuffix(", still working")
+    store, journal = base()
+    seen = add(journal, read())
+    given = {"strategy": DRILL, "account": NAME, "read": seen, "switch": True}
+    flat = "done", "flat, working"
+    if case != "none":
+        fills = [fill("x::1", "x-1", 1), *([fill("x::2", "x-2", -1)] if case in flat else [])]
+        traded = bring_in(journal, *fills, **given)
+    if still or case in ("working", "flat, working", "later trade"):
+        order = planned(1, -1, strategy=DRILL)
+        entry = close(order, strategy=DRILL, fill=traded, read=add(journal, read()))
+        add(journal, IntentEntry(add(journal, entry), order))
+    if case.startswith("declined"):
+        version = switch_off(store, DRILL, NAME, "for good")
+        add(journal, StrategyOffEntry(DRILL, *version, "for good", BY))
+    if case == "later trade":
+        bring_in(journal, fill("x::7", "x-7", 1), source="other", **{**given, "switch": False})
+    if case == "switch gone":
+        del store.blobs[off_switch_key(NAME, DRILL)]
+    if case == "switch rewritten":
+        switch_off(store, DRILL, NAME, "a switch-off that was never journaled")
+    if case.endswith("no book"):
+        add(journal, unmatched_fill(fill("x::9", "x-9", 1)))
+    heads = (off_switch_key(NAME, DRILL),) if case == "switch unread" else ()
+    lines = run_on(Failing(store.blobs, "no answer", heads=heads), "status")[1]
+    said = [line for line in lines if f" close of {DRILL} " in line]
+    (switch,) = [line for line in lines if f"strategy {DRILL}: " in line]
+    another = case == "switch rewritten"
+    assert ("No entry of the journal says who stored it" in switch) == another, switch
+    assert (" journals it, by " in switch) == (
+        not another and case not in ("none", "switch gone", "switch unread")
+    ), switch
+    if case == "none":
+        assert said == []
+        return
+    (line,) = said
+    none = "No order of it may still fill"
+    may = f"The broker may still fill {DRILL} {order_id(DRILL, AT, 1)} (no broker id journaled)"
+    none = may if still else none
+    if case == "later trade":
+        assert line == (
+            f"{NAME} close of {DRILL} after a broker's own trade: ended by a later trade that is "
+            f"not the broker's own. {may}"
+        )
+        return
+    changed = (
+        "no decision closes GLD, which it still holds, since the switch-off that entry names no "
+        f"longer stands and no entry says who changed it. Tell the owner. {none}"
+    )
+    ends = {
+        "held": f"not done, since it still holds GLD. {none}. Leave the strategy off until this "
+        "line says done",
+        "working": f"not done, since it still holds GLD. {may}. Leave the strategy off until "
+        "this line says done",
+        "flat, working": f"the strategy holds nothing. {may}",
+        "switch unread": "not done, since it still holds GLD, and whether a decision closes that "
+        f"is not known, since the off switch could not be read. {none}",
+        "switch gone": changed,
+        "switch rewritten": changed,
+        "done": f"done, since the strategy holds nothing. {none}",
+        "declined": "ended by a later switch-off, so no decision closes GLD, which it still "
+        f"holds. {none}",
+        "declined, no book": "ended by a later switch-off, and what the strategy still holds "
+        f"cannot be told, since the journal gives no book. {none}",
+        "no book": "not known to be done, and what the strategy still holds cannot be told, since "
+        f"the journal gives no book. {none}",
+    }
+    assert line == (
+        f"{NAME} close of {DRILL} after the broker's own trade at entry {traded}: {ends[case]}"
+    )
+
+
 def test_status_shows_each_recent_run_its_digests_and_each_stages_latest_result() -> None:
     store, _ = base()
     start = SupervisorStart(1, "shadow", RUN, "boot1", 1, DIGEST, NOW)
@@ -546,10 +642,14 @@ def test_a_read_that_fails_is_said_and_the_rest_still_prints(answer: str, code: 
 def test_a_journal_that_cannot_be_read_lists_every_halt_as_standing() -> None:
     store, _ = base()
     hold(store)
+    put(store, off_switch_key(NAME, "drill_rest"), b"")
     put(store, journal_entry_key(NAME, 2), b"not json")
     code, out, _ = run(store, "status")
     assert code == ithildin.REFUSED
     assert lines_of(out, "journal could not be read:")
+    assert "switched off" in lines_of(out, "strategy drill_rest:")[0]
+    # An entry nobody could read may name the switch-off, so the line claims nothing of one.
+    assert not [line for line in out if "No entry of the journal says" in line]
     assert (
         f"{NAME} open halts: the journal could not be read, so no clear is counted and every "
         "halt stored is listed as standing. Each unmatched entry, fill in dispute and "

@@ -1714,9 +1714,10 @@ class SendOutcome(_Record):
     """What execution's send stage did with one decision's plan.
 
     `orders` holds each planned order's id and end state, in the plan's
-    order. `strategies` holds one line per strategy of the deployment, sorted
-    by name. `remainders` names each position a target leaves a part of that
-    no order of this account's share step can trade.
+    order, after each order of a close the decision sent. `strategies` holds
+    one line per strategy of the deployment, sorted by name. `remainders` names
+    each position a target leaves a part of that no order of this account's
+    share step can trade.
     """
 
     decision_at: datetime

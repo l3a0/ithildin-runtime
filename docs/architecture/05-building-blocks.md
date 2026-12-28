@@ -338,7 +338,8 @@ asks.
 4. **Size.** A fill is whole whatever its size, and moves no price.
 5. **Terms it does not book.** Commission, borrow, interest, distributions, credit
    on a short's proceeds and buying power read as unknown, never as zero. A split
-   is [#191](https://github.com/l3a0/ithildin-runtime/issues/191)'s, and a forced close or a buy-in [#152](https://github.com/l3a0/ithildin-runtime/issues/152)'s.
+   is [#191](https://github.com/l3a0/ithildin-runtime/issues/191)'s, and the broker makes no trade of its own, such as a forced close or a
+   buy-in.
 6. **The time a market order lands.** A market order fills at the decision's
    quote whatever the time of the call, so its cost from the decision's midpoint
    is half the spread by construction and never shows the market moving in
@@ -1557,7 +1558,7 @@ Nothing else in the package is given a broker, and only the execution worker's e
 
 The worker builds one `Account` for each broker account and keeps it across decisions. It holds the journal, the gate, the controls and each answer the journal has not taken yet. `Account.path` gives the `OrderPath` for one decision's broker.
 
-`send` takes a client order id and nothing else. The order, the deployment, the run, the decision time and the inputs all come from the `decision` or `close` entry that plans it, or for a contract-suite run's order its `suite` entry and the decision that entry names, so no caller can hand it an order that was not planned, or a looser limit. It answers the state the journal then shows the order in. A send that journals the order `Abandoned` and answers it says the order's strategy is off. An order the gate refused, the broker rejected or that is in doubt is an answer too, and [#146](https://github.com/l3a0/ithildin-runtime/issues/146)'s stage ends its plan on each. Anything else that stops an order halts the decision.
+`send` takes a client order id and nothing else. The order, the deployment, the run, the decision time and the inputs all come from the `decision` or `close` entry that plans it, or for a contract-suite run's order its `suite` entry and the decision that entry names, so no caller can hand it an order that was not planned, or a looser limit. It answers the state the journal then shows the order in. A send that journals the order `Abandoned` and answers it says the order's strategy is off. An order the gate refused, the broker rejected or that is in doubt is an answer too, and [#146](https://github.com/l3a0/ithildin-runtime/issues/146)'s stage ends its plan on each. Anything else that stops an order halts the decision. A leg of a close follows [What the first slice builds of these steps](06-runtime.md#what-the-first-slice-builds-of-these-steps) instead.
 
 Five rules hold whatever a step does.
 

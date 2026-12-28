@@ -120,8 +120,10 @@ from ithildinruntime.journal import (
     SwitchPullEntry,
     SwitchPullNamedEntry,
     View,
+    closing_of,
     read_stop,
     standing_pulls,
+    working_closes,
 )
 from ithildinruntime.journal.stop import Latched
 
@@ -291,6 +293,7 @@ def status(store: BlobStore, account: Account, now: datetime, say: Say) -> int:
     view = _journal(read, account)
     _switch(read, account, view, now)
     _strategies(read, account, view, now)
+    _closings(read, account, view)
     _stop(read, account, view, now)
     _lease(read, account, now)
     _firings(read, account, view, now)
@@ -459,11 +462,12 @@ def _off_switch(read: _Reader, account: Account, strategy: str) -> bytes | None 
 
 
 def _strategies(read: _Reader, account: Account, view: View | None, now: datetime) -> None:
-    offs: dict[str, StrategyOffEntry] = {}
-    if view is not None:
-        for entry in view.persons.values():
-            if isinstance(entry, StrategyOffEntry):
-                offs[entry.strategy] = entry
+    # Two switch-offs at once can be journaled in the other order, so each is known by its version.
+    offs = {
+        (entry.strategy, entry.off, entry.stored_at): (seq, entry)
+        for seq, entry in (view.persons if view is not None else {}).items()
+        if isinstance(entry, StrategyOffEntry)
+    }
     for strategy in account.strategies:
         key = off_switch_key(account.name, strategy)
         if isinstance(found := _off_switch(read, account, strategy), _Unread):
@@ -474,10 +478,67 @@ def _strategies(read: _Reader, account: Account, view: View | None, now: datetim
         off = read.head(key, f"strategy {strategy}'s off switch")
         when = _when(off.stored_at, now) if isinstance(off, StoredBlob) else "at a time unread"
         said = f"strategy {strategy}: switched off, stored {when}"
-        entry = offs.get(strategy)
-        if entry is not None:
-            said += f". The newest strategy_off names it, by {_who(entry.by)}: {entry.reason}"
+        if view is not None and isinstance(off, StoredBlob):
+            if found := offs.get((strategy, off.etag, off.stored_at)):
+                seq, entry = found
+                said += f". Entry {seq} journals it, by {_who(entry.by)}: {entry.reason}"
+            else:
+                said += ". No entry of the journal says who stored it, or why"
         read.say(said)
+
+
+def _closings(read: _Reader, account: Account, view: View | None) -> None:
+    """Say how far each close after a broker's own trade is, which decides a switch-on."""
+    if view is None:
+        # The line on orders in doubt says the journal could not be read.
+        return
+    for strategy in account.strategies:
+        what = f"strategy {strategy}'s off switch"
+        closing = closing_of(view, strategy)
+        if closing is None:
+            # A later trade that is not the broker's own ends a close and none of its orders.
+            if stray := "; ".join(map(_named, working_closes(view, strategy))):
+                read.say(
+                    f"close of {strategy} after a broker's own trade: ended by a later trade that "
+                    f"is not the broker's own. The broker may still fill {stray}"
+                )
+            continue
+        said = f"close of {strategy} after the broker's own trade at entry {closing.fill}: "
+        working = "; ".join(_named(o) for o in closing.working)
+        orders = (
+            f"The broker may still fill {working}" if working else "No order of it may still fill"
+        )
+        if closing.left is None:
+            ended = "ended by a later switch-off" if closing.declined else "not known to be done"
+            read.say(
+                f"{said}{ended}, and what the strategy still holds cannot be told, since the "
+                f"journal gives no book. {orders}"
+            )
+        elif not closing.left:
+            done = "done, since the strategy holds nothing"
+            read.say(f"{said}{done if not working else 'the strategy holds nothing'}. {orders}")
+        elif closing.declined:
+            read.say(
+                f"{said}ended by a later switch-off, so no decision closes "
+                f"{', '.join(closing.left)}, which it still holds. {orders}"
+            )
+        elif isinstance(off := read.head(off_switch_key(account.name, strategy), what), _Unread):
+            read.say(
+                f"{said}not done, since it still holds {', '.join(closing.left)}, and whether a "
+                "decision closes that is not known, since the off switch could not be read. "
+                f"{orders}"
+            )
+        elif off is None or (off.etag, off.stored_at) != closing.off:
+            read.say(
+                f"{said}no decision closes {', '.join(closing.left)}, which it still holds, since "
+                "the switch-off that entry names no longer stands and no entry says who changed "
+                f"it. Tell the owner. {orders}"
+            )
+        else:
+            read.say(
+                f"{said}not done, since it still holds {', '.join(closing.left)}. {orders}. Leave "
+                "the strategy off until this line says done"
+            )
 
 
 def _stop(read: _Reader, account: Account, view: View | None, now: datetime) -> None:

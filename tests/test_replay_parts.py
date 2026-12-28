@@ -201,6 +201,14 @@ def test_a_record_that_stops_shadow_explains_where_shadow_stopped_until_cleared(
     assert explained(shadow((BEFORE, standing), (BEFORE, cleared)), SHADOW_STOPPED) == []
 
 
+def test_a_hold_journaled_after_its_own_clear_explains_nothing() -> None:
+    """Recover journals the hold of a blob it finds, though a person cleared it first."""
+    hold, clear = HoldEntry(FIRING, "the book differs"), ClearEntry(FIRING, None, "put right", BY)
+    assert explained(shadow((BEFORE, clear), (BEFORE, hold)), SHADOW_STOPPED) == []
+    other = dataclasses.replace(clear, firing="another")
+    assert len(explained(shadow((BEFORE, other), (BEFORE, hold)), SHADOW_STOPPED)) == 1
+
+
 def test_a_fired_stop_explains_no_close_and_a_hold_still_does() -> None:
     """A stop lets a close out, so one shadow did not send pages. A hold stops every order."""
     leg = dataclasses.replace(SHADOW_STOPPED, close=True)
@@ -222,6 +230,17 @@ def test_a_strategy_off_explains_that_strategys_orders_alone_until_back_on() -> 
     assert explained(shadow((BEFORE, off)), neither) == []
     assert explained(shadow((BEFORE, off)), TWO_ORDERS) == []
     assert explained(shadow((BEFORE, off), (BEFORE, on)), SHADOW_STOPPED) == []
+    # A second switch-off writes over the first, so the switch-on that names it ends both.
+    again = dataclasses.replace(off, off="again", stored_at=BEFORE + timedelta(minutes=1))
+    both = dataclasses.replace(on, off="again", stored_at=again.stored_at)
+    read = (BEFORE, off), (BEFORE, again)
+    assert explained(shadow(*read, (BEFORE, both)), SHADOW_STOPPED) == []
+    # One journaled late, for the first, takes nothing back.
+    assert explained(shadow(*read, (BEFORE, both), (BEFORE, on)), SHADOW_STOPPED) == []
+    # One written after that ending stands, wherever the switch-on that ended the last one sits.
+    assert explained(shadow(*read, (BEFORE, on)), SHADOW_STOPPED) == [
+        "chan_bollinger switched off at entry 2"
+    ]
     # A halt is no strategy's, and another strategy's switch-off explains nothing here.
     assert explained(shadow((BEFORE, off)), SHADOW_HALTED) == []
     retired = StrategyOffEntry("some_retired_strategy", "tag", BEFORE, "retired", BY)
