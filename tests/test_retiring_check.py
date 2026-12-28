@@ -438,6 +438,7 @@ def test_1_the_fall_a_cent_below_its_limit_trades_on_and_at_or_past_it_retires(
     (halt,), (end,) = sample.halts(), sample.ends()
     assert halt.cause == RETIRED and end.cause == RETIRED and end.opened == sample.opened
     (page,) = sample.paged(RETIRE_REACHED)
+    assert "sends no new order but those of a close after a broker's own trade" in page
     assert CHAN in page and "`ithildin halt clear` refuses this halt" in page
     assert "only the first session of a newer registration's sample ends it" in page
     record = decode(sample.store.blobs[sample_ended_key(ACCOUNT, NAME)], SampleEnded)

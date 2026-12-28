@@ -51,8 +51,8 @@ RETIRING_MISSES = 2
 RETIRED = "retired"
 UNMEASURED = "retiring_unmeasured"
 REGISTRATION_LOST = "registration_lost"
+RETIRED_HOLDS_NO_CLOSE = "This halt holds no order of a close after a broker's own trade"
 # What ends a retired strategy's halt, as each command that shows one says.
-RETIRED_HOLDS_NO_CLOSE = "It holds no order of a close after a broker's own trade"
 RETIRED_STANDS = (
     "it lost what its registration allows, so no person's clear ends its halt. Only a sample "
     "opened under a newer registration does, and the supervisor journals the clear at the start of "

@@ -412,7 +412,7 @@ def test_status_says_a_retired_halt_holds_no_close_and_says_it_of_no_other() -> 
     lines = lines_of(run(store, "status")[1], "open halt ")
     (retired,) = [line for line in lines if "supervisor-retired-" in line]
     (other,) = [line for line in lines if "supervisor-retiring_unmeasured-" in line]
-    assert "It holds no order of a close after a broker's own trade. Read it with" in retired
+    assert "This halt holds no order of a close after a broker's own trade. Read it with" in retired
     assert "of a close" not in other
 
 

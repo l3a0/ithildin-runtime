@@ -293,9 +293,10 @@ CLOSE_LEG_OPEN = Kind(
         "the leg at every decision, only the owner raising that cap lets it out. For a halt of the "
         "strategy, clear it once its cause has ended. For a match record too old, find why the "
         "supervisor runs no match. For the kill switch or a hold of the account, the close "
-        "waits for its clear. For a loss stop nobody could read, find why the read failed. For a "
-        "rejection, tell the owner which journal entry holds the broker's "
-        "answer. Where `ithildin status` says no decision closes what is left, tell the owner that"
+        "waits for its clear. For a loss stop nobody could read, find why the read failed. Where "
+        "the cause names a journal entry, such as the one that holds a broker's rejection, tell "
+        "the owner which. Where `ithildin status` says no decision closes what is left, tell the "
+        "owner that"
     ),
 )
 LONE_LEG = Kind("execution.lone-leg", _FILL, "A lone leg after the close", STATUS, Clears.BY_MODE)

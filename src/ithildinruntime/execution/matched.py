@@ -87,12 +87,20 @@ class MatchAge:
                     "One of the two is wrong, so check both"
                 )
         why = f"the outcome match and the retiring check {ran}"
+        # Too old only for the margin a plan asks, which a close does not.
+        closes = ""
+        if self._fresh(now, timedelta(0)):
+            minutes = MATCH_BOUND // timedelta(minutes=1)
+            closes = (
+                " but one of a close after a broker's own trade, which goes while that record is "
+                f"at most {minutes} minutes old"
+            )
         if not self._paged:
             self._paged = True
             self._alarm(
                 MATCH_STALE(
-                    f"{why}, so no strategy sends a new order. Nothing is stored and nothing was "
-                    f"cancelled, and orders go again {again}"
+                    f"{why}, so no strategy sends a new order{closes}. Nothing is stored and "
+                    f"nothing was cancelled, and orders go again {again}"
                 )
             )
         return why

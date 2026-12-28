@@ -60,14 +60,15 @@ _START = "A start that could not be recorded"
 _SAMPLES = "Alarms on strategy samples"
 # The step a page gives for a held strategy's book, which `hold.book_steps` gives in full,
 # with the day's cutoff, in the reason the journal and the stored halt keep.
-_HELD_STEP = (
-    "A held strategy sends no new order, and nothing on the platform cancels its working "
+_HELD_REST = (
+    "nothing on the platform cancels its working "
     "orders. At the broker's site, cancel each working order of a held strategy that adds to "
     f"a position by today's cancel cutoff, {CANCEL_CUTOFF} minutes before the close. Where the "
     "cutoff has passed, or the day has no session, confirm that none rests into the next "
     f"session and cancel any that does, {BUT_A_CLOSES}. {READ_REASON}, with each order's broker "
     f"id. {ON_SHADOW}"
 )
+_HELD_STEP = f"A held strategy sends no new order, and {_HELD_REST}"
 # The step a page gives where a run's halt could not be stored. `runtime.supervisor`'s
 # `RUN_HALT_ENTRY` names the entry, which a test holds equal.
 _RUN_HALT_STEP = (
@@ -220,7 +221,8 @@ RETIRE_REACHED = Kind(
     _RETIRED,
     EXPLAIN,
     Clears.OWNER,
-    f"{_HELD_STEP}. No command clears this halt before a newer registration's sample starts",
+    "A retired strategy sends no new order but those of a close after a broker's own trade, and "
+    f"{_HELD_REST}. No command clears this halt before a newer registration's sample starts",
 )
 RETIRE_UNMEASURED = Kind(
     "supervisor.retiring-unmeasured", _SAMPLES, _RETIRED, EXPLAIN, Clears.BY_MODE, _HELD_STEP

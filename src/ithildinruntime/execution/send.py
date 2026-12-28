@@ -69,8 +69,9 @@ this order. docs/architecture/06-runtime.md's
    as unmatched, and `core.reconcile`. An order in doubt, a difference, and an entry past
    recover's book that moved it and that this sync did not write each halt, and a
    difference also holds the account, as `execution/holds.py` says.
-4. Each strategy's off switch and halts. One that is off gets no order. One that
-   cannot be read halts.
+4. Each strategy's off switch and halts, and the age of the newest match record.
+   A strategy that is off gets no order. One of the three that cannot be read
+   halts.
 5. `OrderPath.loss`, which fires the stop and halts past it with no order
    needed. A loss it cannot read halts, and holds the account under
    `loss_unread` unless the reading read a journal with no `sending` entry.
@@ -1100,9 +1101,13 @@ class SendStage:
             return "held" if held_back else f"{state}", f"its {instrument} leg stopped: {said}"
         if state is OrderState.ABANDONED:
             stopping = path.close_held(view, order.strategy, fill)
-            if stopping is None or stopping.declined:
+            if view.closing(order.strategy) != fill or (stopping and stopping.declined):
                 return None, ""
-            return "strategy-halt", f"its {instrument} leg is not sent: {stopping.reason}"
+            # What held it can end before this read, as an old match record does.
+            seq = view.orders[name].entries[-1].seq
+            why = f"nothing holds it now, and journal entry {seq} says why it ended"
+            why = stopping.reason if stopping else why
+            return "strategy-halt", f"its {instrument} leg is not sent: {why}"
         return f"{state}", f"its {instrument} leg is {state}"
 
     def _leg_open(

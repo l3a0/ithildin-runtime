@@ -151,6 +151,8 @@ def test_the_bound_is_met_exactly_and_the_store_is_read_only_past_it() -> None:
     # One page for each time it goes stale, however many orders it refuses.
     assert len(records.asked) == 4 and len(paged) == 1
     assert "Find why its supervisor stopped" in paged[0].reason
+    # Past the bound a close waits too, so the page excepts none.
+    assert "sends a new order. " in paged[0].reason
     records.ran_at = clock.at
     assert age.stale(_tries) is None  # type: ignore[arg-type]
     clock.at += MATCH_BOUND + STEP
@@ -206,7 +208,9 @@ def test_one_stale_record_pages_once_though_the_plan_asks_more_of_it_than_the_or
     for _ in range(2):
         assert age.stale(_tries, PLAN_MARGIN) is not None  # type: ignore[arg-type]
         assert age.stale(_tries) is None  # type: ignore[arg-type]
-    assert len(paged) == 1
+    (page,) = paged
+    close = "sends a new order but one of a close after a broker's own trade, which goes while"
+    assert close in page.reason
 
 
 @pytest.mark.parametrize(
