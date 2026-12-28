@@ -40,6 +40,7 @@ from .lone_legs import (
     open_closes,
     planned_orders,
     session_orders,
+    timed_pairs,
     working_closes,
 )
 from .orders import DOUBTFUL, ENDED, NOT_SENT, OPEN, lost_from
@@ -87,6 +88,7 @@ __all__ = [
     "closing_of",
     "lone_legs",
     "lone_pairs",
+    "timed_pairs",
     "open_closes",
     "working_closes",
     "lost_from",

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -50,6 +51,7 @@ from ithildinruntime.core import (
     drill_faults_key,
     encode,
     encode_output,
+    lone_leg_prefix,
     loss_stop_key,
     order_id,
     output_key,
@@ -75,6 +77,9 @@ from tests.support.send_world import ONE
 from tests.support.sim_world import ACCOUNT as SIM_ACCOUNT
 from tests.support.sim_world import CASH, SimWorld, after, close_of
 from tests.support.sim_world import DEPLOYMENT as SIM_DEPLOYMENT
+from tests.test_lone_leg import AFTER as LONE_LEG_AFTER
+from tests.test_lone_leg import config as lone_leg_config
+from tests.test_lone_leg import first_fill, half_filled
 from tests.test_risk import CHAN, MOVES
 
 ACCOUNT, DEPLOYMENT, RELEASE = "bt-1", "ci", "sha256:release"
@@ -738,26 +743,51 @@ def test_the_worker_hands_its_account_the_mode_that_sets_a_pages_step_at_the_bro
         assert worker.account.site(step) == step
 
 
-def test_the_sync_threads_loop_runs_the_lone_leg_check_and_a_backtest_runs_none(
+class _Loop:
+    """A loop that has started, and whose `run` waits until a test's own end."""
+
+    def __init__(self, until: Callable[[], bool]) -> None:
+        self._until = until
+
+    def wait_started(self, seconds: float) -> bool:
+        return True
+
+    def run(self) -> None:
+        end = time.monotonic() + 10
+        while not self._until() and time.monotonic() < end:
+            time.sleep(0.01)
+
+
+def test_the_worker_runs_the_lone_leg_check_on_its_own_run_and_a_backtest_runs_none(
     case: Case,
 ) -> None:
+    """Its thread pages the pair the journal holds, and stores its record under the run."""
     case.opened()
     for mode, kind in ((Mode.SHADOW, True), (Mode.PAPER, True), (Mode.BACKTEST, False)):
-        worker = case.worker(mode)
-        assert isinstance(worker._lone_leg, LoneLegCheck) is kind
-    worker = case.worker(Mode.SHADOW)
-    ending, ran = threading.Event(), []
-    worker._lone_leg = lambda: ran.append(1)
-
-    class _Started:
-        def wait_started(self, seconds: float) -> bool:
-            # The process ends as the first pass starts, so the loop runs its check once.
-            worker.sync = lambda _: ending.set()  # type: ignore[assignment]
-            worker._wake.set()
-            return True
-
-    worker._sync(_Started(), ending)  # type: ignore[arg-type]
-    assert ran == [1]
+        assert isinstance(case.worker(mode)._lone_leg, LoneLegCheck) is kind
+    world = half_filled()
+    world.clock.at = first_fill(world) + LONE_LEG_AFTER
+    paged = len(world.alarms.alarms)
+    timed, untimed = lone_leg_config(), lone_leg_config("", name="untimed")
+    worker = case.worker(
+        Mode.SHADOW,
+        account=SIM_ACCOUNT,
+        deployment=SIM_DEPLOYMENT,
+        run=world.run,
+        store=world.store,
+        storage=world.storage(),
+        clock=world.clock,
+        alerts=world.alarms,
+        table=Table(stages=ROWS, strategies=(timed, untimed)),
+        decisions=(world.at,),
+    )
+    # The other two threads have nothing to do here.
+    worker._start = worker._sync = lambda *_: None  # type: ignore[method-assign]
+    prefix = lone_leg_prefix(SIM_DEPLOYMENT, world.run)
+    worker.run(_Loop(lambda: any(k.startswith(prefix) for k in world.store.blobs)))  # type: ignore[arg-type]
+    causes = [a.cause.partition(":")[0] for a in world.alarms.alarms[paged:]]
+    assert causes == ["execution.lone-leg-untimed", "execution.lone-leg-stands"]
+    assert [k for k in world.store.blobs if k.startswith(prefix)]
 
 
 def test_the_shadow_worker_hands_only_its_kill_switch_a_builder_no_drill_blob_halts(

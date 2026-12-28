@@ -300,8 +300,9 @@ LONE_LEG_STANDS = Kind(
     step=(
         f"{READ_REASON}. It names each leg. The platform halted nothing and sent nothing for it. "
         "Trade neither leg by hand at the broker's console, because the strategy's next "
-        "decision plans from what the account holds. Where a halt has a page of its own, that "
-        "decision waits for its clear"
+        "decision plans from what the account holds. A halt with a page of its own holds that "
+        "decision until its clear. None follows with the kill switch pulled, or with the strategy "
+        "off and not closing what a broker's own trade left, so the owner then decides"
     ),
 )
 LONE_LEG_UNTIMED = Kind(
@@ -310,7 +311,7 @@ LONE_LEG_UNTIMED = Kind(
     "A lone-leg time or bound is missing",
     step=(
         f"{READ_REASON}. It names the strategy and what is wrong. Until its file writes the time, "
-        "only the read after the close looks for a lone leg of it"
+        "a lone leg of it pages at the longest time a file may write"
     ),
 )
 # The page before the process's last tries, and the one after them, are two kinds, so a

@@ -2,8 +2,8 @@
 
 A pair whose first leg filled and whose second did not leaves an exposure its
 decision did not ask for. The read after the close looks for one, but a read
-that halts judges none. So this check runs apart from every stage, in the sync
-thread's loop, and pages whether or not a halt holds the account, as
+that halts judges none. So this check runs apart from every stage, on a thread
+of its own, and pages whether or not a halt holds the account, as
 docs/design.md's `### A fill is measured from the decision, and a position
 depends on a market it does not control` asks. It halts nothing and sends no
 order.
@@ -12,51 +12,70 @@ One run goes in these steps.
 
 1. **It pages a strategy with no written time**, once for each decision whose
    time has passed. A strategy that lists two or more instruments writes one as
-   `[lone_leg] page_after_minutes`, a whole number from 1 to `MOST_MINUTES`,
-   and any other value counts as none.
-2. **It reads the journal**, and never the broker. A read that halts ends the
+   `[lone_leg] page_after_minutes`, a whole number of minutes from 1 to
+   `LONE_LEG_MOST`, and any other value counts as none.
+2. **It reads the journal**, and never the broker. A read that fails ends the
    run with no record, so monitoring's alarm on the check's age says so.
-3. **It judges each pair of the session.** `journal.lone_pairs` names each pair
-   whose legs have not filled the same share. One that still stands its written
-   time after its first fill, by the broker's own time of that fill, pages once
-   in a process. The time comes from the journal, so a restart does not start
-   it again, and neither does a later fill. Before the open the session is the
-   one before, so a fill journaled after that session's run stopped is judged too.
+3. **It judges each pair `journal.timed_pairs` names**, whose legs have not
+   filled the same share. One that still stands its written time after its
+   first fill pages once in a process. The time comes from the journal, so a
+   restart does not start it again, and neither does a later fill. Before the
+   open the session is the one before, so a fill journaled after that session's
+   run stopped is judged too, and a pair still lone pages again from each
+   process started before the next open. A pair whose strategy writes no time,
+   or is no longer traded as a pair, pages at `LONE_LEG_MOST`.
 4. **It stores a `LoneLegRun`** at the first run and then every
    `LONE_LEG_EVERY`, whose age monitoring reads at each scheduled entry.
 
-`SyncThread` runs it before each pass, and one the pass skips or halts does not
-stop it. That matters because a market-on-close order fills at the close, when
-every pass skips and the read after the close journals the fill 5 minutes
-later, or 10 where the standby reads.
+It sees only fills the journal holds. A fill the platform could not read, behind
+a partner in doubt or a broker that does not answer, has a page of its own, and
+this check judges the pair once a later read journals it.
+
+It runs about once a minute from the process's start until its end, after the
+close too, because an order on the close fills then and the read after the close
+journals the fill 5 minutes later, or 10 where the standby reads. Its thread is
+its own rather than the sync thread's, whose pass has a limit and whose late
+alarm counts it. Its calls of the store count on no breaker and page no outage,
+since a breaker refuses new orders and this check may stop none. What a run
+could not do goes to the host's journal, and the next run tries again.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import sys
+import textwrap
+import traceback
+from collections.abc import Callable, Sequence
+from contextlib import suppress
 from datetime import datetime, timedelta
 
 from ithildinruntime.core import (
     LONE_LEG_EVERY,
+    LONE_LEG_MOST,
     RUN_RECORD_FORMAT,
     Clock,
+    Halt,
     LoneLegRun,
     Storage,
+    StoreError,
     StrategyConfig,
     encode,
     load_sessions,
     lone_leg_key,
 )
-from ithildinruntime.journal import lone_pairs, planned_orders
+from ithildinruntime.journal import timed_pairs
 
 from .account import Account
 from .alarms import LONE_LEG_STANDS, LONE_LEG_UNTIMED
+from .patience import code_of
 
-__all__ = ["MOST_MINUTES", "LoneLegCheck", "page_after"]
+__all__ = ["INTERVAL", "LoneLegCheck", "page_after"]
 
-# The longest time a strategy may write. A fill at the close then comes due 20 minutes after it,
-# and the run's stop, which ends this check, comes no sooner than 30 minutes after it.
-MOST_MINUTES = 20
+# How long the check waits between two runs, in seconds.
+INTERVAL = 60.0
+# How long after a pair's first fill is read its other leg's may still be on its way to the journal.
+_BOTH_READ = timedelta(minutes=1)
+_MOST = int(LONE_LEG_MOST.total_seconds() // 60)
 _SECTION, _KEY = "lone_leg", "page_after_minutes"
 
 
@@ -68,17 +87,17 @@ def page_after(strategy: StrategyConfig) -> timedelta | str:
     if odd := sorted(key for key in section if key != _KEY):
         return f"[{_SECTION}] holds {', '.join(odd)}, and its one key is {_KEY}"
     minutes = section.get(_KEY)
-    if type(minutes) is not int or not 1 <= minutes <= MOST_MINUTES:
-        return f"{_KEY} is {minutes!r}, and it is a whole number from 1 to {MOST_MINUTES}"
+    if type(minutes) is not int or not 1 <= minutes <= _MOST:
+        return f"{_KEY} is {minutes!r}, and it is a whole number from 1 to {_MOST}"
     return timedelta(minutes=minutes)
 
 
 class LoneLegCheck:
-    """The timed check of one execution instance, which `SyncThread` runs about once a minute.
+    """The timed check of one execution instance, which `run` makes about once a minute.
 
     `strategies` are the run's own, and `decisions` the plan's decision times.
-    A run raises the `Halt` of a journal it cannot read or a record S3 did not
-    take, and the next run tries again.
+    One call makes one run. It raises what stopped it, such as the `StoreError`
+    of a journal it could not read or a record S3 did not take.
     """
 
     def __init__(
@@ -105,20 +124,39 @@ class LoneLegCheck:
         self._stood: set[tuple[str, datetime]] = set()
         self._recorded_at: datetime | None = None
 
+    def run(self, wait: Callable[[float], bool]) -> None:
+        """Make a run, then wait, until `wait` says the process is ending.
+
+        `wait` waits up to its seconds. No error of a run ends the loop.
+        """
+        while True:
+            try:
+                self()
+            except Halt as halt:
+                _write(halt.reason)
+            except StoreError as error:
+                _write(f"the store did not answer: {code_of(error)}")
+            except Exception as error:
+                _write("it raised an error", error)
+            if wait(INTERVAL):
+                return
+
     def __call__(self) -> None:
         now = self._clock.now()
         self._missing(now)
-        view = self._account.view(_quiet)
-        planned = planned_orders(view, load_sessions().opened_by(now).day)
+        view = self._account.glance()
         lone = 0
-        for pair in lone_pairs(view, planned):
+        for pair in timed_pairs(view, load_sessions().opened_by(now)):
+            # A strategy the run no longer trades as a pair is not in the table.
             _, after = self._times.get(pair.strategy, ("", ""))
             if isinstance(after, str):
-                # The missing time has paged already.
-                continue
-            # A leg the journal holds filled with no row to date it is past any time.
-            if pair.first_fill is not None and now < pair.first_fill + after:
-                continue
+                after = LONE_LEG_MOST
+            # A leg the journal holds filled with no row to date it is past any time. The journal
+            # takes a pair's fills one entry at a time, so a pair already past its time when they
+            # are read waits for its other leg's.
+            if pair.first_fill is not None and pair.first_read is not None:
+                if now < max(pair.first_fill + after, pair.first_read + _BOTH_READ):
+                    continue
             lone += 1
             if (pair.strategy, pair.decision_at) in self._stood:
                 continue
@@ -150,8 +188,8 @@ class LoneLegCheck:
             self._account.alarm(
                 LONE_LEG_UNTIMED(
                     f"at the decision of {at.isoformat()} the strategy {name} lists two or more "
-                    "instruments and has no time after which a lone leg pages, so only the read "
-                    f"after the close looks for one: in {source}, {after}",
+                    "instruments and has no time after which a lone leg pages, so one of it "
+                    f"pages at {_minutes(LONE_LEG_MOST)}: in {source}, {after}",
                     scope=f"{name}:{at:%Y%m%dT%H%M%SZ}",
                 ),
                 _quiet,
@@ -162,13 +200,25 @@ class LoneLegCheck:
         if self._recorded_at is not None and now - self._recorded_at < LONE_LEG_EVERY:
             return
         ran = LoneLegRun(RUN_RECORD_FORMAT, self._deployment, self._run, through, lone, now)
-        self._storage.keep(lone_leg_key(self._deployment, self._run, now), encode(ran))
+        self._storage.keep(lone_leg_key(self._deployment, self._run, now), encode(ran), quiet=True)
         self._recorded_at = now
 
 
 def _minutes(span: timedelta) -> str:
     count = int(span.total_seconds() // 60)
     return f"{count} minute{'' if count == 1 else 's'}"
+
+
+def _write(why: str, error: Exception | None = None) -> None:
+    """Write what stopped a run to the host's journal, each line behind a mark.
+
+    A journal that cannot be written costs the words and never the thread.
+    """
+    said = f"the timed lone-leg check did not finish: {' '.join(why.split())}\n"
+    if error is not None:
+        said += "".join(traceback.format_exception(error))
+    with suppress(OSError, ValueError):
+        sys.stderr.write(textwrap.indent(said, "| "))
 
 
 def _quiet() -> None:

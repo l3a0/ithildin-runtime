@@ -413,17 +413,23 @@ class Storage:
         except CodecError as error:
             raise self._halt(f"{key} holds no decision result the codec reads: {error}") from None
 
-    def keep(self, key: str, data: bytes) -> BlobRef:
+    def keep(self, key: str, data: bytes, *, quiet: bool = False) -> BlobRef:
         """Create `key` holding `data`, or leave the blob that stands there, and name which does.
 
         It is for a file a second attempt goes on from rather than writes again,
         such as the hard caps as a capturing stage read them. Nothing is held,
         because the caller can make its own again or read the one that stands.
+
+        `quiet` is for a record of a check that runs beside the stages and may
+        stop none of them. S3 refusing it raises `StoreUnavailable`, sends no
+        alarm, and counts on no breaker, and neither does an answer.
         """
         sha = sha256_of(data)
         try:
-            stands = self._create(key, data, sha, False)
+            stands = self._create(key, data, sha, False, quiet)
         except _Deadline as late:
+            if quiet:
+                raise StoreUnavailable(late.key, late.answer) from None
             raise self._outage(f"S3 did not store {late.key}", late) from None
         return BlobRef(key, stands or sha)
 
@@ -740,7 +746,9 @@ class Storage:
         except BaseException as error:
             return f". The difference could not be described: {type(error).__name__}: {error}"
 
-    def _create(self, key: str, data: bytes, sha: str, once: bool) -> str | None:
+    def _create(
+        self, key: str, data: bytes, sha: str, once: bool, quiet: bool = False
+    ) -> str | None:
         """Create the key. `None` means stored, and a hash means the key holds that blob."""
 
         def call() -> str | None:
@@ -756,7 +764,7 @@ class Storage:
                     ) from None
             return None
 
-        return self._retrying(key, call, once)
+        return self._retrying(key, call, once, quiet)
 
     def _read(self, key: str, once: bool = False) -> bytes | None:
         def call() -> bytes | None:
@@ -772,12 +780,13 @@ class Storage:
                 raise StoreUnavailable(late.key, late.answer) from None
             raise self._outage(f"S3 did not answer a read of {late.key}", late) from None
 
-    def _retrying[R](self, key: str, call: Callable[[], R], once: bool) -> R:
+    def _retrying[R](self, key: str, call: Callable[[], R], once: bool, quiet: bool = False) -> R:
         # Elapsed time is read on the monotonic clock, so a wall clock stepped
         # back never stretches the deadline.
         start = self._timer.monotonic()
         deadline = self._retry.deadline.total_seconds()
         pause = self._retry.pause
+        count = None if quiet else self._count
         while True:
             try:
                 found = call()
@@ -785,12 +794,12 @@ class Storage:
                 answer = f"{type(error).__name__}: {error.answer}"
                 last: BaseException = error
             else:
-                if self._count is not None:
-                    self._count(None)
+                if count is not None:
+                    count(None)
                 return found
             if once or self._timer.monotonic() - start >= deadline:
-                if self._count is not None and not isinstance(last, Conflict):
-                    self._count(f"S3 gave up on {key}")
+                if count is not None and not isinstance(last, Conflict):
+                    count(f"S3 gave up on {key}")
                 raise _Deadline(key, answer)
             self._pause(pause)
             pause = min(pause * 2, self._retry.longest_pause)

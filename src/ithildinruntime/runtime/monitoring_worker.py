@@ -15,10 +15,10 @@ own, as `monitoring/watch.py` says.
 The worker also runs the daily report's row, `REPORT_ROW`, where the table holds
 it, after the read after the close. The report reads the deployment's account's
 journal, which the worker names, and the tracked stress records. In shadow, paper
-and live its stage and its ping-only entries read the age of the report and of
-the outcome match's newest record, and on shadow and paper whether each earlier
-session has its comparison, through one `JobAges`. A backtest reads
-none, since its one run spans many sessions and runs no match.
+and live its stage and its ping-only entries read the age of the report, of the
+outcome match's newest record and of the timed lone-leg check's, and on shadow
+and paper whether each earlier session has its comparison, through one
+`JobAges`. A backtest reads none, since its one run spans many sessions and runs no match.
 
 It runs the comparison with a replay of the same day, `REPLAY_ROW`, where the
 table holds it, after the send stage. Its bound is half of the supervisor's

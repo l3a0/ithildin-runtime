@@ -51,6 +51,14 @@ under the entry's own run at least every `LONE_LEG_EVERY`, held to
 journal, so such a run counts as none. A record the store does not give, or a
 folder it does not list, is late too, rather than one monitoring cannot tell of.
 
+On a full day no entry comes after the close, when a leg filled at it comes due. So the
+same job also judges the session closed before the entry's own, whose newest
+record must be no older than `LONE_LEG_MOST` past its close, the latest a leg
+filled there can come due. The run stops at least 10 minutes after that. A
+session with no record at all is not judged, since its own entries paged that,
+and neither is one whose plan held no decision. One instance's record answers
+for both, as for the match.
+
 The comparison's check runs on shadow and on paper, outside the comparison
 itself, which pages nothing where it never ran. It takes four steps.
 
@@ -84,6 +92,7 @@ from typing import NamedTuple, Protocol
 
 from ithildinruntime.core import (
     LONE_LEG_BOUND,
+    LONE_LEG_MOST,
     MATCH_BOUND,
     MONITORING_STAGE,
     REPLAY_OUTPUT,
@@ -249,19 +258,10 @@ class ReportJob:
         if owed.day in self._written:
             return None
         run = run_part(self._mode, owed.day, owed.day)
-        key = plan_key(self._deployment, run)
-        try:
-            data = self._store.get(key)
-        except BlobMissing:
-            # The deployment's first session, or one that never started, which other checks page.
-            return None
-        except StoreError as error:
-            raise Unread(f"plan-{run}", f"{key} could not be read: {code_of(error)}") from None
-        try:
-            plan = decode(data, Plan)
-        except CodecError as error:
-            raise Unread(f"plan-{run}", f"{key} is no plan this release reads: {error}") from None
-        if not plan.decisions:
+        plan = _planned(self._store, self._deployment, run)
+        # No plan is the deployment's first session, or one that never started, which other
+        # checks page.
+        if plan is None or not plan.decisions:
             return None
         last = max(d.at for d in plan.decisions)
         why = self._missing(run, last)
@@ -280,6 +280,19 @@ class ReportJob:
         if why is None:
             return None
         return f"{why.said}: {why.quoted}" if why.quoted else why.said
+
+
+def _planned(store: BlobStore, deployment: str, run: str) -> Plan | None:
+    """The plan of `run`, or `None` where it holds none. One nobody can read is `Unread`."""
+    key = plan_key(deployment, run)
+    try:
+        return decode(store.get(key), Plan)
+    except BlobMissing:
+        return None
+    except StoreError as error:
+        raise Unread(f"plan-{run}", f"{key} could not be read: {code_of(error)}") from None
+    except CodecError as error:
+        raise Unread(f"plan-{run}", f"{key} is no plan this release reads: {error}") from None
 
 
 class MatchJob:
@@ -317,28 +330,37 @@ class MatchJob:
 
 
 class LoneLegJob:
-    """Execution's timed lone-leg check, whose newest record of the run is owed."""
+    """Execution's timed lone-leg check, owed by the entry's own run and by the session before."""
 
     name = "lone-leg"
     kind = LONE_LEG_CHECK_LATE
 
-    def __init__(self, store: BlobStore, *, deployment: str, run: str) -> None:
+    def __init__(
+        self,
+        store: BlobStore,
+        *,
+        deployment: str,
+        run: str,
+        sessions: Callable[[], SessionTable] = load_sessions,
+    ) -> None:
         self._store = store
         self._deployment = deployment
         self._run = run
+        self._sessions = sessions
+        # Each session found to have outlasted its close, so it is read once.
+        self._outlasted: set[date] = set()
 
-    def late(self, at: datetime) -> Late | None:
-        prefix = lone_leg_prefix(self._deployment, self._run)
+    def late(self, at: datetime) -> Owed:
+        late, unread = [self._own(at)], []
         try:
-            found = _newest(self._store, prefix, LoneLegRun)
-        except Unread as unread:
-            # design.md reads a last run nobody can read as past the bound, so this alarm says so
-            # rather than the one on a job monitoring cannot tell of.
-            return Late(
-                unread.name,
-                "the last run of execution's timed lone-leg check cannot be read, so it reads as "
-                f"past its bound: {unread.reason}",
-            )
+            late.append(self._before(at))
+        except Unread as error:
+            unread.append(error)
+        return Owed(tuple(found for found in late if found is not None), tuple(unread))
+
+    def _own(self, at: datetime) -> Late | None:
+        """What the entry's own run owes, a record no older than `LONE_LEG_BOUND`."""
+        found = self._last(self._run)
         if found is None:
             return Late(
                 "none",
@@ -355,8 +377,53 @@ class LoneLegJob:
             found.ran_at.strftime("%Y%m%dT%H%M%SZ"),
             f"execution's timed lone-leg check last ran at {found.ran_at:%Y-%m-%dT%H:%M}Z, "
             f"{minutes} minutes before the entry of {at:%Y-%m-%dT%H:%M}Z, past its bound of "
-            f"{int(LONE_LEG_BOUND.total_seconds() // 60)} minutes",
+            f"{int(LONE_LEG_BOUND.total_seconds() // 60)} minutes, having judged through journal "
+            f"entry {found.through}",
         )
+
+    def _before(self, at: datetime) -> Late | None:
+        """What the last session closed before the entry owes, a record past its close."""
+        try:
+            table = self._sessions()
+            now = table.opened_by(at)
+            # On a day with no session, the latest one opened is before the entry's own run.
+            owed = table.before(now.day) if now.day.isoformat() == self._run else now
+        except Halt as halt:
+            raise Unread(
+                "calendar", f"the session table cannot say which session closed: {halt.reason}"
+            ) from None
+        if owed.day in self._outlasted:
+            return None
+        run, due = owed.day.isoformat(), owed.close + LONE_LEG_MOST
+        found = self._last(run)
+        # A run with no record at all paged so at its own entries, or its release had no check.
+        if found is None or (isinstance(found, LoneLegRun) and found.ran_at >= due):
+            self._outlasted.add(owed.day)
+            return None
+        plan = _planned(self._store, self._deployment, run)
+        if plan is None or not plan.decisions:
+            return None
+        if isinstance(found, Late):
+            return Late(f"{run}-{found.name}", found.reason)
+        return Late(
+            f"{run}-close",
+            f"execution's timed lone-leg check of {run} last ran at "
+            f"{found.ran_at:%Y-%m-%dT%H:%M}Z, and a leg filled at that session's close could come "
+            f"due as late as {due:%Y-%m-%dT%H:%M}Z, so the check judged no lone leg of it after "
+            "its last run",
+        )
+
+    def _last(self, run: str) -> LoneLegRun | Late | None:
+        """The newest record of `run`. One nobody can read is late, since design.md reads a last
+        run nobody can read as past its bound."""
+        try:
+            return _newest(self._store, lone_leg_prefix(self._deployment, run), LoneLegRun)
+        except Unread as unread:
+            return Late(
+                unread.name,
+                "the last run of execution's timed lone-leg check cannot be read, so it reads as "
+                f"past its bound: {unread.reason}",
+            )
 
 
 def _newest[T: (MatchRecord, LoneLegRun)](
@@ -381,7 +448,7 @@ def _newest[T: (MatchRecord, LoneLegRun)](
     except StoreError as error:
         raise Unread("record", f"{key} could not be read: {code_of(error)}") from None
     except CodecError as error:
-        return Late("unreadable", f"{key} is no record this release reads: {error}")
+        return Late("unreadable", f"{key} is no {kind.__name__} this release reads: {error}")
 
 
 class ReplayJob:

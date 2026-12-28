@@ -46,6 +46,10 @@ class Patience:
         self._pause = pause
         self._count = count
 
+    def uncounted(self) -> Patience:
+        """The same patience on no breaker's count, for a reader that may stop no stage."""
+        return Patience(self._clock, self._retry, self._pause)
+
     def tries(self, report: Callable[[], None], until: datetime | None = None) -> Tries:
         """Tries that end at the retry's deadline, or at `until` where that comes first."""
         limit = self._retry.deadline.total_seconds()

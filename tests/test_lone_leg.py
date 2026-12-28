@@ -6,7 +6,6 @@ last run's age is monitoring's to read, through `LoneLegJob`.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -14,33 +13,41 @@ from decimal import Decimal
 import pytest
 
 from ithildinruntime.adapters.alerts import RecordedAlerts
+from ithildinruntime.adapters.ntfy import page_of
 from ithildinruntime.core import (
     BOOK_DIFFERS,
     LONE_LEG_BOUND,
     LONE_LEG_EVERY,
+    LONE_LEG_MOST,
     RUN_RECORD_FORMAT,
     Alarm,
     BlobMissing,
     Clears,
     Halt,
+    Kind,
     LoneLegRun,
+    Mode,
+    Plan,
+    PlanDecision,
     StoreUnavailable,
     StrategyConfig,
     decode,
     encode,
+    load_sessions,
     load_strategies,
     lone_leg_key,
     lone_leg_prefix,
     match_keys,
     parse_strategy,
+    plan_key,
 )
 from ithildinruntime.core.strategy import STRATEGIES
 from ithildinruntime.execution.alarms import LONE_LEG_STANDS, LONE_LEG_UNTIMED
+from ithildinruntime.execution.brokers.faults import Faults, OrderFault
 from ithildinruntime.execution.close import HANDOFF, READ_AFTER
-from ithildinruntime.execution.lone_leg import MOST_MINUTES, LoneLegCheck, page_after
-from ithildinruntime.execution.sync_thread import ALARM_AFTER, INTERVAL, SyncThread, SyncWatch
-from ithildinruntime.journal import lone_pairs, planned_orders
-from ithildinruntime.monitoring import JobAges, LoneLegJob
+from ithildinruntime.execution.lone_leg import INTERVAL, LoneLegCheck, page_after
+from ithildinruntime.journal import LonePair, timed_pairs
+from ithildinruntime.monitoring import JobAges, Late, LoneLegJob, Unread
 from ithildinruntime.monitoring.alarms import LONE_LEG_CHECK_LATE
 from ithildinruntime.runtime.supervisor.deadline import IN_FLIGHT_AFTER_CLOSE
 from tests.support.journals import Memory
@@ -52,6 +59,7 @@ from tests.test_recover import DAYS
 
 SECOND = timedelta(seconds=1)
 AFTER = timedelta(minutes=15)
+MOST_MINUTES = int(LONE_LEG_MOST.total_seconds() // 60)
 LONE = ((5, GLD, MARKET), (-3, USO, MOC))
 TIMED = "[lone_leg]\npage_after_minutes = 15\n"
 
@@ -150,7 +158,7 @@ def test_only_legs_filled_in_different_shares_page_and_only_from_the_written_tim
         for name, o in view.orders.items()
     }
     seen = _Seen(view, orders)
-    monkeypatch.setattr(world.account, "view", lambda report: seen)
+    monkeypatch.setattr(world.account, "glance", lambda: seen)
     world.clock.at = first_fill(world) + AFTER + off
     check(world)()
     assert len(paged(world)) == int(lone and due)
@@ -191,7 +199,7 @@ def test_neither_a_later_fill_nor_a_restart_starts_the_time_again(
     )
     seen = _Seen(view, {**view.orders, uso.intent.client_order_id: replace(uso, filled=later.qty)})
     seen.order_fills = (later, fill)  # type: ignore[attr-defined]
-    monkeypatch.setattr(world.account, "view", lambda report: seen)
+    monkeypatch.setattr(world.account, "glance", lambda: seen)
     world.clock.at = fill.at + AFTER - SECOND
     check(world)()
     assert paged(world) == []
@@ -206,7 +214,7 @@ def test_a_leg_filled_with_no_dated_fill_is_past_any_time(monkeypatch: pytest.Mo
     view = world.view()
     seen = _Seen(view, dict(view.orders))
     seen.order_fills = ()  # type: ignore[attr-defined]
-    monkeypatch.setattr(world.account, "view", lambda report: seen)
+    monkeypatch.setattr(world.account, "glance", lambda: seen)
     check(world)()
     (alarm,) = paged(world)
     assert "with no time the journal holds" in alarm.reason
@@ -293,7 +301,9 @@ def test_a_time_missing_or_out_of_range_reads_as_none(settings: str, wrong: str)
     check(world, config(settings))()
     (alarm,) = paged(world, LONE_LEG_UNTIMED)
     assert CHAN in alarm.reason and wrong in alarm.reason
-    assert paged(world) == []
+    # Its lone leg still pages, at the longest time a file may write.
+    (alarm,) = paged(world)
+    assert f"{MOST_MINUTES} minutes after its first fill" in alarm.reason
 
 
 @pytest.mark.parametrize("minutes", [1, MOST_MINUTES])
@@ -329,14 +339,14 @@ def test_a_missing_time_pages_where_the_journal_cannot_be_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     world, _ = traded((5, GLD, MOC))
-    monkeypatch.setattr(world.account, "view", _halts)
+    monkeypatch.setattr(world.account, "glance", _halts)
     with pytest.raises(Halt, match="no journal"):
         check(world, config(""))()
     assert len(paged(world, LONE_LEG_UNTIMED)) == 1
     assert records(world) == []
 
 
-def _halts(report: Callable[[], None]) -> object:
+def _halts() -> object:
     raise Halt("no journal")
 
 
@@ -369,53 +379,87 @@ def test_a_record_is_stored_at_the_first_run_and_then_every_five_minutes() -> No
 def test_the_bounds_fit_one_another() -> None:
     # Where the standby reads after the close, a fill at the close is journaled a little past this.
     assert READ_AFTER + HANDOFF < AFTER
-    # The longest time a strategy may write comes due, with a run of the check to spare, before
-    # the run's stop can come.
-    longest = timedelta(minutes=MOST_MINUTES) + timedelta(seconds=2 * INTERVAL)
-    assert longest < IN_FLIGHT_AFTER_CLOSE
-    # Monitoring's bound outlasts the sync thread's own late alarm and a refused record's retry.
-    assert LONE_LEG_BOUND > timedelta(seconds=ALARM_AFTER) + LONE_LEG_EVERY
+    # After the longest time a strategy may write, the run still has time for a record before its
+    # stop can come, with one the store refused, so monitoring's reading of the last one holds.
+    spare = LONE_LEG_EVERY + timedelta(seconds=2 * INTERVAL)
+    assert LONE_LEG_MOST + spare < IN_FLIGHT_AFTER_CLOSE
+    # Two records in a row the store refused page nothing.
+    assert LONE_LEG_BOUND > 2 * LONE_LEG_EVERY
     assert (LONE_LEG_BOUND, LONE_LEG_EVERY) == (timedelta(minutes=15), timedelta(minutes=5))
+    assert (LONE_LEG_MOST, INTERVAL) == (timedelta(minutes=20), 60.0)
 
 
-# The sync thread
+# Its own thread, and the store
 
 
-def run_once(check: Callable[[], object], one: Callable[[], object], watch: SyncWatch) -> None:
-    SyncThread(
-        lambda ending: one() and "" or "",
-        watch,
-        wait=lambda s: True,
-        ending=lambda: False,
-        check=check,
-    ).run()
-
-
-def test_the_thread_runs_the_check_beside_a_pass_that_skips_or_halts() -> None:
-    order: list[str] = []
-
-    def halted() -> object:
-        order.append("pass")
-        raise Halt("the pass halted")
-
-    watch = SyncWatch(lambda alarm: None, "one", "step")
-    run_once(lambda: order.append("check"), lambda: order.append("pass"), watch)
-    run_once(lambda: order.append("check"), halted, watch)
-    assert order == ["check", "pass", "check", "pass"]
-
-
-@pytest.mark.parametrize("error", [Halt("no journal"), RuntimeError("odd")])
-def test_an_error_of_the_check_stops_no_pass_and_reaches_the_hosts_journal(
-    error: Exception, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        (Halt("no journal"), "did not finish: no journal"),
+        (StoreUnavailable("a key", "403 AccessDenied: no"), "the store did not answer"),
+        (RuntimeError("odd"), "RuntimeError: odd"),
+    ],
+)
+def test_no_error_of_a_run_ends_the_checks_thread(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: Exception,
+    said: str,
 ) -> None:
-    def fails() -> None:
+    world = half_filled()
+    world.clock.at = first_fill(world) + AFTER
+    made, waited = check(world), list[float]()
+    glance = world.account.glance
+
+    def fails() -> object:
         raise error
 
-    ran: list[int] = []
-    watch = SyncWatch(lambda alarm: None, "one", "step")
-    run_once(fails, lambda: ran.append(1), watch)
-    assert ran == [1] and watch._finished == 1 and watch._halt is None
-    assert str(error) in capsys.readouterr().err
+    def wait(seconds: float) -> bool:
+        waited.append(seconds)
+        # The journal answers from the second run on, and the process ends after it.
+        monkeypatch.setattr(world.account, "glance", glance)
+        return len(waited) == 2
+
+    monkeypatch.setattr(world.account, "glance", fails)
+    made.run(wait)
+    assert waited == [INTERVAL, INTERVAL]
+    assert len(paged(world)) == 1 and len(records(world)) == 1
+    shown = capsys.readouterr().err
+    assert said in shown and all(line.startswith("| ") for line in shown.splitlines())
+
+
+def test_a_store_that_refuses_the_check_opens_no_breaker_and_pages_no_outage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The store's breaker refuses new orders once it opens, and this check may stop none."""
+    world = half_filled()
+    world.clock.at = first_fill(world) + AFTER
+    storage, counted = world.storage(), list[str | None]()
+    storage.count_by(counted.append)
+    monkeypatch.setattr(world.account._shared.patience, "_count", counted.append)
+    made = check(world)
+    made._storage = storage
+    made()
+    assert len(records(world)) == 1 and counted == []
+    before = len(world.alarms.alarms)
+
+    def refuses(*_: object) -> object:
+        raise StoreUnavailable("a key", "503: slow down")
+
+    world.clock.at += LONE_LEG_EVERY
+    with monkeypatch.context() as patch:
+        patch.setattr(world.store, "create", refuses)
+        with pytest.raises(StoreUnavailable):
+            made()
+    with monkeypatch.context() as patch:
+        patch.setattr(world.store, "get", refuses)
+        patch.setattr(world.store, "list", refuses)
+        with pytest.raises(StoreUnavailable):
+            made()
+    assert (counted, len(world.alarms.alarms)) == ([], before)
+    # The run that follows stores the record the store refused, with no wait for the next one due.
+    made()
+    assert len(records(world)) == 2
 
 
 # Monitoring's alarm on the check's age
@@ -425,13 +469,20 @@ RUN = date(2026, 10, 2).isoformat()
 AT = datetime.fromisoformat("2026-10-02T19:40:00+00:00")
 
 
-def stored(store: Memory, ran_at: datetime) -> None:
-    made = LoneLegRun(RUN_RECORD_FORMAT, "paper", RUN, 7, 0, ran_at)
-    store.create(lone_leg_key("paper", RUN, ran_at), encode(made), "")
+def stored(store: Memory, ran_at: datetime, run: str = RUN) -> None:
+    made = LoneLegRun(RUN_RECORD_FORMAT, "paper", run, 7, 0, ran_at)
+    store.create(lone_leg_key("paper", run, ran_at), encode(made), "")
 
 
 def job(store: object) -> LoneLegJob:
     return LoneLegJob(store, deployment="paper", run=RUN)  # type: ignore[arg-type]
+
+
+def owed(store: object, at: datetime) -> Late | None:
+    """The one thing the job owes at `at`, with nothing it cannot tell of."""
+    found = job(store).late(at)
+    assert found.unread == () and len(found.late) <= 1
+    return found.late[0] if found.late else None
 
 
 class _Refuses(Memory):
@@ -455,19 +506,20 @@ class _Refuses(Memory):
 def test_monitoring_pages_a_last_run_past_its_bound_and_none_inside_it() -> None:
     store = Memory()
     stored(store, AT - LONE_LEG_BOUND)
-    assert job(store).late(AT) is None
-    late = job(store).late(AT + SECOND)
+    assert owed(store, AT) is None
+    late = owed(store, AT + SECOND)
     assert late is not None and "last ran at 2026-10-02T19:25Z, 15 minutes before" in late.reason
+    assert "judged through journal entry 7" in late.reason
     stored(store, AT)
-    assert job(store).late(AT + SECOND) is None
+    assert owed(store, AT + SECOND) is None
 
 
 def test_monitoring_pages_a_check_that_never_ran_and_one_whose_record_is_no_record() -> None:
     store = Memory()
-    late = job(store).late(AT)
+    late = owed(store, AT)
     assert late is not None and late.name == "none" and "stored no record" in late.reason
     store.create(lone_leg_key("paper", RUN, AT), b"not a record", "")
-    late = job(store).late(AT)
+    late = owed(store, AT)
     assert late is not None and late.name == "unreadable"
 
 
@@ -478,7 +530,7 @@ def test_monitoring_pages_a_check_that_never_ran_and_one_whose_record_is_no_reco
 def test_a_last_run_nobody_can_read_is_past_its_bound(call: str, error: Exception) -> None:
     store = _Refuses(call, error)
     stored(store, AT)
-    late = job(store).late(AT)
+    late = owed(store, AT)
     assert late is not None and "reads as past its bound" in late.reason
 
 
@@ -500,9 +552,271 @@ def test_a_silent_check_pages_once_in_a_run_under_its_own_row() -> None:
 # The shared finding
 
 
+def pairs(world: RecoverWorld, view: object, day: date = DAYS[1]) -> list[LonePair]:
+    return timed_pairs(view, load_sessions().session(day))  # type: ignore[arg-type]
+
+
 def test_the_first_fill_is_the_earliest_of_the_pairs_own() -> None:
     world = half_filled()
     view = world.view()
-    (pair,) = lone_pairs(view, planned_orders(view, DAYS[1]))
+    (fill,) = view.order_fills
+    seen = _Seen(view, dict(view.orders))
+    seen.order_fills = (  # type: ignore[attr-defined]
+        replace(fill, fill_id="other", broker_order_id="of-no-leg", at=fill.at - AFTER),
+        replace(fill, fill_id="later", at=fill.at + AFTER, received_at=fill.received_at + AFTER),
+        replace(fill, received_at=fill.received_at + SECOND),
+    )
+    (pair,) = pairs(world, seen)
     assert (pair.strategy, pair.decision_at) == (CHAN, world.at)
-    assert pair.first_fill == first_fill(world)
+    assert pair.first_fill == fill.at
+    assert pair.first_read == fill.received_at + SECOND
+
+
+def test_a_fill_stamped_ahead_of_the_clock_holds_no_page_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = half_filled()
+    view = world.view()
+    (fill,) = view.order_fills
+    seen = _Seen(view, dict(view.orders))
+    seen.order_fills = (replace(fill, at=fill.at + timedelta(days=1)),)  # type: ignore[attr-defined]
+    monkeypatch.setattr(world.account, "glance", lambda: seen)
+    world.clock.at = fill.received_at + AFTER
+    check(world)()
+    assert len(paged(world)) == 1
+
+
+@pytest.mark.parametrize(("off", "pages"), [(-SECOND, 0), (timedelta(0), 1)])
+def test_a_fill_first_read_once_its_sessions_check_may_have_ended_is_still_judged(
+    monkeypatch: pytest.MonkeyPatch, off: timedelta, pages: int
+) -> None:
+    """The read after the close failed, so a later read journals the fill, before the next open or
+    after it. The session after that judges it no more."""
+    world = half_filled()
+    view = world.view()
+    (fill,) = view.order_fills
+    read = close_of(DAYS[1]) + LONE_LEG_MOST + off
+    seen = _Seen(view, dict(view.orders))
+    seen.order_fills = (replace(fill, received_at=read),)  # type: ignore[attr-defined]
+    monkeypatch.setattr(world.account, "glance", lambda: seen)
+    for day, wanted in ((DAYS[2], pages), (DAYS[3], pages)):
+        world.clock.at = load_sessions().session(day).open + timedelta(minutes=1)
+        check(world)()
+        assert len(paged(world)) == wanted
+
+
+def test_a_pair_read_past_its_time_waits_a_minute_for_its_other_legs_fill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The next session's recover journals the two fills one after the other."""
+    world = half_filled()
+    view = world.view()
+    (fill,) = view.order_fills
+    read = load_sessions().session(DAYS[2]).open + timedelta(minutes=10)
+    seen = _Seen(view, dict(view.orders))
+    seen.order_fills = (replace(fill, received_at=read),)  # type: ignore[attr-defined]
+    monkeypatch.setattr(world.account, "glance", lambda: seen)
+    made = check(world)
+    for off, wanted in ((timedelta(minutes=1) - SECOND, 0), (timedelta(minutes=1), 1)):
+        world.clock.at = read + off
+        made()
+        assert len(paged(world)) == wanted
+
+
+# More than one pair, and the strategy's own case
+
+
+def test_each_pair_past_its_own_time_pages_and_one_not_due_hides_no_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two decisions of one strategy come after one with no time and one not yet due."""
+    world = half_filled()
+    view = world.view()
+    (entry,) = view.decisions.values()
+    (fill,) = view.order_fills
+    orders, fills, decisions = {}, [], {}
+    named = [
+        ("untimed", timedelta(0)),
+        ("slow", timedelta(0)),
+        (CHAN, timedelta(0)),
+        (CHAN, timedelta(minutes=1)),
+    ]
+    for n, (name, off) in enumerate(named):
+        intents = []
+        for intent in entry.orders:
+            old = view.orders[intent.client_order_id]
+            mine = replace(intent, client_order_id=f"{intent.client_order_id}-{n}", strategy=name)
+            broker_id = f"{old.broker_order_id}-{n}"
+            orders[mine.client_order_id] = replace(old, intent=mine, broker_order_id=broker_id)
+            intents.append(mine)
+            if fill.broker_order_id == old.broker_order_id:
+                fills.append(replace(fill, fill_id=f"f-{n}", broker_order_id=broker_id))
+        decisions[n] = replace(entry, orders=tuple(intents), decision_at=entry.decision_at + off)
+    seen = _Seen(view, orders)
+    seen.order_fills, seen.decisions = tuple(fills), decisions  # type: ignore[attr-defined]
+    monkeypatch.setattr(world.account, "glance", lambda: seen)
+    slow = config(f"[lone_leg]\npage_after_minutes = {MOST_MINUTES}\n", name="slow")
+    made = check(world, slow, config(), config("", name="untimed"))
+    world.clock.at = fill.at + AFTER
+    made()
+    causes = {a.cause for a in paged(world)}
+    assert len(causes) == 2 and not [a for a in paged(world) if "slow" in a.reason]
+    world.clock.at = fill.at + LONE_LEG_MOST
+    made()
+    made()
+    assert len(paged(world)) == 4
+    assert [n for n in ("slow", "untimed") if [a for a in paged(world) if n in a.reason]] == [
+        "slow",
+        "untimed",
+    ]
+    assert [r.lone for r in records(world)] == [2, 4]
+
+
+@pytest.mark.parametrize("listed", [config(name="another"), config("", instruments=(GLD,))])
+def test_a_pair_of_a_strategy_the_run_no_longer_trades_as_one_pages_at_the_longest_time(
+    listed: StrategyConfig,
+) -> None:
+    world = half_filled()
+    made = check(world, listed)
+    world.clock.at = first_fill(world) + LONE_LEG_MOST - SECOND
+    made()
+    assert paged(world) == []
+    world.clock.at += SECOND
+    made()
+    (alarm,) = paged(world)
+    assert f"{MOST_MINUTES} minutes after its first fill" in alarm.reason
+
+
+def test_a_pair_on_the_close_with_one_leg_that_expired_pages_15_minutes_past_the_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """chan_bollinger sends both legs on the close, and an auction can leave one unfilled."""
+    world, planned = traded((5, GLD, MOC), (-3, USO, MOC))
+    world.faults = Faults(orders={planned[1].client_order_id: OrderFault.FILL_NONE})
+    assert closed(world).halt is None
+    # The simulated broker prices a close from the next session's bars. Paper's read after the
+    # close journals the same fill 5 minutes past it.
+    world.decide(close_of(DAYS[2]) - timedelta(minutes=20))
+    view, close = world.view(), close_of(DAYS[1])
+    (fill,) = view.order_fills
+    assert fill.at == close
+    seen = _Seen(view, dict(view.orders))
+    seen.order_fills = (replace(fill, received_at=close + READ_AFTER),)  # type: ignore[attr-defined]
+    monkeypatch.setattr(world.account, "glance", lambda: seen)
+    made = check(world)
+    world.clock.at = close + AFTER - SECOND
+    made()
+    assert paged(world) == []
+    world.clock.at = close + AFTER
+    made()
+    (alarm,) = paged(world)
+    assert f"to sell 3 {USO} filled 0 of -3, Expired" in alarm.reason
+
+
+# What the phone shows
+
+
+READ = (
+    "Read its reason now. The `ALARM` line of the VM's journal keeps it for every alarm, and "
+    "`ithildin halt explain` prints it only for a halt S3 stored. "
+)
+STANDS = (
+    f"paper execution: A lone leg a written time after its pair's first fill. {READ}"
+    "It names each leg. The platform halted nothing and sent nothing for it. Trade neither leg "
+    "by hand at the broker's console, because the strategy's next decision plans from what the "
+    "account holds. A halt with a page of its own holds that decision until its clear. None "
+    "follows with the kill switch pulled, or with the strategy off and not closing what a "
+    "broker's own trade left, so the owner then decides"
+)
+UNTIMED = (
+    f"paper execution: A lone-leg time or bound is missing. {READ}"
+    "It names the strategy and what is wrong. Until its file writes the time, a lone leg of "
+    "it pages at the longest time a file may write"
+)
+
+
+@pytest.mark.parametrize(
+    ("kind", "shown"), [(LONE_LEG_STANDS, STANDS), (LONE_LEG_UNTIMED, UNTIMED)]
+)
+def test_each_page_shows_its_own_words_and_no_position(kind: Kind, shown: str) -> None:
+    world = half_filled()
+    world.clock.at = first_fill(world) + AFTER
+    check(world, config(), config("", name="pairs-two"))()
+    (alarm,) = paged(world, kind)
+    page = page_of("paper", "execution", alarm)
+    assert page.body.partition("\n")[0] == shown
+    for hidden in (GLD, USO, CHAN, "pairs-two", *world.view().orders):
+        assert hidden not in page.body and hidden not in page.title
+
+
+# Monitoring's reading of the session before
+
+
+CLOSED = load_sessions().before(date.fromisoformat(RUN))
+DUE = CLOSED.close + LONE_LEG_MOST
+
+
+def planned(store: Memory, decisions: int = 1) -> None:
+    day = CLOSED.day.isoformat()
+    deciding = (PlanDecision(CLOSED.close - timedelta(minutes=20), (CHAN,)),) * decisions
+    plan = Plan(1, "paper", day, Mode.PAPER, "r1", deciding, ())
+    store.create(plan_key("paper", day), encode(plan), "")
+
+
+def test_a_check_that_stopped_before_the_close_pages_at_the_next_sessions_first_entry() -> None:
+    store = Memory()
+    planned(store)
+    stored(store, AT)
+    stored(store, DUE - SECOND, CLOSED.day.isoformat())
+    late = owed(store, AT)
+    assert late is not None and late.name == f"{CLOSED.day}-close"
+    assert "so the check judged no lone leg of it after its last run" in late.reason
+    stored(store, DUE, CLOSED.day.isoformat())
+    assert owed(store, AT) is None
+
+
+def test_both_a_silent_check_and_the_session_befores_reach_the_phone() -> None:
+    store = Memory()
+    planned(store)
+    stored(store, DUE - SECOND, CLOSED.day.isoformat())
+    assert [late.name for late in job(store).late(AT).late] == ["none", f"{CLOSED.day}-close"]
+
+
+@pytest.mark.parametrize("held", ["no record", "no decision", "no plan"])
+def test_a_session_before_with_nothing_to_judge_pages_nothing(held: str) -> None:
+    store = Memory()
+    stored(store, AT)
+    if held != "no record":
+        stored(store, DUE - SECOND, CLOSED.day.isoformat())
+    if held != "no plan":
+        planned(store, decisions=int(held != "no decision"))
+    assert owed(store, AT) is None
+
+
+def test_a_session_before_nobody_can_read_is_late_or_unread_and_hides_no_other() -> None:
+    store = Memory()
+    planned(store)
+    store.create(lone_leg_key("paper", CLOSED.day.isoformat(), DUE), b"no record", "")
+    found = job(store).late(AT)
+    assert [late.name for late in found.late] == ["none", f"{CLOSED.day}-unreadable"]
+
+    def broken() -> object:
+        raise Halt("no table")
+
+    made = LoneLegJob(store, deployment="paper", run=RUN, sessions=broken)  # type: ignore[arg-type]
+    found = made.late(AT)
+    assert [late.name for late in found.late] == ["none"]
+    assert [type(u) for u in found.unread] == [Unread]
+
+
+def test_a_day_with_no_session_judges_the_last_one_closed() -> None:
+    """Thanksgiving's ping-only entry reads Wednesday's, and Friday's reads it once more."""
+    store, day = Memory(), date(2026, 11, 26)
+    before = load_sessions().session(date(2026, 11, 25))
+    at = before.close + timedelta(days=1) - timedelta(minutes=20)
+    stored(store, at, day.isoformat())
+    stored(store, before.close, before.day.isoformat())
+    plan = Plan(1, "paper", "2026-11-25", Mode.PAPER, "r1", (PlanDecision(before.open, ()),), ())
+    store.create(plan_key("paper", "2026-11-25"), encode(plan), "")
+    made = LoneLegJob(store, deployment="paper", run=day.isoformat())  # type: ignore[arg-type]
+    assert [late.name for late in made.late(at).late] == ["2026-11-25-close"]
