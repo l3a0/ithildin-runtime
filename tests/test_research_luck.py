@@ -231,11 +231,13 @@ def test_the_edge_counts_only_from_the_first_opening() -> None:
     assert luck.added(later, 0.5) == pytest.approx(luck.added(pieces, 0.5))
 
 
-def test_a_window_that_ends_flat_is_refused() -> None:
+def test_a_last_position_that_is_closed_is_a_piece_with_the_flat_sessions_after_it() -> None:
     run = made_up()
-    run.result.positions[-1].closed = DAYS[7]
-    with pytest.raises(ValueError, match="does not end inside its last position"):
-        luck.cut(run)
+    run.result.positions[-1].closed = DAYS[6]
+    pieces = luck.cut(run)
+    assert (pieces.starts.tolist(), pieces.lengths.tolist()) == ([0, 4, 6], [4, 2, 2])
+    assert (pieces.closes.tolist(), pieces.won.tolist()) == ([2, 1, 0], [3.0, -2.0, 4.0])
+    assert pieces.results.tolist() == NET.tolist()
 
 
 def test_a_joined_run_is_whole_pieces_end_to_end() -> None:

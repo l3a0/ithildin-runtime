@@ -2,10 +2,10 @@
 
 It reads source with `ast` and reports two reaches.
 
-1. **In `src/`, `tests/` and `scripts/`**, a reference to one of `CALLS`, as an
+1. **In `src/`, `tests/`, `scripts/` and `research/`**, a reference to one of `CALLS`, as an
    attribute or a match pattern, and one spelled as text to `getattr` and its
    kin or as a key of an object's own dictionary.
-2. **In `src/` alone**, the text of one of those names, the class of an entry
+2. **In `src/` and `research/`**, the text of one of those names, the class of an entry
    that only the order path records, the key of a journal entry, an import of
    `execution.brokers`, a change to the path from outside it, and, in
    `execution/` and `runtime/`, any call that reaches a name by its text.
@@ -189,7 +189,7 @@ class Hit(NamedTuple):
 def sweep(root: Path) -> list[Hit]:
     """Every hit in the repository at `root`, the exempt ones included."""
     hits: list[Hit] = []
-    for folder in ("src", "tests", "scripts"):
+    for folder in ("src", "tests", "scripts", "research"):
         for path in sorted((root / folder).rglob("*.py")):
             where = path.relative_to(root).as_posix()
             hits.extend(found_in(path.read_text(encoding="utf-8"), where))
@@ -198,7 +198,7 @@ def sweep(root: Path) -> list[Hit]:
 
 def found_in(source: str, where: str) -> Iterator[Hit]:
     """Every hit in one file's source, as if it stood at `where`."""
-    shipped = where.startswith("src/")
+    shipped = where.startswith(("src/", "research/"))
     inside = where.startswith(_EXECUTION)
     by_text = IN_WORKERS if inside else ()
     for node in ast.walk(ast.parse(source)):

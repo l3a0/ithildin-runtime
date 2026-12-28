@@ -218,6 +218,7 @@ def strategy_result(
     *,
     held: Mapping[InstrumentId, Decimal],
     records: Iterable[BrokerRecord],
+    later: Mapping[date, CostSchedule] | None = None,
 ) -> StrategyResult:
     """One strategy's net result for each session from `first` to `last`, or a halt.
 
@@ -231,6 +232,11 @@ def strategy_result(
     and one that covers sales alone. `records` are the broker's own over the same
     span, by the UTC day of each one's `at`.
 
+    `later` names the sessions on which another schedule takes over, each until the
+    next one named. The session it names charges its fills and the trade that
+    would close the position on the new one, so the estimate made the night before on
+    the old one is taken back whole.
+
     It halts, naming the input, on each of these.
 
     1. A held instrument with no mark in a session, or one not above zero.
@@ -239,10 +245,17 @@ def strategy_result(
     4. A span with no session, a fill outside it, one listed twice, one for zero shares, one
        priced at or below zero, one that names no order, and one that carries a correction's id.
     5. A record of the broker's from outside the span, or listed twice.
+    6. A day in `later` that is no session of the span, whose schedule nothing would charge.
     """
     sessions = [s.day for s in load_sessions().between(first, last)]
     if not sessions:
         raise Halt(f"there is no session from {first.isoformat()} to {last.isoformat()}")
+    changes = {} if later is None else later
+    if apart := sorted(set(changes) - set(sessions)):
+        raise Halt(
+            f"another schedule takes over on {apart[0].isoformat()}, which is no session of the "
+            f"span from {first.isoformat()} to {last.isoformat()}"
+        )
     placed = _by_session(fills, first, last)
     _hold_to(placed, held)
     booked = _booked(records, first, last)
@@ -259,6 +272,8 @@ def strategy_result(
     closed: list[PositionResult] = []
     position: _Open | None = None
     for day in sessions:
+        if day in changes:
+            schedule, after_first = changes[day], _without_fixed(changes[day])
         for fill in placed.get(day, ()):
             name = fill.broker_order_id
             moved = exact_product(f"the cash of fill {fill.fill_id}", -fill.qty, fill.price)

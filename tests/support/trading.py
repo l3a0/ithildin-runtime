@@ -114,8 +114,9 @@ G = gross(STRATEGY)
 
 # One made-up stress record each half year from 2006-06-20, since a record serves a decision at
 # most 365 days after it. The owner rewrites the caps to the newest, and
-# the backtest does the same before each decision that needs it.
-THROUGHS = (date(2006, 6, 20), *(date(y, m, 2) for y in range(2007, 2013) for m in (1, 7)))
+# the backtest does the same before each decision that needs it. They run to 2026 for the run
+# over the later years, in `research/chan_bollinger/engine.py`.
+THROUGHS = (date(2006, 6, 20), *(date(y, m, 2) for y in range(2007, 2027) for m in (1, 7)))
 
 
 def vintage(through: date) -> str:
@@ -249,12 +250,18 @@ def set_up(
 
     `table` is the stage table the handlers are built over, test 1's own unless given.
     """
+    days = [bar.session for bar in every_session.bars[GLD]["1d"]]
+    return open_run(days, days.index(FIRST_DECISION), root, store, table)
+
+
+def open_run(
+    days: list[date], first: int, root: Path, store: FolderStore | None, table: Table
+) -> SetUp:
+    """The same over any sessions, whose decisions start at the one `first` places in `days`."""
     store = FolderStore(root / "store") if store is None else store
     storage = storage_of(store)
     records = root / "stress_moves.toml"
     records.write_text(RECORDS)
-    days = [bar.session for bar in every_session.bars[GLD]["1d"]]
-    first = days.index(FIRST_DECISION)
     opened = SESSIONS.session(days[first - 1]).close
     open_simulated(Mode.BACKTEST, store, ACCOUNT, CASH, opened)
     made = dict(storage=storage, deployment=DEPLOYMENT, run=RUN, release=RELEASE, table=table)

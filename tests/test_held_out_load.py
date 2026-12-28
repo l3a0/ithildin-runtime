@@ -337,7 +337,7 @@ def test_3_a_run_that_fails_leaves_its_record_and_a_repeat_writes_a_second(world
     with pytest.raises(Halt):
         first.read(close(day_after(LAST)))
     del first
-    with pytest.raises(Halt, match="load 1 is of the same strategy, configuration"):
+    with pytest.raises(Halt, match="load 1 is of the same strategy and written test"):
         world.load()
     second = world.load(repeats=1, reason="the first run crashed")
     assert (second.stored.record.repeats, second.stored.record.reason) == (
@@ -372,13 +372,49 @@ def test_3_a_repeat_names_a_load_of_the_same_run(folder: World) -> None:
     for repeats, reason in ((1, None), (None, "a fault"), (1, " ")):
         with pytest.raises(Halt, match="both the earlier one and why"):
             folder.load(repeats=repeats, reason=reason)
-    # Another written test, and another configuration, are each another run.
+    # Another written test is another run.
     folder.load()
     folder.load(test=made.OTHER_WRITTEN)
-    folder.write("src/ithildinruntime/strategies/chan.toml", made.STRATEGY, spike=12)
-    folder.merge()
+    assert [s.record.repeats for s in folder.stored()] == [None] * 3
+
+
+def test_3_a_repeat_names_the_newest_load_even_as_another_lands_first(folder: World) -> None:
+    """An older load says nothing of whether the newest one left a result."""
     folder.load()
-    assert [s.record.repeats for s in folder.stored()] == [None] * 4
+    folder.load(strategy="other")
+    # Another strategy's load is no load of this test, however new it is.
+    folder.load(repeats=1, reason="a fault")
+    with pytest.raises(Halt, match="load 3 is the newest"):
+        folder.load(repeats=1, reason="a fault")
+    raced: list[step.Loaded] = []
+
+    def another_first(inner: BlobStore, key: str, data: bytes, sha256: str) -> None:
+        if not raced:
+            raced.append(folder.load(repeats=3, reason="a fault"))
+        inner.create(key, data, sha256)
+
+    with pytest.raises(Halt, match="load 4 is the newest"):
+        folder.load(repeats=3, reason="a fault", store=Wrapped(folder.store, another_first))
+    assert [s.record.repeats for s in folder.stored()] == [None, None, 1, 3]
+
+
+@pytest.mark.parametrize("changed", ["the written test", "its name", "the configuration"])
+def test_3_a_repeat_after_a_mend_names_the_earlier_load(folder: World, changed: str) -> None:
+    """A mend adds a line to the written test, which must not make the repeat look like a first."""
+    given: dict[str, str] = {}
+    folder.load()
+    if changed == "the written test":
+        folder.write(made.WRITTEN, "# A written test\n\n2027-01-05: the code was mended.\n")
+    elif changed == "its name":
+        folder.write("docs/renamed.md", (folder.checkout / made.WRITTEN).read_text())
+        given["test"] = "docs/renamed.md"
+    else:
+        folder.write("src/ithildinruntime/strategies/chan.toml", made.STRATEGY, spike=12)
+    folder.merge()
+    with pytest.raises(Halt, match="load 1 is of the same strategy and written test"):
+        folder.load(**given)
+    folder.load(repeats=1, reason="the code was mended", **given)
+    assert [s.record.repeats for s in folder.stored()] == [None, 1]
 
 
 def test_4_two_loads_that_both_list_first_each_get_a_number(world: World) -> None:
@@ -1032,6 +1068,19 @@ def test_gh_tells_an_absent_commit_or_file_from_no_answer() -> None:
             step.GhMain("o/r", failed).holds(SHA)
         with pytest.raises(Halt):
             step.GhMain("o/r", failed).main_head()
+
+
+def test_gh_names_the_newest_commit_of_main_that_changed_a_file() -> None:
+    changed = Gh(0, json.dumps([{"sha": SHA}]))
+    assert step.GhMain("o/r", changed).last_change("docs/a b.md") == SHA
+    asked = "repos/o/r/commits?path=docs%2Fa%20b.md&sha=main&per_page=1"
+    assert changed.asked[0][-1] == asked
+    assert step.GhMain("o/r", Gh(0, "[]")).last_change("x") is None
+    for said in ([{}], [{"sha": "short"}], ["x"], {"sha": SHA}):
+        with pytest.raises(Halt, match="named no commit"):
+            step.GhMain("o/r", Gh(0, json.dumps(said))).last_change("x")
+    with pytest.raises(Halt):
+        step.GhMain("o/r", Gh(1, json.dumps({"status": "401"}))).last_change("x")
 
 
 # The tracked list, against the checkout the step reads

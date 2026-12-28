@@ -119,6 +119,7 @@ class FakeGitHub:
         self.commits: set[str] = set()
         self.head = "0" * 40
         self.files: dict[str, bytes] = {}
+        self.changed: dict[str, str] = {}
         self.down: Exception | None = None
 
     def _answer(self) -> None:
@@ -137,6 +138,10 @@ class FakeGitHub:
         self._answer()
         assert commit == self.head
         return self.files.get(path)
+
+    def last_change(self, path: str) -> str | None:
+        self._answer()
+        return self.changed.get(path)
 
 
 def git(checkout: Path, *argv: str) -> str:
@@ -194,7 +199,10 @@ class World:
         self.github.commits.add(head)
         self.github.head = head
         for path in git(self.checkout, "ls-files").splitlines():
-            self.github.files[path] = (self.checkout / path).read_bytes()
+            data = (self.checkout / path).read_bytes()
+            if self.github.files.get(path) != data:
+                self.github.changed[path] = head
+            self.github.files[path] = data
 
     def load(
         self,
