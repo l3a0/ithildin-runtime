@@ -689,6 +689,32 @@ A start that a failed read cuts off keeps what it has folded, and goes on with t
 
 The supervisor writes the checkpoints after it has stored the run's stop, on shadow, paper and live. It writes each whole run of 500 entries that has none, so one missed on another day is made up. It reads the entries from their own keys, and stores the blob only where a start's own check of it passes. The same entries always give the same bytes, so two supervisors cannot disagree. A fault while it writes leaves the stop and the exit as they were, and one line in the host's log. The host takes the session as over once the supervisor exits, so until the write ends, which on most days is one listing or one blob, a worker that restarts too often still counts against its restart cap. No checkpoint sits at entry 1, whose key a policy refuses every runtime role.
 
+##### How long a killed supervisor takes to its first heartbeat
+
+A person who kills a hung supervisor waits for its first fresh heartbeat, and pulls the kill switch where none comes in time. That wait is 2 minutes, in [Bring back a supervisor whose heartbeat stopped](../what-a-person-runs.md#bring-back-a-supervisor-whose-heartbeat-stopped). A restarted supervisor stores no heartbeat until it has read the journal, so the wait it needs grows with the journal.
+
+On 2026-12-28 shadow's supervisor needed about 31 seconds, at 1,541 entries. So 2 minutes leave a margin of about 89 seconds. The table takes the longest time each part could need at 5,000 entries, and 36 seconds are still left there for a slow store.
+
+**Table:** What a killed supervisor does before its first heartbeat, in seconds
+
+| Part | At 1,541 entries | At 5,000 entries, at most |
+| --- | --- | --- |
+| The unit waits before it restarts the container | 15 | 15 |
+| The container starts | about 7 | about 7 |
+| The checks at the start read the journal | about 9 | about 37 |
+| The check on an open sample reads each entry since the sample opened | none was open | about 25 |
+| Together | about 31 | about 84 |
+
+1. **The container's 7 seconds** are what execution's container took on the same VM. The 9 seconds are what is left of the measured 31.
+2. **The 37 seconds** take all of the 9 as growing with the journal, though checkpoints keep most of the reads from growing. Four checks each read the journal once, and a fifth reads it where a strategy's halts folder holds a blob. The figure adds that fifth read, because the drill did not note whether it ran.
+3. **The 25 seconds** take a sample opened at the first entry, at about 5 milliseconds an entry. That read uses no checkpoint.
+
+`test_a_start_reads_the_journal_four_times_before_its_first_heartbeat` in `tests/test_supervisor_checkpoints.py` and `test_a_start_with_an_open_sample_reads_the_entries_since_its_opening_once_more` in `tests/test_retiring_check.py` count these reads, so a change that adds one fails a test.
+
+At the same rates the parts fill 2 minutes at about 8,000 entries, and past that the wait is no longer shown to be safe. So the drill's kill measures it again once an account's journal passes 5,000 entries, as [When to run the stale heartbeat's drill](../what-a-person-runs.md#when-to-run-the-stale-heartbeats-drill) says. The table leaves out one case. After the close, a restart that still has the session's sample to judge reads the whole journal once more. No new order goes out then, so a pull that was not needed stops nothing.
+
+The price of 2 minutes is that a supervisor that does not come back leaves the run unwatched that long before the pull. A shorter wait of 1 minute would end before the 84 seconds, and each needless pull stops every new order until a person clears it. No alarm tells of 5,000 entries until [#393](https://github.com/l3a0/ithildin-runtime/issues/393) has the daily report carry the count. A wait that turns out too short still fails safe, because the step pulls the kill switch.
+
 ##### How the daily report checks each checkpoint
 
 The daily report reads every entry from its own key once a session, and compares each checkpoint with what it read. Where one of its figures halts partway through the journal, or an entry is gone or fails a check, that read still goes on to the newest entry. Otherwise the first lost entry, which stays lost, would hide every later fault. It pages one of two faults. A lost or changed entry pages once, because it stays that way. A wrong checkpoint, which nobody can delete, pages at most twice, once while the journal reaches it and once while the journal ends before it, because a journal that comes to end before it may have lost its newest entries.

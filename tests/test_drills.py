@@ -2081,6 +2081,7 @@ def test_the_stale_heartbeat_drill_judges_the_freeze_before_it_kills() -> None:
     back = RUNBOOK.read_text().split("#### Bring back a supervisor whose heartbeat stopped\n", 1)[1]
     assert "within 2 minutes of the kill" in back.split("\n#### ", 1)[0]
     assert "which the runbook expects within 2 minutes" in section
+    assert "no heartbeat newer than the kill within 2 minutes" in _stale_row()
     # A supervisor nobody can bring back leaves nothing watching the run, so the switch is pulled.
     pull = "pull the kill switch under `supervisor-stale`"
     assert f"Where no session opens, {pull}" in section

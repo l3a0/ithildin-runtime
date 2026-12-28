@@ -18,6 +18,7 @@ from ithildinruntime.core import (
     StoreUnavailable,
     journal_entry_key,
     run_stop_key,
+    strategy_halt_key,
 )
 from ithildinruntime.core.keys import checkpoint_key
 from ithildinruntime.journal import CHECKPOINT, Journal
@@ -29,7 +30,7 @@ from ithildinruntime.runtime.supervisor import (
     Outcome,
     Supervisor,
 )
-from tests.support.journals import ACCOUNT
+from tests.support.journals import ACCOUNT, CHAN
 from tests.support.long_journal import checkpoint_of, long_journal, write_out
 from tests.test_supervisor import BUT_SEND, DECIDED, DEPLOYMENT, TODAY, World
 
@@ -46,10 +47,18 @@ class Noting(FolderStore):
         super().__init__(root)
         self.created: list[str] = []
         self.refused: tuple[str, ...] = ()
+        # The keys read before each blob was created, by the blob's key.
+        self.read: list[str] = []
+        self.read_before: dict[str, list[str]] = {}
+
+    def get(self, key: str) -> bytes:
+        self.read.append(key)
+        return super().get(key)
 
     def create(self, key: str, data: bytes, sha256: str) -> str:
         self._answer(key)
         self.created.append(key)
+        self.read_before[key] = list(self.read)
         return super().create(key, data, sha256)
 
     def list(self, prefix: str, after: str | None = None) -> list[str]:
@@ -84,6 +93,30 @@ def test_the_checkpoints_are_written_once_the_stop_is_stored(world: World, mode:
     entries = long_journal(LONG, checkpoints=False)
     for end in ENDS:
         assert world.blob(checkpoint_key(ACCOUNT, end)) == checkpoint_of(entries, end)
+
+
+@pytest.mark.parametrize("halted", [False, True])
+def test_a_start_reads_the_journal_four_times_before_its_first_heartbeat(
+    world: World, halted: bool
+) -> None:
+    # The wait a killed supervisor gets rests on this count, as 08-crosscutting-concepts.md's
+    # `How long a killed supervisor takes to its first heartbeat` works out. A blob in a
+    # strategy's halts folder adds a fifth read.
+    Journal(world.store, ACCOUNT).write_checkpoints()
+    if halted:
+        at = DECIDED[TODAY]
+        world.put(strategy_halt_key(ACCOUNT, CHAN, "test", "cause", at, 1), b"{}")
+    world.store.read.clear()
+    world.results()
+    world.supervisor().run(TODAY)
+    beats = [key for key in world.store.created if key.startswith("heartbeats/")]
+    before = world.store.read_before[beats[0]]
+    times = 5 if halted else 4
+    # The newest entry has no checkpoint, so each read of the journal takes it from its own key.
+    assert before.count(journal_entry_key(ACCOUNT, LONG)) == times
+    assert [before.count(checkpoint_key(ACCOUNT, end)) for end in ENDS] == [times] * len(ENDS)
+    # An entry a checkpoint holds is read from its own key only as the last one, to prove it.
+    assert before.count(journal_entry_key(ACCOUNT, CHECKPOINT - 1)) == 0
 
 
 def test_a_backtest_writes_none(world: World) -> None:
