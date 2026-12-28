@@ -26,7 +26,6 @@ from tests.support.trading import (
     RUN,
     Alarms,
     SetUp,
-    _book,
     _caps,
     _data,
     _entry,
@@ -325,14 +324,15 @@ def _settle(
     table = load_sessions()
     after = min(d for d in table.sessions if d > traded.sessions[-1])
     at = to_utc(after, BeforeClose(20))
-    _fill(made, recover, read, at, done)
+    # Where data halted on the last session, its first halted one already filled every order, and
+    # the snapshot from before it holds no close to value the book at.
+    if journal.view().live:
+        _fill(made, recover, read, at, done)
     view = journal.view()
     if view.live:
         raise Void("an order is still working after the last session", done)
     traded.fills = tuple(view.fills.values())
-    traded.held = dict(
-        _book(made.storage, at).positions_by_strategy.get(made.table.strategies[0].name, {})
-    )
+    traded.held = dict(view.book.positions_by_strategy.get(made.table.strategies[0].name, {}))
     for day in traded.sessions:
         if short := sorted(
             {*made.table.strategies[0].instruments} - set(traded.closes.get(day, {}))

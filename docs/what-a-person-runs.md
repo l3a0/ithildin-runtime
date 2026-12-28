@@ -1269,7 +1269,8 @@ The last line the run printed says whether the window was loaded and whether it 
 | Any other refusal before `load <number> is recorded` | [When a load is refused](#when-a-load-is-refused) says what each asks |
 | The run is void, or an error's name alone, such as `OSError` for a full disk | The load counts. Find the fault under [the rules for a void run](../research/chan_bollinger/later_years.md#what-is-saved-and-what-may-be-repeated), which bar working out a result from its folder. Where the cause is the machine or the network, mend it and repeat. Where it is in the code, a pull request mends it and adds a dated line under `## Mends` of the written test. After its merge start again at step 2, whose command then names the mended commit. Where it is neither, stop and tell the owner |
 | Nothing, because the machine stopped | Read the table above |
-| A repeat names the work folder of the load it follows, or that folder holds a result | Name it with `--after`, and send the result it holds |
+| A repeat names the work folder of the load it follows, or that folder is of another load | Name that load's own folder with `--after` |
+| That folder holds the result | Load nothing. Send that file with the command below |
 | The bucket did not answer, after `the result is saved in the work folder` | Load nothing. Sign in again, and send the saved file with the command below |
 | The bucket already holds the result | The test has been run. Work its figures out again with the command below |
 | The bucket holds another result, or another load's | Change nothing. Stop and tell the owner |

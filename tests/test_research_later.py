@@ -255,6 +255,7 @@ def test_5_nothing_is_loaded_again_once_a_result_is_saved(ran) -> None:
     asked, _ = ran
     # The folder named holds no result, as one a person emptied would not.
     (asked.root / "emptied").mkdir()
+    (asked.root / "emptied" / "log.txt").touch()
     given = ("--repeats", "1", "--reason", "again", "--after", str(asked.root / "emptied"))
     code, out, err = asked.run(*given, work="second")
     assert (code, out) == (1, "") and "nothing is loaded again" in err
@@ -384,11 +385,16 @@ def test_5_a_repeat_names_the_folder_of_the_load_it_follows(loaded: Rehearsal, r
     """The first load's result reached its folder and not the bucket, so it is sent instead."""
     before, _ = ran
     argv = ("--repeats", "1", "--reason", "the bucket was down")
-    for more in ((), ("--after", str(loaded.root / "none"))):
+    # No folder, one that does not exist, and one no run of this command left.
+    (loaded.root / "another").mkdir()
+    for named in (None, "none", "another"):
+        more = () if named is None else ("--after", str(loaded.root / named))
         code, _, err = loaded.run(*argv, *more, work="second")
         assert code == 1 and "names with --after the work folder" in err
     code, _, err = loaded.run(*argv, "--after", str(before.work()), work="second")
     assert code == 1 and "that folder holds the result 000001.json" in err
+    with pytest.raises(engine.Halt, match="is of load-000001, and this repeats load 2"):
+        later._refuse_a_saved_result(2, before.work())
     assert len(loaded.keys()) == 1 and loaded.prices_read == []
 
 
@@ -458,6 +464,10 @@ def test_a_message_names_no_bucket_and_no_folder(fresh: Rehearsal) -> None:
     assert said == "<given> lacks <given> and ~/x"
 
 
+def _no_room(words: str) -> None:
+    raise OSError("no space left")
+
+
 def test_a_log_line_goes_to_the_work_folder_alone(
     tmp_path: Path, capfd: pytest.CaptureFixture
 ) -> None:
@@ -468,6 +478,15 @@ def test_a_log_line_goes_to_the_work_folder_alone(
     spilled = capfd.readouterr()
     assert str(tmp_path) not in spilled.out + spilled.err
     assert logging.getLogger().handlers == held
+    # A disk with no room for the line prints nothing either.
+    with later._logged(tmp_path / "full.txt"):
+        logging.getLogger().handlers[-1].stream.close()
+        logging.getLogger().handlers[-1].stream = SimpleNamespace(
+            write=_no_room, flush=lambda: None, close=lambda: None
+        )
+        logging.getLogger("ithildinruntime.data.mirror").error("a path of %s", tmp_path)
+    spilled = capfd.readouterr()
+    assert spilled.out + spilled.err == ""
 
 
 # Tests 5 and 6. Each fault voids the run, and prints no price, position or result
@@ -572,14 +591,10 @@ def crossed_on(bad: date, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(made, "_csv", crossed)
 
 
-LONG = made.days(date(2010, 3, 1), date(2010, 12, 31))[:135]
-
-
-@pytest.mark.parametrize("bad", [59, 66])
-def test_5_a_bar_whose_prices_contradict_each_other_halts_sixty_decisions(
+def over(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: int
-) -> None:
-    """The first is read before any order, and the second one session after one."""
+) -> tuple[later.Saved, list[date]]:
+    """The run over `LONG` with a contradictory bar at one place, and the sessions it halted."""
     walks = {"GLD": made.walk(LONG, 28, 110.0, 0.01), "USO": made.walk(LONG, 1028, 288.0, 0.02)}
     crossed_on(LONG[bad], monkeypatch)
     lake, sha = rehearsing.lake_of(tmp_path / "lake", walks, rehearsing.AS_OF)
@@ -588,7 +603,18 @@ def test_5_a_bar_whose_prices_contradict_each_other_halts_sixty_decisions(
     code, out, err = asked.run()
     assert (code, err) == (0, "")
     saved = later.read(asked.saved().read_bytes())
-    halted = [e.session for e in saved.events if e.kind == engine.BAD_BAR]
+    return saved, [e.session for e in saved.events if e.kind == engine.BAD_BAR]
+
+
+LONG = made.days(date(2010, 3, 1), date(2010, 12, 31))[:135]
+
+
+@pytest.mark.parametrize("bad", [59, 66])
+def test_5_a_bar_whose_prices_contradict_each_other_halts_sixty_decisions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: int
+) -> None:
+    """The first is read before any order, and the second one session after one."""
+    saved, halted = over(tmp_path, monkeypatch, bad)
     assert halted == LONG[bad : bad + 60]
     assert {e.session for e in saved.events if e.kind == engine.FLAG} == {LONG[bad]}
     # Each order fills at its own decision's close, the one before the bar included, and the
@@ -597,6 +623,19 @@ def test_5_a_bar_whose_prices_contradict_each_other_halts_sixty_decisions(
     assert not traded & set(halted)
     assert (LONG[bad - 1] in traded) == (bad == 66)
     assert {d for d in LONG[bad + 60 :] if d in traded}
+
+
+@pytest.mark.parametrize("bad", [125, 128])
+def test_5_a_contradictory_bar_near_the_end_leaves_the_last_position_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: int
+) -> None:
+    saved, halted = over(tmp_path, monkeypatch, bad)
+    assert halted == LONG[bad:]
+    held = {
+        leg: sum((f.qty for f in saved.fills if f.instrument == leg), Decimal(0))
+        for leg in (GLD, USO)
+    }
+    assert all(held.values()) and saved.held == held
 
 
 def test_5_the_loss_stop_can_fire_on_a_session_the_model_cannot_answer(tmp_path: Path) -> None:
@@ -698,10 +737,9 @@ def test_5_what_the_page_does_not_list_voids_the_run(
 def test_5_what_is_left_after_the_last_session_voids_the_run(
     monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
-    view = SimpleNamespace(live=("ith-1",) if "order" in fault else (), fills={})
-    book = SimpleNamespace(positions_by_strategy={})
+    live = ("ith-1",) if "order" in fault else ()
+    view = SimpleNamespace(live=live, fills={}, book=SimpleNamespace(positions_by_strategy={}))
     monkeypatch.setattr(engine, "_fill", lambda *given: None)
-    monkeypatch.setattr(engine, "_book", lambda *given: book)
     made_up = SimpleNamespace(storage=None, table=SimpleNamespace(strategies=[STRATEGY]))
     traded = SimpleNamespace(sessions=SHORT[-1:], closes={SHORT[-1]: {GLD: Decimal(1)}})
     said = "still working" if "order" in fault else "USO has no close"

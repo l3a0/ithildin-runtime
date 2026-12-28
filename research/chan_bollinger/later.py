@@ -62,6 +62,7 @@ FORMAT = 1
 _REGION = "us-east-1"
 # How often a read of the lake that got no answer is asked again, and the seconds between.
 _ASKS, _PAUSE = 6, 10.0
+_LOG = "log.txt"
 
 
 @dataclass(frozen=True)
@@ -160,7 +161,7 @@ def run(
     if work.exists() and any(work.iterdir()):
         raise Halt("the work folder is not empty. Each try gets a new empty one")
     if repeats is not None:
-        _refuse_a_saved_result(after)
+        _refuse_a_saved_result(repeats, after)
     # A result saved for any load ends the loading, and a person reads it back instead.
     if kept := list(store.list(RESULTS, None)):
         raise Halt(f"the bucket already holds the result {kept[-1]}, so nothing is loaded again")
@@ -168,7 +169,7 @@ def run(
     if strategy.config_hash != STRATEGY.config_hash:
         raise Halt("the checkout's strategy is not the one this code was loaded with")
     work.mkdir(parents=True, exist_ok=True)
-    with _logged(work / "log.txt"):
+    with _logged(work / _LOG):
         return _load_and_trade(
             first,
             last,
@@ -211,6 +212,8 @@ def _load_and_trade(
         **given,
     )
     number = loaded.stored.record.number
+    # Names the load this folder is of, so a repeat that names the folder is checked by it.
+    (work / _mark(number)).touch()
     progress(f"load {number} is recorded, and the run begins")
     traded = engine.trade(
         loaded, strategy, loaded.first_decision, last, work / "run", clock, progress
@@ -254,31 +257,47 @@ def _write_whole(path: Path, data: bytes) -> None:
 
 def _tracked(folder: Path) -> bool:
     """Whether a folder is, or would be made, inside a git checkout, this one or any other."""
-    held = next(at for at in (folder.absolute(), *folder.absolute().parents) if at.exists())
+    held = next(at for at in (folder.resolve(), *folder.resolve().parents) if at.exists())
     asked = subprocess.run(
         ["git", "-C", str(held), "rev-parse", "--is-inside-work-tree"],
         capture_output=True,
         text=True,
         check=False,
+        env={**os.environ, "LC_ALL": "C"},
     )
-    return asked.stdout.strip() == "true"
+    # Git can also refuse to answer, as over who owns a checkout, which is no sign of none.
+    return asked.returncode == 0 or "not a git repository" not in asked.stderr
 
 
-def _refuse_a_saved_result(after: Path | None) -> None:
-    """Halt on a repeat of a load whose own folder holds a result, which is sent instead."""
-    if after is None or not after.is_dir():
+def _mark(number: int) -> str:
+    return f"load-{number:06d}"
+
+
+def _refuse_a_saved_result(repeats: int, after: Path | None) -> None:
+    """Halt on a repeat of a load whose own folder holds a result, which is sent instead.
+
+    A record the store gave no answer to can land late, and leaves a folder with no mark.
+    """
+    if after is None or not (after / _LOG).is_file():
         raise Halt(
             "a repeat names with --after the work folder of the load it follows, so a result "
             "saved there is not loaded again. Where that folder is lost, the owner rules"
         )
+    if (marks := sorted(p.name for p in after.glob("load-*"))) and marks != [_mark(repeats)]:
+        raise Halt(f"that folder is of {marks[0]}, and this repeats load {repeats}")
     if saved := sorted(after.glob("*.json")):
         raise Halt(f"that folder holds the result {saved[0].name}. Send it with --saved instead")
+
+
+class _LogFile(logging.FileHandler):
+    def handleError(self, record: logging.LogRecord) -> None:  # noqa: N802
+        """Say nothing where a line cannot be written, since the default prints it to stderr."""
 
 
 @contextmanager
 def _logged(path: Path) -> Iterator[None]:
     """Send every log line to one file, since an error's own words hold paths and prices."""
-    handler, root = logging.FileHandler(path, encoding="utf-8"), logging.getLogger()
+    handler, root = _LogFile(path, encoding="utf-8"), logging.getLogger()
     root.addHandler(handler)
     try:
         yield

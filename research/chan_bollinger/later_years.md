@@ -95,7 +95,7 @@ Reading the prices again is another load of the window. So the run saves everyth
 1. **What.** The load's record, the commit, the strategy's hash, the date of each price file, both closes of every session, every fill, the shares held at the end, and what stopped or changed each decision.
 2. **Where.** A file on the machine that ran it, and then marketlake's private backup bucket, beside the load's record. It is written there once and never replaced. This repository gets summary figures and the file's SHA-256, and no price series.
 3. **When a figure appears.** Only once the bucket holds the file, so nobody who has seen a result can lose it and load again.
-4. **Before that file exists on the machine that ran it, a fault may be repeated.** A fault is a price that could not be read, a halt the table above calls void, an error, or a machine that stopped. The run prints the fault and how many decisions it had made, with every other number masked. The repeat names the earlier load, its work folder and the reason, and the command refuses where that folder holds a result.
+4. **Before that file exists on the machine that ran it, a fault may be repeated.** A fault is a price that could not be read, a halt the table above calls void, an error, or a machine that stopped. The run prints the fault and how many decisions it had made, with every other number masked. The repeat names the earlier load, its work folder and the reason, and the command refuses where that folder is another load's or holds a result.
 5. **Once that file exists on that machine, nothing is loaded again**, whether or not the bucket holds it yet. A mistake in how the figures are worked out is mended and they are worked out again from the file, and both sets are reported. A mistake in how the run traded goes to the owner.
 6. **Every load is listed**, a failed one included, in the pull request that reports the result.
 
@@ -128,7 +128,7 @@ The same command ran from the load to the printed report before this page was me
 
 1. **On 2006-04-26 to 2012-04-09**, against Entry 1's own code from the same first decision, 2006-07-20.
 2. **On made-up prices over the window's own 3,622 sessions**, with the real calendar and the real record of splits.
-3. **On made-up prices over some months** that hold a split inside a position, a day past the loss stop, decisions the model cannot make, and a last position that closed. The same tests put a contradictory bar in the middle of a run, once before any order and once a session after one.
+3. **On made-up prices over some months** that hold a split inside a position, a day past the loss stop, decisions the model cannot make, and a last position that closed. The same tests put a contradictory bar in the middle of a run, once before any order and once a session after one, and near the end of a run that holds a position.
 
 ## Mends
 
