@@ -66,14 +66,16 @@ jobs:
       # run saved on this branch or on main, which a pull request that leaves the run's
       # inputs alone uses. A key of the files alone would skip the save on a hit even when
       # the file missed, such as after the runner's Python changed. The job's name keeps
-      # `test` and `replication` from racing for one key. The price is one save of about
+      # `test` and `replication` from racing for one key. The runner's architecture comes
+      # first, because the file's own key holds it too. Without it, arm64 could restore a run
+      # saved on x64, refuse it and build its own again. The price is one save of about
       # 110 KB per job and run, and GitHub evicts the least recently used entry first.
       - name: Restore the replication's run
         uses: actions/cache@v6
         with:
           path: .pytest_cache/d/replication
-          key: replication-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: replication-
+          key: replication-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: replication-${{ runner.arch }}-
 
       # The suite includes tests/test_markdown_hygiene.py, which runs the prose
       # checks CLAUDE.md names. They run here rather than in the docs
@@ -89,8 +91,11 @@ jobs:
   # the simulated broker, which takes minutes on its own. It runs beside `test` rather than
   # inside it, so neither job nears its ceiling. The ruleset requires it by name too, which
   # .github/rulesets/default.json lists and scripts/setup-repo.sh applies.
+  #
+  # It runs on arm64, the VM's architecture, so the strategy's pinned figures are checked on
+  # the kind of processor that trades them. It still runs from the checkout, not in the image.
   replication:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-26.04-arm
     # Test 1 took 5.5 minutes in this job with the replication's run restored, and 10.1 with
     # it built, on #290's first two runs. The folder store lists a folder whole on each read,
     # so the run's time grows with the journal. tests/support/printout.py moves pyproject.toml's
@@ -117,14 +122,16 @@ jobs:
       # run saved on this branch or on main, which a pull request that leaves the run's
       # inputs alone uses. A key of the files alone would skip the save on a hit even when
       # the file missed, such as after the runner's Python changed. The job's name keeps
-      # `test` and `replication` from racing for one key. The price is one save of about
+      # `test` and `replication` from racing for one key. The runner's architecture comes
+      # first, because the file's own key holds it too. Without it, arm64 could restore a run
+      # saved on x64, refuse it and build its own again. The price is one save of about
       # 110 KB per job and run, and GitHub evicts the least recently used entry first.
       - name: Restore the replication's run
         uses: actions/cache@v6
         with:
           path: .pytest_cache/d/replication
-          key: replication-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: replication-
+          key: replication-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: replication-${{ runner.arch }}-
 
       # `-v` prints each test as it ends, so the log shows when the fourth test asked for
       # `replicated`, which the `replication` bound in tests/test_printout.py rests on. If

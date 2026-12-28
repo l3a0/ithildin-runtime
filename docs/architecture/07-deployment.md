@@ -1166,9 +1166,11 @@ digest that fails.
   `infra/modules/vm/vm.tf` refuses an image of any other release. Its Python is the exact
   release `.python-version` pins, the release the runner jobs in `ci.yml` run the
   suite on. uv installs it and checks it against the SHA-256 its own release
-  carries. The build is the one the Dockerfile's uv picks for arm64, while the
-  runner jobs run the x86_64 build the same uv picks, so the `aws` suite and the
-  image check are what run on the image's own interpreter. A patch release moves
+  carries. The build is the one the Dockerfile's uv picks for arm64. The
+  `replication` job runs on arm64 too, so it runs that same build, from the
+  checkout rather than inside the image. The `test` and `slow-data` jobs run the
+  x86_64 build the same uv picks. So the `aws` suite and the image check are what
+  run inside the image. A patch release moves
   only by a pull request that changes that file, which a person opens when a
   rescan names CPython or a 3.12 security release is announced. It moves the
   `Dockerfile`'s uv too when that uv does not know the release yet.
