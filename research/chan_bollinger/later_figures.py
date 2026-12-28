@@ -332,7 +332,7 @@ def tables(f: Mapping[str, Any]) -> dict[str, str]:
                 ("Made, on a target a limit cut", d["limit_cut"]),
                 ("Carried a flag on a price, from the window's first session on", d["flagged"]),
                 *(
-                    (f"Had a {leg} spread that cost more than was charged", count)
+                    (f"Had a {leg} spread that cost more than was charged", f"{count:,}")
                     for leg, count in f["gap_too_low"].items()
                 ),
             ],

@@ -733,6 +733,22 @@ def test_5_what_the_page_does_not_list_voids_the_run(
         engine._judge(traded, SimpleNamespace(storage=None), journal, day, at, halts, None, 1)
 
 
+@pytest.mark.parametrize(("done", "kept"), [(0, [58, 60]), (1, [60])])
+def test_5_a_flag_is_recorded_once_and_the_first_decision_records_its_lookback(
+    monkeypatch: pytest.MonkeyPatch, done: int, kept: list[int]
+) -> None:
+    flags = tuple(
+        SimpleNamespace(session=SHORT[n], rule="move", field="close", price=1, against=2)
+        for n in (58, 60)
+    )
+    journal = SimpleNamespace(view=lambda: SimpleNamespace(stop=SimpleNamespace(standing=None)))
+    monkeypatch.setattr(engine, "_entry", lambda *given: SimpleNamespace(cut=(), orders=()))
+    traded, day = SimpleNamespace(events=[]), SHORT[60]
+    at, snapshot = load_sessions().session(day).close, SimpleNamespace(flags={GLD: flags})
+    engine._judge(traded, SimpleNamespace(storage=None), journal, day, at, {}, snapshot, done)
+    assert [(e.session, e.kind) for e in traded.events] == [(SHORT[n], engine.FLAG) for n in kept]
+
+
 @pytest.mark.parametrize("fault", ["an order still works", "a session has no close"])
 def test_5_what_is_left_after_the_last_session_voids_the_run(
     monkeypatch: pytest.MonkeyPatch, fault: str
