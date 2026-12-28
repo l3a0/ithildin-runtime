@@ -315,6 +315,13 @@ def sample_withdraw(tools: Tools, account: Account, name: str, reason: str, say:
     first, last = sample_opened_key(account.name, name), sample_ended_key(account.name, name)
     opened = _opened(tools.store, account, name)
     if opened is None:
+        # A lost record is no sign that nothing opened, so the journal answers first.
+        held = _held(_view(tools.journal(account)), name)
+        if held is not None:
+            raise Refused(
+                f"entry {held} opened the sample {name}, and {first} is not stored, so that "
+                "record is lost. Withdraw and declare nothing, and tell the owner"
+            )
         raise Refused(f"{first} is not stored, so no opening of {name} was begun on {account.name}")
     ended = _read(tools.store, last)
     if ended is not None:

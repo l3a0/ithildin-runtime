@@ -2265,11 +2265,14 @@ def test_an_alarm_the_first_sample_may_lack_is_one_not_built() -> None:
 
 def test_each_row_an_opening_needs_that_no_drill_fires_names_its_tests_in_the_list() -> None:
     listed = {alarm.row: alarm.tests_alone for alarm in OPENING_ALARMS if alarm.tests_alone}
-    cells = [line.split(" | ") for line in DOC.read_text().splitlines() if line.startswith("| ")]
-    alone = {
-        row[0].removeprefix("| "): found[1]
-        for row in cells
-        if len(row) == 5 and row[0].removeprefix("| ") in {one.row for one in OPENING_ALARMS}
-        if (found := re.match(r"Tests alone, in `([^`]+)`", row[2]))
-    }
+    lines = [line for line in DOC.read_text().splitlines() if line.startswith("| ")]
+    # An alarm's row has five cells, and the table of the three left to build has two.
+    cells = [cell for cell in (line[2:].split(" | ") for line in lines) if len(cell) == 5]
+    alone = {}
+    for alarm in OPENING_ALARMS:
+        # A row's first cell is the alarm's own words, which a further sentence may follow.
+        rows = [c for c in cells if c[0] == alarm.row or c[0].startswith(f"{alarm.row}. ")]
+        assert len(rows) == 1, alarm.row
+        if found := re.match(r"Tests alone, in `([^`]+)`", rows[0][2]):
+            alone[alarm.row] = found[1]
     assert alone == listed

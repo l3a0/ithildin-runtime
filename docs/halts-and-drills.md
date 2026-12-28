@@ -840,7 +840,7 @@ A registered sample is a paper run whose hypothesis is committed in writing befo
 | A lone-leg time or bound is missing | [#920](https://github.com/l3a0/ithildin-runtime/issues/920) |
 | The check of fills went silent | [#920](https://github.com/l3a0/ithildin-runtime/issues/920) |
 
-The price of opening without them is that a pair left with one leg shows only in the read after the close, so it can stay lone for the rest of its session with nobody told.
+The price of opening without them is that a pair whose orders the broker took and of which only one filled shows only in the read after the close, so it can stay lone for the rest of its session with nobody told.
 
 The price of one drill for a route is that a page's own words reach a phone for the first time when its alarm fires for real, and that a permission only one alarm needs can be missed. The comparison also sees the repository and not the files on a VM, which [#505](https://github.com/l3a0/ithildin-runtime/issues/505) records. And it leaves out what every process of the image or the host shares, such as the `Dockerfile` and its packages, the host's users, folders and firewall, its signed calls to AWS, and the settings of the bucket and of the store that holds the address. A change to one of those can break a route with no drill asked for.
 

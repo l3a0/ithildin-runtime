@@ -1605,7 +1605,7 @@ def test_a_strategy_on_refuses_while_a_strategy_halt_stands() -> None:
 
 
 def test_a_strategy_on_passes_a_retirement_and_says_what_ends_it() -> None:
-    """Only a newer opening ends a retirement, and an opening needs the strategy switched on."""
+    """Only a newer sample ends a retirement, and its opening needs the strategy switched on."""
     store = ready()
     off(store)
     retired = strategy_halt_key(NAME, CHAN, "supervisor", "retired", AT, 1)

@@ -1350,6 +1350,11 @@ def _journaled(world: World) -> None:
     add(world.journal(), _entry(NAME), NOW)
 
 
+def _journaled_with_its_record_lost(world: World) -> None:
+    _journaled(world)
+    del world.paper.blobs[OPENED_KEY]
+
+
 def _ended_otherwise(world: World) -> None:
     _begun(world)
     put(world.paper, ENDED_KEY, b"{}")
@@ -1371,6 +1376,11 @@ def _another_file(world: World) -> None:
         ),
         (_begun, datetime(2026, 12, 29, 20, 59, tzinfo=UTC), "has not closed"),
         (_journaled, LATE, "entry 2 opened the sample chan-1"),
+        (
+            _journaled_with_its_record_lost,
+            LATE,
+            f"entry 2 opened the sample chan-1, and {OPENED_KEY} is not stored",
+        ),
         (
             _ended_otherwise,
             LATE,
