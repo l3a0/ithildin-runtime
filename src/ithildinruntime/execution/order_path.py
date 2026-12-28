@@ -1250,9 +1250,10 @@ class OrderPath:
         An order that already has an entry is not sent again. One left
         `Intended` or `Approved` halts, and the state of any other is returned.
         A send that journals an order `ABANDONED` and returns it says the
-        strategy is off, or, for a leg of a close, that the close is over or a
-        strategy halt stands. One the gate refused, the broker rejected or that is in
-        doubt is returned too, for the send stage to look up or end its plan on.
+        strategy is off, or, for a leg of a close, that the close is over, a
+        strategy halt stands or the match record is too old. One the gate
+        refused, the broker rejected or that is in doubt is returned too, for
+        the send stage to look up or end its plan on.
         Anything else that stops an order raises `Halt`, or the error itself
         where the path does not expect it. A `Halt` raised once the broker's
         call went out has `after_call` set, since the broker may hold the order.
@@ -1496,18 +1497,27 @@ class OrderPath:
 
     def refused_on(self, client_order_id: str) -> Limit | None:
         """The limit the gate refused an order on, as its `verdict` holds it."""
+        record = self._last_of(client_order_id, OrderState.REFUSED)
+        return record.verdict.limit if isinstance(record, VerdictEntry) else None
+
+    def abandoned_for(self, client_order_id: str) -> str:
+        """Why an order was never sent, as its `abandoned` holds it."""
+        record = self._last_of(client_order_id, OrderState.ABANDONED)
+        return record.reason if isinstance(record, AbandonedEntry) else "the journal says no reason"
+
+    def _last_of(self, client_order_id: str, state: OrderState) -> object:
+        """The newest entry of an order in `state`, or `None` where it is not in it."""
         shared = self._shared
         tries = shared.patience.tries(self._report)
         order = self._view(tries).orders.get(client_order_id)
-        if order is None or order.state is not OrderState.REFUSED:
+        if order is None or order.state is not state:
             return None
         seq = order.entries[-1].seq
         try:
             entry = tries(lambda: next(iter(shared.journal.read(after=seq - 1))))
         except StoreError as error:
             raise self._outage(f"the journal could not be read: {code_of(error)}") from None
-        record = record_of(entry)
-        return record.verdict.limit if isinstance(record, VerdictEntry) else None
+        return record_of(entry)
 
     def settle(
         self,

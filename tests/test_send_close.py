@@ -853,7 +853,6 @@ def test_a_leg_an_old_record_held_pages_though_a_fresh_one_has_landed_since() ->
     made = world()
     ran = record_aged(made, ALMOST)
     first, second = ids(made)
-    held: list[int] = []
 
     def on(number: int, op: str, key: str) -> None:
         body = made.store.blobs.get(key, b"")
@@ -861,13 +860,12 @@ def test_a_leg_an_old_record_held_pages_though_a_fresh_one_has_landed_since() ->
             made.clock.at += timedelta(seconds=3)
         elif op == "create" and b'"abandoned"' in body:
             ran.append(made.clock.at)
-            held.append(int(key.rpartition("/")[2].partition(".")[0]))
 
     made.store.after = on
     assert made.send_stage().halt is None
     assert made.states()[first] == "Acknowledged" and made.states()[second] == "Abandoned"
     (page,) = pages(made, OPEN)
-    assert f"journal entry {held[0]} says why it ended" in page and second not in page
+    assert "is not sent: strategy off: the outcome match and" in page and second not in page
 
 
 def test_a_close_is_planned_on_a_record_too_old_for_the_plan_of_a_pair() -> None:

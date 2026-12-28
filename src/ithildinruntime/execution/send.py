@@ -1084,7 +1084,8 @@ class SendStage:
     ) -> tuple[str | None, str]:
         """The cause a leg of a close stays open for, and its words, with no order or quantity.
 
-        The cause is `None` where the close is over, since a person ended it.
+        The cause is `None` where the close is over, since a person ended it or a newer trade of the
+        broker's replaced it.
         """
         name, instrument = order.client_order_id, order.instrument
         limit = path.refused_on(name) if state is OrderState.REFUSED else None
@@ -1103,10 +1104,8 @@ class SendStage:
             stopping = path.close_held(view, order.strategy, fill)
             if view.closing(order.strategy) != fill or (stopping and stopping.declined):
                 return None, ""
-            # What held it can end before this read, as an old match record does.
-            seq = view.orders[name].entries[-1].seq
-            why = f"nothing holds it now, and journal entry {seq} says why it ended"
-            why = stopping.reason if stopping else why
+            # The journal says what held it, which can end before this read, as an old record does.
+            why = path.abandoned_for(name).replace(name, "the leg")
             return "strategy-halt", f"its {instrument} leg is not sent: {why}"
         return f"{state}", f"its {instrument} leg is {state}"
 
