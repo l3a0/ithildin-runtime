@@ -9,16 +9,18 @@ to the ones portfolio construction stored.
 from __future__ import annotations
 
 import ast
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from statistics import median
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from research.chan_bollinger import runs
+from research.chan_bollinger import report, runs
 from research.chan_bollinger.runs import FIRST_DECISION, GLD, STEP, STRATEGY, USO, G
 
-from ithildinruntime.core import CostSchedule, sharpe_ratio
+from ithildinruntime.core import CostKind, CostSchedule, CostSide, CostTerm, sharpe_ratio
 from ithildinruntime.cost import LinearCostModel
 from ithildinruntime.data.spikes import below_low, contradictions, largest_multiple
 from tests.support.replication import REPLICATION
@@ -139,8 +141,27 @@ def test_a_higher_cost_moves_each_days_cost_by_the_same_factor(closes, decisions
     asked = runs.targets(closes, decisions)
     plain = runs.trade(closes, asked, schedule)
     dear = runs.trade(closes, asked, runs.dearer(schedule))
+    assert plain.cost.sum() > 0
     assert dear.cost == pytest.approx(5 * plain.cost, abs=1e-6)
     assert dear.before == pytest.approx(plain.before)
+
+
+def test_the_turning_cost_counts_the_orders_of_three_sessions_by_hand(closes) -> None:
+    """Open, resize while held, then close. The resizing is left out, and no closing is guessed."""
+    days = [day for day in closes if day >= FIRST_DECISION][:3]
+    asked = {d: {GLD: Decimal(q), USO: ZERO} for d, q in zip(days, (100, 90, 0), strict=True)}
+    price = [closes[day][GLD] for day in days]
+    term = CostTerm(CostKind.GAP, CostSide.BOTH, ZERO, ZERO, Decimal("0.01"), "a test")
+    units = zip(days, (1, 1, 0), strict=True)
+    made = SimpleNamespace(
+        closes=closes,
+        asked=asked,
+        decisions=[SimpleNamespace(session=day, unit=unit) for day, unit in units],
+        schedule=CostSchedule({GLD: (term, replace(term, kind=CostKind.CHARGE)), USO: ()}),
+    )
+    # Two terms of a cent on the dollar: 100 shares in and 90 out.
+    wanted = 2 * price[0] + Decimal("1.8") * price[2]
+    assert report.turning_cost(made) == pytest.approx(float(wanted))
 
 
 def test_no_session_late_is_the_run_itself(closes, decisions) -> None:

@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from itertools import groupby
+from math import prod
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -18,6 +20,7 @@ from research.chan_bollinger.luck import Pieces, added, cut, join, measure, no_e
 from research.chan_bollinger.runs import (
     GLD,
     LEGS,
+    LOOKBACKS,
     STRATEGY,
     USO,
     Closes,
@@ -117,7 +120,7 @@ def _settings() -> dict[str, Any]:
     sections = STRATEGY.sections
     return {
         "gross": str(G),
-        "lookback": sections["data"]["lookback"],
+        "lookbacks": list(LOOKBACKS),
         "alpha": {k: str(v) for k, v in sections["alpha"].items()},
         "cost": {
             leg: [{k: str(v) for k, v in term.items() if k != "source"} for term in terms]
@@ -135,14 +138,26 @@ def _a_year(run: Run) -> float:
     return float(run.net.mean() * luck.YEAR / GROSS)
 
 
+def turning_cost(runs: Runs) -> float:
+    """What the orders cost on the sessions whose decision opened, reversed or closed a position."""
+    total, unit, held = Decimal(0), 0, dict.fromkeys(LEGS, Decimal(0))
+    for made in runs.decisions:
+        shares = runs.asked[made.session]
+        if made.unit != unit:
+            total += sum(
+                runs.schedule.estimate(i, shares[i] - held[i], runs.closes[made.session][i])
+                for i in LEGS
+            )
+        unit, held = made.unit, shares
+    return float(total)
+
+
 def _backtest(runs: Runs, pieces: Pieces) -> dict[str, Any]:
     base = runs.base
     found = sharpe_ratio([d.net for d in base.result.days], G)
     joined = join(pieces, sample.RUNS, SEEDS["interval"], sessions=len(base.sessions))
     low, high = np.quantile(measure(joined.results), (0.05, 0.95))
     won = np.array([float(p.net) for p in base.result.positions])
-    units = np.array([d.unit for d in runs.decisions])
-    turned = np.diff(units, prepend=0) != 0
     return {
         "edge": found.ratio,
         "standard_error": found.standard_error,
@@ -152,7 +167,8 @@ def _backtest(runs: Runs, pieces: Pieces) -> dict[str, Any]:
         "a_year": _a_year(base),
         "cost_a_year": float(base.cost.sum() / len(base.net) * luck.YEAR / GROSS),
         "cost_a_position": float(base.cost.sum() / len(won) / GROSS),
-        "cost_a_position_turning": float(base.cost[turned].sum() / len(won) / GROSS),
+        "cost_a_position_turning": turning_cost(runs) / len(won) / GROSS,
+        "same_side": sum(prod(runs.asked[d.session].values()) > 0 for d in runs.decisions),
         "spread_a_year": float(base.net.std(ddof=1) * np.sqrt(luck.YEAR) / GROSS),
         "deepest_fall": max(float(d.fall) for d in base.result.days) / GROSS,
         "positions": len(won),

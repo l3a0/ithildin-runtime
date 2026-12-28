@@ -20,7 +20,10 @@
   "runs": 10000,
   "settings": {
    "gross": "9936",
-   "lookback": 60,
+   "lookbacks": [
+    60,
+    250
+   ],
    "alpha": {
     "model": "bollinger_spread",
     "dependent": "USO",
@@ -120,7 +123,8 @@
   "a_year": 0.17948066535205118,
   "cost_a_year": 0.004691618351017561,
   "cost_a_position": 0.0003532495573508893,
-  "cost_a_position_turning": 0.0002382093076369622,
+  "cost_a_position_turning": 0.00023443905807852715,
+  "same_side": 272,
   "spread_a_year": 0.18966925467663534,
   "deepest_fall": 0.23046124709302662,
   "positions": 77,

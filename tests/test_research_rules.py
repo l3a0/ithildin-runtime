@@ -151,6 +151,9 @@ def test_each_controls_levels_by_hand() -> None:
     assert discovery.saffron(0.4, half, [(0.3, False)]) == pytest.approx(0.05)
     assert discovery.saffron(0.4, half, [PASS]) == pytest.approx(0.05 + 0.05)
     assert discovery.saffron(0.4, half, [PASS, PASS]) == pytest.approx(0.05 + 0.05 + 0.1)
+    # A p-value of exactly 0.5 counts as small, and a failure after a pass costs that pass a step.
+    assert discovery.saffron(0.4, half, [(0.5, False)]) == pytest.approx(0.05)
+    assert discovery.saffron(0.4, half, [PASS, FAIL]) == pytest.approx(0.025 + 0.025)
     # Three passes at a rate of 1 would give 0.125 + 0.125 + 0.25 + 0.25, past the threshold.
     assert discovery.saffron(1.0, half, [PASS, PASS, PASS]) == 0.5
 

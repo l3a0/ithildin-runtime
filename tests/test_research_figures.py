@@ -13,7 +13,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
-from research.chan_bollinger import report, runs, sample
+from research.chan_bollinger import discovery, report, runs, sample
 from research.chan_bollinger.tables import load, pct, ratio, signed, tables
 
 from ithildinruntime.core import load_sessions
@@ -81,6 +81,7 @@ def sentences() -> list[str]:
         f"costs came to {said(b['cost_a_year'], 2)} of G a year",
         f"about {said(b['cost_a_position'], 3)} of G for each of the {b['positions']} positions",
         f"or {said(b['cost_a_position_turning'], 3)} counting only",
+        f"on {b['same_side']} of the 1,146 decisions",
         f"accounts for about {b['cost_a_year'] / b['spread_a_year']:.2f} of the difference",
         f"deepest fall was {said(b['deepest_fall'])} of G",
         f"{b['won']} of {b['positions']} made money",
@@ -194,6 +195,23 @@ def test_the_assumed_gaps_the_log_quotes_are_the_tracked_ones() -> None:
     gap = {i: [t.per_dollar for t in terms[i] if t.kind == "gap"] for i in runs.LEGS}
     assert [str(v) for (v,) in gap.values()] == ["0.000026", "0.00014"]
     assert "0.0026 percent for GLD and 0.014 percent for USO" in LOG.read_text(encoding="utf-8")
+
+
+def test_starting_with_all_the_wealth_halves_the_rate_a_first_level_needs() -> None:
+    """The log's words for the three cells that read none. A first level rises with the wealth."""
+    text = LOG.read_text(encoding="utf-8")
+
+    def at_all(name, shares, level) -> str:
+        control = discovery.CONTROLS[name][0]
+        # A first level is the batch rate times a constant, which twice the wealth doubles.
+        return f"{level / (2 * control(0.01, shares, ()) / 0.01):.0%}".replace("%", " percent")
+
+    published = {name: shares for name, (_, shares) in discovery.CONTROLS.items()}
+    saffron = at_all("SAFFRON", published["SAFFRON"], 0.2)
+    first = at_all("SAFFRON", discovery.halves, 0.2)
+    lord = at_all("LORD++", published["LORD++"], 0.05)
+    assert f"a batch rate of {saffron} as published, or {first} with half" in text
+    assert f"a first level of 5 percent at {lord}." in text
 
 
 def test_the_gap_in_the_round_trip_is_the_tracked_terms() -> None:

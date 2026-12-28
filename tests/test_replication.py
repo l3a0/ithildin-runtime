@@ -98,7 +98,7 @@ def test_each_position_after_its_fill_is_the_decisions_target(traded, held) -> N
 
 
 def test_the_research_asks_for_the_shares_portfolio_construction_does(traded, vintages) -> None:
-    """`research/chan_bollinger` scales a basket to G without a store, and to the same shares."""
+    """`research/chan_bollinger` asks `size` for its shares, and gets the ones stored."""
     prices = runs.read_closes(vintages)
     asked = runs.targets(prices, runs.decide(prices))
     assert asked == {decided.day: decided.target.shares for decided in traded.decided}

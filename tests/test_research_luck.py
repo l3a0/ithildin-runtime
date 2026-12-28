@@ -282,7 +282,7 @@ def test_the_least_trades_are_the_average_count_rounded_down() -> None:
 
 
 def test_the_limit_widens_by_what_the_twenty_minutes_can_add() -> None:
-    """A run that never falls at a close, so the whole fall is what an earlier mark adds.
+    """Each run falls 150 once at a close, and what an earlier mark adds comes on top of that.
 
     One session in ten is held, and only those can be marked early. The same draws are made
     here without the code under test, from another seed.
@@ -290,12 +290,13 @@ def test_the_limit_widens_by_what_the_twenty_minutes_can_add() -> None:
     runs_made, sessions = 4_000, 100
     held = np.tile(np.r_[1.0, np.zeros(9)], (runs_made, sessions // 10))
     results = np.tile(np.r_[200.0, np.zeros(19)], (runs_made, sessions // 20))
+    results[:, 5] = -150.0
     # Half the held sessions gain 200 and half gain nothing, a spread of 100.
     sd = 100 * np.sqrt(40 / 390)
     rng = np.random.default_rng(15)
     totals = results.cumsum(axis=1) - rng.normal(0, sd, results.shape) * held
     peak = np.maximum(np.maximum.accumulate(totals, axis=1), 0)
-    wanted = np.quantile((peak - totals).max(axis=1), 0.95)
+    wanted = np.quantile((peak - totals).max(axis=1) - 150, 0.95)
     found = sample.widening(SimpleNamespace(results=results, held=held), 0.0, 16, 1_000.0)
     assert found == pytest.approx(wanted / 1_000, abs=0.012)
     assert found == round(found, 2)

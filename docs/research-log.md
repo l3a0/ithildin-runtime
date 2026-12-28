@@ -27,7 +27,7 @@ Each entry has two parts. Its rules come first and are committed before any figu
 
 ## Entry 1: what a first sample of chan_bollinger could show
 
-`chan_bollinger` trades the price spread between GLD, a fund that holds gold, and USO, a fund that holds oil futures. The board has to choose how long its first registered sample on paper runs and how sure its answer has to be. This entry works out what each choice buys, from the strategy's own past results. [#916](https://github.com/l3a0/ithildin-runtime/issues/916) holds the scope, and [#41](https://github.com/l3a0/ithildin-runtime/issues/41) the four choices.
+`chan_bollinger` trades the price spread between GLD, a fund that holds gold, and USO, a fund that holds oil futures. The board has to choose how long its first registered sample on paper runs and how sure its answer has to be. This entry works out what each choice buys, from the strategy's own past results. [#916](https://github.com/l3a0/ithildin-runtime/issues/916) holds the scope, and [#41](https://github.com/l3a0/ithildin-runtime/issues/41) the four pairs of level and power the board was first given.
 
 **Every figure in this entry is exploratory.** The rule comes from Ernest Chan's *Algorithmic Trading* (Wiley, 2013), Example 3.2. He chose it and its 20-session lookback on these same years, so the strategy's result here is flattered by that choice. The pair is hand-picked too. The settings are in [`chan_bollinger.toml`](../src/ithildinruntime/strategies/chan_bollinger.toml).
 
@@ -177,11 +177,11 @@ These corrections apply to the text above.
 2. **The p-value of rule 2 is not quoted.** Chan picked these settings after trying others, and nobody knows how many. design.md lets a pick with an unknown count of tries [quote no p-value](design.md#a-backtest-is-judged-against-its-position-bias-and-a-significance-test-is-built-where-its-null-holds). The function that works one out stays, because rule 2's three checks run it.
 3. **The later years have been read by others.** Rule 8 calls them years not read, and this entry reads none of them. [`held_out.toml`](../src/ithildinruntime/data/held_out.toml) lists the reads that are known. One worked out this pair's z-scores over all of them on 2026-11-24, and a break reading counts those same z-scores. Another set G, the gross each position is sized to.
 4. **The two windows moved together.** Rule 4 calls each setting moved alone, yet its first two neighbours move the hedge's window and the band's window as one. So they cannot say which window matters.
-5. **More lengths are shown.** Rule 5 names spans of 1 and 5 years, and rule 6 lengths of 1, 2, 3 and 5. The tables for rules 5, 6 and 9 also show the lengths of [#41](https://github.com/l3a0/ithildin-runtime/issues/41)'s choices, up to 6.7 years. This was decided after the figures were seen, and no bar or limit rests on it.
+5. **More lengths are shown.** Rule 5 names spans of 1 and 5 years, and rule 6 lengths of 1, 2, 3 and 5. The tables for rules 5 and 6 also show the lengths of [#41](https://github.com/l3a0/ithildin-runtime/issues/41)'s choices, up to 6.7 years. This was decided after the figures were seen, and no bar or limit rests on it.
 
 ### What these figures cannot hold
 
-1. **The costs are of late 2026 and January 2027**, charged on every year from 2006. The largest and least certain part is the gap from the midpoint to the fill. Opening and closing $9,936 of the pair in equal legs costs about $1.87, of which about $1.65 is that gap and $0.22 is fees. It is assumed from quotes, and no fill has measured it. In all, the cost is about 0.035 percent of G for each of the 77 positions, or 0.024 percent counting only the sessions on which a position opens, reverses or closes. The rest is the daily resizing of a held position.
+1. **The costs are of late 2026 and January 2027**, charged on every year from 2006. The largest and least certain part is the gap from the midpoint to the fill. Opening and closing $9,936 of the pair in equal legs costs about $1.87, of which about $1.65 is that gap and $0.22 is fees. It is assumed from quotes, and no fill has measured it. In all, the cost is about 0.035 percent of G for each of the 77 positions, or 0.023 percent counting only the orders that open, reverse or close one. Nearly all the rest is the daily resizing of a held position.
 2. **Holding overnight is not charged.** Five things are unknown, not zero: whether either fund can be borrowed, the fee for borrowing it, what the short proceeds earn, the interest on a debit balance, and what a distribution costs.
 3. **Each trade fills at the close its signal read**, a price no live order reaches. The late run bounds that from one side only.
 4. **Shares are cut to a billionth**, as in the replication, where paper trades whole ones.
@@ -208,7 +208,7 @@ The checks of rules 2 and 7 on cases whose answer is known all passed. `tests/te
 
 The interval above and every power figure below take 20 as given, so each reads better than the evidence is. Neither window was moved alone. The entry and the exit are not like this. Each moves the ratio by less than 0.2.
 
-On 36 of its decisions the run at 25 sessions needed more than the 60 sessions the platform reads, so the platform would have halted there. The figure gives it up to 250.
+The strategy works out what it holds from past z-scores. On 36 decisions the run at 25 sessions found no entry or exit within the 60 sessions the platform reads, so the platform would have halted there. This run was let read back up to 250 sessions instead.
 
 **Table:** The Sharpe ratio after cost of the strategy and of each run beside it
 
@@ -226,6 +226,8 @@ On 36 of its decisions the run at 25 sessions needed more than the 60 sessions t
 | Exit at 0.25 | 0.93 |
 
 **The result does not come from the direction the positions lean.** The average signed exposure is −20 percent of G in GLD and −5 percent in USO, while GLD rose 20 percent a year on average and USO fell 2 percent. Held with no timing, that exposure loses 3.8 percent of G a year.
+
+**The two legs do not always offset each other.** After most decisions one fund is held long and the other short. But on 272 of the 1,146 decisions that left a position open, both were held the same way, because the fitted hedge had changed sign. Nothing offset the bet on those days.
 
 **One session of delay does no harm here.** Trading one session late earns slightly more, not less.
 
@@ -489,13 +491,13 @@ The assumed spread of the 20-minute move is 0.44 percent for GLD and 0.75 percen
 
 The batch is every sample the platform ever judges. Its rate is the share of its passes allowed to be false. A control splits that rate across the tests as they arrive, by a fixed list of shares called a sequence. So the first test's level is always below the batch rate.
 
-**The level the board picks for this sample therefore sets the batch rate it has to accept.** For example, a first level of 20 percent under LOND asks for a batch rate of 40 percent, which allows 4 false passes in every 10.
+**The level the board picks for this sample therefore puts a floor under the batch rate.** The control and its sequence set how far above the floor the rate sits. For example, a first level of 20 percent under LOND asks for a batch rate of 40 percent, which allows 4 false passes in every 10.
 
 1. **LOND**, by [Javanmard and Montanari (2015)](https://arxiv.org/abs/1502.06197), gives about half the batch rate to the first test with the sequence its authors chose.
 2. **LORD++**, by [Ramdas and others (2017)](https://arxiv.org/abs/1710.00499), gives the first test less. With its published sequence, no batch rate below 100 percent gives a first level of even 5 percent. With half the weight on the first test, 20 percent needs a batch rate of 80 percent.
 3. **SAFFRON**, by [Ramdas and others (2018)](https://arxiv.org/abs/1802.09098), gives no first level of 20 percent below a batch rate of 100 percent under either sequence.
 
-**The last two rest on a setting.** LORD++ and SAFFRON start with part of the level they are allowed to spend, and hold the rest back until the first pass. Rule 10 starts each with half. Starting with all of it would halve every batch rate they need for a first level, and leave nothing held back.
+**The last two also rest on rule 10's settings.** LORD++ and SAFFRON start with part of the level they are allowed to spend, and hold the rest back until the first pass. Rule 10 starts each with half, and sets SAFFRON's threshold at 0.5. Starting with all of it would halve every batch rate they need for a first level, and leave nothing held back. SAFFRON could then give a first level of 20 percent at a batch rate of 91 percent as published, or 80 percent with half its weight on the first test. LORD++ as published could give a first level of 5 percent at 91 percent.
 
 **Each guarantee has a condition.** All three are proven where the p-values are independent. Two samples of strategies that trade the same market may not be. LOND has a published form for tests that depend on each other in any way, which divides each test's share by 1 + 1/2 + … + 1/n for the n-th test. The first test's level is the same in that form.
 

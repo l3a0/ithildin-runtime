@@ -3,8 +3,9 @@
 No rule of the strategy is written here a second time. Each decision is the platform's own
 `BollingerSpread` run on a snapshot of the closes, each target is portfolio construction's
 `size` with every limit out of reach, and each result is `core.strategy_result`'s at the cost
-model's schedule. One step is this module's own: filling each target at the close it was
-decided on, which takes a broker on the platform.
+model's schedule. This module fills each target at the close it was decided on, because a run
+through the whole platform takes minutes. It also alters a run where a rule of the log asks
+for one: `late` delays the shares, `dearer` raises the costs and `untimed` holds a constant share.
 """
 
 from __future__ import annotations
@@ -290,6 +291,8 @@ class Runs:
 
     closes: Closes
     decisions: list[Decision]
+    asked: dict[date, dict]
+    schedule: CostSchedule
     base: Run
     late: Run
     dearer: Run
@@ -307,6 +310,8 @@ def trade_all(closes: Closes) -> Runs:
     return Runs(
         closes=closes,
         decisions=decisions,
+        asked=asked,
+        schedule=schedule,
         base=trade(closes, asked, schedule),
         late=trade(closes, late(asked, days), schedule),
         dearer=trade(closes, asked, dearer(schedule)),
