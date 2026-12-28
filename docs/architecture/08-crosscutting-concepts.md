@@ -524,7 +524,7 @@ Five rules hold the table.
 1. A session missing from the table halts.
 2. The table runs from before the oldest session any committed backtest or stress move reads through the end of the next calendar year.
 3. The table names the range it covers, and a date outside it halts, since a missing input stops trading (hard limit 3).
-4. The plan builder reports how many sessions the table has left, so an alarm can fire before a run meets its end. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) sets that bound and builds the alarm.
+4. The plan builder reports how many sessions the table has left, so an alarm can fire before a run meets its end. [#940](https://github.com/l3a0/ithildin-runtime/issues/940) sets that bound and builds the alarm.
 5. A closure announced after the table was cut reads as a session with no data, which halts, since a missing input stops trading (hard limit 3).
 
 A time stated as minutes before the close resolves through the same function from that session's close. Two such times are a strategy's close−20 decision and the market-on-close cutoff, which is close−12 in the hard caps this doc recommends, under Alpaca's close−10. The plan, every key, every timestamp the platform writes and every comparison hold only that instant.
