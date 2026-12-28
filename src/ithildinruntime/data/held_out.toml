@@ -284,3 +284,11 @@ settings = [
     "chan_bollinger.risk.max_position",
 ]
 where = "https://github.com/l3a0/ithildin-runtime/issues/137#issuecomment-7180871898"
+
+# The loads whose runs have been reported, by the number of the record.
+
+[[load]]
+number = 1
+sha256 = "f0856a951283fac8a18bc31958c4c906e17bb7c7b5d511018482d21b6ccd77ee"
+stored_at = 2026-12-28T14:04:48Z
+where = "https://github.com/l3a0/ithildin-runtime/pull/942"

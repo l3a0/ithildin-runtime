@@ -24,7 +24,14 @@ ETF, and USO, an oil ETF. It is Example 3.2 of *Algorithmic Trading* and
 [a post in its blog](https://github.com/l3a0/quantitative-trading/blob/main/blog/bollinger-band-lessons.md)
 walks through it. A Bollinger band is a moving
 average with a band of one standard deviation on each side, and this strategy
-trades when the spread leaves its band. Read at quantitative-trading's commit
+trades when the spread leaves its band.
+
+The strategy is retired, and no account runs it. It stays as the known answer
+the engine is checked against.
+[What a pin on this data cannot show](#what-a-pin-on-this-data-cannot-show) says
+what its one test on later years found.
+
+Read at quantitative-trading's commit
 `19aadbeb`, the rule is four steps.
 
 1. Each day, fit the hedge ratio `h`, the number of GLD shares that offset one
@@ -177,8 +184,7 @@ changes none of them.
    says. So test 1 reads that file with every figure of its cost terms set to
    zero and nothing else changed. A second run over the same sessions reads the
    file as it stands and sends the same orders, because no stage weighs a cost
-   yet. A strategy's file is the same in every environment, so paper estimates
-   those terms.
+   yet.
 5. The replication drops its first 20 rows, although the regression can be
    fitted on the 20th, 2006-05-23. Without that row's spread, 2006-06-20, the
    19th row it keeps, has no z-score there. A decision on that session would
@@ -192,8 +198,8 @@ changes none of them.
 
 Every quantitative-trading result is exploratory, meaning found by looking at
 the data, and this one is too. Test 1 uses it as a known answer for checking
-the engine. Running it on paper promotes the platform's version, not the
-strategy, because a strategy is promoted only by its registered test,
+the engine. Reproducing it checks the platform's version and does not promote
+the strategy, because a strategy is promoted only by its registered test,
 which runs on paper with its hypothesis committed before its sample opens. Registered means
 the hypothesis was committed in writing before the number was seen.
 
@@ -331,8 +337,7 @@ these tests are exploratory.
 
 USO holds oil futures, so its price also carries the roll return, which is what
 a fund gains or loses as it replaces an expiring contract with the next one.
-Who the strategy trades against, and what kind each price is, go on its
-registration, [#41](https://github.com/l3a0/ithildin-runtime/issues/41).
+A registration says who a strategy trades against and what kind each price is.
 
 ### What a pin on this data cannot show
 
@@ -348,6 +353,11 @@ decisions.
 The windows matter most. Moving both by five sessions either way removes the
 edge, as [the research log](../research-log.md#the-result-rests-on-the-20-session-windows)
 shows. That finding is exploratory too.
+
+On the years after these vintages, 2012 to 2026, the strategy failed the one
+test it was given ([the research log](../research-log.md#entry-2-the-one-test-of-chan_bollinger-on-2012-to-2026)).
+That result is exploratory and in-sample. The strategy is retired, so it opens no
+sample on paper.
 
 A backtest quoted as evidence names the corrections its vintage can carry, and
 tests that each value it was given was knowable before its first decision, as

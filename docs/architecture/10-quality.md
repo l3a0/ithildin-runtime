@@ -21,33 +21,37 @@ This page is section 10 of [the architecture](00-README.md), in the order of the
 Every test that asserts no order left pairs with an identical run that sends one, and asserts which check stopped it.
 
 Test 1 fills at the close of the day the signal used, because that is what
-Chan's script assumes. The paper run
-trades that close too, with market-on-close orders, so both fill at the same
-price. The two still decide at different times. Test 1's deployment decides
+Chan's script assumes. Test 1's deployment decides
 at the close, on the imported daily bars, through a simulated account whose
 cutoff is the close, because a close−20 decision there would halt: data reads a
-quote of each leg inside a session, and the vintages hold none. The paper deployment
-decides at close−20, because no live decision can read a close that has not
-happened. Test 1 checks the engine against Chan's timing. A backtest of the
-deployed close−20 schedule needs minute history at that minute that the imported
-vintages lack, so it waits for marketlake's captured minutes to cover a long
-enough span, and shadow running measures the gap until then. A paper order also
-needs whole shares, while test 1's account holds billionths of a share. So the
-two runs differ in two ways.
+quote of each leg inside a session, and the vintages hold none. So test 1 checks
+the engine against Chan's timing.
 
-1. **Price and timing of the signal.** The paper decision computes its signal on the
-   quote's midpoint at close−20, another kind of price and twenty minutes before
+The strategy is [retired](01-introduction-and-goals.md#the-strategy-the-skeleton-runs),
+and no account runs it. Its deployed schedule decides at close−20, because no
+live decision can read a close that has not happened. A backtest of that schedule
+needs minute history at that minute that the imported vintages lack, so it waits
+for marketlake's captured minutes to cover a long enough span. The deployed
+schedule differs from test 1 in three ways.
+
+1. **Price and timing of the signal.** A close−20 decision computes its signal on the
+   quote's midpoint, another kind of price and twenty minutes before
    the close the backtest's signal uses, and a price that moves in those minutes
    can flip the unit.
-2. **Rounding.** Portfolio construction rounds each leg to the nearest step of
+2. **Price of the fill, on paper.** Both send market-on-close orders. Test 1
+   fills them at the session's official close, and so does shadow, as
+   [What fills, and when](05-building-blocks.md#what-fills-and-when) says. Paper
+   fills them at the quote near the close, as
+   [How each mode fills a market-on-close order](09-decisions.md#how-each-mode-fills-a-market-on-close-order)
+   says.
+3. **Rounding.** A paper order needs whole shares, while test 1's account holds
+   billionths of a share. Portfolio construction rounds each leg to the nearest step of
    the account's share step, so a whole-share leg is off by up to half a share,
    and by up to one where a limit sends every leg toward zero. Whole shares miss
    the replication's pins, by 3.67e-4 on the APR and 1.65e-3 on the Sharpe ratio
    at a G of $10,000, which is exploratory. So test 1's
    account alone has a step of a billionth, as
    [The step a share count moves in](05-building-blocks.md#the-step-a-share-count-moves-in) says.
-
-Shadow running measures both gaps rather than leaving them to argument.
 
 The charter's paper gate also asks for every alarm to fire in a drill, which
 covers more than test 4 names. The reconciliation mismatch in [The book and the broker disagree](06-runtime.md#the-book-and-the-broker-disagree) is one such

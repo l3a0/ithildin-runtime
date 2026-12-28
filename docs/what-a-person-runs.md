@@ -1246,7 +1246,7 @@ A read found later is a new `[[read]]` entry, added the same way. Write a bound 
 
 #### Load a window
 
-A run reaches a window only through `load` in `runtime.held_out_load`, and [the one test of chan_bollinger on later years](#run-the-one-test-of-chan_bollinger-on-later-years) is the first run that calls it. Before a run:
+A run reaches a window only through `load` in `runtime.held_out_load`, and [the one test of chan_bollinger on later years](../research/chan_bollinger/later_years.md) is the first run that called it. Before a run:
 
 1. Merge the written test, and every entry the list needs. The step compares both files with the ones GitHub's `main` holds at that moment.
 2. Run from a clean checkout, with `gh` signed in, on a commit of `main` or of an open pull request. The record names that commit, and GitHub can drop one no branch or pull request holds.
@@ -1259,72 +1259,32 @@ A run decides from the first session the step names, the first whose lookback fi
 
 A second load by the same strategy and written test names the newest earlier one and the reason, whatever its span. The written test is told by its path or its bytes, so a repeat after a mend to it, or after a rename, still names the earlier load. It may be a repeat after a fault, or another span of the window, and the reason says which. It gets a record of its own, and the first one stays. Sign out as above once the loads are done.
 
-#### Run the one test of chan_bollinger on later years
+#### Work the one test's figures out again
 
-[The written test](../research/chan_bollinger/later_years.md) says what this run decides and what follows. The run spends the window, so it is made once.
+[The one test of chan_bollinger on later years](../research/chan_bollinger/later_years.md) was made on 2026-12-28, and [Entry 2](research-log.md#entry-2-the-one-test-of-chan_bollinger-on-2012-to-2026) of the research log holds its figures. It is not made again. `research.chan_bollinger.later`, the command that made it, refuses another load of the window while the bucket holds the result.
 
-1. Check that the pull request holding the written test has merged. Its merge is the approval. From then until the last repeat, merge nothing that changes `src/ithildinruntime/data/held_out.toml` without a dated line in the written test beside it, because the run refuses a list that differs from `main`'s.
-2. Make a clean checkout at the commit of `main` that last changed the written test, which this command names. The run refuses any other.
+The run saved what its figures come from, so they can be checked, or worked out again after a mend, without another load. These steps read no price of the lake and leave the bucket as it is.
 
-   ```bash
-   gh api "repos/l3a0/ithildin-runtime/commits?path=research/chan_bollinger/later_years.md&sha=main&per_page=1" --jq '.[0].sha'
-   ```
-
-3. Sign in as above, and run this from that checkout, without updating it. Go on only if it prints no stored load of this test, or, for a repeat, only the loads that failed.
+1. Make a clean checkout of commit `7e03b20e538adec413a34e4a38c16e359b8cbf2a`, which made the run. The strategy's file on `main` has changed since, so the command there refuses the saved run.
+2. Sign in as above, and fetch the saved file into a new folder outside every git checkout. It holds the vendor's prices, so it goes in no repository, issue or pull request.
 
    ```bash
-   uv run --locked --extra save-answer python -m ithildinruntime.runtime.held_out --bucket <marketlake's backup bucket> --instruments GLD,USO --first 2012-04-10 --last 2026-09-03 --strategy chan_bollinger
+   aws s3api get-object --bucket <marketlake's backup bucket> --key ithildin-runtime/held-out/results/000001.json <new folder>/000001.json
    ```
 
-4. Keep the machine awake and on power. The run reads the lake from the bucket itself and takes from twenty minutes to about an hour, and `caffeinate -i` stops a Mac from sleeping while the command runs.
-5. Run it, with a work folder that is new, empty, outside every git checkout and not under `/tmp`, which a restart can clear. The lake's prefix is the folder of the bucket that holds `manifest.jsonl`, written with no slash at either end.
+3. Work the figures out. The command prints the file's SHA-256, which is `9946cc402e3e36f5933e9c110b81dc66ce5261f179bddc7aea90f1b4658193fd`, then the figures and their tables.
 
    ```bash
-   caffeinate -i uv run --locked --all-extras --all-groups python -m research.chan_bollinger.later --bucket <marketlake's backup bucket> --prefix <the lake's prefix> --work <new folder> --by <GitHub login>
+   uv run --locked --all-extras --all-groups python -m research.chan_bollinger.later --bucket <marketlake's backup bucket> --saved <new folder>/000001.json
    ```
 
-6. Sign out with `aws logout --profile <the profile>` once the report is printed, and whenever the run stops for more than a retry.
-7. After the last repeat, never before one, [list every load](#list-a-load), a failed one included, in the pull request that reports the result.
-8. Keep each work folder until that pull request has merged. It holds the vendor's prices and `log.txt`, whose lines can hold paths and prices, so nothing in it goes in this repository, an issue or a pull request.
+   Where the SHA-256 differs, use none of the figures, change nothing in the bucket, and tell the owner. Where it matches, compare the figures with `main`'s copy of `research/chan_bollinger/later_figures.json`, which that older commit does not hold. Only `worked_out` may differ, which names the commit that worked them out. Where another figure differs, tell the owner.
 
-When the run stops without its report, whatever it printed, run step 3's command and look in the work folder of every try. The window may be loaded again only where all five of these hold.
+4. Sign out with `aws logout --profile <the profile>`, and delete the folder.
 
-1. No run printed `the result is saved`, and the bucket holds no result.
-2. No work folder holds a file whose name starts with a load's number, such as `000001.json` or `000001.part`.
-3. Step 3's command lists the load of every mark in a work folder. A mark is a file such as `load-000001`.
-4. Where it lists a load of this test, a work folder holds the newest one's mark.
-5. That run has ended, and what stopped it is mended.
+Where the command refuses, change nothing in the bucket. Check the commit, the file's path, the bucket's name and the login, and if all four are right, stop and tell the owner.
 
-Where step 3's command then lists a load of this test, the next try is a repeat of the newest. Where it lists none, the next try is step 5's command with a new work folder. Where any of the first four does not hold, load nothing. Send the `.json` file if there is one, and otherwise stop and tell the owner. The command that sends a saved file loads nothing, whatever it prints.
-
-The command's own line says what most refusals ask. [When a load is refused](#when-a-load-is-refused) adds to the ones that come before a load is recorded, and the list above decides any repeat it asks for.
-
-**Table:** What to do where the command's line does not say
-
-| What it says | What to do |
-| --- | --- |
-| Uncommitted changes | Make a fresh checkout at the commit step 2 names. Committing them would leave the commit the merge approved |
-| The list or the written test differs from GitHub's `main` | A merge changed one of them. Where it was the list, a pull request adds a dated line under `## Mends` of the written test. Then start again at step 2 |
-| The run is void, or an error's name alone, such as `OSError` for a full disk, before `the result is saved` | Find the fault under [the rules for a void run](../research/chan_bollinger/later_years.md#what-is-saved-and-what-may-be-repeated), which bar working out a result from its folder. Where the cause is the machine or the network, mend it. Where the cause is in the code, a pull request mends it and adds a dated line under `## Mends` of the written test. After its merge start again at step 2, whose command then names the mended commit. Where it is neither, stop and tell the owner |
-| The bucket did not answer, after `the result is saved` | Sign in again, and send the saved file with the command below |
-| A mark is not above zero, or the daily results are all equal | Mend nothing. The saved file gives no ratio, so stop and tell the owner |
-| The bucket holds another result or another load's record, or the saved file is not the one its run wrote | Change nothing. Check the bucket's name and the login. If both are right, stop and tell the owner |
-| Any other refusal, or an error's name alone, after `the result is saved` | A pull request mends the code that works the figures out and adds a dated line under `## Mends`. After its merge run the command below from the mended commit. Where the first code printed figures too, report both sets |
-| The bucket already holds the result | The test has been run. Work its figures out again with the command below |
-
-A repeat is step 5's command with a new work folder and `--repeats <number> --reason <text> --after <that load's work folder>` added. The number is the newest load's.
-
-This command sends a saved file the bucket lacks and works the figures out from it. It reads no price of the lake. The file stays in its work folder, beside the `.sha256` file the run wrote with it.
-
-```bash
-uv run --locked --all-extras --all-groups python -m research.chan_bollinger.later --bucket <marketlake's backup bucket> --saved <folder>/<number>.json
-```
-
-`<number>` has six digits, such as `000001`. Where the folder is gone and the bucket holds the result, this fetches it first, into a new folder outside every git checkout.
-
-```bash
-aws s3api get-object --bucket <marketlake's backup bucket> --key ithildin-runtime/held-out/results/<number>.json <new folder>/<number>.json
-```
+A mistake in how the figures are worked out is mended by a pull request that adds a dated line under `## Mends` of the written test and reports both sets of figures. The mended code runs on a commit made on top of step 1's. A mistake in how the run traded goes to the owner.
 
 #### List a load
 
@@ -1355,7 +1315,7 @@ Every refusal of a load comes before a price is read. A run already under way ca
 | This load's record would not read back | Nothing was stored. Mend the cause, such as a written test whose file name holds a character that cannot be printed |
 | The lake lacks a session, or holds bars from another file than the window names | Copy the right lake, or add a window on the new file |
 | The store gave no answer to the record | Run the command above. A record that landed late counts as a load, so the next try names it, and why |
-| The lake's manifest changed, or a file of the lake is gone or damaged, since the load was recorded | The record stays and counts. Leave the folder alone during a run, and repeat the load with the reason. The one test of chan_bollinger reads the manifest once, so it meets a change only where a file it still has to read is gone or differs |
+| The lake's manifest changed, or a file of the lake is gone or damaged, since the load was recorded | The record stays and counts. Leave the folder alone during a run, and repeat the load with the reason. |
 | A read is outside the record, or would open quotes | The run asked for a session, an instrument or a file the record does not name, or `data/splits.csv` has no row covering a pair of raw bars, which data would check against a day's quotes. Report no figure, and mend the cause |
 
 #### Put a lost record back

@@ -1,7 +1,7 @@
 """The command that runs the one test on later years, for #922, over made-up prices alone.
 
 `tests/support/later.py` holds the made-up window. No test here reads a price of the window
-the command is for, or the file its run will save. Tests 1 to 6 are the issue's.
+the command is for, or the file its run saved. Tests 1 to 6 are the issue's.
 """
 
 from __future__ import annotations
