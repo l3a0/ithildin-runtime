@@ -540,7 +540,7 @@ def test_5_a_flagged_close_a_fill_and_a_position_both_used_names_both(ran) -> No
     opened = replace(saved.flagged[0], field="open")
     later_one = replace(opened, session=saved.sessions[-1])
     whole_bar = replace(opened, rule=spikes.CONTRADICT)
-    rows = later_figures._flags(replace(saved, flagged=(later_one, opened, whole_bar)), run)
+    rows = later_figures._flags(replace(saved, flagged=(opened, later_one, whole_bar)), run)
     assert [row[0] for row in rows] == sorted(row[0] for row in rows)
     named = {row[2]: row[-1] for row in rows if row[0] == day.isoformat()}
     assert named == {
@@ -792,6 +792,12 @@ def test_5_a_result_the_shares_do_not_give_makes_no_figure(
     monkeypatch.setattr(later_figures, "strategy_result", off)
     with pytest.raises(engine.Halt, match="do not give the result of every session"):
         later_figures.run_of(later.read(ran[0].saved().read_bytes()), rehearsing.short_record())
+
+
+def test_5_a_saved_file_that_lost_a_fill_makes_no_figure(ran) -> None:
+    saved = later.read(ran[0].saved().read_bytes())
+    with pytest.raises(engine.Halt, match="and the strategy's book"):
+        later_figures.run_of(replace(saved, fills=saved.fills[:-1]), rehearsing.short_record())
 
 
 def test_5_a_folder_that_will_not_sync_loses_no_result(
