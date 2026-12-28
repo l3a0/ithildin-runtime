@@ -450,6 +450,19 @@ def test_5_a_repeat_names_the_folder_of_the_load_it_follows(loaded: Rehearsal, r
     assert len(loaded.keys()) == 1 and loaded.prices_read == []
 
 
+def test_5_a_load_still_running_is_not_repeated(loaded: Rehearsal) -> None:
+    """Its result is not saved yet, so nothing else says that one may still come."""
+    folder = loaded.work("first")
+    folder.mkdir()
+    (folder / "load-000001").touch()
+    argv = ("--repeats", "1", "--reason", "it looked stuck", "--after", str(folder))
+    with later._logged(folder / "log.txt"):
+        code, out, err = loaded.run(*argv, work="second")
+    assert (code, out) == (1, "") and "is still running" in err
+    assert len(loaded.keys()) == 1 and loaded.prices_read == []
+    later._refuse_a_saved_result(1, folder)
+
+
 def test_5_a_repeat_of_an_older_load_reads_no_price_beside_a_newer_one(loaded: Rehearsal) -> None:
     """Load 1 was void, and load 2 saved a result the bucket never got."""
     step = later.step
@@ -724,8 +737,8 @@ def test_5_a_bar_whose_prices_contradict_each_other_halts_sixty_decisions(
     (crossed,) = [f for f in saved.flagged if f.rule == spikes.CONTRADICT]
     assert crossed.read_on == tuple(halted)
     figures = later_figures.work_out(saved, "", {}, recorded.all_covered(["GLD", "USO"]))
-    assert figures["decisions"]["read_a_flag"] == 0
-    assert {used for *_, used in figures["flags"]} == {"neither"}
+    # The high is what contradicts, and no fill and no value reads it.
+    assert [used for _, _, rule, _, used in figures["flags"] if "high" in rule] == ["neither"]
     # Each order fills at its own decision's close, the one before the bar included, and the
     # position is kept until the prices are read again.
     traded = {load_sessions().opened_by(fill.at).day for fill in saved.fills}
@@ -746,9 +759,8 @@ def test_5_a_contradictory_bar_near_the_end_leaves_the_last_position_held(
     assert all(held.values()) and saved.held == held
 
 
-@pytest.mark.parametrize("times", ["0", "10"])
-def test_5_a_refused_close_values_no_position(ran, times: str) -> None:
-    """The close before stands in, so its size changes nothing and the whole result stays."""
+def test_5_a_refused_close_values_the_position_as_it_arrived(ran) -> None:
+    """A wrong close swings two sessions by one amount, and its whole result stays."""
     saved, record = later.read(ran[0].saved().read_bytes()), rehearsing.short_record()
     filled = {load_sessions().opened_by(f.at).day for f in saved.fills}
     run, _ = later_figures.run_of(saved, record)
@@ -758,23 +770,25 @@ def test_5_a_refused_close_values_no_position(ran, times: str) -> None:
         for d, dollars in zip(run.sessions, run.dollars, strict=True)
         if dollars.all() and d not in filled
     )
-    flag = engine.Flagged(USO, day, spikes.CONTRADICT, "high", Decimal(1), Decimal(2), (day,))
 
-    def at(close: Decimal | None) -> later.Saved:
+    def at(times: int) -> later.Saved:
         closes = tuple(
-            replace(c, closes={**c.closes, USO: close if close is not None else c.closes[USO]})
-            if c.session == day
-            else c
+            replace(c, closes={**c.closes, USO: c.closes[USO] * times}) if c.session == day else c
             for c in saved.closes
         )
+        flag = engine.Flagged(USO, day, spikes.CONTRADICT, "close", closes[0].closes[USO], 0, ())
         return replace(saved, closes=closes, flagged=(flag,))
 
-    found, _ = later_figures.run_of(at(None), record)
-    wrong, _ = later_figures.run_of(at(Decimal(times) * 300), record)
+    wrong, _ = later_figures.run_of(at(10), record)
+    apart = [n for n, moved in enumerate(wrong.before != run.before) if moved]
     n = run.sessions.index(day)
-    assert found.changes[n][1] == 0 != run.changes[n][1]
-    assert (wrong.net == found.net).all() and abs(found.before.sum() - run.before.sum()) < 1e-6
-    assert later_figures.work_out(at(None), "", {}, record)["flags"][0][4] == "neither"
+    assert apart == [n, n + 1] and wrong.before.sum() == pytest.approx(run.before.sum(), abs=1e-6)
+    figures = later_figures.work_out(at(10), "", {}, record)
+    assert abs(figures["edge"]) < abs(later_figures.work_out(saved, "", {}, record)["edge"])
+    assert [used for *_, used in figures["flags"]] == ["the position's value"]
+    # At a close of zero there is no figure at all.
+    with pytest.raises(engine.Halt, match="not above zero"):
+        later_figures.work_out(at(0), "", {}, record)
 
 
 def test_5_the_loss_stop_can_fire_on_a_session_the_model_cannot_answer(tmp_path: Path) -> None:
@@ -893,7 +907,8 @@ def test_5_a_flag_is_kept_with_each_decision_that_read_it(monkeypatch: pytest.Mo
     journal = SimpleNamespace(view=lambda: SimpleNamespace(stop=SimpleNamespace(standing=None)))
     monkeypatch.setattr(engine, "_entry", lambda *given: SimpleNamespace(cut=(), orders=()))
     traded = engine.Traded(())
-    for n, flags in ((60, (new,)), (61, (old, new)), (62, ())):
+    # The first decision reads one price that two parts of a rule flag.
+    for n, flags in ((60, (new, new)), (61, (old, new)), (62, ())):
         at, read = load_sessions().session(SHORT[n]).close, SimpleNamespace(flags={GLD: flags})
         engine._judge(
             traded, SimpleNamespace(storage=None), journal, SHORT[n], at, {}, read, n - 60

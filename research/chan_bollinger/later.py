@@ -16,6 +16,7 @@ docs/what-a-person-runs.md says what a person has ready first.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import logging
 import os
@@ -290,6 +291,11 @@ def _refuse_a_saved_result(repeats: int, after: Path | None) -> None:
             f"the file {_mark(repeats)}, so a result saved there is not loaded again. Where no "
             "folder holds it, the owner rules"
         )
+    with open(after / _LOG, "a") as log:
+        try:
+            fcntl.flock(log, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Halt("the load it follows is still running, so nothing is loaded again") from None
     if saved := sorted(after.glob("*.json")):
         raise Halt(f"that folder holds the result {saved[0].name}. Send it with --saved instead")
 
@@ -301,8 +307,12 @@ class _LogFile(logging.FileHandler):
 
 @contextmanager
 def _logged(path: Path) -> Iterator[None]:
-    """Send every log line to one file, since an error's own words hold paths and prices."""
+    """Send every log line to one file, since an error's own words hold paths and prices.
+
+    The file is locked until the run ends, however it ends, which is how a repeat tells.
+    """
     handler, root = _LogFile(path, encoding="utf-8"), logging.getLogger()
+    fcntl.flock(handler.stream, fcntl.LOCK_EX)
     root.addHandler(handler)
     try:
         yield

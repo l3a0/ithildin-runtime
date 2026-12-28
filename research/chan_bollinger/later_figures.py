@@ -96,39 +96,11 @@ def _real_shares(splits: Sequence[SplitRow], day: date) -> Decimal:
     return real
 
 
-def _refused(saved: Saved) -> set[tuple[date, InstrumentId]]:
-    """Each bar that halted the decisions reading it, by its session and fund."""
-    return {(f.session, f.leg) for f in saved.flagged if f.rule == CONTRADICT}
-
-
-def _read_a_flag(saved: Saved) -> int:
-    """The decisions that went on over a flagged price. A contradiction halts its own."""
-    halted = {day for f in saved.flagged if f.rule == CONTRADICT for day in f.read_on}
-    return len({day for f in saved.flagged for day in f.read_on} - halted)
-
-
-def marks(saved: Saved) -> dict[date, dict[InstrumentId, Decimal]]:
-    """Each session's closes, with the one before in place of a close the run refused.
-
-    No order fills at a refused bar, so this moves a held position's gain or loss there to the
-    next session, and no price that no trade produced decides the result.
-    """
-    refused = _refused(saved)
-    found: dict[date, dict[InstrumentId, Decimal]] = {}
-    last: dict[InstrumentId, Decimal] = {}
-    for day in saved.closes:
-        for leg, close in day.closes.items():
-            if (day.session, leg) not in refused:
-                last[leg] = close
-        found[day.session] = {leg: last.get(leg, close) for leg, close in day.closes.items()}
-    return found
-
-
 def run_of(saved: Saved, record: SplitRecord) -> tuple[Run, dict[InstrumentId, float]]:
     """The saved run as Entry 1's code reads one, and each leg's average signed share of G."""
     if saved.config_hash != STRATEGY.config_hash:
         raise Halt("the strategy's file changed since the run, so its costs may not be the run's")
-    days, closes = saved.sessions, marks(saved)
+    days, closes = saved.sessions, {day.session: day.closes for day in saved.closes}
     first, later = schedules(LinearCostModel(STRATEGY).stated(), record, saved.as_of, days)
     result = strategy_result(
         saved.fills,
@@ -214,7 +186,10 @@ def work_out(
             "needed": needed,
             "not_made": dict(sorted(Counter(not_made.values()).items())),
             "limit_cut": len({e.session for e in saved.events if e.kind == engine.CUT}),
-            "read_a_flag": _read_a_flag(saved),
+            # A contradiction halts each decision that reads it, so it is counted there.
+            "read_a_flag": len(
+                {day for f in saved.flagged if f.rule != CONTRADICT for day in f.read_on}
+            ),
         },
         "flags": _flags(saved, run),
         "gap_too_low": _gap_too_low(saved, record),
@@ -237,7 +212,7 @@ def _flags(saved: Saved, run: Run) -> list[tuple[str, str, str, int, str]]:
 
     A price itself is the vendor's, so the report never holds one.
     """
-    table, refused = load_sessions(), _refused(saved)
+    table = load_sessions()
     filled = {(table.opened_by(fill.at).day, fill.instrument) for fill in saved.fills}
     held = {
         (day, leg)
@@ -250,7 +225,7 @@ def _flags(saved: Saved, run: Run) -> list[tuple[str, str, str, int, str]]:
         read = [
             word
             for word, on in (("a fill", filled), ("the position's value", held))
-            if f.field == "close" and (f.session, f.leg) in on - refused
+            if f.field == "close" and (f.session, f.leg) in on
         ]
         used = " and ".join(read) or "neither"
         found.append(
@@ -266,13 +241,13 @@ def _gap_too_low(saved: Saved, record: SplitRecord) -> dict[str, int]:
     of the narrowest spread the market could have quoted.
     """
     stated, counts = LinearCostModel(STRATEGY).stated(), {}
-    decided = {day: at for day, at in marks(saved).items() if day >= saved.sessions[0]}
+    decided = [day for day in saved.closes if day.session >= saved.sessions[0]]
     for leg in LEGS:
         charged = sum(t.per_dollar for t in stated.terms[leg] if t.kind is CostKind.GAP)
         splits = _splits(record, saved.as_of, leg)
         counts[str(leg)] = sum(
-            charged * closes[leg] < HALF_CENT * _real_shares(splits, day)
-            for day, closes in decided.items()
+            charged * day.closes[leg] < HALF_CENT * _real_shares(splits, day.session)
+            for day in decided
         )
     return counts
 
@@ -378,7 +353,10 @@ def tables(f: Mapping[str, Any]) -> dict[str, str]:
             [
                 *kinds,
                 ("Made, on a target a limit cut", d["limit_cut"]),
-                ("Made while a price it read was flagged", d["read_a_flag"]),
+                (
+                    "Read a price flagged for its move or for a close below the low",
+                    d["read_a_flag"],
+                ),
                 *(
                     (f"Had a {leg} spread that cost more than was charged", f"{count:,}")
                     for leg, count in f["gap_too_low"].items()

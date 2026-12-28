@@ -288,7 +288,9 @@ def _judge(
             key = (leg, flag.session, flag.rule, flag.field)
             new = Flagged(*key, flag.price, flag.against, ())
             seen = traded.flagged.get(key, new)
-            traded.flagged[key] = replace(seen, read_on=(*seen.read_on, day))
+            # One bar can break the first rule twice, as with a high below both zero and its low.
+            if day not in seen.read_on:
+                traded.flagged[key] = replace(seen, read_on=(*seen.read_on, day))
     # The first stage to halt is the cause, and each later one that reads it halts on it.
     cause = next(iter(halts), None)
     if cause not in (None, SEND_STAGE):
