@@ -840,11 +840,11 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
             _no_close_order(account, strategy, view)
             if retired and ends:
                 raise Refused(
-                    f"{strategy} is closing what the broker's own trade left it, and "
+                    f"the close of what the broker's own trade left {strategy} is not done, and "
                     f"{', '.join(retired)} retired it. A switch-on would end the close, and that "
                     "halt then stops every order, so nothing would sell what is left. Leave the "
-                    f"strategy off. `ithildin status --account {account.name}` says when the "
-                    "close is done"
+                    f"strategy off. `ithildin status --account {account.name}` says where "
+                    "that close stands"
                 )
             record = StrategyOnEntry(strategy, stored.etag, stored.stored_at, reason, by)
             _bounds(record)

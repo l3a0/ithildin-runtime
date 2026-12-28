@@ -468,14 +468,15 @@ A clear brings a held cash record into the book, as the case list in design.md's
 
 ###### `ithildin strategy on --account <a> --strategy <s> --reason <why>`
 
-This journals a `strategy_on` naming the version of the off switch it deletes, then deletes it with `If-Match` on that version's tag, so a switch-off that lands after its read keeps the strategy off. A run that finds a `strategy_on` already naming the version only deletes. A delete that gets no answer is settled by reading the off switch: gone means it landed, the same version means the run deletes it again, and a later version means a switch-off landed, which the run refuses to delete. It checks that every release still running reads `strategy_on` before it writes anything, and refuses a strategy the account's `strategies` in `ACCOUNTS` does not name. It refuses two kinds of strategy.
+This journals a `strategy_on` naming the version of the off switch it deletes, then deletes it with `If-Match` on that version's tag, so a switch-off that lands after its read keeps the strategy off. A run that finds a `strategy_on` already naming the version only deletes. A delete that gets no answer is settled by reading the off switch: gone means it landed, the same version means the run deletes it again, and a later version means a switch-off landed, which the run refuses to delete. It checks that every release still running reads `strategy_on` before it writes anything, and refuses a strategy the account's `strategies` in `ACCOUNTS` does not name. It refuses three kinds of strategy.
 
 1. A strategy with an unreleased firing of a strategy halt, naming each id, other than a halt that retired it. `ithildin halt clear --account <a> <haltid> --reason <why>` releases each firing, which ends its sort.
 2. A strategy whose close after a broker's trade has an order working or in doubt, as [A fill is measured from the decision](design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control) says.
+3. A retired strategy that is still closing what a broker's own trade left it. The switch-on would end that close, and the retired strategy's halt then stops every order, so the position would have no exit.
 
-Where the strategy is still closing and no order of the close may still fill, the switch-on ends the close, and the command says so. Once nothing else stops the account, the next decision then trades from what the strategy still holds to its full target. So to close the whole position, leave the strategy off until `ithildin status` says the close is done.
+Where any other strategy is still closing and no order of the close may still fill, the switch-on ends the close, and the command says so. Once nothing else stops the account, the next decision then trades from what the strategy still holds to its full target. So to close the whole position, leave the strategy off until `ithildin status` says the close is done.
 
-A strategy that its registration's retiring check retired can be switched on and still sends no order, because its halt stands until a newer registration's sample opens. The command refuses while such a strategy is still closing what a broker's own trade left it, because ending that close would leave the position with no exit. `ithildin sample open` needs the strategy switched on, so refusing here would leave neither command possible. The command names that halt, and says it did not check whether `main` holds a newer registration.
+A strategy that its registration's retiring check retired can be switched on and still sends no order, because its halt stands until a newer registration's sample opens. `ithildin sample open` needs the strategy switched on, so refusing here would leave neither command possible. The command names that halt, and says it did not check whether `main` holds a newer registration.
 
 On a live account only the owner may. On shadow and paper the operator may too, through a role the bucket's `off_switch_clearer_arns` names, and shadow has no operator's role until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds it.
 
@@ -5247,7 +5248,7 @@ Two things no command checks. Each is done once, and its result goes as a dated 
    ```
 
    Expect a last line naming the journal entry that opens the sample and the first session it counts.
-6. **Where it stopped partway**, run the same command again before 09:00. It finishes the opening or says it is done. If it will not open by then, switch the strategy off again and go to the next section.
+6. **Where it stopped partway**, run the same command again before 09:00. It finishes the opening or says it is done. If it will not open by then, go to the next section, which starts with the strategy's switch.
 7. **Save what each cost was read from**, on the same day. Save the page behind each source the registration names, for a term counted or left out, with its date and outside the repository, because the vendor's page can change. The same pages are saved again when the sample ends.
 
 A route that changes during the sample asks for no drill, so its next page is the first to show it.
@@ -5265,7 +5266,8 @@ An opening is journaled before 09:00 New York time on the day it names, or never
 
 3. **Do what its last line calls for.**
    - `withdrew the opening`, `was withdrawn` or `no opening of <name> was begun`: the sample never opened. The owner merges a new registration naming a later session, and an end file for the old one whose cause is `never_opened`.
-   - `entry <n> opened the sample`, or `ended another way`: the sample opened, and paper then did not trade that session. Step 4's check names the entry that ended it, if one has. Where none has, switch the strategy on again if a step here switched it off. What stopped the session decides how it counts, as the table on what pauses a sample says in [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it).
+   - `ended another way`: the sample ended, so the strategy stays off. Where step 4's check names no entry that ended it, tell the owner.
+   - `entry <n> opened the sample`: the sample opened, and paper then did not trade that session. Switch the strategy on again if a step here switched it off, unless step 4's check names an entry that ended the sample. What stopped the session decides how it counts, as the table on what pauses a sample says in [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it).
    - Any other line: merge nothing until what it says is settled, and run it again.
 
 ### Read the broker's clock offsets on paper

@@ -1625,17 +1625,29 @@ def test_a_strategy_on_passes_a_retirement_and_says_what_ends_it() -> None:
     assert "Not checked: whether main holds one" in out
 
 
-def test_a_strategy_on_never_ends_the_close_of_a_retired_strategy() -> None:
-    """Its halt stops every later order, so what the close left would have no exit."""
+@pytest.mark.parametrize("case", ["still held", "no book", "nothing left", "ended already"])
+def test_a_strategy_on_never_ends_the_close_of_a_retired_strategy(case: str) -> None:
+    """Its halt stops every later order, so what the close left would have no exit.
+
+    With nothing left, or a close a later switch-off ended, it switches on as an opening needs.
+    """
     store = ready()
-    _closing(store)
+    journal = _closing(store, left=0 if case == "nothing left" else 1)
+    if case == "no book":
+        add(journal, unmatched_fill(fill("x::9", "x-9", 1)))
+    if case == "ended already":
+        off(store)
     put(store, strategy_halt_key(NAME, CHAN, "supervisor", "retired", AT, 1), b"{}")
     stood = dict(store.blobs)
     code, _, err = run(
         store, "strategy", "on", "--account", NAME, "--strategy", CHAN, "--reason", "r"
     )
+    if case in ("nothing left", "ended already"):
+        assert (code, err) == (ithildin.DONE, "") and OFF not in store.blobs
+        return
     assert code == ithildin.REFUSED and store.blobs == stood
-    assert "is closing what the broker's own trade left it" in err and "supervisor-retired" in err
+    assert f"trade left {CHAN} is not done" in err and "supervisor-retired" in err
+    assert "Leave the strategy off" in err
 
 
 def test_a_switch_off_that_lands_after_the_ons_read_keeps_the_strategy_off() -> None:

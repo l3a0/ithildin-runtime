@@ -1369,7 +1369,11 @@ def _another_file(world: World) -> None:
         ),
         (_begun, datetime(2026, 12, 29, 20, 59, tzinfo=UTC), "has not closed"),
         (_journaled, LATE, "entry 2 opened the sample chan-1"),
-        (_ended_otherwise, LATE, "is stored and is no withdrawal"),
+        (
+            _ended_otherwise,
+            LATE,
+            "is stored and is no withdrawal, so the sample chan-1 ended another way",
+        ),
         (_another_file, LATE, "names another file than main's registration chan-1"),
     ],
 )
