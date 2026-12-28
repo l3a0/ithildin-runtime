@@ -266,9 +266,9 @@ def test_7_the_entry_points_default_source_reads_the_quote_kind_contract(
 ) -> None:
     """The source reads `load_quote_kinds()` by default, so a row covering the session reads.
 
-    The tracked row covers 2026-09-15 to 2027-02-25 and this session is in 2012, so a loader that
+    The tracked rows cover 2026-09-15 to 2027-12-31 and this session is in 2012, so a loader that
     returns a row covering it stands in for the tracked file, which
-    tests/test_data_files.py reads at each edge of its row.
+    tests/test_data_files.py reads at each edge of its rows.
     """
     monkeypatch.setattr(source_module, "load_quote_kinds", lambda: KINDS)
     result, snap = _entry_point(lake, tmp_path)

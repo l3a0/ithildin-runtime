@@ -171,6 +171,28 @@ _YAHOO_138_READ_FROM = {
     ),
 }
 
+_CAPTURE_RENEWED_READ_FROM = (
+    "owner's ruling of 2026-12-28 on #180 at "
+    "https://github.com/l3a0/ithildin-runtime/issues/180#issuecomment-8154664865 renews the row "
+    "of 2026-11-25 in the same words. The evidence below is of GLD USO SPY and QQQ alone. Schwab "
+    "publishes no statement of its candle so the kind rests on agreement with a second vendor. In "
+    "an exploratory comparison with Massive's unadjusted daily aggregates read on 2026-12-28 over "
+    "all 77 sessions from 2026-09-08 to 2026-12-24 with the early closes of 2026-11-27 and "
+    "2026-12-24 among them the open high low and close are equal to the cent on 616 of 616 prices "
+    "of GLD and USO and on 612 of 616 of SPY and QQQ. The four are SPY's low on 2026-11-13 and "
+    "QQQ's close on 2026-11-09 and 2026-12-01 and 2026-12-08. On each session after those three "
+    "the previous close Schwab's own quote states equals Massive's and not the captured bar's so "
+    "a captured close of QQQ is not always the official close. Each of the four was fetched on "
+    "the evening of its own session. So were 31 of each fund's 77 bars. QQQ's close differed on 3 "
+    "of those 31 and on none of the 46 fetched later. marketlake fetches a session's bar that "
+    "evening or later. No primary exchange's closing print was read and the previous close "
+    "Schwab's quote states stands in for it. The previous close Schwab's quote states equals the "
+    "captured close of GLD and USO on 33 of 33 sessions of each. The 84 volumes after 2026-11-24 "
+    "run from 3.3 percent below Massive's to 0.8 percent above and 9 of them all below differ by "
+    "over 1 percent. The SHA-256 over the 308 partitions' keys and hashes taken as stress_vintage "
+    "takes it is 6bdfa7e649de63f0d6e3e5d358ac36650873c8fda3de7bb0eed999d23fbe0268"
+)
+
 KIND_ROWS = (
     [
         f"2026-11-22,quantitative-trading:data/inputdata_etf/{name}.csv,2006-04-26,2012-04-09,"
@@ -199,6 +221,10 @@ KIND_ROWS = (
         "2026-11-27,yahoo:qqq_daily_yahoo_2026-11-26.csv,1999-03-10,2026-09-04,official close,"
         "consolidated,none,consolidated in shares to the nearest hundred "
         "before its source's split adjustment," + _YAHOO_138_READ_FROM["qqq"],
+    ]
+    + [
+        "2026-12-28,marketlake:capture,2027-04-01,2027-12-31,official close,consolidated,none,"
+        f"consolidated in shares as of the fetch,{_CAPTURE_RENEWED_READ_FROM}"
     ]
 )
 
@@ -239,6 +265,27 @@ QUOTE_ROWS = [
         "figure exchanges publish so a day's net change reads correctly so on an ex-date it is "
         "the close less the dividend. Whether Schwab restates it on a split's own session is "
         "unmeasured"
+    ),
+    (
+        "2026-12-28,marketlake:quotes,2027-02-26,2027-12-31,current best bid and "
+        "ask,unstated,unstated,shares traded through the day including pre-market and post-market "
+        "hours,Normal,the previous session's close as Schwab states it on the day of the "
+        "quote,owner's ruling of 2026-12-28 on #220 at "
+        "https://github.com/l3a0/ithildin-runtime/issues/220#issuecomment-8154665362 renews the "
+        "row of 2026-11-27 in the same words. Schwab's Trader API Market Data Production "
+        "specification at "
+        "https://developer.schwab.com/products/trader-api--individual/details/specifications/Marke"
+        "t%20Data%20Production read again on 2026-12-28 behind the owner's developer sign-in "
+        "describes bidPrice askPrice lastPrice totalVolume securityStatus closePrice and "
+        "quoteType as the rows of 2026-11-26 and 2026-11-27 record. All 80 quotes read in an "
+        "exploratory count on 2026-12-28 read Normal. They are one for each of GLD USO SPY and "
+        "QQQ at 20 minutes before the close on each of the 20 sessions from 2026-11-27 to "
+        "2026-12-24. close_price equalled the captured close of the session before on 193 of the "
+        "200 ticker-days of the four that hold a quote from 2026-09-14 to 2026-12-24. It was "
+        "lower by the dividend on the 4 ex-dividend dates of SPY and QQQ among them and on the "
+        "other 3 all of QQQ it equalled Massive's close where the captured bar did not. Whether "
+        "Schwab restates it on a split's own session is still unmeasured. marketlake's published "
+        "quote columns still carry no quoteType and state no venue so the venues are unstated"
     ),
 ]
 
@@ -601,7 +648,8 @@ def test_spy_and_qqqs_yahoo_rows_read_the_kind_on_each_side_of_their_edges(
     assert [kinds.kind(own, day) for day in days] == [NOTHING, stated, stated, NOTHING]
 
 
-def test_the_captured_bars_row_reads_the_kind_it_should_on_each_side_of_its_edges() -> None:
+def test_the_captured_bars_rows_read_the_kind_they_should_on_each_side_of_their_edges() -> None:
+    """The row the owner's ruling of 2026-11-25 on #174 states, and #180's renewal after it."""
     kinds = load_price_kinds()
     # Typed again, so a typo shared by the row and its pin is still caught.
     stated = Kind(
@@ -609,8 +657,15 @@ def test_the_captured_bars_row_reads_the_kind_it_should_on_each_side_of_its_edge
     )
     assert [
         kinds.kind("marketlake:capture", day)
-        for day in (date(2026, 9, 7), date(2026, 9, 8), date(2027, 3, 31), date(2027, 4, 1))
-    ] == [NOTHING, stated, stated, NOTHING]
+        for day in (
+            date(2026, 9, 7),
+            date(2026, 9, 8),
+            date(2027, 3, 31),
+            date(2027, 4, 1),
+            date(2027, 12, 31),
+            date(2028, 1, 3),
+        )
+    ] == [NOTHING, stated, stated, stated, stated, NOTHING]
 
 
 def test_the_schwab_import_row_reads_the_kind_it_should_on_each_side_of_its_edges() -> None:
@@ -627,11 +682,13 @@ def test_the_schwab_import_row_reads_the_kind_it_should_on_each_side_of_its_edge
     ] == [NOTHING, stated, stated, NOTHING]
 
 
-def test_the_quote_row_reads_the_kind_it_should_on_each_side_of_its_edges() -> None:
-    """The rows the owner's ruling of 2026-11-26 on #133 and #189 state, until #220 renews them.
+def test_the_quote_rows_read_the_kind_they_should_on_each_side_of_their_edges() -> None:
+    """The rows the owner's ruling of 2026-11-26 on #133 and #189 state, and #220's renewal.
 
     The row of 2026-11-27 states what the row of 2026-11-26 does and the close's
     kind too, over the same sessions, so it supersedes it on all of them.
+    The row of 2026-12-28 states the same of every session from the next one to the
+    last the calendar holds.
     """
     kinds = load_quote_kinds()
     # Typed again, so a typo shared by the row and its pin is still caught.
@@ -646,8 +703,15 @@ def test_the_quote_row_reads_the_kind_it_should_on_each_side_of_its_edges() -> N
     silent = QuoteKind(*["unstated"] * 6)
     assert [
         kinds.kind(day)
-        for day in (date(2026, 9, 14), date(2026, 9, 15), date(2027, 2, 25), date(2027, 2, 26))
-    ] == [silent, stated, stated, silent]
+        for day in (
+            date(2026, 9, 14),
+            date(2026, 9, 15),
+            date(2027, 2, 25),
+            date(2027, 2, 26),
+            date(2027, 12, 31),
+            date(2028, 1, 3),
+        )
+    ] == [silent, stated, stated, stated, stated, silent]
 
 
 def unnamed(kinds: PriceKinds, master: SecurityMaster) -> set[tuple[str, date]]:
