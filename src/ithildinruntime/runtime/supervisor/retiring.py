@@ -28,7 +28,7 @@ nobody judged is judged before the newer one starts.
    The entry is a trade the broker made itself, or a verdict that read a limit above
    its value at the opening.
 3. A retired halt of an earlier sample is cleared. The `clear` names the person
-   whose opening released it.
+   who opened the newer one.
 4. An entry of a later session ends a sample still open.
 5. While the sample is still open, what holds now ends it: a declared end, a
    changed decision path, and a raised limit or lowered stress move in the caps.
@@ -41,7 +41,8 @@ released unless a journal entry has to wait. A session is not measured where an 
 is missing: a mark, the read after the close, the registration, a cost term, or a
 journal that holds a fill unmatched or in dispute. It pages, and `RETIRING_MISSES` in
 a row halt the strategy.
-A strategy that holds nothing and has no order working needs no read after the close.
+A session at whose close the strategy held nothing and had no order working needs no
+read after it.
 
 **Every write can be made twice.** The retired halt comes first, then the
 `sample_ended` entry, then `ended.json`, then the page, and last the record that
@@ -261,7 +262,7 @@ class _Marks(Mapping[date, Mapping[InstrumentId, Decimal]]):
 
 
 class _Waits(Exception):
-    """An order is on its way to the broker, so the pass writes nothing and waits for the next."""
+    """An order is on its way to the broker, so a journal entry waits for the next pass."""
 
 
 class Retiring:
@@ -659,13 +660,9 @@ class Retiring:
             retired = any(day.fall >= limit for day in result.days)
         else:
             state = replace(state, unmeasured=state.unmeasured + 1, why=found)
-        cleared = any(
-            is_retired_firing(firing) and self._raised_by(firing, state.opened)
-            for firing in view.clears
-        )
-        if retired and not cleared:
+        if retired:
             # The key comes from the opening's own time, so each pass finds the one halt it raised.
-            # A pass that died after a newer sample's `clear` of it raises no second one.
+            # Once a `clear` released that one it raises another, whoever wrote the `clear`.
             at = self._built_at(state.opened)
             self._halt(view, strategy, RETIRED, _fell(state), at)
         if cause is not None and cause[0] <= last:

@@ -439,6 +439,7 @@ def test_1_the_fall_a_cent_below_its_limit_trades_on_and_at_or_past_it_retires(
     assert halt.cause == RETIRED and end.cause == RETIRED and end.opened == sample.opened
     (page,) = sample.paged(RETIRE_REACHED)
     assert CHAN in page and "`ithildin halt clear` refuses this halt" in page
+    assert "only the first session of a newer registration's sample ends it" in page
     record = decode(sample.store.blobs[sample_ended_key(ACCOUNT, NAME)], SampleEnded)
     assert sample.journal.view().sample_ends[record.entry] == end
     assert open_samples(sample.store, ACCOUNT) == ()
@@ -633,6 +634,20 @@ def test_2_a_lost_registration_of_a_strategy_with_nothing_left_to_judge_halts_no
     sample.strategies = ()
     sample.start(DAYS[0])
     assert sample.halts() == [] and sample.paged(REGISTRATION_MISSING) == []
+
+
+def test_2_a_lost_registration_of_a_dropped_strategy_with_an_order_out_halts_it(
+    sample: Sample,
+) -> None:
+    at = sample.decided(DAYS[0])
+    order = planned(1, 1, at=at)
+    sample.send(order, sample.decide(DAYS[0], order), at)
+    add(sample.journal, SampleEndedEntry(sample.opened, "declared", "the owner's"), sample.at)
+    (sample.folder / f"{NAME}.toml").unlink()
+    sample.strategies = ()
+    sample.start(DAYS[1])
+    (halt,) = sample.halts()
+    assert halt.cause == REGISTRATION_LOST
 
 
 def test_2_a_registration_lost_after_the_sample_ended_halts_a_strategy_still_followed(
@@ -968,6 +983,27 @@ def test_3_an_order_of_a_later_session_asks_for_no_earlier_read(sample: Sample, 
     sample.start(DAYS[3])
     # Only the order's own session needed the read, so one session was not measured.
     assert sample.state.unmeasured == 1 and sample.halts() == []
+
+
+def test_3_an_order_counts_from_the_session_that_made_it(sample: Sample) -> None:
+    """Its acknowledgement came a session later, and its own session's read never came."""
+    from ithildinruntime.journal import IntentEntry
+
+    sample.play(DAYS[0], 1000)
+    day = DAYS[1]
+    sample.plan(day)
+    sample.snapshot(day, 1000)
+    at = sample.decided(day)
+    order = planned(1, 1, at=at)
+    name = order.client_order_id
+    add(sample.journal, IntentEntry(sample.decide(day, order), order), at)
+    kept = encode(sample.caps)
+    add(sample.journal, replace(verdict(name), caps=kept, caps_sha256=sha256_of(kept)), at)
+    add(sample.journal, SendingEntry(name), at)
+    sample.after_close(day, halt="no answer")
+    add(sample.journal, ack(name, "b-late"), sample.decided(DAYS[2]))
+    sample.start(DAYS[2])
+    assert sample.state.unmeasured == 1 and "read after the close" in str(sample.state.why)
 
 
 def _loses_its_place(sample: Sample) -> None:
@@ -1628,7 +1664,7 @@ def _retired(sample: Sample) -> str:
 
 
 @pytest.mark.parametrize("needs", [False, True], ids=["no release asked", "the owner's asked"])
-def test_10_a_newer_registrations_opening_releases_the_retired_halt_once(
+def test_10_a_newer_samples_first_session_releases_the_retired_halt_once(
     sample: Sample, needs: bool
 ) -> None:
     firing = _retired(sample)
@@ -1672,8 +1708,7 @@ def test_10_a_newer_samples_own_fall_is_halted_before_the_last_halt_is_cleared(
     assert len(sample.halts(RETIRED)) == 2 and _clears(sample) == []
 
 
-@pytest.mark.parametrize("refused", ["/match/", "/ended.json"])
-def test_10_a_kill_after_the_clear_raises_no_second_halt(sample: Sample, refused: str) -> None:
+def test_10_a_kill_after_the_clear_leaves_no_retired_halt_standing(sample: Sample) -> None:
     """The last session of the ended sample was missed and fell to the limit."""
     _asks_for_a_release(sample, False)
     sample.play(DAYS[0], 1000, 1)
@@ -1683,12 +1718,37 @@ def test_10_a_kill_after_the_clear_raises_no_second_halt(sample: Sample, refused
     sample.open("chan-2", DAYS[2])
     live = sample.match(DAYS[2])
     sample.at = SESSIONS.session(DAYS[2]).close - timedelta(hours=6)
-    sample.store.refused = refused
+    sample.store.refused = "/match/"
     with pytest.raises((Halt, StoreUnavailable)):
         live.run(record=True)
+    assert len(_clears(sample)) == 1
     sample.store.refused = None
     sample.start(DAYS[2])
-    assert len(_clears(sample)) == 1 and len(sample.halts(RETIRED)) == 1
+    raised = {f"{CHAN}/{one}" for one in _retired_names(sample)}
+    assert raised and raised == set(_clears(sample))
+
+
+def _retired_names(sample: Sample) -> list[str]:
+    keys = sample.store.list(strategy_halts_prefix(ACCOUNT, CHAN), None)
+    names = [key.rsplit("/", 1)[1].removesuffix(".json") for key in keys]
+    return [name for name in names if f"-{RETIRED}-" in name]
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["no newer sample", "one not started"])
+def test_10_a_clear_no_newer_sample_wrote_lets_no_strategy_past_its_limit_trade_on(
+    sample: Sample, opened: bool
+) -> None:
+    """Such a `clear` comes from a tool of a release before the check."""
+    firing = _retired(sample)
+    _asks_for_a_release(sample, False)
+    sample.at += timedelta(hours=1)
+    if opened:
+        sample.open("chan-2", DAYS[4])
+    add(sample.journal, ClearEntry(firing, None, "an older tool's", BY), sample.at)
+    sample.play(DAYS[2], 1000 - LIMIT)
+    test = ReleaseTest(find_in(sample.store.get), ACCOUNT, sample.journal.view().clears)
+    standing = [one for one in _retired_names(sample) if not test.released(f"{CHAN}/{one}")]
+    assert len(standing) == 1
 
 
 def test_10_the_new_sample_starts_from_nothing_and_can_retire_again(sample: Sample) -> None:

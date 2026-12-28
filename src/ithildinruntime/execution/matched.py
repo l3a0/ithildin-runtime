@@ -10,8 +10,8 @@ this clock reaches that stamp, whatever records of the same run come between, an
 record stands for `MATCH_BOUND` from there. Monitoring does not ask that, since a slow
 decision's record is stamped after the time it judges.
 
-Nothing is stored, so orders go again once a new record lands. It holds a
-strategy and never the decision, as the strategy's own switch does, and the
+Nothing is stored, so after a record too old, orders go again once a new one lands. It
+holds a strategy and never the decision, as the strategy's own switch does, and the
 decision's stored result says why. A record that cannot be read halts the
 decision, as any other control that cannot be read does.
 

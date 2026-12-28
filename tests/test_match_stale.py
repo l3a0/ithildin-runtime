@@ -2,7 +2,8 @@
 
 `execution/matched.py` reads the newest `MatchRecord`'s time, and `Controls` asks it
 before the plan, before the gate and before the broker call. One exactly
-`MATCH_BOUND` old is fresh. Nothing is stored, so orders go again with a new record.
+`MATCH_BOUND` old is fresh. Nothing is stored, so orders go again with a new record, or,
+after one stamped ahead, once this clock reaches its stamp.
 """
 
 from __future__ import annotations
@@ -86,6 +87,8 @@ def test_an_order_goes_only_while_the_record_is_fresh(age: timedelta | None, goe
     ((line,),) = (outcome.strategies,)
     assert (len(made.submits()), len(_stale(made))) == ((2, 0) if goes else (0, 1))
     if not goes:
+        stopped = "Find why its supervisor stopped" in _stale(made)[0]
+        assert stopped is (age is None or age > timedelta(0))
         # The decision's stored result says why, and nothing holds the next decision.
         assert line.end is StrategyEnd.OFF and "the retiring check" in line.reason
         assert not [k for k in made.store.blobs if "/halts/" in k or k.endswith("off.json")]
@@ -147,6 +150,7 @@ def test_the_bound_is_met_exactly_and_the_store_is_read_only_past_it() -> None:
         assert "30 minutes ago" in (age.stale(_tries) or "")  # type: ignore[arg-type]
     # One page for each time it goes stale, however many orders it refuses.
     assert len(records.asked) == 4 and len(paged) == 1
+    assert "Find why its supervisor stopped" in paged[0].reason
     records.ran_at = clock.at
     assert age.stale(_tries) is None  # type: ignore[arg-type]
     clock.at += MATCH_BOUND + STEP
@@ -175,14 +179,24 @@ def test_a_record_stamped_ahead_stops_orders_until_its_stamp_whatever_comes_betw
         clock,  # type: ignore[arg-type]
         paged.append,
     )
-    gone = []
+    whys = []
     for minutes in (0, 60, 178, 179, 210, 211):
         clock.at = ran + timedelta(minutes=minutes)
-        gone.append(age.stale(_tries) is None)  # type: ignore[arg-type]
-    assert gone == [False, False, False, True, True, False]
+        whys.append(age.stale(_tries))  # type: ignore[arg-type]
+    assert all("still to come" in str(why) for why in whys[:3])
+    assert whys[3:5] == [None, None] and "30 minutes ago" in str(whys[5])
     # One page for the record, at the start, though it stops orders twice.
     (page,) = paged
     assert "clock and the supervisor's agree and pass that time" in page.reason
+
+
+def test_the_next_sessions_record_replaces_one_stamped_ahead() -> None:
+    store, today = Memory(), datetime(2026, 12, 2, 15, 0, tzinfo=UTC)
+    for run, at in (("2026-12-01", today + timedelta(hours=2)), ("2026-12-02", today)):
+        made = MatchRecord(1, "shadow", run, 1, 0, 0, "nothing", at)
+        store.create(match_key("shadow", run, at), encode(made), "")
+    found = newest_match(store, "shadow", Mode.SHADOW, today.date())
+    assert found is not None and found.run == "2026-12-02"
 
 
 def test_one_stale_record_pages_once_though_the_plan_asks_more_of_it_than_the_order_does() -> None:
