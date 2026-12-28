@@ -131,8 +131,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BUILT = "ithildin-runtime:build"
 # The registry, pinned by the digest of its multi-platform index, from Amazon's public copy
-# of Docker's official images, since Docker Hub can refuse GitHub's runners (#792).
+# of Docker's official images, since Docker Hub can refuse GitHub's runners (#792). Amazon's
+# registry can refuse a runner too, and Google's copy then serves the same digest (#946).
 REGISTRY = "public.ecr.aws/docker/library/registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c"  # noqa: E501
+AMAZON, GOOGLE = "public.ecr.aws/docker/library/", "mirror.gcr.io/library/"
+# How Docker words a registry's 429: a limit on the address's data for the month, or on its
+# requests a second.
+REFUSED = ("Data limit exceeded", "Rate exceeded", "429 Too Many Requests")
 REPOSITORY = "localhost:5000/ithildin-runtime"
 # The release table's `ci` row asks these two, and the host's pages go to the third.
 TIME_SERVERS = ("192.0.2.1", "192.0.2.2")
@@ -287,6 +292,28 @@ class PushServer(threading.Thread):
 # Setting the runner up as the VM's provisioning step would
 
 
+def pull_registry() -> str:
+    """Pull the registry's image, and return the name it was pulled by.
+
+    A refusal is for this runner's address, so Google's copy is asked rather than Amazon
+    again. Any other failure ends the check, and so does a failure of Google's copy.
+    """
+    asked = sh("docker", "pull", "--quiet", REGISTRY, check=False)
+    if asked.returncode == 0:
+        return REGISTRY
+    if not any(words in asked.stderr for words in REFUSED):
+        raise CheckFailed(f"docker pull {REGISTRY} failed: {asked.stderr.strip()}")
+    copy = REGISTRY.replace(AMAZON, GOOGLE)
+    say(asked.stderr.strip())
+    say(f"::warning::Amazon's public registry refused this runner, so {copy} is pulled")
+    try:
+        sh("docker", "pull", "--quiet", copy)
+    except CheckFailed:
+        say(f"::error::Amazon's public registry refused this runner, and pulling {copy} failed too")
+        raise
+    return copy
+
+
 def registry_release() -> str:
     """Push the built image to a local registry, and return the digest it has there."""
     sh(
@@ -297,7 +324,7 @@ def registry_release() -> str:
         "registry",
         "--publish",
         "127.0.0.1:5000:5000",
-        REGISTRY,
+        pull_registry(),
     )
     wait(
         "the registry",

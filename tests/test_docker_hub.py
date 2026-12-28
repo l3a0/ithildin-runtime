@@ -28,7 +28,9 @@ the line. What these cannot see:
 - a Docker command with an option before its verb, such as `docker --config x pull`, or
   another tool, such as podman.
 
-No workflow here uses any of the last two today.
+No workflow here uses any of the last two today, apart from `scripts/base_fallback.sh`,
+whose `--build-context` names Google's copy of the base. `tests/test_registry_refusal.py`
+holds that name and its digest.
 """
 
 from __future__ import annotations
