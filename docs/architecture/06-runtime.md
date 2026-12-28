@@ -1237,6 +1237,8 @@ Each session is judged once, after its read after the close has stored a result,
 
 Where the supervisor was off for several sessions, each session it cannot measure counts toward the two. A row of such sessions holds one halt, however long it runs, and a session missed after a person cleared it raises another. Where it lost its own place too, such as after a rollback, they count as one and only the last is judged, because the check cannot tell how many it had already judged. The sample's cause can then be a later one's.
 
+A session judged late is also judged with what has arrived since: a trade the broker made after its close, a later close for a mark that was refused, or a fill no order explains. So the cause, or whether the session could be measured, can differ from what its own evening would have found. A fall that reached the limit still halts the strategy once a session can be measured, because each judging looks at every session of the sample.
+
 A strategy this release no longer runs states no cost terms, so its fall is not measured while it still holds a position. Its sample has ended, it sends no order, and the check pages each session and holds it.
 
 ##### What ends a sample
@@ -1278,11 +1280,11 @@ Each pass looks for ends in this order, and the first it finds is the sample's c
 2. What the journal shows of a later session.
 3. What stands now: a declared end, the decision path, and the caps.
 
-A pass that finds an order on its way to the broker writes no journal entry for that strategy's samples, and the next tick goes on from there. A session's `retired` halt takes no number in the journal, so it is written before any entry of that session, and another strategy's wait never holds it back. A session after one whose entry waits is judged on the pass that writes the entry, at most five minutes later. An order is on its way from its `intent` entry until its `sending` entry, and an entry written between the two would make execution give the order up. An `intent` more than five minutes old holds nothing back, because the process that wrote it has died.
+A pass that finds an order on its way to the broker writes no journal entry for that strategy's samples, and the next tick goes on from there. A session's `retired` halt takes no number in the journal, so it is written before any entry of that session, and another strategy's wait never holds it back. The halt for sessions that could not be measured comes after that entry, so it can wait with it. A session after one whose entry waits is judged on the pass that writes the entry, at most five minutes later. An order is on its way from its `intent` entry until its `sending` entry, and an entry written between the two would make execution give the order up. An `intent` more than five minutes old holds nothing back, because the process that wrote it has died.
 
 A pass can die between any two writes, so the next pass has to finish the rest without doing anything twice.
 
-1. The strategy's halt, whose key comes from the sample's opening. A second pass finds it already there.
+1. The strategy's `retired` halt, whose key comes from the sample's opening. A second pass finds it already there.
 2. The `sample_ended` entry, skipped where the journal already holds the end.
 3. The sample's `ended.json`, which [the promotion job reads](08-crosscutting-concepts.md#the-two-records-of-a-sample).
 4. The page.
@@ -1292,7 +1294,7 @@ A pass that dies between the page and the record pages once more. Once a run, th
 
 ##### What releases a retired strategy
 
-Only a newer registration's opening does. `ithildin halt clear` refuses the halt. Once the newer sample's first session has come, the supervisor journals a `clear` of the halt, naming the person who opened that sample. On an account whose caps set `release_needs_blob`, as live's do, that `clear` alone releases nothing. There the owner runs `ithildin halt clear` after it, which then stores the owner's release, so switching the strategy back on stays the owner's.
+Only the first session of a newer registration's sample does. `ithildin halt clear` refuses the halt. Once the newer sample's first session has come, the supervisor journals a `clear` of the halt, naming the person who opened that sample. On an account whose caps set `release_needs_blob`, as live's do, that `clear` alone releases nothing. There the owner runs `ithildin halt clear` after it, which then stores the owner's release, so switching the strategy back on stays the owner's.
 
 ##### What the check leaves undone
 
@@ -1312,17 +1314,18 @@ The supervisor runs both checks, so a supervisor that died leaves nothing to sto
 | At most twenty-five minutes old | Plans | Sends |
 | Over twenty-five and at most thirty minutes old | Refuses each strategy's new orders | Sends |
 | Over thirty minutes old, `MATCH_BOUND`, or none in the fourteen days before | Refuses each strategy's new orders | Refuses the order |
+| Stamped more than a minute ahead of this machine's clock | Refuses each strategy's new orders | Refuses the order |
 | One that cannot be read | Halts the decision | Halts the decision |
 
-The plan asks for five minutes more, `PLAN_MARGIN`, because a pair's second order can go minutes after its first. Without them a record could go stale between the two and leave half a pair. A record stamped more than a minute ahead of this machine's clock was written while one of two clocks was wrong, so execution passes over it and asks the newest of the rest, until its own clock reaches that stamp. The price is that such a record can then stand, for thirty minutes, for a supervisor that has died since. The decision's stored result says why each order was refused.
+The plan asks for five minutes more, `PLAN_MARGIN`, because a pair's second order can go minutes after its first. Without them a record could go stale between the two and leave half a pair. A record stamped ahead says that one of two clocks is wrong, so its age is not known. The decision's stored result says why each order was refused.
 
-Execution pages once for each record that goes stale. It stores no halt and cancels nothing, so orders go again as soon as the supervisor records a run. A limit on how many times a session that may happen waits, because it has never happened yet. The price is that a dead supervisor also refuses an order that would close a position. A backtest and a replay read no record, because no supervisor runs beside them.
+Execution pages once for each record that goes stale. It stores no halt and cancels nothing, so orders go again as soon as the supervisor records a run, or, after a record stamped ahead, once this machine's clock passes that stamp. Until then a correct record of the same run does not replace the one stamped ahead, because the newest is the one stamped last. So a supervisor whose clock ran three hours fast stops orders for up to three hours after it is put right, and execution's page says so at the start. From that stamp the record stands for thirty minutes, even where the supervisor has died since. A limit on how many times a session that may happen waits, because it has never happened yet. The price is that a dead supervisor also refuses an order that would close a position. A backtest and a replay read no record, because no supervisor runs beside them.
 
 #### When the match cannot run
 
 1. The supervisor alarms once as the fault starts, and tries again on each tick. While the match cannot run, a request lost without a record halts nothing.
 2. The run's stop waits for a match run at or after thirty minutes past the close. A match that has not run since then by an hour after the close stalls the run, so the next session's start holds every strategy. It also waits until the retiring check has judged the session of each strategy with a sample, under the same hour. A run that finished counts even where a request still in flight held its position, since the supervisor's own deadlines bound that request and the next process goes on from the record.
-3. Monitoring reads the newest record's age at each decision and ping-only entry, in `monitoring/jobs.py`, and pages once a record is older than thirty minutes, `MATCH_BOUND`, or is missing or unreadable.
+3. Monitoring reads the newest record's age at each decision and ping-only entry, in `monitoring/jobs.py`, and pages once a record is older than thirty minutes, `MATCH_BOUND`, or is missing or unreadable. It pages nothing for a record stamped ahead, which execution does.
 
 The price of the stop's wait is a run that ends about twenty-five minutes later each session, while a lost request pages the same evening.
 

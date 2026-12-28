@@ -97,7 +97,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
 from .codec import CodecError, decode
-from .keys import match_key, match_keys, match_prefix, run_part
+from .keys import match_keys, match_prefix, run_part
 from .ports import BlobStore
 from .records import Mode, _Record
 from .sessions import BeforeClose, SessionTable, load_sessions, to_utc
@@ -370,22 +370,16 @@ class MatchRecord(_Record):
     ran_at: datetime
 
 
-def newest_match(
-    store: BlobStore, deployment: str, mode: Mode, today: date, by: datetime | None = None
-) -> MatchRecord | None:
+def newest_match(store: BlobStore, deployment: str, mode: Mode, today: date) -> MatchRecord | None:
     """The newest match record of the run of `today`, or of one up to `MATCH_LOOK_BACK` before.
 
     It reads each day's run from `today` back, and stops at the first that holds
-    a record. With `by`, it passes over a record stamped after that time. A
-    store's error, and a record that is not one, are raised.
+    a record. A store's error, and a record that is not one, are raised.
     """
     day = today
     while day >= today - MATCH_LOOK_BACK:
-        run = run_part(mode, day, day)
-        prefix = match_prefix(deployment, run)
+        prefix = match_prefix(deployment, run_part(mode, day, day))
         keys = match_keys(store.list(prefix, None), prefix)
-        if by is not None:
-            keys = [key for key in keys if key <= match_key(deployment, run, by)]
         if keys:
             return decode(store.get(keys[-1]), MatchRecord)
         day -= timedelta(days=1)

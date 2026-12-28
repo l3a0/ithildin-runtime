@@ -85,6 +85,7 @@ from ithildinruntime.core import (
 from ithildinruntime.journal import (
     ClearEntry,
     Journal,
+    Record,
     SampleEndedEntry,
     SampleOpenedEntry,
     SendingEntry,
@@ -104,7 +105,7 @@ from ithildinruntime.runtime.supervisor.alarms import (
     raised,
 )
 from ithildinruntime.runtime.supervisor.match import Match
-from ithildinruntime.runtime.supervisor.retiring import NOTHING, _Waits
+from ithildinruntime.runtime.supervisor.retiring import NOTHING
 from tests.support import gates
 from tests.support.journals import (
     ACCOUNT,
@@ -934,11 +935,51 @@ def test_3_a_session_that_held_nothing_needs_no_read_for_a_later_ones_shares(
     assert sample.state.unmeasured == 0 and sample.paged() == []
 
 
-def test_3_a_place_lost_stays_lost_until_a_session_is_judged(sample: Sample) -> None:
+def test_3_shares_sold_since_still_need_the_read_after_the_close_they_were_held_at(
+    sample: Sample,
+) -> None:
     sample.play(DAYS[0], 1000, 1)
+    sample.plan(DAYS[1])
+    sample.snapshot(DAYS[1], 1000)
+    sample.trade(DAYS[1], 0, 1000)
+    _missed(sample, DAYS[2], 1000, -1)
+    sample.start(DAYS[3])
+    (page,) = sample.paged(RETIRE_MISSED)
+    assert DAYS[1].isoformat() in page and "stored no result" in page
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["on its evening", "missed"])
+def test_3_an_order_of_a_later_session_asks_for_no_earlier_read(sample: Sample, late: bool) -> None:
+    sample.play(DAYS[0], 1000)
+    for day in DAYS[1:3]:
+        if not late:
+            sample.start(day)
+        sample.plan(day)
+        sample.snapshot(day, 1000)
+        if day == DAYS[2]:
+            order = planned(1, 1, at=sample.decided(day))
+            sample.place += 1
+            sample.send(order, sample.decide(day, order), sample.decided(day))
+        else:
+            sample.trade(day, 0, 1000)
+        sample.after_close(day, halt="no answer")
+        if not late:
+            sample.tick(day)
+    sample.start(DAYS[3])
+    # Only the order's own session needed the read, so one session was not measured.
+    assert sample.state.unmeasured == 1 and sample.halts() == []
+
+
+def _loses_its_place(sample: Sample) -> None:
+    """Each match record holds an older release's text, as after a rollback."""
     for key in [k for k in sample.store.blobs if "/match/" in k]:
         old = decode(sample.store.blobs[key], MatchRecord)
         sample.store.blobs[key] = encode(replace(old, retiring="nothing: an older release"))
+
+
+def test_3_a_place_lost_stays_lost_until_a_session_is_judged(sample: Sample) -> None:
+    sample.play(DAYS[0], 1000, 1)
+    _loses_its_place(sample)
     live = sample.match(DAYS[4])
     sample.at = SESSIONS.session(DAYS[4]).close - timedelta(hours=6)
     judged, live._retiring._judge_one = live._retiring._judge_one, _unanswered
@@ -1118,19 +1159,20 @@ def _hand_over(sample: Sample) -> None:
 
 def test_3_one_strategys_wait_holds_back_no_other_strategys_halt(sample: Sample) -> None:
     sample.strategies = (CONFIG, replace(CONFIG, name=OTHER))
+    _retired(sample)
+    sample.at += timedelta(hours=1)
+    sample.opened = sample.open("chan-2", DAYS[2])
     _hand_over(sample)
-    live = sample.match(DAYS[0])
-    judged = live._retiring._sample
-
-    def waits(view: object, seq: int, opened: SampleOpenedEntry, until: date) -> object:
-        if opened.strategy == CHAN:
-            raise _Waits
-        return judged(view, seq, opened, until)
-
-    live._retiring._sample = waits
-    sample.at = SESSIONS.session(DAYS[0]).close - timedelta(hours=6)
+    sample.at = SESSIONS.session(DAYS[2]).close - timedelta(hours=6)
+    _on_its_way(sample, DAYS[2])
+    live = sample.match(DAYS[2])
     live.run(record=True)
-    assert sample.store.list(strategy_halts_prefix(ACCOUNT, OTHER), None) and live.owes
+    # The first strategy's `clear` waits for the order, and the other's halt is stored.
+    assert sample.journal.view().clears == {} and live.owes
+    assert sample.store.list(strategy_halts_prefix(ACCOUNT, OTHER), None)
+    sample.at += timedelta(minutes=5, seconds=1)
+    live.run(record=True)
+    assert len(sample.journal.view().clears) == 1
 
 
 @pytest.mark.parametrize("same", [False, True], ids=["another entry", "the same end"])
@@ -1140,18 +1182,54 @@ def test_9_an_entry_another_writer_beat_is_viewed_again_and_never_written_twice(
     live = sample.match(DAYS[0])
     sample.at = SESSIONS.session(DAYS[0]).close - timedelta(hours=6)
     sample.write_caps(replace(sample.caps, max_gross=Decimal(1001)))
-    beat: list[int] = []
-
-    def between(view: object) -> bool:
-        # Asked after the view and before the write, which is where another writer can land.
-        if not beat:
-            ended = SampleEndedEntry(sample.opened, "raised_limit", "another process's")
-            beat.append(add(sample.journal, ended if same else read(sample.at), sample.at))
-        return False
-
-    live._retiring._sending = between
+    ended = SampleEndedEntry(sample.opened, "raised_limit", "another process's")
+    beat = _beaten(sample, ended if same else read(sample.at))
     live.run(record=True)
     assert beat and [one.cause for one in sample.ends()] == ["raised_limit"]
+
+
+def test_9_an_earlier_samples_end_gets_its_record_from_a_check_that_lost_its_place(
+    sample: Sample,
+) -> None:
+    _retired(sample)
+    (key,) = [one for one in sample.store.blobs if one.endswith("/ended.json")]
+    del sample.store.blobs[key]
+    _loses_its_place(sample)
+    sample.at += timedelta(hours=1)
+    sample.open("chan-2", DAYS[2])
+    sample.start(DAYS[2])
+    assert key in sample.store.blobs
+
+
+def test_9_a_clear_another_supervisor_wrote_first_is_not_written_twice(sample: Sample) -> None:
+    firing = _retired(sample)
+    sample.at += timedelta(hours=1)
+    sample.open("chan-2", DAYS[2])
+    live = sample.match(DAYS[2])
+    sample.at = SESSIONS.session(DAYS[2]).close - timedelta(hours=6)
+    beat = _beaten(sample, ClearEntry(firing, None, "another process's", BY))
+    live.run(record=True)
+    assert beat and _clears(sample) == [firing]
+
+
+def _clears(sample: Sample) -> list[object]:
+    entries = [one.body for one in sample.journal.read()]
+    return [body["firing"] for body in entries if body["kind"] == "clear"]
+
+
+def _beaten(sample: Sample, entry: Record) -> list[int]:
+    """Another writer's `entry` takes the number of the next one the check writes."""
+    beat: list[int] = []
+    create = sample.store.create
+
+    def create_after(key: str, data: bytes, sha256: str) -> str:
+        if key.startswith("journal/") and not beat:
+            beat.append(0)
+            beat[0] = add(sample.journal, entry, sample.at)
+        return create(key, data, sha256)
+
+    sample.store.create = create_after  # type: ignore[method-assign]
+    return beat
 
 
 @pytest.mark.parametrize("bound", ["registered", "most_trades"])
@@ -1377,6 +1455,25 @@ def test_6_a_raise_an_earlier_sample_traded_under_ends_a_newer_one_only_once_use
     assert [one.cause for one in sample.ends()] == ["raised_limit"] * 2
 
 
+def test_6_a_raise_read_before_the_opening_dates_from_its_first_use_after_it(
+    tmp_path: Path,
+) -> None:
+    made = Sample(tmp_path, registered=60, least_trades=1, most_trades=60)
+    low, high = made.caps, replace(made.caps, max_gross=Decimal(2000))
+    made.caps = high
+    made.play(DAYS[0], 1000, 1)
+    made.play(DAYS[1], 1000, -1)
+    made.caps = low
+    made.at += timedelta(hours=1)
+    made.open("chan-2", DAYS[2], registered=1, least_trades=1, most_trades=60)
+    made.play(DAYS[2], 1000, 1)
+    _missed(made, DAYS[3], 1000, -1)
+    made.caps = high
+    _missed(made, DAYS[4], 1000, 1)
+    made.start(DAYS[5])
+    assert [one.cause for one in made.ends()] == ["raised_limit", "registered_size"]
+
+
 def test_6_a_caps_blob_that_cannot_be_read_ends_nothing(sample: Sample) -> None:
     sample.store.blobs[caps_key(ACCOUNT)] = b"{"
     sample.start(DAYS[0])
@@ -1557,6 +1654,41 @@ def test_10_a_newer_registrations_opening_releases_the_retired_halt_once(
     assert sample.state.registration == "chan-2" and sample.state.fall is None
     test = ReleaseTest(find_in(sample.store.get), ACCOUNT, sample.journal.view().clears)
     assert test.released(firing) is not needs
+
+
+def test_10_a_newer_samples_own_fall_is_halted_before_the_last_halt_is_cleared(
+    sample: Sample,
+) -> None:
+    _retired(sample)
+    sample.at += timedelta(hours=1)
+    sample.open("chan-2", DAYS[2])
+    _missed(sample, DAYS[2], 1000, 1)
+    _missed(sample, DAYS[3], 1000 - LIMIT)
+    live = sample.match(DAYS[4])
+    sample.at = SESSIONS.session(DAYS[4]).close - timedelta(hours=6)
+    sample.store.refused = "journal/"
+    with pytest.raises(StoreUnavailable):
+        live.run(record=True)
+    assert len(sample.halts(RETIRED)) == 2 and _clears(sample) == []
+
+
+@pytest.mark.parametrize("refused", ["/match/", "/ended.json"])
+def test_10_a_kill_after_the_clear_raises_no_second_halt(sample: Sample, refused: str) -> None:
+    """The last session of the ended sample was missed and fell to the limit."""
+    _asks_for_a_release(sample, False)
+    sample.play(DAYS[0], 1000, 1)
+    _missed(sample, DAYS[1], 1000 - LIMIT)
+    sample.at += timedelta(hours=1)
+    add(sample.journal, SampleEndedEntry(sample.opened, "declared", "the owner's"), sample.at)
+    sample.open("chan-2", DAYS[2])
+    live = sample.match(DAYS[2])
+    sample.at = SESSIONS.session(DAYS[2]).close - timedelta(hours=6)
+    sample.store.refused = refused
+    with pytest.raises((Halt, StoreUnavailable)):
+        live.run(record=True)
+    sample.store.refused = None
+    sample.start(DAYS[2])
+    assert len(_clears(sample)) == 1 and len(sample.halts(RETIRED)) == 1
 
 
 def test_10_the_new_sample_starts_from_nothing_and_can_retire_again(sample: Sample) -> None:

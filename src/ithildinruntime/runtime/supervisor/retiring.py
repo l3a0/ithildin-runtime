@@ -37,15 +37,16 @@ nobody judged is judged before the newer one starts.
 **When a session is judged.** Today's is judged once the read after its close has
 stored a result, so that day's fills are in, and the run does not stop before. An
 earlier one nobody judged is judged at the next start, before any worker is
-released. A session is not measured where an input is missing: a mark, the read
-after the close, the registration, a cost term, or a journal that holds a fill
-unmatched or in dispute. It pages, and `RETIRING_MISSES` in a row halt the strategy.
+released unless a journal entry has to wait. A session is not measured where an input
+is missing: a mark, the read after the close, the registration, a cost term, or a
+journal that holds a fill unmatched or in dispute. It pages, and `RETIRING_MISSES` in
+a row halt the strategy.
 A strategy that holds nothing and has no order working needs no read after the close.
 
-**Every write can be made twice.** The halt comes first, then the
+**Every write can be made twice.** The retired halt comes first, then the
 `sample_ended` entry, then `ended.json`, then the page, and last the record that
 says the session was judged. A pass that stops between two of them leaves the next
-to do what is missing: the halt's key comes from the opening alone, an end the
+to do what is missing: that halt's key comes from the opening alone, an end the
 journal holds is not written again, and only the record says what has paged. So a
 pass that dies between a page and its record pages once more. A journal entry waits
 while an order is on its way to the broker, since an entry then would stop that order.
@@ -658,11 +659,16 @@ class Retiring:
             retired = any(day.fall >= limit for day in result.days)
         else:
             state = replace(state, unmeasured=state.unmeasured + 1, why=found)
-        if retired:
+        cleared = any(
+            is_retired_firing(firing) and self._raised_by(firing, state.opened)
+            for firing in view.clears
+        )
+        if retired and not cleared:
             # The key comes from the opening's own time, so each pass finds the one halt it raised.
+            # A pass that died after a newer sample's `clear` of it raises no second one.
             at = self._built_at(state.opened)
             self._halt(view, strategy, RETIRED, _fell(state), at)
-        if cause is not None and cause[0] <= last and self._open(view, state.opened):
+        if cause is not None and cause[0] <= last:
             view = self._end(view, state.opened, *cause[1:])
         if retired:
             view, state = self._retire(view, state, opened)
@@ -670,7 +676,7 @@ class Retiring:
             if (end := _size_reached(registration, state)) is not None:
                 view = self._end(view, state.opened, *end)
         # A lost registration has halted and paged already. Of several sessions missed in one
-        # pass, the one that reaches the number pages and the last one does, and no other.
+        # pass, each up to the number in a row pages and the last one does, and no other.
         if found is not None and registration is not None:
             if state.unmeasured <= RETIRING_MISSES or last == known:
                 self._unmeasured(view, state, strategy)
@@ -803,7 +809,7 @@ class Retiring:
             one: exact_total(f"the shares of {one}", (shares.get(one, _ZERO), *later.get(one, ())))
             for one in {*shares, *later}
         }
-        if any(held.values()) or self._working(view, strategy):
+        if any(held.values()) or self._working(view, strategy, last):
             self._read_after(last)
         marks = _Marks(
             known,
@@ -836,10 +842,12 @@ class Retiring:
         shares = view.book.positions_by_strategy.get(strategy, {})
         return any(shares.values()) or self._working(view, strategy)
 
-    def _working(self, view: View, strategy: str) -> bool:
-        """Whether an order of the strategy's has left and not ended."""
+    def _working(self, view: View, strategy: str, last: date = date.max) -> bool:
+        """Whether an order of the strategy's has left and not ended, of those up to `last`."""
         return any(
-            order.intent.strategy == strategy and order.state not in NOT_SENT
+            order.intent.strategy == strategy
+            and order.state not in NOT_SENT
+            and self._sessions.opened_by(self._built_at(order.entries[0].seq)).day <= last
             for order in view.live.values()
         )
 
@@ -950,7 +958,7 @@ class Retiring:
         return (
             f"{reached}. A halt holds {strategy}, so it sends no new order, "
             f"and it keeps its position. {self._book(strategy)}. `ithildin halt clear` refuses "
-            "this halt, and only the opening of a newer registration's sample ends it"
+            "this halt, and only the first session of a newer registration's sample ends it"
         )
 
     # A newer sample's release of an earlier one's retired halt

@@ -8,7 +8,7 @@ before the plan, before the gate and before the broker call. One exactly
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -42,13 +42,13 @@ class Records:
 
     ran_at: datetime | None
     error: Exception | None = None
-    asked: list[datetime] = field(default_factory=list)
+    asked: list[date] = field(default_factory=list)
 
-    def __call__(self, by: datetime) -> MatchRecord | None:
-        self.asked.append(by)
+    def __call__(self, day: date) -> MatchRecord | None:
+        self.asked.append(day)
         if self.error is not None:
             raise self.error
-        if self.ran_at is None or self.ran_at > by:
+        if self.ran_at is None:
             return None
         return MatchRecord(1, "shadow", "2026-12-01", 1, 0, 0, "nothing", self.ran_at)
 
@@ -152,8 +152,10 @@ def test_the_bound_is_met_exactly_and_the_store_is_read_only_past_it() -> None:
     clock.at += MATCH_BOUND + STEP
     assert age.stale(_tries) is not None and len(paged) == 2  # type: ignore[arg-type]
     records.ran_at = clock.at + timedelta(hours=1)
-    assert "have no record" in (age.stale(_tries) or "")  # type: ignore[arg-type]
-    assert len(paged) == 3 and "its clock or this one is wrong" in paged[2].reason
+    assert "still to come" in (age.stale(_tries) or "")  # type: ignore[arg-type]
+    assert (
+        len(paged) == 3 and "clock and the supervisor's agree and pass that time" in paged[2].reason
+    )
     # A clock set back leaves the record already read ahead of it.
     records.ran_at = clock.at
     assert age.stale(_tries) is None  # type: ignore[arg-type]
@@ -161,32 +163,26 @@ def test_the_bound_is_met_exactly_and_the_store_is_read_only_past_it() -> None:
     assert age.stale(_tries) is not None  # type: ignore[arg-type]
 
 
-def test_a_record_stamped_ahead_is_passed_over_for_the_newest_of_the_rest() -> None:
-    store, at = Memory(), datetime(2026, 12, 1, 19, 40, tzinfo=UTC)
-    run = "2026-12-01"
-    for ran in (at - 2 * STEP, at - STEP, at + timedelta(hours=3)):
-        made = MatchRecord(1, "shadow", run, 1, 0, 0, "nothing", ran)
-        store.create(match_key("shadow", run, ran), encode(made), "")
-    found = newest_match(store, "shadow", Mode.SHADOW, at.date(), at)
-    assert found is not None and found.ran_at == at - STEP
-    newest = newest_match(store, "shadow", Mode.SHADOW, at.date())
-    assert newest is not None and newest.ran_at == at + timedelta(hours=3)
-    assert newest_match(store, "shadow", Mode.SHADOW, at.date(), at - timedelta(hours=1)) is None
-
-
-def test_orders_go_on_the_newest_correct_record_beside_one_stamped_ahead() -> None:
-    store, at = Memory(), datetime(2026, 12, 1, 19, 40, tzinfo=UTC)
-    run = "2026-12-01"
-    for ran in (at - timedelta(minutes=5), at + timedelta(minutes=5)):
-        made = MatchRecord(1, "shadow", run, 1, 0, 0, "nothing", ran)
-        store.create(match_key("shadow", run, ran), encode(made), "")
-    paged: list[object] = []
+def test_a_record_stamped_ahead_stops_orders_until_its_stamp_whatever_comes_between() -> None:
+    store, ran = Memory(), datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
+    ahead, run = ran + timedelta(hours=3), "2026-12-01"
+    for at in (ahead, ran, ran + timedelta(hours=1)):
+        made = MatchRecord(1, "shadow", run, 1, 0, 0, "nothing", at)
+        store.create(match_key("shadow", run, at), encode(made), "")
+    clock, paged = _Clock(ran), []
     age = MatchAge(
-        lambda by: newest_match(store, "shadow", Mode.SHADOW, by.date(), by),
-        _Clock(at),  # type: ignore[arg-type]
+        lambda day: newest_match(store, "shadow", Mode.SHADOW, day),
+        clock,  # type: ignore[arg-type]
         paged.append,
     )
-    assert age.stale(_tries) is None and paged == []  # type: ignore[arg-type]
+    gone = []
+    for minutes in (0, 60, 178, 179, 210, 211):
+        clock.at = ran + timedelta(minutes=minutes)
+        gone.append(age.stale(_tries) is None)  # type: ignore[arg-type]
+    assert gone == [False, False, False, True, True, False]
+    # One page for the record, at the start, though it stops orders twice.
+    (page,) = paged
+    assert "clock and the supervisor's agree and pass that time" in page.reason
 
 
 def test_one_stale_record_pages_once_though_the_plan_asks_more_of_it_than_the_order_does() -> None:
@@ -256,6 +252,6 @@ def test_the_entry_point_hands_execution_the_record_of_its_deployment(
     if not measured:
         assert seen["matched"] is None
         return
-    by = datetime(2026, 11, 25, 19, 40, tzinfo=UTC)
-    seen["matched"](by)
-    assert asked == [(worker.store, worker.deployment, worker.mode, by.date(), by)]
+    day = date(2026, 11, 25)
+    seen["matched"](day)
+    assert asked == [(worker.store, worker.deployment, worker.mode, day)]

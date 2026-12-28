@@ -131,5 +131,5 @@ def read_retiring(text: str) -> tuple[SampleState, ...]:
 
 def is_retired_firing(firing: str) -> bool:
     """Whether a strategy halt's id, `<strategy>/<name>`, is one the retiring check raised at its
-    limit, which only a newer registration's opening ends."""
+    limit, which only the first session of a newer registration's sample ends."""
     return firing.rpartition("/")[2].startswith(_RETIRED)
