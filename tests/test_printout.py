@@ -23,6 +23,8 @@ says.
 5. The seventh and eighth read the source for a `getfixturevalue` call, which is
    made as a test runs and so is not collected. Each call must name a fixture in
    `AT_RUN_TIME`, by a literal.
+6. The ninth checks pytest's own printout, the one no test moved, against
+   `SLOWEST_RUN` and ci.yml, by the same arithmetic as the third.
 """
 
 from __future__ import annotations
@@ -71,8 +73,9 @@ SLOWEST = 1_120.85
 # The latest moment a test in each CI job that builds a long fixture sets one up,
 # in seconds into the job's pytest step.
 LATEST_SETUP = {
-    # xdist's default `--loadscope-reorder` hands out the largest unit first, and the
-    # replication group is the only unit with more than one test. So its first test
+    # xdist's default `--loadscope-reorder` hands out the largest units first, one to each
+    # worker. The replication group is the second largest, after the `later` group of
+    # `tests/test_research_later.py`, so with two workers or more its first test
     # asks for `replicated` once the workers start, which took 32 seconds in each of the
     # job's first three arm64 runs, such as run 52394534028, and `every_session` is set up,
     # which took 30 to 38 seconds in #298's review. That holds while each test in this job
@@ -86,9 +89,13 @@ LATEST_SETUP = {
     # is when the next one asked. On arm64 the last asked 655 seconds into the step on run
     # 52378682554, the first there, and 526 on run 52383707299. On x64, over the 25
     # successful runs before those, it asked 820 seconds in at most, on run 52327937152.
-    # Two arm64 runs give little spread, so the bound sits above the slowest of the 27.
+    # Over the first six arm64 runs it asked 390 to 655 seconds in, so the bound sits above
+    # the slowest run on either.
     "replication": 15 * 60,
 }
+# The slowest of the first four arm64 runs of each job here, in seconds from the job's
+# start. A test that uses no long fixture can start as late as the end of such a run.
+SLOWEST_RUN = {"test": 13.0 * 60, "slow-data": 3.5 * 60}
 
 MOVED = """\
 import time
@@ -500,7 +507,7 @@ def test_the_bounded_jobs_are_every_job_that_selects_a_test_using_a_long_fixture
     assert set().union(*(jobs for jobs, _ in found.values())) == set(LATEST_SETUP), found
     outside = outside_the_group(found)
     assert not outside, f"set up outside the replication group in the test job: {outside}"
-    # xdist keeps a group on one worker, and hands the largest unit out first, only
+    # xdist keeps a group on one worker, and hands the largest units out first, only
     # under a scope's distribution, which `--dist loadgroup` asks for.
     (_, arguments, _) = split.jobs()["test"]
     assert "-n" in arguments, arguments
@@ -545,3 +552,12 @@ def test_a_run_time_ask_outside_the_quick_fixtures_is_refused(tmp_path: Path) ->
         encoding="utf-8",
     )
     assert asked_at_run_time(tmp_path) == [f"test_asks.py:{n}" for n in (5, 6, 7, 8)]
+
+
+def test_a_hang_at_the_end_of_a_run_prints_before_the_job_ends() -> None:
+    pytests = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["pytest"]
+    timeout = pytests["ini_options"]["faulthandler_timeout"]
+    jobs = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]
+    for name, ran in SLOWEST_RUN.items():
+        ceiling = jobs[name]["timeout-minutes"] * 60
+        assert ran + timeout <= ceiling - 60, f"a hang in {name} prints {ran + timeout}s in"
