@@ -80,9 +80,10 @@ class LonePair(NamedTuple):
     `first_order` is the client order id of its first leg. `first_fill` is the
     earliest time of any leg's fill, the broker's own or the platform's read of
     it where that is earlier, so a time stamped ahead of the clock holds back
-    no alarm. `first_read` is when the platform first read one. Both are `None`
-    where the journal holds no fill row of the pair. `said` names each leg, its
-    filled and asked shares and its state, and the net exposure.
+    no alarm. `first_read` and `last_read` are when the platform first and last
+    read one. All three are `None` where the journal holds no fill row of the
+    pair. `said` names each leg, its filled and asked shares and its state, and
+    the net exposure.
     """
 
     strategy: str
@@ -90,6 +91,7 @@ class LonePair(NamedTuple):
     first_order: str
     first_fill: datetime | None
     first_read: datetime | None
+    last_read: datetime | None
     said: str
 
 
@@ -152,6 +154,7 @@ def lone_pairs(view: View, planned: Iterable[tuple[DecisionEntry, OrderIntent]])
                 first_order=legs[0].client_order_id,
                 first_fill=min((min(f.at, f.received_at) for f in fills), default=None),
                 first_read=min((f.received_at for f in fills), default=None),
+                last_read=max((f.received_at for f in fills), default=None),
                 said=f"{'; '.join(said)}, a net exposure of {_exposure(fills)} at its fill prices",
             )
         )
@@ -161,10 +164,11 @@ def lone_pairs(view: View, planned: Iterable[tuple[DecisionEntry, OrderIntent]])
 def timed_pairs(view: View, session: Session) -> list[LonePair]:
     """Each lone pair the timed check judges in `session`, in the journal's order.
 
-    They are the session's own, and any of an earlier session whose first fill
-    the platform read `LONE_LEG_MOST` or more past the close before `session`.
-    A read after the close that the broker did not answer leaves its fills to
-    a later one, when the check of their own session may have ended.
+    They are the session's own, and any of an earlier session with a fill the
+    platform read `LONE_LEG_MOST` or more past the close before `session`. A
+    read after the close that the broker did not answer leaves its fills to a
+    later one, when the check of their own session may have ended. One such
+    fill can also leave lone a pair whose legs had filled the same share.
     """
     sessions = load_sessions()
     since = sessions.before(session.day).close + LONE_LEG_MOST
@@ -173,7 +177,7 @@ def timed_pairs(view: View, session: Session) -> list[LonePair]:
         pair
         for pair in lone_pairs(view, planned)
         if sessions.opened_by(pair.decision_at).day == session.day
-        or (pair.first_read is not None and pair.first_read >= since)
+        or (pair.last_read is not None and pair.last_read >= since)
     ]
 
 

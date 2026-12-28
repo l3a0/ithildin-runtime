@@ -313,7 +313,8 @@ class Storage:
 
         Execution's store breaker counts by it, once per call and never per
         try. A `Conflict`, the race of two conditional writes, counts nowhere,
-        since two instances write one journal all day.
+        since two instances write one journal all day, and neither does a quiet
+        `keep`.
         """
         self._count = count
 

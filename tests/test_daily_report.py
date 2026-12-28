@@ -610,6 +610,42 @@ def test_a_shadow_worker_runs_the_report_and_pages_a_late_one(world: World) -> N
     ]
 
 
+@pytest.mark.parametrize(
+    ("mode", "jobs"),
+    [
+        (Mode.SHADOW, ["ReportJob", "MatchJob", "LoneLegJob", "ReplayJob"]),
+        (Mode.PAPER, ["ReportJob", "MatchJob", "LoneLegJob", "ReplayJob"]),
+        (Mode.LIVE, ["ReportJob", "MatchJob", "LoneLegJob"]),
+        (Mode.BACKTEST, []),
+    ],
+)
+def test_the_jobs_whose_age_monitoring_reads_in_each_mode(
+    world: World, monkeypatch: pytest.MonkeyPatch, mode: Mode, jobs: list[str]
+) -> None:
+    from ithildinruntime.runtime import monitoring_worker
+
+    read, ages = list[str](), monitoring_worker.JobAges
+
+    def spy(aged: list, **kwargs: object) -> object:
+        read.extend(type(job).__name__ for job in aged)
+        return ages(aged, **kwargs)
+
+    monkeypatch.setattr(monitoring_worker, "JobAges", spy)
+    monitoring_worker.MonitoringWorker(
+        mode=mode,
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        timer=world.timer,
+        clock=None,
+        plan=plan_of(MONDAY),
+        deployment=DEPLOYMENT,
+        table=TABLE,
+        record=world.lines.append,
+    )
+    assert read == jobs
+
+
 def test_a_shadow_workers_ping_only_entry_pages_a_late_report(world: World) -> None:
     from ithildinruntime.runtime.monitoring_worker import MonitoringWorker
 

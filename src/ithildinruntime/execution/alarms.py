@@ -308,10 +308,9 @@ LONE_LEG_STANDS = Kind(
     "A lone leg a written time after its pair's first fill",
     step=(
         f"{READ_REASON}. It names each leg. The platform halted nothing and sent nothing for it. "
-        "Trade neither leg by hand at the broker's console, because the strategy's next "
-        "decision plans from what the account holds. A halt with a page of its own holds that "
-        "decision while it stands. None follows with the kill switch pulled, or with the strategy "
-        "off and not closing what a broker's own trade left, so the owner then decides"
+        "Trade neither leg by hand where the strategy's next decision will trade, because that "
+        "decision plans from what the account holds. Where it will not, as for a strategy that is "
+        "off or halted, the owner decides"
     ),
 )
 LONE_LEG_UNTIMED = Kind(

@@ -409,8 +409,7 @@ class LoneLegJob:
             f"{run}-close",
             f"execution's timed lone-leg check of {run} last ran at "
             f"{found.ran_at:%Y-%m-%dT%H:%M}Z, and a leg filled at that session's close could come "
-            f"due as late as {due:%Y-%m-%dT%H:%M}Z, so the check judged no lone leg of it after "
-            "its last run",
+            f"due as late as {due:%Y-%m-%dT%H:%M}Z, and that session holds no later record",
         )
 
     def _last(self, run: str) -> LoneLegRun | Late | None:

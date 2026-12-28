@@ -790,6 +790,34 @@ def test_the_worker_runs_the_lone_leg_check_on_its_own_run_and_a_backtest_runs_n
     assert [k for k in world.store.blobs if k.startswith(prefix)]
 
 
+def test_the_lone_leg_check_waits_for_the_loop_and_stops_with_the_process(case: Case) -> None:
+    case.opened()
+    worker = case.worker(Mode.SHADOW)
+    ran = list[str]()
+
+    class _Check:
+        def run(self, wait: Callable[[float], bool]) -> None:
+            ran.append("ran")
+
+    worker._lone_leg = _Check()  # type: ignore[assignment]
+    ending, asked = threading.Event(), list[float]()
+
+    class _Slow:
+        def wait_started(self, seconds: float) -> bool:
+            asked.append(seconds)
+            assert ran == []
+            return len(asked) == 3
+
+    worker._lone_legs(_Slow(), ending)  # type: ignore[arg-type]
+    assert (len(asked), ran) == (3, ["ran"])
+    # A process that ends before its loop started runs no check.
+    asked.clear()
+    ran.clear()
+    ending.set()
+    worker._lone_legs(_Slow(), ending)  # type: ignore[arg-type]
+    assert (len(asked), ran) == (1, [])
+
+
 def test_the_shadow_worker_hands_only_its_kill_switch_a_builder_no_drill_blob_halts(
     case: Case,
 ) -> None:

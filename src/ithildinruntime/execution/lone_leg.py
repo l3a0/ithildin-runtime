@@ -20,10 +20,10 @@ One run goes in these steps.
    filled the same share. One that still stands its written time after its
    first fill pages once in a process. The time comes from the journal, so a
    restart does not start it again, and neither does a later fill. Before the
-   open the session is the one before, so a fill journaled after that session's
-   run stopped is judged too, and a pair still lone pages again from each
-   process started before the next open. A pair whose strategy writes no time,
-   or is no longer traded as a pair, pages at `LONE_LEG_MOST`.
+   open the session is the one before, and a pair with a fill read late
+   is judged for the whole session after its own. So a pair still lone
+   pages again from each process started in that time. A pair whose strategy
+   writes no time, or is no longer traded as a pair, pages at `LONE_LEG_MOST`.
 4. **It stores a `LoneLegRun`** at the first run and then every
    `LONE_LEG_EVERY`, whose age monitoring reads at each scheduled entry.
 

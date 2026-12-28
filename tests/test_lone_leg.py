@@ -27,6 +27,7 @@ from ithildinruntime.core import (
     Kind,
     LoneLegRun,
     Mode,
+    OrderState,
     Plan,
     PlanDecision,
     StoreUnavailable,
@@ -56,6 +57,7 @@ from tests.support.send_world import CHAN
 from tests.support.sim_world import DEPLOYMENT, GLD, USO, close_of
 from tests.test_close import MARKET, MOC, closed, doctored, stage, traded
 from tests.test_recover import DAYS
+from tests.test_sync_thread import Unwritable
 
 SECOND = timedelta(seconds=1)
 AFTER = timedelta(minutes=15)
@@ -173,6 +175,26 @@ class _Seen:
 
     def __getattr__(self, name: str) -> object:
         return getattr(self._view, name)
+
+
+@pytest.mark.parametrize(
+    "state", [s for s in OrderState if s is not OrderState.FILLED], ids=lambda s: s.name
+)
+def test_a_leg_that_did_not_fill_leaves_its_pair_lone_in_every_state(
+    monkeypatch: pytest.MonkeyPatch, state: OrderState
+) -> None:
+    """`Abandoned` among them, which a control that refuses the second leg leaves."""
+    world = half_filled()
+    view = world.view()
+    orders = {
+        name: replace(o, state=state) if o.intent.instrument == USO else o
+        for name, o in view.orders.items()
+    }
+    monkeypatch.setattr(world.account, "glance", lambda: _Seen(view, orders))
+    world.clock.at = first_fill(world) + AFTER
+    check(world)()
+    (alarm,) = paged(world)
+    assert f"to sell 3 {USO} filled 0 of -3, {state.value}" in alarm.reason
 
 
 def test_a_pair_with_no_leg_filled_never_pages() -> None:
@@ -396,7 +418,10 @@ def test_the_bounds_fit_one_another() -> None:
     ("error", "said"),
     [
         (Halt("no journal"), "did not finish: no journal"),
-        (StoreUnavailable("a key", "403 AccessDenied: no"), "the store did not answer"),
+        (
+            StoreUnavailable("a key", "403 AccessDenied: no"),
+            "did not answer: StoreUnavailable 403 AccessDenied\n",
+        ),
         (RuntimeError("odd"), "RuntimeError: odd"),
     ],
 )
@@ -426,6 +451,47 @@ def test_no_error_of_a_run_ends_the_checks_thread(
     assert len(paged(world)) == 1 and len(records(world)) == 1
     shown = capsys.readouterr().err
     assert said in shown and all(line.startswith("| ") for line in shown.splitlines())
+
+
+def test_a_host_journal_that_cannot_be_written_costs_the_words_and_never_the_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for refusal in (OSError("the disk is full"), ValueError("the stream is closed")):
+        world = half_filled()
+        world.clock.at = first_fill(world) + AFTER
+        made, glance, runs = check(world), world.account.glance, list[float]()
+
+        def fails() -> object:
+            raise RuntimeError("odd")
+
+        def wait(seconds: float, world=world, glance=glance, runs=runs) -> bool:
+            runs.append(seconds)
+            monkeypatch.setattr(world.account, "glance", glance)
+            return len(runs) == 2
+
+        monkeypatch.setattr(world.account, "glance", fails)
+        with monkeypatch.context() as patch:
+            patch.setattr("sys.stderr", Unwritable(refusal))
+            made.run(wait)
+        assert len(paged(world)) == 1
+
+
+def test_a_read_the_store_refuses_once_is_tried_again_in_the_same_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = half_filled()
+    world.clock.at = first_fill(world) + AFTER
+    listed, refused = world.store.list, list[object]()
+
+    def once(*args: object, **kwargs: object) -> object:
+        if not refused:
+            refused.append(args)
+            raise StoreUnavailable("a key", "503: slow down")
+        return listed(*args, **kwargs)
+
+    monkeypatch.setattr(world.store, "list", once)
+    check(world)()
+    assert refused and len(paged(world)) == 1
 
 
 def test_a_store_that_refuses_the_check_opens_no_breaker_and_pages_no_outage(
@@ -586,18 +652,21 @@ def test_a_fill_stamped_ahead_of_the_clock_holds_no_page_back(
     assert len(paged(world)) == 1
 
 
+@pytest.mark.parametrize("sooner", [False, True])
 @pytest.mark.parametrize(("off", "pages"), [(-SECOND, 0), (timedelta(0), 1)])
-def test_a_fill_first_read_once_its_sessions_check_may_have_ended_is_still_judged(
-    monkeypatch: pytest.MonkeyPatch, off: timedelta, pages: int
+def test_a_fill_read_once_its_sessions_check_may_have_ended_is_still_judged(
+    monkeypatch: pytest.MonkeyPatch, off: timedelta, pages: int, sooner: bool
 ) -> None:
     """The read after the close failed, so a later read journals the fill, before the next open or
-    after it. The session after that judges it no more."""
+    after it. The session after that judges it no more. `sooner` adds a fill of the pair read on
+    time, whose legs could have been even until the late one."""
     world = half_filled()
     view = world.view()
     (fill,) = view.order_fills
     read = close_of(DAYS[1]) + LONE_LEG_MOST + off
     seen = _Seen(view, dict(view.orders))
-    seen.order_fills = (replace(fill, received_at=read),)  # type: ignore[attr-defined]
+    late = replace(fill, received_at=read)
+    seen.order_fills = (fill, late) if sooner else (late,)  # type: ignore[attr-defined]
     monkeypatch.setattr(world.account, "glance", lambda: seen)
     for day, wanted in ((DAYS[2], pages), (DAYS[3], pages)):
         world.clock.at = load_sessions().session(day).open + timedelta(minutes=1)
@@ -723,10 +792,9 @@ READ = (
 STANDS = (
     f"paper execution: A lone leg a written time after its pair's first fill. {READ}"
     "It names each leg. The platform halted nothing and sent nothing for it. Trade neither leg "
-    "by hand at the broker's console, because the strategy's next decision plans from what the "
-    "account holds. A halt with a page of its own holds that decision while it stands. None "
-    "follows with the kill switch pulled, or with the strategy off and not closing what a "
-    "broker's own trade left, so the owner then decides"
+    "by hand where the strategy's next decision will trade, because that decision plans from what "
+    "the account holds. Where it will not, as for a strategy that is off or halted, the owner "
+    "decides"
 )
 UNTIMED = (
     f"paper execution: A lone-leg time or bound is missing. {READ}"
@@ -770,7 +838,7 @@ def test_a_check_that_stopped_before_the_close_pages_at_the_next_sessions_first_
     stored(store, DUE - SECOND, CLOSED.day.isoformat())
     late = owed(store, AT)
     assert late is not None and late.name == f"{CLOSED.day}-close"
-    assert "so the check judged no lone leg of it after its last run" in late.reason
+    assert "and that session holds no later record" in late.reason
     stored(store, DUE, CLOSED.day.isoformat())
     assert owed(store, AT) is None
 
