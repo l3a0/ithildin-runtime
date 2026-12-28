@@ -24,6 +24,9 @@ its tests show it works.
   tool the owner and the operator run, how an alarm leads to a command, the
   command that measures a stress move, the one that counts how often
   recorded quotes would be refused, and the one that works out a strategy's gap terms.
+- [docs/research-log.md](docs/research-log.md) holds what research on past data
+  tried and found, with each rule written before its figures. The code is in
+  [research/](research/), which no release ships.
 - [docs/halts-and-drills.md](docs/halts-and-drills.md) holds the steps of a sort
   and every drill.
 - [infra/](infra/) holds the test, shadow and paper environments' OpenTofu

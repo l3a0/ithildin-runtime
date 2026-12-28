@@ -25,6 +25,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from research.chan_bollinger import runs
 
 from ithildinruntime.core import (
     CostKind,
@@ -94,6 +95,13 @@ def test_each_position_after_its_fill_is_the_decisions_target(traded, held) -> N
         wanted = decided.target.shares
         for leg in (GLD, USO):
             assert abs(shares.get(leg, ZERO) - wanted[leg]) < STEP, (decided.day, leg)
+
+
+def test_the_research_asks_for_the_shares_portfolio_construction_does(traded, vintages) -> None:
+    """`research/chan_bollinger` asks `size` for its shares, and gets the ones stored."""
+    prices = runs.read_closes(vintages)
+    asked = runs.targets(prices, runs.decide(prices))
+    assert asked == {decided.day: decided.target.shares for decided in traded.decided}
 
 
 def test_no_limit_cuts_a_target_and_each_held_day_is_g_to_half_a_step(traded, closes) -> None:

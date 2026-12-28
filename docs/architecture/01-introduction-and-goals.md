@@ -325,7 +325,9 @@ of them keeps returning to one level, and Chan states that GLD and USO are not.
 No test quantitative-trading has run on this pair finds that they are
 ([Entry 21](https://github.com/l3a0/quantitative-trading/blob/19aadbeb9730bf34f724af5688669b6bc208d136/docs/replication-log.md#entry-21-price-spread-log-price-spread-and-ratio-chans-algorithmic-trading) and
 [Entry 29](https://github.com/l3a0/quantitative-trading/blob/19aadbeb9730bf34f724af5688669b6bc208d136/docs/replication-log.md#entry-29-gld-gdx-and-uso-around-july-2008-chans-algorithmic-trading)).
-Those tests are exploratory, and this repository has run none of its own.
+This repository's own run repeats Entry 21's test and gets the same answer
+([the research log](../research-log.md#the-link-between-gld-and-uso)). All of
+these tests are exploratory.
 
 USO holds oil futures, so its price also carries the roll return, which is what
 a fund gains or loses as it replaces an expiring contract with the next one.
@@ -342,6 +344,10 @@ and states the thresholds, 1 and 0, without saying how they were chosen
 ([Entry 26](https://github.com/l3a0/quantitative-trading/blob/19aadbeb9730bf34f724af5688669b6bc208d136/docs/replication-log.md#entry-26-bollinger-bands-on-gld-and-uso-chans-algorithmic-trading)).
 So no test can show that any of the four settings was knowable before test 1's
 decisions.
+
+The windows matter most. Moving both by five sessions either way removes the
+edge, as [the research log](../research-log.md#the-result-rests-on-the-20-session-windows)
+shows. That finding is exploratory too.
 
 A backtest quoted as evidence names the corrections its vintage can carry, and
 tests that each value it was given was knowable before its first decision, as
