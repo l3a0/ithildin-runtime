@@ -16,8 +16,9 @@ a price. How it runs, in order. Every refusal is an exception to the run.
    the same bytes. The numbers of its records must run from 1 with no gap, and
    each record must read. A load by the strategy and the written test of a stored
    one must name that load, whatever its span, and why it is loaded again. The
-   written test is told by its path, because a mend of the run's code may add a
-   line to it, and that line must not hide the earlier load.
+   written test is told by its path or its bytes, because a mend of the run's
+   code may add a line to it, and a tidy-up may rename it, and neither must hide
+   the earlier load.
 3. **The lake.** Its manifest, which holds no price, must list a partition for
    each instrument and session, from the file the window's entry names. So no
    load is spent on the wrong folder.
@@ -643,7 +644,9 @@ def load(
 
     def earlier() -> tuple[StoredLoad, ...]:
         loads = stored_loads(store, listed)
-        _refuse_unnamed_repeat(loads, config.name, test_path.as_posix(), repeats)
+        _refuse_unnamed_repeat(
+            loads, config.name, test_path.as_posix(), sha256_of(test_bytes), repeats
+        )
         return loads
 
     check_place(store, answers)
@@ -733,11 +736,14 @@ def _settings(
 
 
 def _refuse_unnamed_repeat(
-    loads: Sequence[StoredLoad], strategy: str, test: str, repeats: int | None
+    loads: Sequence[StoredLoad], strategy: str, test: str, sha256: str, repeats: int | None
 ) -> None:
     """Halt on a run already loaded that does not say so, and on one that names another run."""
     same = [
-        s.record.number for s in loads if (s.record.strategy, s.record.test) == (strategy, test)
+        s.record.number
+        for s in loads
+        if s.record.strategy == strategy
+        and (s.record.test == test or s.record.test_sha256 == sha256)
     ]
     if repeats is None and same:
         raise Halt(
@@ -810,7 +816,7 @@ def _record(
 
 def _checked_out(checkout: Path, github: GitHub, read: Mapping[Path, bytes]) -> tuple[str, str]:
     """The clean commit that runs and `main`'s, once `main` holds each file as it was read."""
-    if _git(checkout, "status", "--porcelain", "--untracked-files=normal"):
+    if uncommitted(checkout):
         raise Halt("the checkout holds uncommitted changes, so no commit names what would run")
     commit = commit_of(checkout)
     if _COMMIT.fullmatch(commit) is None or not github.holds(commit):
@@ -828,6 +834,11 @@ def _checked_out(checkout: Path, github: GitHub, read: Mapping[Path, bytes]) -> 
 def commit_of(checkout: Path) -> str:
     """The commit a checkout is at."""
     return _git(checkout, "rev-parse", "HEAD").strip()
+
+
+def uncommitted(checkout: Path) -> bool:
+    """Whether a checkout holds a change no commit does."""
+    return bool(_git(checkout, "status", "--porcelain", "--untracked-files=normal"))
 
 
 def _git(checkout: Path, *argv: str) -> str:

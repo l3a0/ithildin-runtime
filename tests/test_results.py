@@ -274,12 +274,13 @@ def test_a_later_schedule_charges_from_its_session_on_and_takes_back_the_old_est
 
 def test_an_order_filled_across_a_change_of_schedule_pays_one_fixed_cost() -> None:
     parts = [fill(TUE, 5, 100, order="one"), fill(WED, 5, 100, order="one")]
-    dear, cheap = by_the_share("0", fixed="4"), by_the_share("0", fixed="1")
+    dear, cheap = by_the_share("0.20", fixed="4"), by_the_share("0.10", fixed="1")
     found = result(
         parts, gld(tue=100, wed=100), dear, last=WED, held={GLD: D(10)}, later={WED: cheap}
     )
-    # The $4 its first fill paid, and the $1 that closing it would cost on the new schedule.
-    assert found.positions == (PositionResult(TUE, None, ZERO, D(5)),)
+    # Tuesday's 5 shares paid $4 and 20 cents each, and Wednesday's 5 paid 10 cents each. To
+    # close all 10 on the new schedule would cost $1 and 10 cents each.
+    assert found.positions == (PositionResult(TUE, None, ZERO, D("7.5")),)
 
 
 def test_a_schedule_for_a_day_outside_the_span_halts() -> None:

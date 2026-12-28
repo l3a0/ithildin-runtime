@@ -6,12 +6,15 @@ the command is for, or the file its run will save. Tests 1 to 6 are the issue's.
 
 from __future__ import annotations
 
+import logging
+import math
 import re
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from research.chan_bollinger import engine, later, later_figures, sample
@@ -22,6 +25,7 @@ from ithildinruntime.core import (
     BlobMissing,
     Bucket,
     BucketObject,
+    CostKind,
     CostSchedule,
     InstrumentId,
     StoreUnavailable,
@@ -29,10 +33,12 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.cost import LinearCostModel
 from ithildinruntime.data.mirror import MANIFEST
+from tests.support import held_out
 from tests.support import later as rehearsing
 from tests.support import made_lake as made
 from tests.support import splits as recorded
 from tests.support.later import GLD, SHOCK, SHORT, SPLIT, USO, Rehearsal
+from tests.support.spreads import bar
 
 pytestmark = pytest.mark.xdist_group("later")
 
@@ -201,7 +207,7 @@ def test_5_the_rehearsal_meets_each_event_and_reports_it(ran) -> None:
     assert figures["label"] == "exploratory and in-sample"
     # Every table carries the label.
     titles = [line for line in out.splitlines() if line.startswith("**Table:**")]
-    assert len(titles) == 4 and all(later_figures.LABEL in title for title in titles)
+    assert len(titles) == 5 and all(later_figures.LABEL in title for title in titles)
     assert [day.session for day in saved.closes] == SHORT
 
 
@@ -226,13 +232,19 @@ def test_5_the_file_is_sent_again_where_the_bucket_did_not_answer(fresh: Rehears
         def get(self, key: str) -> bytes:
             return fresh.store.get(key)
 
+        def list(self, prefix: str, after: str | None) -> list[str]:
+            return list(fresh.store.list(prefix, after))
+
         def create(self, key: str, data: bytes, sha256: str) -> str:
             raise StoreUnavailable(key, "no answer")
 
     code, said, err = fresh.again(path, store=Shut())
     assert (code, said) == (1, "") and "the bucket did not answer" in err
     code, said, _ = fresh.again(path)
-    assert code == 0 and rehearsing.figures_of(said) == rehearsing.figures_of(out)
+    # The two checkouts are at commits of their own.
+    figures, first = rehearsing.figures_of(said), rehearsing.figures_of(out)
+    assert figures.pop("worked_out") != first.pop("worked_out")
+    assert code == 0 and figures == first
     # Another result never takes the place of the first.
     path.write_bytes(held.replace(b'"reads":0', b'"reads":1'))
     code, said, err = fresh.again(path)
@@ -241,9 +253,221 @@ def test_5_the_file_is_sent_again_where_the_bucket_did_not_answer(fresh: Rehears
 
 def test_5_nothing_is_loaded_again_once_a_result_is_saved(ran) -> None:
     asked, _ = ran
-    code, out, err = asked.run("--repeats", "1", "--reason", "again", work="second")
+    # The folder named holds no result, as one a person emptied would not.
+    (asked.root / "emptied").mkdir()
+    given = ("--repeats", "1", "--reason", "again", "--after", str(asked.root / "emptied"))
+    code, out, err = asked.run(*given, work="second")
     assert (code, out) == (1, "") and "nothing is loaded again" in err
     assert len(asked.keys()) == 1
+
+
+def test_5_the_ratio_is_worked_out_after_cost(ran) -> None:
+    asked, out = ran
+    figures = rehearsing.figures_of(out)
+    run, _ = later_figures.run_of(later.read(asked.saved().read_bytes()), rehearsing.short_record())
+    net = [float(day.net) for day in run.result.days]
+    mean = sum(net) / len(net)
+    spread = math.sqrt(sum((x - mean) ** 2 for x in net) / (len(net) - 1))
+    assert figures["edge"] == pytest.approx(mean / spread * math.sqrt(252))
+    assert figures["edge"] != pytest.approx(figures["before_cost"], abs=1e-3)
+
+
+def test_5_the_reports_figures_on_positions_worked_by_hand() -> None:
+    """Seven positions that made 40 dollars in all, the last one still open."""
+    net = [60, -10, -20, 30, -40, 10, 10]
+    closed = [date(2010, 6, n + 1) for n in range(6)] + [None]
+    positions = [
+        SimpleNamespace(net=Decimal(n), closed=on) for n, on in zip(net, closed, strict=True)
+    ]
+    found = later_figures._positions(SimpleNamespace(result=SimpleNamespace(positions=positions)))
+    g = later_figures.GROSS
+    assert (found["positions"], found["open_at_the_end"], found["won"]) == (7, 1, 4)
+    assert found["average_win"] == pytest.approx(110 / 4 / g)
+    assert found["average_loss"] == pytest.approx(-70 / 3 / g)
+    # 60, 30, 10, 10 and the smallest loss, over the 40.
+    assert found["best_five"] == pytest.approx(100 / 40)
+    assert found["longest_losing_streak"] == 2
+    assert later_figures._longest([True, False, True, True, True, False]) == 3
+    assert later_figures._longest([]) == 0
+
+
+def test_5_an_interval_leaves_a_twentieth_of_the_draws_on_each_side(ran) -> None:
+    asked, _ = ran
+    run, _ = later_figures.run_of(later.read(asked.saved().read_bytes()), rehearsing.short_record())
+    low, high = later_figures._intervals(run)["interval"]
+    drawn = later_figures.join(
+        later_figures.cut(run), later_figures.RUNS, later_figures.SEED, sessions=len(run.sessions)
+    )
+    found = later_figures.measure(drawn.results)
+    # Few positions give few distinct draws, so many can equal an end.
+    assert (found < low).mean() <= 0.05 <= (found <= low).mean()
+    assert (found > high).mean() <= 0.05 <= (found >= high).mean()
+
+
+def test_5_the_report_names_each_flag_and_the_code_that_worked_it_out(ran) -> None:
+    asked, out = ran
+    figures = rehearsing.figures_of(out)
+    ((day, said),) = figures["flags"]
+    assert day == SHOCK.isoformat() and said.startswith("USO ")
+    # A price is the vendor's, so the saved file keeps it and the report does not.
+    ((why,),) = [[e.why] for e in later.read(asked.saved().read_bytes()).events][:1]
+    assert " against " in why and why not in out
+    assert figures["worked_out"] == {"commit": asked.github.head, "uncommitted": False}
+    assert set(figures["gap_too_low"]) == {"GLD", "USO"}
+
+
+@pytest.mark.parametrize(
+    ("times", "day", "counted"),
+    [
+        # Half a cent on eight real shares is 0.04, against 0.00014 of the file's price.
+        ("285", SPLIT, False),
+        ("36", SPLIT, False),
+        ("35", SPLIT, True),
+        ("286", SHORT[80], False),
+        ("285", SHORT[80], True),
+    ],
+)
+def test_the_gap_is_counted_as_too_low_under_a_half_cent_a_share(
+    ran, times: str, day: date, counted: bool
+) -> None:
+    saved = later.read(ran[0].saved().read_bytes())
+    closes = {GLD: Decimal(1000), USO: Decimal(times)}
+    saved = replace(saved, closes=(later.DayCloses(day, closes),))
+    found = later_figures._gap_too_low(saved, rehearsing.short_record())
+    assert found == {"GLD": 0, "USO": int(counted)}
+
+
+def refusing(asked: Rehearsal, **parts: object) -> str:
+    """What `--saved` says as it refuses, with no result stored."""
+    before = list(asked.store.list(later.RESULTS, None))
+    code, out, err = asked.again(asked.root / "000001.json", **parts)
+    assert (code, out) == (1, "")
+    assert list(asked.store.list(later.RESULTS, None)) == before
+    return err
+
+
+@pytest.fixture
+def loaded(fresh: Rehearsal, ran) -> Rehearsal:
+    """A store that holds the module's load and no result, beside the file of that load."""
+    asked, _ = ran
+    saved = later.read(asked.saved().read_bytes())
+    (fresh.root / "000001.json").write_bytes(asked.saved().read_bytes())
+    fresh.store.create(saved.load, asked.store.get(saved.load), saved.load_sha256)
+    return fresh
+
+
+def test_5_a_file_beside_another_load_record_is_not_sent(loaded: Rehearsal) -> None:
+    path = loaded.root / "000001.json"
+    saved = later.read(path.read_bytes())
+    path.write_bytes(later.encode(replace(saved, load_sha256="0" * 64)))
+    assert "is not the record this result came from" in refusing(loaded)
+
+
+def test_5_a_file_is_not_sent_beside_another_loads_result(loaded: Rehearsal) -> None:
+    """So two results never stand for a person to choose between."""
+    loaded.store.create(later.RESULTS + "000002.json", b"{}", later.sha256_of(b"{}"))
+    assert "of another load. The owner rules" in refusing(loaded)
+
+
+@pytest.mark.parametrize("fault", ["format", "strategy"])
+def test_5_a_file_this_code_cannot_read_gives_no_figure(loaded: Rehearsal, fault: str) -> None:
+    path = loaded.root / "000001.json"
+    saved = later.read(path.read_bytes())
+    changed = replace(saved, format=2) if fault == "format" else replace(saved, config_hash="0")
+    path.write_bytes(later.encode(changed))
+    said = "is of format 2" if fault == "format" else "the strategy's file changed since the run"
+    code, out, err = loaded.again(path)
+    assert code == 1 and said in err and '"edge"' not in out
+
+
+def test_5_a_repeat_names_the_folder_of_the_load_it_follows(loaded: Rehearsal, ran) -> None:
+    """The first load's result reached its folder and not the bucket, so it is sent instead."""
+    before, _ = ran
+    argv = ("--repeats", "1", "--reason", "the bucket was down")
+    for more in ((), ("--after", str(loaded.root / "none"))):
+        code, _, err = loaded.run(*argv, *more, work="second")
+        assert code == 1 and "names with --after the work folder" in err
+    code, _, err = loaded.run(*argv, "--after", str(before.work()), work="second")
+    assert code == 1 and "that folder holds the result 000001.json" in err
+    assert len(loaded.keys()) == 1 and loaded.prices_read == []
+
+
+def test_5_a_full_disk_leaves_no_file_under_the_results_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(handle: int) -> None:
+        raise OSError("no space left")
+
+    path = tmp_path / "000001.json"
+    monkeypatch.setattr(later.os, "fsync", full)
+    with pytest.raises(OSError, match="no space"):
+        later._write_whole(path, b"half of it")
+    assert not path.exists()
+    monkeypatch.undo()
+    later._write_whole(path, b"all of it")
+    assert [p.name for p in tmp_path.iterdir()] == ["000001.json"]
+
+
+# What a run refuses before a load
+
+
+def test_a_work_folder_in_a_git_checkout_refuses(fresh: Rehearsal) -> None:
+    for inside in (fresh.checkout / "new" / "work", fresh.checkout / "src"):
+        assert "is inside a git checkout" in refused(fresh, work=str(inside))
+    # Another checkout, such as a second worktree, holds the repository's files too.
+    other = fresh.root / "other"
+    held_out.git(fresh.checkout, "worktree", "add", "--quiet", "--detach", str(other))
+    assert "is inside a git checkout" in refused(fresh, work=str(other / "work"))
+
+
+def test_a_work_folder_that_holds_a_file_refuses(fresh: Rehearsal) -> None:
+    fresh.work().mkdir()
+    (fresh.work() / "left.json").write_text("{}")
+    assert "the work folder is not empty" in refused(fresh)
+
+
+def test_a_run_is_made_from_the_written_tests_commit_after_main_moved(
+    fresh: Rehearsal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    named = fresh.github.last_change(later.TEST)
+    fresh.write("docs/other.md", "# Merged since\n")
+    fresh.merge()
+    held_out.git(fresh.checkout, "checkout", "--quiet", named)
+
+    def reached(*given: object) -> None:
+        raise engine.Halt("the run began")
+
+    monkeypatch.setattr(later.engine, "trade", reached)
+    code, out, err = fresh.run()
+    assert code == 1 and "load 1 is recorded" in out and "the run began" in err
+
+
+def test_the_code_that_runs_is_the_checkouts(tmp_path: Path) -> None:
+    later._refuse_other_code(later.step.CHECKOUT)
+    with pytest.raises(engine.Halt, match="is not this checkout's"):
+        later._refuse_other_code(tmp_path)
+
+
+def test_a_mistyped_argument_is_not_repeated(fresh: Rehearsal) -> None:
+    assert "/a/path" not in refused(fresh, "--wrok", "/a/path")
+
+
+def test_a_message_names_no_bucket_and_no_folder(fresh: Rehearsal) -> None:
+    given = later._arguments(["--bucket", "a-bucket", "--saved", "/a/b/1.json"])
+    said = later._said(engine.Halt(f"a-bucket lacks /a/b/1.json and {Path.home()}/x"), given)
+    assert said == "<given> lacks <given> and ~/x"
+
+
+def test_a_log_line_goes_to_the_work_folder_alone(
+    tmp_path: Path, capfd: pytest.CaptureFixture
+) -> None:
+    held = logging.getLogger().handlers[:]
+    with later._logged(tmp_path / "log.txt"):
+        logging.getLogger("ithildinruntime.data.mirror").error("a path of %s", tmp_path)
+    assert str(tmp_path) in (tmp_path / "log.txt").read_text()
+    spilled = capfd.readouterr()
+    assert str(tmp_path) not in spilled.out + spilled.err
+    assert logging.getLogger().handlers == held
 
 
 # Tests 5 and 6. Each fault voids the run, and prints no price, position or result
@@ -307,6 +531,12 @@ def test_5_and_6_a_fault_voids_the_run_and_shows_no_number(
         code, out, err = fresh.run(**changes)
     assert (code, out) == (1, "load 1 is recorded, and the run begins\n")
     assert "the run is void and reports no figure" in err and said in err
+    if fault == "code raises":
+        assert re.fullmatch(
+            r"later: the run is void and reports no figure: ValueError was raised[^:]*, "
+            r"after \d+ decisions\n",
+            err,
+        )
     (count,) = re.findall(r"\d[\d.,]*", err)
     assert int(count) in (0, 1) and err.endswith(f"after {count} decisions\n")
     spilled = capfd.readouterr()
@@ -317,33 +547,77 @@ def test_5_and_6_a_fault_voids_the_run_and_shows_no_number(
     code, _, err = fresh.run(work="second")
     assert code == 1 and "names that load and why it is loaded again" in err
     assert len(fresh.prices_read) == read
+    if fault == "a price file is gone":
+        code, out, err = fresh.run(
+            *("--repeats", "1", "--reason", "a price file was gone"),
+            *("--after", str(fresh.work())),
+            work="third",
+        )
+        assert (code, err) == (0, "") and out.startswith("load 2 is recorded")
+        assert rehearsing.figures_of(out)["earlier"]["loads"] == 1
 
 
-def test_5_a_bar_whose_prices_contradict_each_other_is_a_halted_decision(tmp_path: Path) -> None:
-    """The file holds one on the last session, whose high is below its low."""
-    first, last = SHORT[0], SHORT[61]
-    walks = {
-        leg: {d: c for d, c in rehearsing.short_closes()[leg].items() if d <= last}
-        for leg in ("GLD", "USO")
-    }
+def crossed_on(bad: date, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Have the made-up lake hold one bar of USO whose high is below its low."""
+    plain = made._csv
 
     def crossed(ticker: str, closes: dict[date, Decimal]) -> bytes:
-        *rows, ended = plain(ticker, closes).decode().splitlines()
-        day, opened, high, low, close = ended.split(",")
-        return ("\n".join([*rows, ",".join([day, opened, low, high, close])]) + "\n").encode()
+        rows = plain(ticker, closes).decode().splitlines()
+        for n, row in enumerate(rows):
+            if ticker == "USO" and row.startswith(bad.isoformat()):
+                day, opened, high, low, close = row.split(",")
+                rows[n] = ",".join([day, opened, low, high, close])
+        return ("\n".join(rows) + "\n").encode()
 
-    plain = made._csv
-    with pytest.MonkeyPatch.context() as patched:
-        patched.setattr(made, "_csv", crossed)
-        lake, sha = rehearsing.lake_of(tmp_path / "lake", walks, rehearsing.AS_OF)
+    monkeypatch.setattr(made, "_csv", crossed)
+
+
+LONG = made.days(date(2010, 3, 1), date(2010, 12, 31))[:135]
+
+
+@pytest.mark.parametrize("bad", [59, 66])
+def test_5_a_bar_whose_prices_contradict_each_other_halts_sixty_decisions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: int
+) -> None:
+    """The first is read before any order, and the second one session after one."""
+    walks = {"GLD": made.walk(LONG, 28, 110.0, 0.01), "USO": made.walk(LONG, 1028, 288.0, 0.02)}
+    crossed_on(LONG[bad], monkeypatch)
+    lake, sha = rehearsing.lake_of(tmp_path / "lake", walks, rehearsing.AS_OF)
     given = {"kinds": made.KINDS, "splits": recorded.all_covered(["GLD", "USO"])}
-    asked = Rehearsal(tmp_path / "run", lake, first, last, sha, **given)
-    # The run is too short to trade, so it has no ratio, and its file is what shows the event.
-    asked.run()
+    asked = Rehearsal(tmp_path / "run", lake, LONG[0], LONG[-1], sha, **given)
+    code, out, err = asked.run()
+    assert (code, err) == (0, "")
     saved = later.read(asked.saved().read_bytes())
-    assert (last, engine.BAD_BAR) in [(e.session, e.kind) for e in saved.events]
-    assert {e.session for e in saved.events} == {last}
-    assert [day.session for day in saved.closes][-1] == last
+    halted = [e.session for e in saved.events if e.kind == engine.BAD_BAR]
+    assert halted == LONG[bad : bad + 60]
+    assert {e.session for e in saved.events if e.kind == engine.FLAG} == {LONG[bad]}
+    # Each order fills at its own decision's close, the one before the bar included, and the
+    # position is kept until the prices are read again.
+    traded = {load_sessions().opened_by(fill.at).day for fill in saved.fills}
+    assert not traded & set(halted)
+    assert (LONG[bad - 1] in traded) == (bad == 66)
+    assert {d for d in LONG[bad + 60 :] if d in traded}
+
+
+def test_5_the_loss_stop_can_fire_on_a_session_the_model_cannot_answer(tmp_path: Path) -> None:
+    """Both are recorded, one decision is not made, and the run goes on."""
+    walks = rehearsing.short_closes()
+    day = next(
+        d
+        for d, unit in zip(SHORT[59:], rehearsing.units(*walks.values()), strict=True)
+        if unit == "x"
+    )
+    # Both funds move together, so the model still has no answer and the position loses.
+    walks = {**walks, "GLD": rehearsing.shocked(walks["GLD"], day, "0.75")}
+    asked = rehearsing.short(tmp_path, walks)
+    code, _, err = asked.run()
+    assert (code, err) == (0, "")
+    saved = later.read(asked.saved().read_bytes())
+    kinds = {e.kind for e in saved.events if e.session == day}
+    assert {engine.STOP, engine.UNDECIDED} <= kinds
+    figures = later_figures.work_out(saved, "", {}, rehearsing.short_record())
+    lost = {e.session for e in saved.events if e.kind in engine.NOT_MADE}
+    assert figures["decisions"]["made"] == len(saved.sessions) - len(lost)
 
 
 def test_5_an_order_the_gate_refuses_is_a_decision_not_made(tmp_path: Path) -> None:
@@ -369,8 +643,84 @@ def test_5_an_order_the_gate_refuses_is_a_decision_not_made(tmp_path: Path) -> N
 @pytest.mark.parametrize("limit", ["position", "in_doubt", "max_open_orders", "split"])
 def test_5_a_refusal_on_anything_but_size_is_not_one_the_run_goes_on_from(limit: str) -> None:
     said = "nothing is sent: the gate refused ith-1 on {}, at 2 against its bound of 1"
-    assert engine._GATE.match(said.format("max_gross"))
-    assert not engine._GATE.match(said.format(limit))
+    assert engine._GATE.fullmatch(said.format("max_gross"))
+    assert not engine._GATE.fullmatch(said.format(limit))
+    # A second fault joined to a refusal is no plain refusal.
+    assert not engine._GATE.fullmatch(said.format("max_gross") + ". the store gave no answer")
+
+
+REFUSED = "nothing is sent: the gate refused ith-1 on max_gross, at 2 against its bound of 1"
+MODEL, UNREAD = "alpha/chan_bollinger", "the bucket did not answer"
+
+
+@pytest.mark.parametrize(
+    ("halts", "ended", "fired", "said"),
+    [
+        ({engine.SEND_STAGE: "the account is held"}, (), None, "execution/send halted"),
+        ({engine.SEND_STAGE: f"{REFUSED}. {UNREAD}"}, (), None, "execution/send halted"),
+        ({engine.DATA_STAGE: f"{{bad}}; {UNREAD}"}, (), None, "data halted"),
+        (
+            {MODEL: "{unsure}", engine.RECOVER_STAGE: UNREAD},
+            (),
+            None,
+            "execution/recover halted",
+        ),
+        ({MODEL: UNREAD, engine.SEND_STAGE: "it fired"}, (), "stored", "alpha/"),
+        ({engine.SEND_STAGE: "it fired"}, (), "unstored", "was not stored"),
+        ({}, (), "stored", "was not stored"),
+        ({}, ("REJECTED",), None, "an order ended"),
+    ],
+)
+def test_5_what_the_page_does_not_list_voids_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+    halts: dict[str, str],
+    ended: tuple[str, ...],
+    fired: str | None,
+    said: str,
+) -> None:
+    """One row for each rule of `_judge`, over stand-ins for the journal and the stage's file."""
+    words = {
+        "bad": engine._EXPECTED[engine.DATA_STAGE][0],
+        "unsure": engine._EXPECTED["alpha"][0],
+    }
+    stop = None if fired is None else SimpleNamespace(stored=fired == "stored" or None, seq=1)
+    journal = SimpleNamespace(view=lambda: SimpleNamespace(stop=SimpleNamespace(standing=stop)))
+    orders = tuple(SimpleNamespace(state=engine.OrderState[state]) for state in ended)
+    monkeypatch.setattr(engine, "_entry", lambda *given: SimpleNamespace(cut=(), orders=orders))
+    halts = {stage: why.format(**words) for stage, why in halts.items()}
+    traded, day = SimpleNamespace(events=[]), SHORT[60]
+    at = load_sessions().session(day).close
+    with pytest.raises(engine.Void, match=re.escape(said)):
+        engine._judge(traded, SimpleNamespace(storage=None), journal, day, at, halts, None, 1)
+
+
+@pytest.mark.parametrize("fault", ["an order still works", "a session has no close"])
+def test_5_what_is_left_after_the_last_session_voids_the_run(
+    monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    view = SimpleNamespace(live=("ith-1",) if "order" in fault else (), fills={})
+    book = SimpleNamespace(positions_by_strategy={})
+    monkeypatch.setattr(engine, "_fill", lambda *given: None)
+    monkeypatch.setattr(engine, "_book", lambda *given: book)
+    made_up = SimpleNamespace(storage=None, table=SimpleNamespace(strategies=[STRATEGY]))
+    traded = SimpleNamespace(sessions=SHORT[-1:], closes={SHORT[-1]: {GLD: Decimal(1)}})
+    said = "still working" if "order" in fault else "USO has no close"
+    with pytest.raises(engine.Void, match=said):
+        engine._settle(traded, made_up, SimpleNamespace(view=lambda: view), None, None, 1)
+
+
+def test_5_a_leg_read_from_files_of_two_dates_halts() -> None:
+    days = SHORT[:2]
+    old, new = (
+        replace(bar(GLD, day, Decimal(100)), basis="adjusted", source_as_of=as_of)
+        for day, as_of in zip(days, (date(2010, 12, 1), date(2010, 12, 2)), strict=True)
+    )
+    held = SimpleNamespace(snapshot=SimpleNamespace(bars={GLD: {"1d": (old, new)}}))
+    kept = engine._Kept(
+        SimpleNamespace(read=lambda at, report: held), SimpleNamespace(closes={}, as_of={})
+    )
+    with pytest.raises(engine.Halt, match="GLD are from files of two dates"):
+        kept.read(None, None)
 
 
 def test_6_every_number_of_a_message_is_hidden() -> None:
@@ -403,17 +753,47 @@ def test_a_read_that_got_no_answer_is_asked_again_and_the_manifest_is_read_once(
 # The bar
 
 
+def test_the_page_quotes_the_figures_and_the_code() -> None:
+    """Entry 1's rates, and each number the code decides by."""
+    page = " ".join((later.step.CHECKOUT / later.TEST).read_text(encoding="utf-8").split())
+    once, stated = entry_1()["once"], LinearCostModel(STRATEGY).stated()
+    decided = len(made.days(later.FIRST, later.LAST)[59:])
+    needed = math.ceil(later_figures.MADE * decided)
+    (gap,) = [t.per_dollar for t in stated.terms[USO] if t.kind is CostKind.GAP]
+    for said in (
+        f"a ratio of {entry_1()['backtest']['edge']:.2f}, passes {once['full']:.0%} of the time",
+        f"half that edge passes {once['half']:.0%} of the time",
+        f"no edge passes {once['passes']['blocks of 15']:.0%} of the time",
+        f"that would be {once['passes']['drift kept']:.0%}, and "
+        f"{once['passes']['drift reversed']:.0%} if it reversed",
+        f"passes 4 times in 5 is a ratio of {once['smallest']:.2f}",
+        f"which is {needed:,} of {decided:,}",
+        f"past the {decided - needed} a pass or a fail allows",
+        f"{gap * 100:.3f} percent for USO",
+        f"less than about ${later_figures.HALF_CENT / gap:.0f}",
+        f"the seed {later_figures.SEED}",
+    ):
+        assert re.sub(r"(\d)%", r"\1 percent", said) in page, said
+
+
 def test_the_bar_is_the_one_entry_1_set_before_these_years_were_read() -> None:
     once = entry_1()["once"]
     assert (once["bar"], once["level"]) == (later_figures.BAR, later_figures.LEVEL)
     decided = made.days(later.FIRST, later.LAST)[59:]
     assert (len(decided), later_figures.LEVEL) == sample.ONCE
     assert decided[0] == date(2012, 7, 3)
+    assert math.ceil(later_figures.MADE * len(decided)) == 3385
 
 
 @pytest.mark.parametrize(
     ("edge", "lost", "verdict"),
-    [("0.4", 0, "pass"), ("0.39999", 0, "fail"), ("0.9", 4, "neither"), ("-1", 4, "neither")],
+    [
+        ("0.4", 0, "pass"),
+        ("0.4", 3, "pass"),
+        ("0.39999", 0, "fail"),
+        ("0.9", 4, "neither"),
+        ("-1", 4, "neither"),
+    ],
 )
 def test_the_outcome_needs_the_bar_and_the_decisions(
     ran, monkeypatch: pytest.MonkeyPatch, edge: str, lost: int, verdict: str
@@ -425,6 +805,6 @@ def test_the_outcome_needs_the_bar_and_the_decisions(
     )
     events = tuple(engine.Event(day, engine.GATE, "") for day in saved.sessions[:lost])
     figures = later_figures.work_out(
-        replace(saved, events=events), "0" * 64, rehearsing.short_record()
+        replace(saved, events=events), "0" * 64, {}, rehearsing.short_record()
     )
     assert figures["verdict"] == verdict

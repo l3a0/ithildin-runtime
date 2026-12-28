@@ -98,6 +98,7 @@ class Rehearsal(held_out.World):
             out=out,
             err=err,
             splits=self.given.get("splits"),
+            checkout=self.checkout,
         )
         return code, out.getvalue(), err.getvalue()
 

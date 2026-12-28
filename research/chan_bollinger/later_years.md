@@ -1,15 +1,17 @@
 # The one test of chan_bollinger on later years
 
-`chan_bollinger` trades the price spread between GLD, a fund that holds gold, and USO, a fund that holds oil futures. Its settings come from prices up to 2012-04-09. This page says how it is tested once on the years after, before it spends years on paper. It is merged before any price is loaded for the test, so no rule here can be fitted to the answer. [#922](https://github.com/l3a0/ithildin-runtime/issues/922) holds the scope, and [Entry 1](../../docs/research-log.md#entry-1-what-a-first-sample-of-chan_bollinger-could-show) of the research log holds the work behind the bar.
+`chan_bollinger` trades the price spread between GLD, a fund that holds gold, and USO, a fund that holds oil futures. Its trading rule comes from prices up to 2012-04-09. This page says how it is tested once on the years after, before it spends years on paper in a **sample**, a stretch of paper trading whose length and bar are written down before it starts. It is merged before any price is loaded for the test, so no rule here can be fitted to the answer. [#922](https://github.com/l3a0/ithildin-runtime/issues/922) holds the scope, and [Entry 1](../../docs/research-log.md#entry-1-what-a-first-sample-of-chan_bollinger-could-show) of the research log holds the work behind the bar.
 
 The merge of this page approves loading the window. No setting changes after the load.
 
+The load has a price. Once these years are read, no later strategy that trades GLD or USO can call them unseen, so each result there is labelled in-sample, as [a held-out window is spent once it is loaded](../../docs/design.md#a-backtest-is-judged-against-its-position-bias-and-a-significance-test-is-built-where-its-null-holds) says. That price is paid even where the run ends with no pass and no fail.
+
 ## What the result can and cannot say
 
-The test can stop the strategy. It cannot support it, for two reasons.
+The test can hold the sample closed until the owner rules. It cannot support the strategy, for two reasons.
 
-1. No gate in [the team charter](../../docs/team-charter.md) can be passed on a stretch of past prices, so a pass moves the strategy through no stage.
-2. Part of these years has been read before. [`held_out.toml`](../../src/ithildinruntime/data/held_out.toml) lists the reads that are known and names each setting that came from one. One read worked out this pair's 20-session z-scores over the whole window, and the 60-session lookback was chosen after it. A read nobody listed is unknown.
+1. No gate in [the team charter](../../docs/team-charter.md) spends a held-out window, so a pass moves the strategy through no stage.
+2. Part of these years has been read before. [`held_out.toml`](../../src/ithildinruntime/data/held_out.toml) lists the reads that are known and names each setting that came from one. They are the 60-session lookback, the multiple that flags a price move, the size of a position and five risk limits. One read worked out this pair's 20-session z-scores over the whole window, and the lookback was chosen after it. A read nobody listed is unknown.
 
 So every figure is labelled **exploratory and in-sample**, pass or fail. The report states how many earlier reads are listed and which settings came from them.
 
@@ -21,7 +23,7 @@ GLD and USO from 2012-04-10 to 2026-09-03, which is the window `gld-uso-2012-202
 
 1. **The measure** is the average daily net result over its standard deviation, times the square root of 252, as `sharpe_ratio` in `core/results.py` gives it. A session with no position counts as zero.
 2. **The bar** is 0.40, which a strategy with no edge passes 5 percent of the time. The ratio is compared before it is rounded.
-3. **No fall retires the strategy**, because a test on past data stops for nothing.
+3. **No fall in the account ends the run early.** The limit that would retire the strategy on paper is not applied.
 4. **The run also has to make at least 95 percent of its decisions**, which is 3,385 of 3,563. The rates below assume a strategy that decides every session.
 
 The result is one of three.
@@ -30,11 +32,11 @@ The result is one of three.
 
 | Result | When | What follows |
 | --- | --- | --- |
-| Pass | The ratio is at least 0.40, and at least 3,385 decisions were made | The sample may open. The pass is no evidence for the strategy |
+| Pass | The ratio is at least 0.40, and at least 3,385 decisions were made | This test no longer holds the sample's opening. [#917](https://github.com/l3a0/ithildin-runtime/issues/917) says what else does. The pass is no evidence for the strategy |
 | Fail | The ratio is below 0.40, and at least 3,385 decisions were made | The sample does not open until the owner rules. The strategy is not retired by this alone |
 | Neither | Fewer than 3,385 decisions were made | The sample does not open until the owner rules |
 
-How often each comes up is known from Entry 1's simulations of past results.
+How often each comes up is known from Entry 1's simulations of the results of 2006 to 2012. These rates are exploratory, as every figure of that entry is. The backtest's ratio of 0.95 rests on windows of 20 sessions and is flattered by that choice, because moving both windows by five sessions removes the edge.
 
 1. A strategy with the backtest's edge, a ratio of 0.95, passes 99 percent of the time.
 2. One with half that edge passes 60 percent of the time, so it fails about 4 times in 10.
@@ -55,15 +57,21 @@ The run goes through every stage of the platform, from data to the simulated bro
 
 | What happens | What the run does | Is the decision made? |
 | --- | --- | --- |
-| The model cannot tell which unit it holds | No order goes out. The position is kept and marked at the close, and the next session decides afresh | No |
-| A price bar contradicts itself, such as a high below its low | The same. Every decision that reads the bar halts, which is that session's and the 59 after it | No |
-| The day's loss passes the strategy's loss stop, a tenth of the $9,936 each position is sized to | The platform refuses that decision's orders, exits included. The run clears the stop before the next session, as a person would have to | No |
+| The model cannot tell whether it should be long, short or flat | No order goes out. The position is kept and marked at the close, and the next session decides afresh | No |
+| A price bar contradicts itself, such as a high below its low | The same, for every decision that reads the bar, which is that session's and the 59 after it. The orders of the decision before still fill at that decision's close | No |
+| The day's loss passes the strategy's loss stop, a tenth of the $9,936 each position is sized to | The platform refuses that decision's orders, exits included. The run clears the stop before the next session, as a person would have to. Where the model had no answer that session either, both are recorded and one decision is not made | No |
 | The risk gate refuses an order because it would pass a limit on shares or dollars | Neither order of that decision goes out, the position is kept, and the next session decides afresh | No |
 | One of the strategy's limits cuts a target | The run trades the smaller target | Yes |
-| A price moved far enough to be flagged | The run records the flag and goes on | Yes |
+| A price is flagged, for a large move or for a low above the open or the close | The run records the flag and goes on | Yes |
 | Anything else, such as another halt, a price that could not be read, or an error | The run is void and reports no figure | |
 
-The last row is closed on purpose. A halt that came from the run's own set-up would otherwise count as an ordinary decision not made, and the window would be spent on it.
+The last row takes in everything the rows above leave out, on purpose. A halt that came from the run's own set-up would otherwise count as an ordinary decision not made, and the window would be spent on it.
+
+Three things follow from these rows.
+
+1. Three contradictory bars more than 60 sessions apart leave 180 decisions not made, which is past the 178 a pass or a fail allows. The result is then Neither, with the window spent.
+2. A wrong price that moves too little to be flagged passes as a real move. The report names each session whose price was flagged, so a reader can look one up.
+3. On paper a contradictory bar would also hold the account until a person releases it. The run has no person, so it goes on by itself once the prices can be read.
 
 The gate's refusal can come up on a sound target. It counts each fund at the larger of what is held and what the order leaves, so a position that turns from long to short while the hedge ratio moves can pass the limit on the way. On 2006 to 2012 that count reached 1.453 times the position's size, against a limit of 1.5.
 
@@ -71,11 +79,13 @@ The prices are adjusted for USO's reverse split of 2020, so before it one share 
 
 ## What it costs to trade
 
-The costs are the strategy's tracked ones, whose fees are those of January 2027. Some are charged per dollar and some per share. A cost per dollar is the same on both sides of a split, because price times shares is. A cost per share is not. So on each session before 2020-04-29, the first session of USO's one-for-eight reverse split, each cost per share of USO is charged eight times over, and from that session on once. The ratio and the date come from [`splits.csv`](../../src/ithildinruntime/data/splits.csv). A split counts only where the price file is dated on or after it, because an older file is not adjusted for it.
+The costs are the strategy's tracked ones, whose fees are those of January 2027. Some are charged per dollar and some per share. A fee per dollar is the same on both sides of a split, because price times shares is. A cost per share is not. So on each session before 2020-04-29, the first session of USO's one-for-eight reverse split, each cost per share of USO is charged eight times over, and from that session on once. The ratio and the date come from [`splits.csv`](../../src/ithildinruntime/data/splits.csv). A split counts only where the price file is dated on or after it, because an older file is not adjusted for it.
+
+One cost is too low on part of the window. The gap between the quoted midpoint and the fill is charged as a share of the price, 0.014 percent for USO, measured on quotes of late 2026. A quoted spread is at least one cent, so half of it is at least half a cent a share. That is more than the charge wherever a USO share cost less than about $36. So the result is flattered on those sessions, and the report counts them. The rate itself does not change, because no setting does.
 
 ## Which code runs
 
-1. The run refuses any commit but the one on `main` that last changed this page. A changed setting, cost, stage or library after it therefore refuses the run. The run is made from that commit even if `main` has moved on.
+1. The run refuses any commit but the one on `main` that last changed this page. The run is made from that commit even if `main` has moved on. One change on `main` still refuses it: [`held_out.toml`](../../src/ithildinruntime/data/held_out.toml) has to be the same there as at that commit. So nothing merges to that file between this page's merge and the last repeat, or a dated line here comes with it.
 2. A mend to the code goes through a pull request that also adds a dated line to [Mends](#mends) below. Its merge approves the mended code, and rule 1 then names it.
 
 ## What is saved, and what may be repeated
@@ -85,9 +95,15 @@ Reading the prices again is another load of the window. So the run saves everyth
 1. **What.** The load's record, the commit, the strategy's hash, the date of each price file, both closes of every session, every fill, the shares held at the end, and what stopped or changed each decision.
 2. **Where.** A file on the machine that ran it, and then marketlake's private backup bucket, beside the load's record. It is written there once and never replaced. This repository gets summary figures and the file's SHA-256, and no price series.
 3. **When a figure appears.** Only once the bucket holds the file, so nobody who has seen a result can lose it and load again.
-4. **Before that file exists, a fault may be repeated.** A fault is a price that could not be read, a halt the table above calls void, an error, or a machine that stopped. The run prints the fault and how many decisions it had made, with every other number masked. The repeat names the earlier load and the reason.
-5. **Once that file exists, nothing is loaded again.** A mistake in how the figures are worked out is mended and they are worked out again from the file, and both sets are reported. A mistake in how the run traded goes to the owner.
+4. **Before that file exists on the machine that ran it, a fault may be repeated.** A fault is a price that could not be read, a halt the table above calls void, an error, or a machine that stopped. The run prints the fault and how many decisions it had made, with every other number masked. The repeat names the earlier load, its work folder and the reason, and the command refuses where that folder holds a result.
+5. **Once that file exists on that machine, nothing is loaded again**, whether or not the bucket holds it yet. A mistake in how the figures are worked out is mended and they are worked out again from the file, and both sets are reported. A mistake in how the run traded goes to the owner.
 6. **Every load is listed**, a failed one included, in the pull request that reports the result.
+
+A void run leaves its trades and prices in its work folder, which is enough to work out how it was doing. Three rules keep that from choosing the mend.
+
+1. Nobody works out a profit, a ratio or a position's result from a void run's folder.
+2. The mend's pull request says what was read there to find the fault.
+3. A mend that changes how a decision is treated changes a rule of this page. It goes to the owner as a change of rule, before any repeat, and not as a fault in the code.
 
 ## What the report holds
 
@@ -98,8 +114,9 @@ Each simulation runs 10,000 times from the seed 922001.
 3. The measure before cost, and the costs a year.
 4. The deepest fall, the longest time below an earlier high, the count of positions, the share that won with the average win, the average loss and the best five positions' share of the profit, and the longest losing streak.
 5. Each fund's average signed exposure and average daily change.
-6. The decisions not made, by kind, and the sessions a limit cut or a flag marked.
-7. What the net result leaves out. That is borrowing, what short proceeds earn, interest on a debit, and the gap between the close the decision read and an auction's own price.
+6. The decisions not made, by kind, the sessions a limit cut, and each session whose price was flagged with the rule that flagged it.
+7. What the net result leaves out. That is borrowing, what short proceeds earn, interest on a debit, and the gap between the close the decision read and an auction's own price. The sessions on which each fund's own spread cost more than was charged are counted.
+8. The commit the run was made from, and the commit the figures were worked out from, which differ after a mend of the figures' code.
 
 It quotes no p-value. Nobody knows how many settings were tried before these were picked, and [such a pick quotes none](../../docs/design.md#a-backtest-is-judged-against-its-position-bias-and-a-significance-test-is-built-where-its-null-holds).
 
@@ -107,11 +124,11 @@ It runs no other setting, no late fill and no version without the strategy's tim
 
 ## How it was rehearsed
 
-The same command ran from the load to the printed report before this page was merged, three times, and none read a price of the window. [`rehearse.py`](rehearse.py) runs the first two by hand, and `tests/test_research_later.py` runs the third on every pull request.
+The same command ran from the load to the printed report before this page was merged, on three sets of prices, and none read a price of the window. [`rehearse.py`](rehearse.py) runs the first two by hand, and `tests/test_research_later.py` runs the third on every pull request.
 
 1. **On 2006-04-26 to 2012-04-09**, against Entry 1's own code from the same first decision, 2006-07-20.
 2. **On made-up prices over the window's own 3,622 sessions**, with the real calendar and the real record of splits.
-3. **On made-up prices over some months** that hold a split inside a position, a day past the loss stop, decisions the model cannot make, and a last position that closed.
+3. **On made-up prices over some months** that hold a split inside a position, a day past the loss stop, decisions the model cannot make, and a last position that closed. The same tests put a contradictory bar in the middle of a run, once before any order and once a session after one.
 
 ## Mends
 

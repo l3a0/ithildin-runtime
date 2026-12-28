@@ -2111,9 +2111,9 @@ The figure leaves out four cases.
 1. A check drawn above the create that fails refuses the load, before a record is stored or a price is read.
 2. Another load can take the number first. The step then reads the records again and tries the next number.
 3. The bucket can give no answer to the record. The step then reads the number back, and hands nothing over unless it finds its own bytes there.
-4. A manifest that changed after the record, or a read the record does not cover, is refused. The record stays and counts as a load.
+4. A manifest that changed after the record, or a read the record does not cover, is refused. The record stays and counts as a load. A run can hold the manifest it was handed and read it once, as the one test of `chan_bollinger` does. It then does not see a later change, and each price file is still checked against the manifest the record names.
 
-The record names its bars by one SHA-256, `core.vintage_of`, the form a stress record's vintage takes. `LoadRecord` in that module holds each of its fields. A run saves its result beside the record, under `ithildin-runtime/held-out/results/`, before it works out a figure, as [the written test of chan_bollinger](../../research/chan_bollinger/later_years.md#what-is-saved-and-what-may-be-repeated) says. [Hold out a window, and load one](../what-a-person-runs.md#hold-out-a-window-and-load-one) holds what a person does before a load and after a refusal, and what it costs.
+The record names its bars by one SHA-256, `core.vintage_of`, the form a stress record's vintage takes. `LoadRecord` in that module holds each of its fields. The one test of `chan_bollinger` saves its result beside the record, under `ithildin-runtime/held-out/results/`, before it works out a figure, as [its written test](../../research/chan_bollinger/later_years.md#what-is-saved-and-what-may-be-repeated) says. [Hold out a window, and load one](../what-a-person-runs.md#hold-out-a-window-and-load-one) holds what a person does before a load and after a refusal, and what it costs.
 
 #### The risk model writes each decision's limits
 

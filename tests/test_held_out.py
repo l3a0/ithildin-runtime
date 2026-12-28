@@ -414,7 +414,7 @@ def test_the_command_runs_as_the_module_and_refuses_with_no_login(tmp_path: Path
 LIST_READER = f"{PACKAGE}.data.held_out"
 STEP = f"{PACKAGE}.runtime.held_out_load"
 COMMAND = f"{PACKAGE}.runtime.held_out"
-# Who may import each. #922's run joins STEP's set when it is built.
+# Who may import each in the package. #922's run is in research/, which this does not sweep.
 IMPORTERS = {LIST_READER: {STEP, COMMAND}, STEP: {COMMAND}, COMMAND: set()}
 # What a module would write to read the list or the records without an import.
 NAMES = ("held_out", "held-out")

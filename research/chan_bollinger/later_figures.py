@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from ithildinruntime.core import (
+    CostKind,
     CostSchedule,
     Halt,
     InstrumentId,
@@ -28,7 +29,7 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.cost import LinearCostModel
 from ithildinruntime.data.reference import load_master
-from ithildinruntime.data.splits import SplitRecord, load_splits
+from ithildinruntime.data.splits import SplitRecord, SplitRow, load_splits
 from research.chan_bollinger import engine
 from research.chan_bollinger.luck import YEAR, cut, join, measure
 from research.chan_bollinger.runs import LEGS, STRATEGY, G, Run
@@ -42,6 +43,7 @@ LABEL = "exploratory and in-sample"
 BAR, LEVEL = 0.40, 0.05
 MADE = Decimal("0.95")
 RUNS, SEED = 10_000, 922_001
+HALF_CENT = Decimal("0.005")
 GROSS = float(G)
 
 
@@ -62,24 +64,35 @@ def schedules(
     rate per share is charged eight times over. A file dated before the split is not adjusted
     for it.
     """
-    always = datetime.max.replace(tzinfo=UTC)
-    splits = {
-        leg: [r for r in record.known(leg, always) if r.first_session <= as_of[leg]] for leg in LEGS
-    }
+    splits = {leg: _splits(record, as_of, leg) for leg in LEGS}
 
     def on(day: date) -> CostSchedule:
         terms = {}
         for leg in LEGS:
-            real = Decimal(1)
-            for row in splits[leg]:
-                if row.first_session > day:
-                    real *= Decimal(row.old_shares) / Decimal(row.new_shares)
+            real = _real_shares(splits[leg], day)
             terms[leg] = tuple(replace(t, per_share=t.per_share * real) for t in stated.terms[leg])
         return CostSchedule(terms)
 
     changes = sorted({row.first_session for rows in splits.values() for row in rows})
     # A split's first session is one of the span's, since the record names no other day.
     return on(sessions[0]), {d: on(d) for d in changes if sessions[0] < d <= sessions[-1]}
+
+
+def _splits(
+    record: SplitRecord, as_of: Mapping[InstrumentId, date], leg: InstrumentId
+) -> list[SplitRow]:
+    """The splits a leg's file is adjusted for."""
+    always = datetime.max.replace(tzinfo=UTC)
+    return [r for r in record.known(leg, always) if r.first_session <= as_of[leg]]
+
+
+def _real_shares(splits: Sequence[SplitRow], day: date) -> Decimal:
+    """How many shares traded on `day` for each one the file counts."""
+    real = Decimal(1)
+    for row in splits:
+        if row.first_session > day:
+            real *= Decimal(row.old_shares) / Decimal(row.new_shares)
+    return real
 
 
 def run_of(saved: Saved, record: SplitRecord) -> tuple[Run, dict[InstrumentId, float]]:
@@ -127,9 +140,18 @@ def run_of(saved: Saved, record: SplitRecord) -> tuple[Run, dict[InstrumentId, f
     return run, {leg: float(exposure[k]) for k, leg in enumerate(LEGS)}
 
 
-def work_out(saved: Saved, sha256: str, record: SplitRecord | None = None) -> dict[str, Any]:
-    """Each figure the written test asks for, and which way the test went."""
-    run, exposure = run_of(saved, record or split_record())
+def work_out(
+    saved: Saved,
+    sha256: str,
+    worked: Mapping[str, Any],
+    record: SplitRecord | None = None,
+) -> dict[str, Any]:
+    """Each figure the written test asks for, and which way the test went.
+
+    `worked` names the code the figures came from, which a mend can leave apart from the run's.
+    """
+    record = record or split_record()
+    run, exposure = run_of(saved, record)
     found = sharpe_ratio([d.net for d in run.result.days], G)
     sessions = len(saved.sessions)
     not_made = {e.session: e.kind for e in saved.events if e.kind in engine.NOT_MADE}
@@ -147,6 +169,7 @@ def work_out(saved: Saved, sha256: str, record: SplitRecord | None = None) -> di
             "seed": SEED,
             "runs": RUNS,
         },
+        "worked_out": dict(worked),
         "earlier": {
             "loads": saved.loads,
             "reads": saved.reads,
@@ -165,6 +188,15 @@ def work_out(saved: Saved, sha256: str, record: SplitRecord | None = None) -> di
             "limit_cut": marked[engine.CUT],
             "flagged": marked[engine.FLAG],
         },
+        # The leg and the rule, and never the price, which is the vendor's.
+        "flags": sorted(
+            {
+                (e.session.isoformat(), e.why.partition(":")[0])
+                for e in saved.events
+                if e.kind == engine.FLAG
+            }
+        ),
+        "gap_too_low": _gap_too_low(saved, record),
         "edge": found.ratio,
         "standard_error": found.standard_error,
         "a_year": float(run.net.mean() * YEAR / GROSS),
@@ -177,6 +209,24 @@ def work_out(saved: Saved, sha256: str, record: SplitRecord | None = None) -> di
         "exposure": {str(leg): share for leg, share in exposure.items()},
         "daily_change": {str(i): float(run.changes[:, k].mean()) for k, i in enumerate(LEGS)},
     }
+
+
+def _gap_too_low(saved: Saved, record: SplitRecord) -> dict[str, int]:
+    """The sessions on which half a cent a share is more than each leg's cost of the gap.
+
+    A quoted spread is at least one cent, so on such a session the tracked cost is below half
+    of the narrowest spread the market could have quoted.
+    """
+    stated, counts = LinearCostModel(STRATEGY).stated(), {}
+    decided = [day for day in saved.closes if day.session >= saved.sessions[0]]
+    for leg in LEGS:
+        charged = sum(t.per_dollar for t in stated.terms[leg] if t.kind is CostKind.GAP)
+        splits = _splits(record, saved.as_of, leg)
+        counts[str(leg)] = sum(
+            charged * day.closes[leg] < HALF_CENT * _real_shares(splits, day.session)
+            for day in decided
+        )
+    return counts
 
 
 def _intervals(run: Run) -> dict[str, list[float] | None]:
@@ -280,7 +330,16 @@ def tables(f: Mapping[str, Any]) -> dict[str, str]:
             [
                 *kinds,
                 ("Made, on a target a limit cut", d["limit_cut"]),
-                ("Carried a spike flag", d["flagged"]),
+                ("Carried a flag on a price, from the window's first session on", d["flagged"]),
+                *(
+                    (f"Had a {leg} spread that cost more than was charged", count)
+                    for leg, count in f["gap_too_low"].items()
+                ),
             ],
+        ),
+        "flags": table(
+            f"Each price that was flagged, {f['label']}",
+            ("Session", "Fund and rule"),
+            f["flags"] or [("none", "none")],
         ),
     }

@@ -19,6 +19,7 @@ IN_RUNTIME = "src/ithildinruntime/runtime/execution_worker.py"
 IN_MONITORING = "src/ithildinruntime/monitoring/report.py"
 IN_TESTS = "tests/test_send.py"
 IN_SCRIPTS = "scripts/flatten.py"
+IN_RESEARCH = "research/chan_bollinger/engine.py"
 
 # One call to the broker, in the ways it could be written.
 WAYS: dict[str, tuple[str, str]] = {
@@ -31,6 +32,11 @@ WAYS: dict[str, tuple[str, str]] = {
     ),
     "a broker called in a test": (IN_TESTS, "broker.submit(intent)"),
     "a broker called in a script": (IN_SCRIPTS, "Broker().submit(intent)"),
+    "a real broker's adapter imported in research": (
+        IN_RESEARCH,
+        "from ithildinruntime.execution.brokers.alpaca import AlpacaBroker",
+    ),
+    "a path that resizes in research": (IN_RESEARCH, "class Resized(OrderPath): ..."),
     "the private submit": (IN_TESTS, "path._submit(ack)"),
     "a path's broker": (IN_TESTS, "path._broker"),
     "a bound method kept": (IN_EXECUTION, "go = broker.submit\ngo(intent)"),

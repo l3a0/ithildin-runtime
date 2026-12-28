@@ -6,7 +6,7 @@ on this machine and then in marketlake's backup bucket, and only then works the 
 second sends a saved file the bucket lacks and works them out again, and reads no price of the lake.
 
     python -m research.chan_bollinger.later --bucket NAME --prefix LAKE --work FOLDER --by LOGIN \
-        [--repeats NUMBER --reason TEXT]
+        [--repeats NUMBER --reason TEXT --after FOLDER]
     python -m research.chan_bollinger.later --bucket NAME --saved FILE
 
 A run that fails before its result is saved prints why with each number masked, and no figure.
@@ -17,14 +17,20 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
+import os
+import subprocess
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, NoReturn, TextIO
+
+from tests.support import trading
 
 from ithildinruntime.adapters import AwsClients, HistoryClock, S3Bucket, S3Store
 from ithildinruntime.adapters.clocks import SystemTimer
@@ -38,6 +44,7 @@ from ithildinruntime.core import (
     KeyExists,
     StoreError,
     StoreUnavailable,
+    StrategyConfig,
     decode,
     encode,
     load_strategies,
@@ -135,6 +142,7 @@ def run(
     work: Path,
     repeats: int | None = None,
     reason: str | None = None,
+    after: Path | None = None,
     github: step.GitHub | None = None,
     checkout: Path = step.CHECKOUT,
     progress: Callable[[str], None] = lambda words: None,
@@ -142,14 +150,17 @@ def run(
 ) -> Path:
     """Load the window, trade it once and save the result, giving the file on this machine.
 
-    Nothing is worked out from the result here. `given` is what a test hands the load.
+    `after` is the work folder of the load a repeat follows. Nothing is worked out from the
+    result here. `given` is what a test hands the load.
     """
     github = github or step.GhMain()
     _refuse_other_commit(checkout, github, test)
-    if work.resolve().is_relative_to(checkout.resolve()):
-        raise Halt("the work folder is inside the repository, and the result stays out of it")
+    if _tracked(work):
+        raise Halt("the work folder is inside a git checkout, and the result stays out of one")
     if work.exists() and any(work.iterdir()):
         raise Halt("the work folder is not empty. Each try gets a new empty one")
+    if repeats is not None:
+        _refuse_a_saved_result(after)
     # A result saved for any load ends the loading, and a person reads it back instead.
     if kept := list(store.list(RESULTS, None)):
         raise Halt(f"the bucket already holds the result {kept[-1]}, so nothing is loaded again")
@@ -157,6 +168,36 @@ def run(
     if strategy.config_hash != STRATEGY.config_hash:
         raise Halt("the checkout's strategy is not the one this code was loaded with")
     work.mkdir(parents=True, exist_ok=True)
+    with _logged(work / "log.txt"):
+        return _load_and_trade(
+            first,
+            last,
+            test,
+            strategy,
+            work,
+            progress,
+            **{
+                "by": by,
+                "lake": lake,
+                "store": store,
+                "repeats": repeats,
+                "reason": reason,
+                "github": github,
+                "checkout": checkout,
+                **given,
+            },
+        )
+
+
+def _load_and_trade(
+    first: date,
+    last: date,
+    test: str,
+    strategy: StrategyConfig,
+    work: Path,
+    progress: Callable[[str], None],
+    **given: Any,
+) -> Path:
     clock = HistoryClock(readings=None)
     loaded = step.load(
         first,
@@ -164,19 +205,10 @@ def run(
         LEGS,
         strategy.name,
         test,
-        **{
-            "by": by,
-            "lake": lake,
-            "mirror": work / "mirror",
-            "store": store,
-            "clock": clock,
-            "timer": SystemTimer(),
-            "repeats": repeats,
-            "reason": reason,
-            "github": github,
-            "checkout": checkout,
-            **given,
-        },
+        mirror=work / "mirror",
+        clock=clock,
+        timer=SystemTimer(),
+        **given,
     )
     number = loaded.stored.record.number
     progress(f"load {number} is recorded, and the run begins")
@@ -206,8 +238,53 @@ def run(
     )
     decode(data, Saved)
     path = work / Path(loaded.stored.key).name
-    path.write_bytes(data)
+    _write_whole(path, data)
     return path
+
+
+def _write_whole(path: Path, data: bytes) -> None:
+    """Write a file under its own name only once all of it is on the disk."""
+    part = path.with_suffix(".part")
+    with open(part, "wb") as held:
+        held.write(data)
+        held.flush()
+        os.fsync(held.fileno())
+    os.replace(part, path)
+
+
+def _tracked(folder: Path) -> bool:
+    """Whether a folder is, or would be made, inside a git checkout, this one or any other."""
+    held = next(at for at in (folder.absolute(), *folder.absolute().parents) if at.exists())
+    asked = subprocess.run(
+        ["git", "-C", str(held), "rev-parse", "--is-inside-work-tree"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return asked.stdout.strip() == "true"
+
+
+def _refuse_a_saved_result(after: Path | None) -> None:
+    """Halt on a repeat of a load whose own folder holds a result, which is sent instead."""
+    if after is None or not after.is_dir():
+        raise Halt(
+            "a repeat names with --after the work folder of the load it follows, so a result "
+            "saved there is not loaded again. Where that folder is lost, the owner rules"
+        )
+    if saved := sorted(after.glob("*.json")):
+        raise Halt(f"that folder holds the result {saved[0].name}. Send it with --saved instead")
+
+
+@contextmanager
+def _logged(path: Path) -> Iterator[None]:
+    """Send every log line to one file, since an error's own words hold paths and prices."""
+    handler, root = logging.FileHandler(path, encoding="utf-8"), logging.getLogger()
+    root.addHandler(handler)
+    try:
+        yield
+    finally:
+        root.removeHandler(handler)
+        handler.close()
 
 
 def _refuse_other_commit(checkout: Path, github: step.GitHub, test: str) -> None:
@@ -223,6 +300,13 @@ def _refuse_other_commit(checkout: Path, github: step.GitHub, test: str) -> None
         )
 
 
+def _refuse_other_code(checkout: Path) -> None:
+    """Halt unless the code that runs is the checkout's, whose commit the run is checked by."""
+    for held in (__file__, trading.__file__):
+        if held is None or not Path(held).resolve().is_relative_to(checkout.resolve()):
+            raise Halt("the code that runs is not this checkout's. Unset PYTHONPATH and run again")
+
+
 def send(path: Path, store: BlobStore) -> bytes:
     """The saved file's bytes, once the bucket holds them beside the load they came from."""
     data = path.read_bytes()
@@ -230,6 +314,8 @@ def send(path: Path, store: BlobStore) -> bytes:
     if sha256_of(store.get(saved.load)) != saved.load_sha256:
         raise Halt(f"the bucket's {saved.load} is not the record this result came from")
     key = RESULTS + Path(saved.load).name
+    if others := [held for held in store.list(RESULTS, None) if held != key]:
+        raise Halt(f"the bucket holds the result {others[0]} of another load. The owner rules")
     try:
         store.create(key, data, sha256_of(data))
     except KeyExists:
@@ -251,7 +337,9 @@ def read(data: bytes) -> Saved:
 
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
-        raise Halt(message)
+        # argparse repeats what was typed, which can be a path.
+        named = "required" in message
+        raise Halt(message if named else "an argument is unknown, or its value was not read")
 
 
 def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -263,11 +351,12 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--by")
     parser.add_argument("--repeats", type=int)
     parser.add_argument("--reason")
+    parser.add_argument("--after", type=Path)
     given = parser.parse_args(argv)
     asked = (given.prefix, given.work, given.by)
     if given.saved is None and None in asked:
         raise Halt("a run names --prefix, --work and --by, and --saved names a run already made")
-    if given.saved is not None and any((*asked, given.repeats, given.reason)):
+    if given.saved is not None and any((*asked, given.repeats, given.reason, given.after)):
         raise Halt("--saved reads a run already made, so it takes nothing a run does")
     return given
 
@@ -296,6 +385,7 @@ def main(
                 raise Halt("no AWS login was found, so sign in and set AWS_PROFILE to its profile")
             store = S3Store(clients.s3(), asked.bucket)
             if asked.saved is None:
+                _refuse_other_code(step.CHECKOUT)
                 lake = S3Bucket(clients.s3(), asked.bucket, asked.prefix)
         path = asked.saved
         if path is None:
@@ -308,13 +398,16 @@ def main(
                 work=asked.work,
                 repeats=asked.repeats,
                 reason=asked.reason,
+                after=asked.after,
                 progress=say,
                 **given,
             )
             say(f"the result is saved in the work folder as {path.name}")
         data = send(path, store)
         say(f"the bucket holds the result, at SHA-256 {sha256_of(data)}")
-        figures = later_figures.work_out(read(data), sha256_of(data), given.get("splits"))
+        here = given.get("checkout", step.CHECKOUT)
+        worked = {"commit": step.commit_of(here), "uncommitted": step.uncommitted(here)}
+        figures = later_figures.work_out(read(data), sha256_of(data), worked, given.get("splits"))
         say(json.dumps(figures, indent=1))
         say("\n\n".join(later_figures.tables(figures).values()))
     except Exception as error:
@@ -335,7 +428,7 @@ def _said(error: Exception, asked: argparse.Namespace | None) -> str:
         case _:
             # An error's own words can hold a value the run worked with.
             said = f"{type(error).__name__}"
-    named = (asked.bucket, asked.work, asked.saved) if asked is not None else ()
+    named = (asked.bucket, asked.work, asked.saved, asked.after) if asked is not None else ()
     for text in map(str, filter(None, named)):
         said = said.replace(text, "<given>")
     return " ".join(said.replace(str(Path.home()), "~").split())

@@ -37,7 +37,7 @@ from tests.support.trading import (
     table_of,
 )
 
-from ithildinruntime.adapters import FolderStore, HistoryClock
+from ithildinruntime.adapters import HistoryClock
 from ithildinruntime.core import (
     DATA_STAGE,
     PORTFOLIO_STAGE,
@@ -86,9 +86,11 @@ _EXPECTED = {
 # How send's halt starts where the gate refused an order on a limit of its size. The gate counts
 # each leg at the larger of what is held and what the order leaves, so a reversal can pass
 # `max_gross` though its target is inside it. A refusal on anything else voids the run.
+# The halt ends with the bound, so one that adds a second fault after it is no plain refusal.
 _GATE = re.compile(
     r"nothing is sent: the gate refused \S+ on "
-    f"({'|'.join((Limit.MAX_ORDER_QTY, Limit.MAX_POSITION, Limit.MAX_GROSS, Limit.MAX_NET))}), at "
+    f"({'|'.join((Limit.MAX_ORDER_QTY, Limit.MAX_POSITION, Limit.MAX_GROSS, Limit.MAX_NET))}), "
+    r"at \S+ against its bound of [\d.E+-]*\d"
 )
 _NUMBER = re.compile(r"\d[\d,.]*")
 
@@ -126,8 +128,6 @@ class Traded:
     events: list[Event] = field(default_factory=list)
     # The date of each instrument's price file, which says which splits it is adjusted for.
     as_of: dict[InstrumentId, date] = field(default_factory=dict)
-    # The folder store the run left, which a test reads its orders back from.
-    store: FolderStore | None = None
 
 
 class _Kept:
@@ -159,7 +159,7 @@ class _Kept:
 
 
 @contextmanager
-def _voiding(decided: Callable[[], int]) -> Iterator[None]:
+def voiding(decided: Callable[[], int]) -> Iterator[None]:
     """Turn a halt into a `Void` that says why, and any other error into one that says where.
 
     An error's own words are the code's, not the platform's, so they are left out whole.
@@ -197,7 +197,7 @@ def trade(
     days = [s.day for s in table.between(first, last)]
     traded = Traded(tuple(days))
     done = 0
-    with _voiding(lambda: done):
+    with voiding(lambda: done):
         before = table.sessions[max(d for d in table.sessions if d < first)].day
         stages = table_of(strategy)
         made = open_run([before, *days], 1, root, None, stages)
@@ -219,6 +219,8 @@ def trade(
         }
         journal = Journal(made.store, ACCOUNT, secrets.token_hex(16))
         written: list[HardCaps] = []
+        # The newest snapshot data did not halt on, which holds the close its orders fill at.
+        read: Snapshot | None = None
         for day in days:
             at = table.session(day).close
             _caps(made.store, caps_on(day), written)
@@ -227,12 +229,20 @@ def trade(
                 result = _run(made.storage, handlers[name], name, at)
                 if result.halt is not None:
                     halts[name] = result.halt.reason
+                if DATA_STAGE in halts:
+                    # Every later stage would halt on data's, and send would hold the account
+                    # until a person released it. The orders of the decision before still fill.
+                    if read is not None and journal.view().live:
+                        _fill(made, worker.recover, read, to_utc(day, BeforeClose(20)), done)
+                    break
             _judge(traded, made, journal, day, at, halts, kept.newest, done)
+            read = read if DATA_STAGE in halts else kept.newest
             done += 1
             if done % 250 == 0:
                 progress(f"{done} of {len(days)} decisions made")
-        _settle(traded, made, journal, worker.recover, kept.newest, done)
-        traded.store = made.store
+        if read is None:
+            raise Void("no decision read a snapshot data did not halt on", done)
+        _settle(traded, made, journal, worker.recover, read, done)
     return traded
 
 
@@ -248,19 +258,30 @@ def _judge(
 ) -> None:
     """Record what stopped or changed the decision, clear a fired stop, or void the run."""
 
-    def add(kind: str, why: str) -> None:
-        traded.events.append(Event(day, kind, why))
+    def add(kind: str, why: str, on: date = day) -> None:
+        traded.events.append(Event(on, kind, why))
 
     if snapshot is not None:
         for leg, flags in snapshot.flags.items():
-            if any(flag.session == day for flag in flags):
-                add(FLAG, leg)
-    fired = journal.view().stop.standing
+            for flag in flags:
+                # The first decision also reads the sessions before it, which no other reports.
+                if flag.session == day or not done:
+                    said = f"{leg} {flag.rule}: {flag.field} {flag.price} against {flag.against}"
+                    add(FLAG, said, flag.session)
     # The first stage to halt is the cause, and each later one that reads it halts on it.
     cause = next(iter(halts), None)
+    if cause not in (None, SEND_STAGE):
+        words, kind = _EXPECTED.get(cause.partition("/")[0], (None, ""))
+        if words is None or any(words not in part for part in halts[cause].split("; ")):
+            raise Void(f"{cause} halted: {halts[cause]}", done)
+        if RECOVER_STAGE in halts:
+            raise Void(f"{RECOVER_STAGE} halted: {halts[RECOVER_STAGE]}", done)
+        add(kind, halts[cause])
+    fired = journal.view().stop.standing
     if fired is not None:
-        if fired.stored is None or cause != SEND_STAGE:
-            raise Void("the loss stop fired and was not stored, or another stage halted too", done)
+        # Send judges the day's loss on a decision the model could not make as well.
+        if fired.stored is None or SEND_STAGE not in halts:
+            raise Void("the loss stop fired and was not stored", done)
         add(STOP, halts[SEND_STAGE])
         journal.record(
             journal.view(),
@@ -269,17 +290,11 @@ def _judge(
         )
         made.store.delete_if_match(loss_stop_key(ACCOUNT), fired.stored.etag)
         return
-    if cause is not None:
-        if cause == SEND_STAGE and len(halts) == 1 and _GATE.match(halts[cause]):
-            add(GATE, halts[cause])
-            return
-        words, kind = _EXPECTED.get(cause.partition("/")[0], (None, ""))
-        if words is None or any(words not in part for part in halts[cause].split("; ")):
+    if cause == SEND_STAGE:
+        if _GATE.fullmatch(halts[cause]) is None:
             raise Void(f"{cause} halted: {halts[cause]}", done)
-        # Data's halt leaves recover no snapshot to read, and any other leaves it one.
-        if RECOVER_STAGE in halts and cause != DATA_STAGE:
-            raise Void(f"{RECOVER_STAGE} halted: {halts[RECOVER_STAGE]}", done)
-        add(kind, halts[cause])
+        add(GATE, halts[cause])
+    if cause is not None:
         return
     sizing = _entry(made.storage, at, PORTFOLIO_STAGE, SIZING_OUTPUT, Sizing)
     if sizing.cut:
@@ -290,24 +305,27 @@ def _judge(
         raise Void(f"an order ended {' and '.join(sorted(states))}", done)
 
 
+def _fill(made: SetUp, recover: Callable, read: Snapshot, at: datetime, done: int) -> None:
+    """Run one recover at `at` on the prices a decision read, which fills that decision's orders."""
+    _data(made.storage, replace(read, decision_at=at), table=made.table)
+    result = _run(made.storage, recover, RECOVER_STAGE, at)
+    if result.halt is not None:
+        raise Void(f"{RECOVER_STAGE} halted: {result.halt.reason}", done)
+
+
 def _settle(
     traded: Traded,
     made: SetUp,
     journal: Journal,
     recover: Callable,
-    newest: Snapshot | None,
+    read: Snapshot,
     done: int,
 ) -> None:
     """Run one recover on the session after the last, which fills the last decision's orders."""
     table = load_sessions()
     after = min(d for d in table.sessions if d > traded.sessions[-1])
     at = to_utc(after, BeforeClose(20))
-    if newest is None:
-        raise Void("no decision read a snapshot", done)
-    _data(made.storage, replace(newest, decision_at=at), table=made.table)
-    result = _run(made.storage, recover, RECOVER_STAGE, at)
-    if result.halt is not None:
-        raise Void(f"{RECOVER_STAGE} halted: {result.halt.reason}", done)
+    _fill(made, recover, read, at, done)
     view = journal.view()
     if view.live:
         raise Void("an order is still working after the last session", done)

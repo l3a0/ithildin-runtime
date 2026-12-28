@@ -1207,7 +1207,8 @@
    "drift reversed": 0.1744
   },
   "full": 0.9855,
-  "half": 0.6026
+  "half": 0.6026,
+  "smallest": 0.62
  },
  "no_timing": {
   "exposure": {

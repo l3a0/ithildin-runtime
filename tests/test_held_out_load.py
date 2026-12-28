@@ -378,18 +378,22 @@ def test_3_a_repeat_names_a_load_of_the_same_run(folder: World) -> None:
     assert [s.record.repeats for s in folder.stored()] == [None] * 3
 
 
-@pytest.mark.parametrize("changed", ["the written test", "the configuration"])
+@pytest.mark.parametrize("changed", ["the written test", "its name", "the configuration"])
 def test_3_a_repeat_after_a_mend_names_the_earlier_load(folder: World, changed: str) -> None:
     """A mend adds a line to the written test, which must not make the repeat look like a first."""
+    given: dict[str, str] = {}
     folder.load()
     if changed == "the written test":
         folder.write(made.WRITTEN, "# A written test\n\n2027-01-05: the code was mended.\n")
+    elif changed == "its name":
+        folder.write("docs/renamed.md", (folder.checkout / made.WRITTEN).read_text())
+        given["test"] = "docs/renamed.md"
     else:
         folder.write("src/ithildinruntime/strategies/chan.toml", made.STRATEGY, spike=12)
     folder.merge()
     with pytest.raises(Halt, match="load 1 is of the same strategy and written test"):
-        folder.load()
-    folder.load(repeats=1, reason="the code was mended")
+        folder.load(**given)
+    folder.load(repeats=1, reason="the code was mended", **given)
     assert [s.record.repeats for s in folder.stored()] == [None, 1]
 
 
