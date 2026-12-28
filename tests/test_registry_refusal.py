@@ -128,6 +128,7 @@ def test_a_refused_build_runs_again_from_the_other_copy(
         f"#3 ERROR: failed to copy: {MANIFEST}manifests/sha256:a429: 500 Internal Server Error",
         "#9 ERROR: https://pypi.org/simple/numpy/: 429 Too Many Requests",
         "#2 ERROR: GET request to https://ghcr.io/v2/astral-sh/uv/: 429 Too Many Requests",
+        "#2 ERROR: https://public.ecr.aws/v2/ was read, https://ghcr.io/v2/: 429 Too Many Requests",
     ],
 )
 def test_any_other_build_error_fails_at_once(tmp_path: Path, monkeypatch, error: str) -> None:
@@ -139,9 +140,11 @@ def test_any_other_build_error_fails_at_once(tmp_path: Path, monkeypatch, error:
 
 
 def test_a_build_the_other_copy_fails_is_not_tried_again(tmp_path: Path, monkeypatch) -> None:
-    log = _docker(tmp_path, monkeypatch, [REFUSED, REFUSED, ""])
+    own = "#3 ERROR: mirror.gcr.io/library/ubuntu: not found"
+    log = _docker(tmp_path, monkeypatch, [REFUSED, own, ""])
     done = _build(tmp_path)
     assert done.returncode == 1
+    assert own in done.stdout + done.stderr
     assert "::error::Amazon's public registry refused this runner, and the second" in done.stdout
     assert log.read_text("utf-8").splitlines() == [GIVEN, _from_google()]
 
@@ -176,7 +179,8 @@ def test_every_build_in_a_workflow_goes_through_the_script() -> None:
         line.strip()
         for path in sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
         for line in path.read_text("utf-8").splitlines()
-        if re.search(r"\bdocker\s+(?:buildx\s+)?build\b", line) and not line.strip().startswith("#")
+        if re.search(r"\bdocker\s+(?:(?:buildx|image)\s+)?build\b", line)
+        and not line.strip().startswith("#")
     ]
     assert builds
     for line in builds:
