@@ -693,7 +693,7 @@ The supervisor writes the checkpoints after it has stored the run's stop, on sha
 
 A person who kills a hung supervisor waits for its first fresh heartbeat, and pulls the kill switch where none comes in time. That wait is 2 minutes, in [Bring back a supervisor whose heartbeat stopped](../what-a-person-runs.md#bring-back-a-supervisor-whose-heartbeat-stopped). A restarted supervisor stores no heartbeat until it has read the journal, so the time it needs grows with the journal.
 
-On 2026-12-28 shadow's supervisor [needed about 31 seconds](https://github.com/l3a0/ithildin-runtime/issues/784#issuecomment-8163786379), at 1,541 entries. That leaves a margin of about 89 seconds. The table estimates what is left of it at 4,000 entries.
+On 2026-12-28 shadow's supervisor [needed about 31 seconds](https://github.com/l3a0/ithildin-runtime/issues/784#issuecomment-8163786379), at 1,541 entries. That leaves a margin of about 89 seconds. The table estimates about 71 seconds at 4,000 entries, which leaves about 49.
 
 **Table:** What a killed supervisor does before its first heartbeat, in seconds
 
@@ -718,7 +718,7 @@ The estimate errs long while the older entries sit in checkpoints, because those
 1. **Entries in no good checkpoint.** Each of the four or five reads takes them from their own keys, at about 5 milliseconds an entry.
 2. **A registered sample with sessions still to judge,** as after the close. The start reads the whole journal once more for each.
 
-A wait that turns out too short costs a pull of the kill switch that was not needed. That pull cancels the resting orders, and stops every new one until a person clears it. So 1 minute would be too short, because the table's 71 seconds pass it.
+A wait that turns out too short costs a pull of the kill switch that was not needed. That pull cancels the resting orders, and stops every new one until a person clears it. So 1 minute could be too short, because the table's estimate of 71 seconds passes it.
 
 The price of 2 minutes is a run that goes unwatched for longer. The 2 minutes come on top of the minute or so until monitoring pages, and the time a person takes to reach the VM. In all that time nothing halts the run where an order in doubt or an unsettled cancel passes its deadline. Execution still serves a pull of the kill switch, and still reads every stop before each send.
 
