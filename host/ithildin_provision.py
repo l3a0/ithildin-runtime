@@ -1693,7 +1693,9 @@ def install(host: Path, environment: str, root: Path = Path("/"), runner: Run = 
             (units / kind / "ithildin.conf").read_bytes(),
             0o644,
         )
-    # journald's bounds, AWS's alone, since the journal is the log shipper's buffer there.
+    # journald's bounds and its one file, AWS's alone, since the journal is the log shipper's
+    # buffer there. CI's runner keeps its own settings, because a line its forwarder skipped
+    # would fail a check and lose no page.
     journald = units / "journald.conf.d" / "ithildin.conf"
     if journald.exists():
         listing[root / "etc/systemd/journald.conf.d/ithildin.conf"] = (journald.read_bytes(), 0o644)
