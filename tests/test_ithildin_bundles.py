@@ -25,6 +25,7 @@ from ithildinruntime.core import (
     ACCOUNTS,
     IMAGE_SCHEDULES,
     SUITE,
+    Halt,
     KeyExists,
     StoreUnavailable,
     bundle_key,
@@ -42,7 +43,6 @@ from ithildinruntime.journal import Journal, SampleEndedEntry, SampleOpenedEntry
 from ithildinruntime.runtime import ithildin
 from ithildinruntime.runtime.deployment import (
     ENVIRONMENTS,
-    SESSION_READY_MARGIN,
     SESSION_TIMER,
     what_runs,
 )
@@ -236,7 +236,18 @@ def test_a_second_run_finds_nothing_to_do() -> None:
     before = dict(store.blobs)
     code, out, err = run(store, "--image", typed=never)
     assert (code, err, store.blobs) == (ithildin.DONE, "", before)
-    assert out == "nothing to do: shadow's pin names the image's strategies already\n"
+    old = ENVIRONMENTS["shadow"].deployment.check_cron
+    assert out == (
+        "nothing to do: shadow's pin names the image's strategies already\n"
+        f"shadow1's dead-man check has to be set to `{old}`, in New York time\n"
+    )
+
+
+def test_the_first_pin_promises_the_day_whose_run_has_started() -> None:
+    # No release reads the pin yet, so that run holds the image's strategies either way.
+    code, out, _ = run(stocked(), "--image", now=STARTS + timedelta(minutes=1))
+    assert code == ithildin.DONE and "The session of 2026-12-30 takes it" in out
+    assert "start runs again" not in out
 
 
 def test_no_bundle_is_taken_while_no_release_reads_the_pin(drill: bytes, tmp_path: Path) -> None:
@@ -648,6 +659,28 @@ def sampled(store: Memory, strategy: str = "s00", data: bytes = REGISTERED) -> i
     return add(journal(store), entry, NOW)
 
 
+def test_a_book_that_halts_after_the_check_was_moved_still_says_to_set_it_back(
+    reads: None, bands: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, sha = stocked(), sha256_of(bands)
+    put(store, bundle_key(sha), bands)
+
+    class Disputed:
+        @property
+        def book(self) -> object:
+            raise Halt("the fill f1 is in dispute")
+
+    def typed(prompt: str) -> str:
+        if "moved" in prompt:
+            monkeypatch.setattr(bundles, "_view", lambda _: Disputed())
+        return willing()(prompt)
+
+    code, _, err = run(store, "--bundle", sha, typed=typed)
+    assert code == ithildin.REFUSED and names(store) == "image"
+    assert "shadow1's journal cannot be used: the fill f1 is in dispute" in err
+    assert "dead-man check back to" in err
+
+
 @pytest.mark.parametrize("holds", ["nothing", "other bytes"])
 def test_a_sample_whose_registration_the_choice_lacks_is_refused(
     reads: None, drill: bytes, tmp_path: Path, holds: str
@@ -693,7 +726,9 @@ def test_caps_that_name_another_strategys_stress_record_are_refused(
     text = made_record(tmp_path, other)
     store = stocked()
     put(store, bundle_key(sha256_of(text)), text)
-    said = "hard caps do not fit s00, .*stress_vintage, stress_through and stress_move"
+    said = (
+        "hard caps do not fit s00, .*stress_through and stress_move, hold stress_high at or above"
+    )
     refused(store, said, "--bundle", sha256_of(text), typed=never)
     # And the other way, once the caps name the bundle's record.
     put(store, caps_key("shadow1"), caps_blob(replace(CAPS, stress_vintage=other), "shadow1"))
@@ -767,9 +802,18 @@ def test_a_move_that_fails_after_the_check_was_moved_says_what_to_set_it_back_to
     refusals = ("refused", "mistyped")
     assert code == (ithildin.REFUSED if after in refusals else ithildin.UNREACHABLE)
     old = ENVIRONMENTS["shadow"].deployment.check_cron
-    assert "Where the pin still names the image's strategies and the next run will not" in err
+    assert "Unless the move is finished at once, set" in err
+    assert "for as long as the pin names the image's strategies" in err
     assert f"set shadow1's dead-man check back to `{old}` on healthchecks.io" in err
     assert names(store) == "image"
+
+
+def test_an_old_choice_nothing_can_read_gives_no_times_to_set_back(reads: None) -> None:
+    store = stocked()
+    put(store, PIN, b"{")
+    code, _, err = run(store, "--image", typed=lambda _: "shadow")
+    assert code == ithildin.REFUSED
+    assert err.endswith("moved was not typed, so nothing was written\n")
 
 
 def test_a_bundle_no_one_cron_fits_is_refused(reads: None, tmp_path: Path) -> None:
@@ -781,18 +825,43 @@ def test_a_bundle_no_one_cron_fits_is_refused(reads: None, tmp_path: Path) -> No
 # The hours
 
 
-def test_a_change_waits_for_the_close_once_the_days_plan_is_stored(
-    reads: None, drill: bytes
+STARTS = datetime(2026, 12, 30, 14, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("planned", [True, False])
+def test_a_change_waits_from_the_run_s_start_to_the_close(
+    reads: None, drill: bytes, planned: bool
 ) -> None:
     store, sha = stocked(), sha256_of(drill)
     put(store, bundle_key(sha), drill)
-    put(store, plan_key("shadow", NEXT.isoformat()), b"{}")
-    said = "the plan of 2026-12-30 is stored.* until the close at 21:00 UTC.*max_order_qty, waits"
-    refused(store, said, "--bundle", sha, now=OPEN, typed=never)
-    last = CLOSE - timedelta(seconds=1)
-    refused(store, said, "--bundle", sha, now=last, typed=never)
+    if planned:
+        put(store, plan_key("shadow", NEXT.isoformat()), b"{}")
+    else:
+        early = Memory(dict(store.blobs))
+        code, out, _ = run(early, "--bundle", sha, now=STARTS - timedelta(seconds=1))
+        assert code == ithildin.DONE and "The session of 2026-12-30 takes it" in out
+    said = "the run of 2026-12-30 has started.* until the close at 21:00 UTC.*max_order_qty, waits"
+    for at in (STARTS, OPEN, CLOSE - timedelta(seconds=1)):
+        refused(store, said, "--bundle", sha, now=at, typed=never)
     code, out, _ = run(store, "--bundle", sha, now=CLOSE)
     assert code == ithildin.DONE and "The session of 2026-12-31 takes it" in out
+
+
+def test_a_plan_stored_before_the_timer_holds_a_change_too(reads: None, drill: bytes) -> None:
+    store, sha = stocked(), sha256_of(drill)
+    put(store, bundle_key(sha), drill)
+    put(store, plan_key("shadow", NEXT.isoformat()), b"{}")
+    at = STARTS - timedelta(minutes=5)
+    refused(store, "the run of 2026-12-30 has started", "--bundle", sha, now=at, typed=never)
+
+
+def test_an_old_choice_whose_limits_cannot_be_read_counts_as_a_change(
+    reads: None, drill: bytes, tmp_path: Path
+) -> None:
+    drilled(tmp_path, **settings("loss_stop = 200", "loss_stop = -1"))
+    data = bundles.build_bundle(tmp_path)
+    old, new = (bundles._judged(one, sha256_of(one)) for one in (data, drill))
+    assert bundles._changes(old, new, ACCOUNTS["shadow1"])
 
 
 def test_a_corrected_choice_of_the_same_strategies_goes_through_during_a_session(
@@ -815,28 +884,6 @@ def test_new_decision_times_wait_for_the_close(reads: None, drill: bytes, tmp_pa
     refused(store, said, "--folder", str(tmp_path), now=OPEN, typed=never)
 
 
-STARTS = datetime(2026, 12, 30, 14, 0, tzinfo=UTC)
-DUE = STARTS + timedelta(minutes=30)
-
-
-def test_a_change_waits_while_a_run_starts_and_has_stored_no_plan(
-    reads: None, drill: bytes
-) -> None:
-    store, sha = stocked(), sha256_of(drill)
-    put(store, bundle_key(sha), drill)
-    before = dict(store.blobs)
-    for at in (STARTS, DUE - timedelta(seconds=1)):
-        refused(store, "is starting and has stored no plan", "--bundle", sha, now=at, typed=never)
-    for at, takes in (
-        (STARTS - timedelta(seconds=1), "The session of 2026-12-30 takes it"),
-        (DUE, "The run of 2026-12-30 may have started and read the image's strategies"),
-    ):
-        store = Memory(dict(before))
-        code, out, err = run(store, "--bundle", sha, now=at)
-        assert (code, err) == (ithildin.DONE, "") and takes in out
-        assert ("After its close, read what shadow1 holds" in out) is (at == DUE)
-
-
 @pytest.mark.parametrize("fault", ["refused", "not stored", "no pin", "names nothing"])
 def test_a_pin_a_run_halts_on_is_repaired_while_the_run_starts(
     reads: None, drill: bytes, fault: str
@@ -853,7 +900,8 @@ def test_a_pin_a_run_halts_on_is_repaired_while_the_run_starts(
     code, out, err = run(store, "--image", now=STARTS + timedelta(minutes=1))
     assert (code, err, names(store)) == (ithildin.DONE, "", "image")
     # What it ran is not known, so the check's old times are not either.
-    assert "a time that could not be read" in out and "move the pin back" not in out
+    assert "a time that could not be read" in out
+    assert "from the session of 2026-12-30, if its start runs again, because" in out
     assert "After its close, read what shadow1 holds" in out
     named = sha if fault in ("refused", "not stored") else None
     change = pin_change_key(STARTS + timedelta(minutes=1))
@@ -861,17 +909,19 @@ def test_a_pin_a_run_halts_on_is_repaired_while_the_run_starts(
     # Once a plan is stored, its strategies can trade, so a change waits again.
     put(store, PIN, b"{")
     put(store, plan_key("shadow", NEXT.isoformat()), b"{}")
-    refused(store, "the plan of 2026-12-30 is stored", "--image", now=OPEN, typed=never)
+    refused(store, "the run of 2026-12-30 has started", "--image", now=OPEN, typed=never)
 
 
 def test_a_corrected_choice_goes_through_while_a_run_starts(
     reads: None, drill: bytes, tmp_path: Path
 ) -> None:
     drilled(tmp_path, **corrected())
-    at = STARTS + timedelta(minutes=1)
-    code, out, err = run(running(drill), "--folder", str(tmp_path), now=at)
-    assert (code, err) == (ithildin.DONE, "")
-    assert "takes this choice only if its start runs again\n" in out
+    for at, sure in ((STARTS - timedelta(seconds=1), True), (STARTS, False)):
+        code, out, err = run(running(drill), "--folder", str(tmp_path), now=at)
+        assert (code, err) == (ithildin.DONE, "")
+        assert ("The session of 2026-12-30 takes it\n" in out) is sure
+        assert ("takes this choice only if its start runs again\n" in out) is not sure
+        assert ("from the session of 2026-12-30, if its start runs again" in out) is not sure
 
 
 def test_a_plan_stored_while_the_person_types_is_refused(reads: None, drill: bytes) -> None:
@@ -894,53 +944,35 @@ def test_a_plan_stored_while_the_person_types_is_refused(reads: None, drill: byt
     assert names(store) == "image"
 
 
-def test_the_window_a_run_starts_in_is_the_hosts_own() -> None:
-    timer = datetime.combine(NEXT, SESSION_TIMER.local)
+def test_the_hour_a_run_starts_at_is_the_hosts_own() -> None:
     assert SESSION_TIMER == bundles._RUN_STARTS
-    assert (timer + SESSION_READY_MARGIN).time() == bundles._PLAN_DUE.local
 
 
-def test_a_plan_stored_while_the_command_ran_is_said_loudly(reads: None, drill: bytes) -> None:
-    early = datetime(2026, 12, 30, 13, 59, tzinfo=UTC)
-    store, sha = stocked(), sha256_of(drill)
-    put(store, bundle_key(sha), drill)
-    replaces = store.replace_if_match
-
-    def creates(*a: object) -> str:
-        tag = replaces(*a)
-        put(store, plan_key("shadow", NEXT.isoformat()), b"{}")
-        return tag
-
-    store.replace_if_match = creates
-    code, _, err = run(store, "--bundle", sha, now=early)
-    assert code == ithildin.REFUSED and names(store) == sha
-    assert "the pin moved, and the plan of 2026-12-30 was stored while this command ran" in err
-    # A run that died before it could say so leaves a second one that does.
-    code, out, _ = run(store, "--bundle", sha, now=CLOSE)
-    assert code == ithildin.DONE and "nothing to do" in out
-    assert "the session of 2026-12-30 may run what it named before" in out
-    # New York's evening is the next day in UTC.
-    evening = datetime(2026, 12, 31, 1, 0, tzinfo=UTC)
-    assert "session of 2026-12-30 may run" in run(store, "--bundle", sha, now=evening)[1]
-    morning = datetime(2026, 12, 31, 13, 0, tzinfo=UTC)
-    assert "may run" not in run(store, "--bundle", sha, now=morning)[1]
-    assert "may run" not in run(store, "--bundle", sha, now=early)[1]
-
-
-def test_a_run_that_starts_while_the_pin_is_written_is_said(reads: None, drill: bytes) -> None:
-    store, sha = stocked(), sha256_of(drill)
-    put(store, bundle_key(sha), drill)
+@pytest.mark.parametrize("sign", ["a plan", "the hour"])
+def test_a_run_that_started_while_the_pin_was_written_is_said_loudly(
+    reads: None, bands: bytes, sign: str
+) -> None:
+    store, sha = stocked(), sha256_of(bands)
+    put(store, bundle_key(sha), bands)
     clock, replaces = [STARTS - timedelta(seconds=2)], store.replace_if_match
 
     def slow(*a: object) -> str:
-        clock[0] = STARTS + timedelta(seconds=3)
+        if sign == "a plan":
+            put(store, plan_key("shadow", NEXT.isoformat()), b"{}")
+        else:
+            clock[0] = STARTS
         return replaces(*a)
 
     store.replace_if_match = slow
-    code, out, _ = run(store, "--bundle", sha, now=lambda: clock[0])
-    assert code == ithildin.DONE
-    assert "may have started and read the image's strategies already" in out
-    assert "After its close, read what shadow1 holds" in out
+    code, _, err = run(store, "--bundle", sha, now=lambda: clock[0])
+    assert code == ithildin.REFUSED and names(store) == sha
+    assert "the pin moved, and the run of 2026-12-30 may have started" in err
+    assert "read what shadow1 holds. Where the new choice does not run a strategy that" in err
+    assert (
+        "drops an instrument held, or sets a max_order_qty below a size held, move the pin" in err
+    )
+    old = ENVIRONMENTS["shadow"].deployment.check_cron
+    assert f"dead-man check back to `{old}` on healthchecks.io until that close" in err
 
 
 def test_the_session_that_takes_the_pin_skips_a_holiday() -> None:
@@ -1023,6 +1055,10 @@ def test_a_bundle_the_pin_names_and_the_store_lost_is_stored_again(
     drilled(tmp_path)
     store, sha = running(drill), sha256_of(drill)
     del store.blobs[bundle_key(sha)]
+    # The day's run halted on the missing bundle, so the day needs its start again.
+    lost = Memory(dict(store.blobs))
+    out = run(lost, "--folder", str(tmp_path), now=STARTS + timedelta(minutes=1))[1]
+    assert "takes this choice only if its start runs again\n" in out
     # It changes nothing the environment runs, so it waits for no close and moves no check.
     put(store, plan_key("shadow", NEXT.isoformat()), b"{}")
     code, out, _ = run(store, "--folder", str(tmp_path), now=OPEN)
@@ -1075,7 +1111,10 @@ def test_another_writer_after_a_check_was_moved_says_to_set_it_again(
     store.replace_if_match = moves
     code, _, err = run(store, "--bundle", sha)
     assert code == ithildin.REFUSED and "has since moved it to the image's strategies" in err
-    assert "Set the dead-man check for what the pin names now" in err
+    assert "Its record under release/changes/ says who" in err
+    code, out, _ = run(store, "--image", now=NOW + timedelta(minutes=1))
+    old = ENVIRONMENTS["shadow"].deployment.check_cron
+    assert code == ithildin.DONE and f"dead-man check has to be set to `{old}`" in out
 
 
 @pytest.mark.parametrize("after", ["moved again", "not read", "stopped"])
@@ -1123,6 +1162,7 @@ def test_a_pin_another_writer_moved_is_never_written_over(reads: None, drill: by
     assert (
         code == ithildin.REFUSED and f"another writer moved the pin to the bundle {'e' * 64}" in err
     )
+    assert "Its record under release/changes/ says who" in err and "Run the same command" not in err
     assert names(store) == "e" * 64
 
 
