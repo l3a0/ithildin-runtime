@@ -258,6 +258,7 @@ class World:
         self.job_counts: dict[int, int] = {}
         self.git = _same_commit
         self.head = "HEAD"
+        self.now = lambda: NOW
         # Whether paper has a registered sample open, which the release owes a replay.
         self.sample = True
         self.samples_asked = 0
@@ -321,7 +322,7 @@ class World:
     def job(self) -> ModuleType:
         return SCRIPT.Promote(
             REPO, "9-1", self.shadow, self.paper, self.put_pin, self.reports.append,
-            run=self.run, read_apply=self.read_apply, now=lambda: NOW,
+            run=self.run, read_apply=self.read_apply, now=lambda: self.now(),
             git=lambda args: self.git(args), head=self.head,
             samples=None if self.samples_read else self.samples,
         )  # fmt: skip
@@ -2368,20 +2369,44 @@ def _record_of_another_digest(world: World) -> None:
     world.paper = Raced(world.tmp / "paper")
 
 
+def _record_raises(world: World) -> None:
+    class Raising(FolderStore):
+        def create(self, key: str, data: bytes, sha256: str) -> str:
+            raise RuntimeError("no answer of the store's own")
+
+    world.paper = Raising(world.tmp / "paper")
+
+
+def _hours_begin_before_the_pin(world: World) -> None:
+    clock = iter([NOW, NOW])
+    world.now = lambda: next(clock, datetime(2026, 12, 7, 14, 0, tzinfo=UTC))
+
+
+def _a_session_differs(world: World) -> None:
+    _only_session(world, end=Compared.DIFFERS)
+    write_deploy(world.shadow, OLDER, commit="b" * 40)
+    write_shadow_pin(world.shadow)
+
+
 @pytest.mark.parametrize(
-    ("before", "code"),
+    ("before", "code", "end"),
     [
-        (_first_run, 0),
-        (_pin_write_fails, 1),
-        (_goes_on_from_its_record, 0),
-        (_already_taken, 0),
-        (_report_fails, 1),
-        (_record_is_refused, 1),
-        (_record_of_another_digest, 1),
+        (_first_run, 0, "10 of 10 steps passed"),
+        (_pin_write_fails, 1, "step 10 of 10 refused"),
+        (_goes_on_from_its_record, 0, "10 of 10 steps passed"),
+        (_hours_begin_before_the_pin, 0, "step 10 of 10 waits"),
+        (_already_taken, 0, "Nothing is written"),
+        (_a_session_differs, 0, "step 3 of 10 waits"),
+        (_block_paper, 1, "step 8 of 10 refused"),
+        (_pause, 1, "step 8 of 10 refused"),
+        (_report_fails, 1, "could not report"),
+        (_record_is_refused, 1, "could not be created"),
+        (_record_of_another_digest, 1, "kept for the digest names another digest"),
+        (_record_raises, 1, "raised RuntimeError"),
     ],
 )
 def test_a_run_prints_the_same_with_a_sample_open_or_not(
-    tmp_path: Path, capsys, before, code: int
+    tmp_path: Path, capsys, before, code: int, end: str
 ) -> None:
     # The log is public, so a line or a count that came and went would date the sample.
     printed = []
@@ -2393,11 +2418,23 @@ def test_a_run_prints_the_same_with_a_sample_open_or_not(
         world.samples_read = True
         before(world)
         printed.append(_output(world, capsys, code))
-    assert printed[0] == printed[1]
+    assert printed[0] == printed[1] and end in printed[0]
     line = "pass: the record in paper's bucket names any replay the release owes\n"
-    assert (line in printed[0]) is (
-        before not in (_already_taken, _record_is_refused, _record_of_another_digest)
-    )
+    assert (line in printed[0]) is ("pass: the promotion record exists\n" in printed[0])
+
+
+def test_a_failed_pin_write_prints_the_same_with_a_sample_s_record_unread(
+    tmp_path: Path, capsys
+) -> None:
+    printed = []
+    for name in ("none", "unread"):
+        world = World(tmp_path / name)
+        _paper_on_older(world)
+        if name == "unread":
+            _bad_opening(world)
+        world.samples_read = world.pin_fails = True
+        printed.append(_output(world, capsys, 1))
+    assert printed[0] == printed[1]
 
 
 def test_4_a_sample_that_ended_is_owed_nothing(world: World) -> None:
@@ -2416,6 +2453,12 @@ _KEPT = (
     "the owner. Give paper the digest with `ithildin pin set`, which writes a record of its "
     "own.\n8 of 10 steps passed. Paper keeps its pin.\n"
 )
+
+
+def _kept(world: World, capsys) -> str:
+    """The whole output of a run that refuses such a record."""
+    passed = _with_no_sample(world.tmp / "none", capsys).partition("pass: the record in paper")[0]
+    return passed + _KEPT
 
 
 def _bad_opening(world: World) -> None:
@@ -2499,9 +2542,9 @@ def test_a_kept_record_that_leaves_out_an_unread_sample_refuses_until_it_reads(
     world.pin_fails = False
     read = world.paper
     _unlisted_samples(world)
-    assert world.promote() == 1 and _pin(world) == OLDER
+    out = _output(world, capsys, 1)
+    assert out == _kept(world, capsys) and _pin(world) == OLDER
     assert world.reports[-1] is Reason.CHECK_FAILED
-    assert _KEPT in capsys.readouterr().out
     world.paper = read
     assert world.promote() == 0 and _pin(world) == DIGEST
 
@@ -2516,8 +2559,7 @@ def test_a_record_from_before_the_sample_never_hides_a_replay_owed(world: World,
     _paper_on_older(world)
     out = _output(world, capsys, 1)
     assert world.reports == [Reason.CHECK_FAILED] and _pin(world) == OLDER
-    passed = _with_no_sample(world.tmp / "none", capsys).partition("pass: the record in paper")[0]
-    assert out == passed + _KEPT
+    assert out == _kept(world, capsys)
 
 
 def test_a_kept_record_that_owes_another_sample_never_hides_this_one_s_replay(
@@ -2529,9 +2571,9 @@ def test_a_kept_record_that_owes_another_sample_never_hides_this_one_s_replay(
     assert world.promote() == 1
     world.samples = lambda: (dataclasses.replace(OPEN, registration="a-later-1"),)
     world.pin_fails = False
-    assert world.promote() == 1 and _pin(world) == OLDER
+    out = _output(world, capsys, 1)
+    assert out == _kept(world, capsys) and _pin(world) == OLDER
     assert world.reports[-1] is Reason.CHECK_FAILED
-    assert _KEPT in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
