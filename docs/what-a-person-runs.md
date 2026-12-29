@@ -238,10 +238,11 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
    `--since` is a UTC time, to the minute or the second. A page holds no time, so give the time the phone shows for it, converted to UTC. The read starts 5 minutes before `--since`, because a page usually reaches the phone a moment after its line, and each account's first line names that start in UTC, so a time given in the phone's own zone shows at once. With no `--since` it reads the last 24 hours and the 5 minutes before them. Each journal line it prints starts with the account's name, the line's UTC time and the unit that wrote it.
 
    - an `ALARM` line prints its component, its cause, its reason and its row's title
+   - a `WHOLE ALARM` line, which follows an `ALARM` line whose reason was cut to fit, prints as its process wrote it
    - a `MONITORING` line prints as monitoring wrote it, with the alarm's kind, its reason and its row
-   - a line the shipper cut short at its bound of 200,000 bytes, or that is not an alarm's form, prints as the group holds it
+   - a line the shipper cut short at its bound of 200,000 bytes as JSON, or that is not an alarm's form, prints as the group holds it
 
-   The group holds what the shipper wrote, and the shipper withholds any run shaped like a credential, so a reason with such a run reads in full only in the VM's journal. The shipper sends each line at least once, and a line it sent twice prints once. Lines the group refused wait in the environment's bucket, and reach the group once it takes lines again, under the stream and time they always had.
+   The group holds what the shipper wrote, and the shipper withholds any run shaped like a credential, and up to 40 characters on each side of a place where the journal split a line, so a reason with such a run reads in full only in the VM's journal. The shipper sends each line at least once, and a line it sent twice prints once. Lines the group refused wait in the environment's bucket, and reach the group once it takes lines again, under the stream and time they always had.
 
    After 500 events of one account it stops. Its last line before the closing one names a `--since`, to the second, whose read starts at the last event read, so a rerun goes on from there and repeats the lines of that one second. Where more than 500 events fall in one second, the line says to read that second in the VM's journal, and names the `--since` that goes on past it.
 
@@ -708,7 +709,7 @@ On the laptop, `uv run --locked --extra ithildin ithildin alarm explain --since 
 
 The shipper's own alarms, whose row names the shipper's lines first, are about the shipper, so read them in the VM's journal with the command their page names. The shipper copies its own lines too, but while the store refuses they wait in the bucket, so the alarm that says the store refuses reaches the group late, and the laptop's listing is no place to wait for it. A line a replaced VM saved in the bucket is in neither place, and the listing holds it once the group takes it. Where any other line is not there yet, or is older than 30 days, or the shipper is down, or a run of it was withheld as shaped like a credential, read the VM's own journal too. On the VM, `sudo journalctl -u 'ithildin-*' --since "<YYYY-MM-DD HH:MM> UTC" --output short-iso --all | grep -aE ' (ALARM|MONITORING) ' | cat -v` lists the same lines from the page's time.
 
-Where the journal split a `WHOLE ALARM` line, both listings show its first piece alone, up to 48 KiB. The `ALARM` line before it still ends with the reason's own end, where a step a person takes stands. Read the pieces that follow with `sudo journalctl -u <unit> --since "<YYYY-MM-DD HH:MM> UTC" --output short-iso --all | cat -v`, on the VM.
+Where a `WHOLE ALARM` or a `MONITORING` line is past 48 KiB, the journal splits it, and both listings show its first piece alone. The `ALARM` line before a `WHOLE ALARM` one still ends with the reason's own end, where a step a person takes stands. A `MONITORING` line has no such line, so its reason's end and its row are in the pieces that follow. Read the pieces that follow with `sudo journalctl -u <unit> --since "<YYYY-MM-DD HH:MM> UTC" --output short-iso --all | cat -v`, on the VM.
 
 The price is that a page no longer says which leg to cancel or which key failed. A person reads that on the laptop, or on the VM, before the step the page gives.
 

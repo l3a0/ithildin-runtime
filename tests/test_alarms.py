@@ -213,7 +213,7 @@ def test_log_alerts_writes_one_line_per_alarm() -> None:
 )
 def test_a_reason_too_long_for_a_line_is_cut_and_says_so(letter: str, takes: int) -> None:
     kind = Kind("test.long", "Alarms on operations", "A worker restarted", step="Do this")
-    reason = "first words " + letter * 100_000 + "last words" + " " * (REASON_END - 11) + "."
+    reason = "first words " + letter * 100_000 + " last words" + " " * (REASON_END - 12) + "."
     alarm = kind(reason, scope="paper1")
     stream = io.StringIO()
     LogAlerts("execution", stream).alarm(alarm)
@@ -244,6 +244,19 @@ def test_a_cut_reason_keeps_the_pull_it_asks_for(kind: Kind, step: str) -> None:
     LogAlerts("execution", stream).alarm(kind(f"{'x' * 50_000}. {step}"))
     _, back = Alarm.from_line(stream.getvalue().split("\n")[0])
     assert "characters cut here" in back.reason and back.reason.endswith(step)
+
+
+@pytest.mark.parametrize("key", ["Zq7Kx2Vb9Lm4Tn8R", "AbCdEfGhIjKlMnOpQrStUvWxYzAbCdEfGhIjKlM9"])
+def test_a_cut_leaves_no_part_of_a_key_on_the_line(key: str) -> None:
+    # The dots move each cut to each place in a key.
+    for more in range(len(key) + 1):
+        reason = f"{'.' * more} {f'{key} ' * 4_000}{'.' * more}"
+        stream = io.StringIO()
+        LogAlerts("data", stream).alarm(KIND(reason))
+        back = Alarm.from_line(stream.getvalue().split("\n")[0])[1].reason
+        head, _, end = back.partition(" [")
+        for part in (head, end.partition("] ")[2]):
+            assert set(part.replace(".", " ").split()) == {key}
 
 
 def test_a_line_that_just_fits_is_written_once_and_whole() -> None:

@@ -115,7 +115,7 @@ SHA-256, and installs them with item 6.
    once it has stopped answering, whichever is longest, so a new VM counts on from what
    an old one saved. A pass that stops ends in systemd's watchdog's kill
    and a restart, which pages as any unit's failure does. Told to stop, it drains what
-   the journal holds for `DRAIN_SECONDS`, up to a call's worth, before it ends, and
+   the journal holds for `DRAIN_SECONDS`, up to what a pass holds, before it ends, and
    saves in the bucket what the group did not take.
 11. `ended`, which `ithildin-ended.service` runs from boot to shutdown, keeps the list of
    the VMs this VM's group has ended, one instance id a line, in execution's own folder.
@@ -171,7 +171,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ElementTree
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -1864,7 +1864,7 @@ SAVED_NAME = re.compile(r"(\d{8}T\d{12}Z)-[0-9a-f]{8}\.jsonl")
 # Past any batch the shipper writes: a line's quotes at most double its size in the batch, and
 # each of a call's lines adds its stream's name and the three names of its fields.
 SAVED_BYTES = 8_000_000
-# How long a shipper told to stop keeps reading what the journal holds, up to a call's worth,
+# How long a shipper told to stop keeps reading what the journal holds, up to what a pass holds,
 # before it writes them once. A clean shutdown loses the lines past that.
 DRAIN_SECONDS = 20.0
 # The characters of the lines one pass holds, past which it reads no further, and the lines
@@ -1875,7 +1875,7 @@ SHIP_HELD = 20_000_000
 SHIP_QUEUE = 500
 # The fields of an entry the shipper reads. `journalctl` prints the cursor, the time and the
 # boot of each entry besides.
-SHIP_FIELDS = "MESSAGE,_SYSTEMD_UNIT,PRIORITY,_LINE_BREAK"
+SHIP_FIELDS = "MESSAGE,_SYSTEMD_UNIT,PRIORITY,_STREAM_ID,_LINE_BREAK"
 # What the store holds for an entry the journal gave with no text.
 NO_TEXT = "[the journal gave this entry with no text]"
 # A run of 16 or more characters from base64's and base64url's alphabets, with the `-` and
@@ -1894,10 +1894,13 @@ SECRET_LONG = 40
 # The compact UTC times core/keys.py writes, to the second or the microsecond, or to the hour.
 PLATFORM_TIME = re.compile(r"\d{8}T\d{2}(?:\d{4}(?:\d{6})?)?Z")
 WITHHELD = "[withheld: shaped like a credential]"
-# The end of a line journald split, where a credential's first part may stand. Each part of a
-# split credential can be too short for its shape to show, so this end is withheld whatever
-# its shape, and no two pieces the store holds join into one.
-SPLIT_END = re.compile(r"[A-Za-z0-9+/=_%\\-]{1,40}\Z")
+# Where journald ends an entry before its line ends, a credential may stand across the two
+# entries, each part too short or too plain for its shape to show. So up to `SPLIT_EDGE`
+# characters of the same alphabets are withheld on each side, whatever their shape. The
+# side after the split is not known to a shipper that restarted between the two.
+SPLIT_EDGE = 40
+SPLIT_END = re.compile(r"[A-Za-z0-9+/=_%\\-]+\Z")
+SPLIT_START = re.compile(r"\A[A-Za-z0-9+/=_%\\-]+")
 # Each alarm line the shipper writes, in runtime/alarms.py's form, which the forwarder pages.
 # tests/test_shipper.py holds each equal to that module's kind.
 ALARM_FORMAT = 1
@@ -1928,8 +1931,11 @@ class JournalLine:
     at: dt.datetime
     boot: str
     priority: str
-    # Whether journald ended this entry at its split length, with the line's rest in the next.
+    # The connection to journald that wrote the entry, whether journald ended the entry before
+    # its line ended, and whether the entry goes on from one of the same stream that it so ended.
+    stream: str = ""
     split: bool = False
+    rest: bool = False
 
 
 def journal_line(record: object) -> JournalLine:
@@ -1950,14 +1956,18 @@ def journal_line(record: object) -> JournalLine:
     unit = record.get("_SYSTEMD_UNIT")
     boot = record.get("_BOOT_ID")
     priority = record.get("PRIORITY")
+    stream = record.get("_STREAM_ID")
     return JournalLine(
         record["__CURSOR"],
         unit if isinstance(unit, str) else None,
         message if isinstance(message, str) else NO_TEXT,
         at,
         boot if isinstance(boot, str) and re.fullmatch(r"[0-9a-f]{32}", boot) else "unknown",
-        priority if isinstance(priority, str) else "",
-        record.get("_LINE_BREAK") == "line-max",
+        # A client of journald's own socket names its priority, at any length.
+        priority if isinstance(priority, str) and re.fullmatch(r"[0-7]", priority) else "",
+        stream if isinstance(stream, str) else "",
+        # journald gives this field where anything but a new line ended the entry.
+        record.get("_LINE_BREAK") is not None,
     )
 
 
@@ -2030,8 +2040,11 @@ def unit_of(stream: str) -> str:
 def ship_event(line: JournalLine) -> dict[str, object]:
     """One line as CloudWatch Logs takes it, with its cursor, so a reader tells a repeat."""
     message = withhold_secrets(line.message)
-    if line.split and not message.endswith(WITHHELD):
-        message = SPLIT_END.sub(WITHHELD, message)
+    if line.rest:
+        message = SPLIT_START.sub(WITHHELD, message[:SPLIT_EDGE]) + message[SPLIT_EDGE:]
+    if line.split:
+        edge = max(len(message) - SPLIT_EDGE, 0)
+        message = message[:edge] + SPLIT_END.sub(WITHHELD, message[edge:])
     # The size as JSON writes it, which takes six bytes for a control character.
     if len(json.dumps(message, ensure_ascii=False).encode()) > EVENT_BYTES:
         while len(json.dumps(message, ensure_ascii=False).encode()) > EVENT_BYTES:
@@ -2360,7 +2373,7 @@ class Shipper:
     One pass of `step` does five things in order, and tells systemd's watchdog it is alive
     after each that calls AWS.
 
-    1. It takes what the reader has read, up to a batch.
+    1. It takes what the reader has read, until `room` says it holds all it may.
     2. It writes it to the log group.
     3. Where the group refused, it saves what is held in the bucket, once a minute or as
        soon as it holds all it may.
@@ -2407,6 +2420,8 @@ class Shipper:
         self.pending: list[JournalLine] = []
         # The characters of the pending lines, held under `SHIP_HELD`.
         self._held = 0
+        # The streams whose last line journald ended early, so their next goes on from it.
+        self._split: set[str] = set()
         self._last_read: str | None = self.cursor()
         self._last_at: dt.datetime | None = None
         self._saved = self._last_read
@@ -2491,6 +2506,11 @@ class Shipper:
                     )
                 )
         if shipped(line):
+            if line.stream in self._split:
+                line = replace(line, rest=True)
+                self._split.discard(line.stream)
+            if line.split:
+                self._split.add(line.stream)
             self.pending.append(line)
             self._held += len(line.message)
 
@@ -2868,7 +2888,7 @@ class Shipper:
 
     def drain(self, lines: Callable[[float], JournalLine | None]) -> None:
         """Take what the journal holds for up to `DRAIN_SECONDS`, until a second passes with
-        no line, the reader ends or a call's worth is held, write it once, and save in the
+        no line, the reader ends or a pass's worth is held, write it once, and save in the
         bucket what the log store did not take. A reader that ends here is the stop's own
         end, as when its `journalctl` was told to stop too, so it raises nothing."""
         started = self._monotonic()
@@ -2960,7 +2980,7 @@ def ship(
     reader: Callable[[str | None], Callable[[float], JournalLine | None]] | None = None,
     stopping: threading.Event | None = None,
 ) -> None:
-    """Ship the journal to `group` until told to stop, which drains up to a call's worth
+    """Ship the journal to `group` until told to stop, which drains up to a pass's worth
     and returns, or until the reader ends, which raises `ShipEnded` and ends the process
     with 1, so its unit pages."""
     if not re.fullmatch(r"/ithildin/[a-z0-9-]{1,20}/host", group):

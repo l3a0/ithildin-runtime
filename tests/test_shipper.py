@@ -39,6 +39,7 @@ from xml.sax.saxutils import escape
 
 import pytest
 
+from ithildinruntime.adapters import alerts
 from ithildinruntime.adapters.ntfy import page_of
 from ithildinruntime.core import Alarm, keys
 from ithildinruntime.monitoring.ping import SETTLED_AFTER
@@ -732,7 +733,7 @@ def test_a_restarted_reader_reads_after_the_saved_cursor(tmp_path: Path) -> None
     args = json.loads(lines(10.0).message)
     assert args == [
         *("--output=json", "--all"),
-        "--output-fields=MESSAGE,_SYSTEMD_UNIT,PRIORITY,_LINE_BREAK",
+        "--output-fields=MESSAGE,_SYSTEMD_UNIT,PRIORITY,_STREAM_ID,_LINE_BREAK",
         *("--follow", "--no-tail", "--no-pager", "--after-cursor=c1"),
     ]
 
@@ -760,14 +761,50 @@ def test_a_line_of_journalds_split_length_is_shipped_whole() -> None:
     assert stored(provision.journal_line(record(MESSAGE=whole))) == whole
 
 
-@pytest.mark.parametrize("at", range(1, 20))
-def test_a_credential_journald_split_in_two_cannot_be_joined_again(at: int) -> None:
-    key = PLANTED[0]
-    ends = provision.journal_line(record(MESSAGE=f"key: {key[:at]}", _LINE_BREAK="line-max"))
-    assert ends.split and stored(ends) == f"key: {provision.WITHHELD}"
-    # The same text on a line that ended by itself is judged by its shape alone.
-    alone = provision.journal_line(record(MESSAGE="the key: word"))
-    assert not alone.split and stored(alone) == "the key: word"
+SPLIT_KEYS = ("Zq7Kx2Vb9Lm4Tn8R", *PLANTED[:2], "AbCdEfGhIjKlMnOpQrStUvWxYzAbCdEfGhIjKlM9")
+
+
+@pytest.mark.parametrize("how", ["line-max", "pid-change", "eof", "nul"])
+@pytest.mark.parametrize("key", SPLIT_KEYS)
+def test_no_part_of_a_credential_journald_split_reaches_the_store(
+    tmp_path: Path, key: str, how: str
+) -> None:
+    for at in range(1, len(key)):
+        store = Store()
+        made, _, _ = shipper(tmp_path, store)
+        of = {"_STREAM_ID": "one"}
+        for said in (
+            record(MESSAGE=f"key: {key[:at]}", _LINE_BREAK=how, **of),
+            # Another stream of the same unit may write between the two.
+            record(MESSAGE="another", _STREAM_ID="two"),
+            record(MESSAGE=f"{key[at:]} rest", **of),
+            record(MESSAGE="next", **of),
+        ):
+            made.take(provision.journal_line(said))
+        made.flush()
+        assert [one["message"] for one in store.messages()] == [
+            *(f"key: {provision.WITHHELD}", "another", f"{provision.WITHHELD} rest", "next")
+        ]
+
+
+def test_a_split_withholds_no_more_than_its_edge() -> None:
+    text = "ab/" * 1_000
+    split = provision.journal_line(record(MESSAGE=text, _LINE_BREAK="line-max"))
+    edge = provision.SPLIT_EDGE
+    assert stored(split) == text[:-edge] + provision.WITHHELD
+    rest = provision.replace(split, split=False, rest=True)
+    assert stored(rest) == provision.WITHHELD + text[edge:]
+    # The cut an alarm's own writer makes takes as much at each edge, of the same characters.
+    assert alerts._EDGE == edge
+    assert alerts._KEY.strip("*") == provision.SPLIT_END.pattern.removesuffix("+\\Z")
+    assert provision.SPLIT_START.pattern == "\\A" + alerts._KEY.strip("*") + "+"
+    assert provision.SECRET_SHAPED.pattern.startswith(alerts._KEY.strip("*"))
+
+
+@pytest.mark.parametrize("said", ["9" * 300_000, "66", "x", None])
+def test_a_priority_journald_does_not_use_is_left_out(said) -> None:
+    assert provision.journal_line(record(MESSAGE="x", PRIORITY=said)).priority == ""
+    assert provision.journal_line(record(MESSAGE="x", PRIORITY="6")).priority == "6"
 
 
 @pytest.mark.parametrize("text", ["\x01" * LINE_MAX, "é " * 200_000, "a \\" * 100_000])
@@ -792,6 +829,7 @@ def test_a_flood_of_long_lines_stops_a_pass_before_its_count_of_lines_would(
     assert len(store.messages()) == 6
     # The most the reader and a pass hold, at four bytes a character, is inside the unit's bound.
     monkeypatch.undo()
+    assert provision.SHIP_HELD == 20_000_000, "docs/design.md says 20 million characters"
     ahead = provision.SHIP_QUEUE * LINE_MAX
     assert 4 * (provision.SHIP_HELD + LINE_MAX + ahead) < 512 * 1024**2
 
@@ -799,14 +837,15 @@ def test_a_flood_of_long_lines_stops_a_pass_before_its_count_of_lines_would(
 @pytest.mark.skipif(
     not JOURNAL and "GITHUB_ACTIONS" not in os.environ, reason="this machine runs no journald"
 )
-def test_the_real_journal_hands_the_shipper_a_long_line_whole() -> None:
+def test_the_real_journal_hands_the_shipper_a_long_line_whole(tmp_path: Path) -> None:
     mark = f"ithildin-test-{uuid.uuid4().hex}"
     key = "AKIA" + "Q7" * 8
     sent = [
         f"{mark} {'a word ' * 5_000}end",
-        f"{mark} {'a word ' * 7_000}"[: LINE_MAX - 10] + key + " the rest",
+        f"{mark} {'a word ' * 8_000}"[: LINE_MAX - 10] + key + " the rest",
         f"{mark} the last line",
     ]
+    assert sent[1][LINE_MAX - 10 : LINE_MAX] == key[:10], "journald's split falls in the key"
     subprocess.run(
         ["systemd-cat", f"--identifier={mark}"],
         input="".join(f"{one}\n" for one in sent).encode(),
@@ -823,9 +862,16 @@ def test_the_real_journal_hands_the_shipper_a_long_line_whole() -> None:
     assert got[1].message == sent[1][:LINE_MAX] and got[1].split
     assert got[2].message == sent[1][LINE_MAX:] and not got[2].split
     assert got[3].message == sent[2]
-    # The key is whole in the journal, and no two pieces of it reach the store.
+    # The key is whole in the journal, and no part of it reaches the store.
     assert got[1].message + got[2].message == sent[1]
-    assert stored(got[1]).endswith(provision.WITHHELD) and "AKIA" not in stored(got[1])
+    store = Store()
+    made, _, _ = shipper(tmp_path, store)
+    for one in got:
+        made.take(provision.replace(one, unit="ithildin-data@1.service"))
+    made.flush()
+    held = [one["message"] for one in store.messages()]
+    assert held[1].endswith(f" {provision.WITHHELD}")
+    assert held[2] == f"{provision.WITHHELD} the rest"
 
 
 @pytest.mark.parametrize(

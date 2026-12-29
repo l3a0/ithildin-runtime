@@ -165,7 +165,7 @@ def _line(place: Account, event: LogEvent) -> tuple[str | None, str | None]:
 
 
 def alarm_explain(lines: Lines, place: Account, since: datetime, say: Callable[[str], None]) -> int:
-    """Print each `ALARM` and `MONITORING` line of `place`'s host group from `since`. Returns 0.
+    """Print each line of `place`'s host group from `since` that `PATTERN` matches. Returns 0.
 
     The read starts `MARGIN` before `since`. `LogsUnread` from the reader passes
     to the caller, which says it in a line.
