@@ -616,6 +616,10 @@ ROWS = [
             ("s3:DeleteObject", f"{SAVED}a.jsonl"),
             ("s3:DeleteObjectVersion", f"{SAVED}a.jsonl"),
             ("s3:GetObjectVersion", f"{SAVED}a.jsonl"),
+            # A key an event rule matches would put a message on that component's queue.
+            ("s3:PutObject", f"{SAVED}x/switch.json"),
+            ("s3:PutObject", f"{SAVED}x/stop.json"),
+            ("s3:PutObject", f"{SAVED}x/result.json"),
             ("s3:PutObject", keys.heartbeat_key(DEPLOYMENT, "monitoring", AT)),
             ("s3:PutObject", keys.heartbeat_key(DEPLOYMENT, "supervisor", AT)),
             ("s3:GetObject", keys.heartbeat_key(DEPLOYMENT, "supervisor", AT)),
@@ -1253,6 +1257,36 @@ def test_the_shipper_lists_its_own_prefix_and_no_other(environment, folder) -> N
             "Action": ["s3:ListBucket"],
             "Resource": [f"arn:aws:s3:::ithildin-runtime-{environment}"],
             "Condition": {"StringEquals": {"s3:prefix": f"heartbeats/{environment}/shipper/"}},
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("environment", "folder"), [("shadow", POLICIES), ("paper", PAPER_POLICIES)]
+)
+def test_no_key_the_shipper_may_write_matches_an_event_rule(environment, folder) -> None:
+    (saves,) = [s for s in _policy("shipper", folder) if s["Sid"].startswith("SaveTheLines")]
+    (resource,) = saves["Resource"]
+    assert resource.endswith(f"/heartbeats/{environment}/shipper/*.jsonl")
+    routes = json.loads((ROOT / "infra" / environment / "routes.json").read_text())
+    endings = re.findall(r'"suffix": "([^"]+)"', json.dumps(routes))
+    assert endings and not [e for e in endings if e.endswith(".jsonl") or ".jsonl".endswith(e)]
+
+
+@pytest.mark.parametrize(
+    ("environment", "folder"), [("shadow", POLICIES), ("paper", PAPER_POLICIES)]
+)
+def test_the_shipper_writes_a_batch_only_under_a_condition(environment, folder) -> None:
+    held = [s for s in _policy("shipper", folder) if s["Sid"].startswith("RefuseSavedLines")]
+    assert held == [
+        {
+            "Sid": "RefuseSavedLinesWithNeitherCondition",
+            "Effect": "Deny",
+            "Action": ["s3:PutObject"],
+            "Resource": [
+                f"arn:aws:s3:::ithildin-runtime-{environment}/heartbeats/{environment}/shipper/*"
+            ],
+            "Condition": {"Null": {"s3:if-none-match": "true", "s3:if-match": "true"}},
         }
     ]
 

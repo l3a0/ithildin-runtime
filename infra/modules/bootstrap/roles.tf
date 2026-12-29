@@ -350,11 +350,13 @@ locals {
 
   grants = merge(local.stage_worker, {
     # The log shipper creates streams in the environment's host log group and writes to
-    # them, so it cannot read a line there, delete one or change a retention. It saves the
-    # lines that group refuses under one prefix of the bucket, reads them back once the group
-    # takes lines again, and writes an empty object over each saved batch it has sent. The
-    # bucket's own lifecycle expires every key under heartbeats/, so no delete is granted.
-    # The bucket's policy admits the role too, in infra/<environment>/bucket.
+    # them, so it cannot read a line there, delete one or change a retention. It is to save
+    # the lines that group refuses under one prefix of the bucket, read them back once the
+    # group takes lines again, and write an empty object over each saved batch it has sent,
+    # as #972 builds. The bucket's own lifecycle expires every key under heartbeats/, so no
+    # delete is granted. The bucket's policy admits the role too, in
+    # infra/<environment>/bucket, on shadow and paper. Live's admits it only once the owner
+    # rules so.
     shipper = [
       {
         Sid      = "WriteTheHostsLogLines"
@@ -363,12 +365,25 @@ locals {
         Resource = ["arn:aws:logs:us-east-1:${local.account_id}:log-group:${local.host_log_group}:log-stream:*"]
       },
       {
-        Sid      = "SaveTheLinesTheLogGroupRefuses"
-        Effect   = "Allow"
-        Action   = ["s3:PutObject", "s3:GetObject"]
-        Resource = ["${local.bucket}/${local.saved_log_lines}*"]
+        Sid    = "SaveTheLinesTheLogGroupRefuses"
+        Effect = "Allow"
+        Action = ["s3:PutObject", "s3:GetObject"]
+        # Every event rule in infra/<environment>/routes.json matches the end of a key, and
+        # none ends in .jsonl, so no key the shipper writes puts an event on a queue, such as
+        # execution's, which a kill switch pull arrives on.
+        Resource = ["${local.bucket}/${local.saved_log_lines}*.jsonl"]
       },
       {
+        # It creates a batch only where the key holds none, and writes over one only while it
+        # is still the one it read, so no write replaces lines nobody has sent.
+        Sid       = "RefuseSavedLinesWithNeitherCondition"
+        Effect    = "Deny"
+        Action    = ["s3:PutObject"]
+        Resource  = ["${local.bucket}/${local.saved_log_lines}*"]
+        Condition = { Null = { "s3:if-none-match" = "true", "s3:if-match" = "true" } }
+      },
+      {
+        # The condition makes a read of a batch that has gone answer 403, not 404.
         Sid       = "ListTheSavedLines"
         Effect    = "Allow"
         Action    = ["s3:ListBucket"]
