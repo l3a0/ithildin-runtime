@@ -221,6 +221,17 @@ This repo is public. Tracked files never carry secrets or machine-specific paths
 
 Broker and data-vendor credentials are this repo's secrets. The owner ruled on 2026-10-29 that the broker key lives in AWS Systems Manager Parameter Store as a `SecureString`. `docs/architecture/07-deployment.md` proposes, for [#10](https://github.com/l3a0/ithildin-runtime/issues/10), that only the execution worker's user can read it, into memory. The broker key never enters a file or an environment variable, and no credential enters a tracked file, an issue or a pull request. Any other credential lives in the environment of the run that needs it or in the machine's keychain, and a long-lived secret never in a file. The design doc's Configuration section names each one as it arrives, and `docs/architecture/07-deployment.md`'s `## Where it runs` says who can read it.
 
+## New strategies are private
+
+**A strategy added since 2026-12-28 stays out of this repository and every other public one (owner directive, 2026-12-28).** A published rule can be copied or traded against, and a public page is never fully taken back. New strategies live in a private repository, and a release will load them from one file kept outside the public image, as [#952](https://github.com/l3a0/ithildin-runtime/issues/952) designs. `chan_bollinger` and `drill_rest` were public before the ruling, and stay so.
+
+1. **Nothing public describes one.** That covers its name, rule, source, instruments, settings, size, schedule, registration, results and cost. Public means a file, an issue, a pull request, a comment, a commit message, a branch name and a workflow's log.
+2. **A public line that has to name one uses its neutral id**, such as `s01`, and says nothing else about it. Never name or link the private repository.
+3. **A platform change made to suit one describes the mechanism alone.** Neither the issue nor the pull request says that a strategy asked for it, and an example uses made-up data or a strategy already public.
+4. **An open sample has rules of its own**, and a line that gives only the neutral id can still break them. [Keep a private strategy's sample out of public pages](docs/what-a-person-runs.md#keep-a-private-strategys-sample-out-of-public-pages) holds them.
+
+This rule wins wherever another section asks for a public record, such as the linked numbers, the `## Cost` comments and the pinned null results. For a private strategy, that record goes in the private repository. When it is unclear whether a line gives something away, ask the owner in chat before writing it.
+
 ## Committing
 
 **Commit, push and open the pull request without waiting.** A session that has finished the deliverable it was given commits it, pushes the branch, and opens the pull request on its own. It does not stop to ask first.
