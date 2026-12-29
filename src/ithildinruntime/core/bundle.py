@@ -155,21 +155,28 @@ def build_bundle(folder: Path) -> bytes:
 
     `folder` holds `table.toml`, whose two tables are the bundle's `accounts` and `models`,
     and each file at its own path. A name that starts with a dot, or a folder of Python's
-    cache, is left out, since a desktop writes both beside a person's own files. It judges
-    nothing, and `read_bundle` judges what it gives.
+    cache, is left out, since a desktop writes both beside a person's own files. A link to
+    another folder is refused. `read_bundle` judges what this gives.
     """
+    # Looked for first, so a wrong folder is refused before any file in it is opened. The
+    # folder's own name stays out of the refusal, because it can name a private place.
+    if not (folder / _TABLE).is_file():
+        raise Halt(f"the folder holds no {_TABLE}, which says what each account runs")
     files: dict[str, str] = {}
     for path in sorted(folder.rglob("*")):
         parts = path.relative_to(folder).parts
-        if path.is_dir() or any(p.startswith(".") or p == "__pycache__" for p in parts):
+        if any(p.startswith(".") or p == "__pycache__" for p in parts):
+            continue
+        if path.is_dir():
+            # `rglob` never enters one, so its files would be left out with nothing said.
+            if path.is_symlink():
+                raise Halt("the folder holds a link to another folder, which no bundle follows")
             continue
         name = "/".join(parts)
         try:
             files[name] = path.read_bytes().decode("utf-8")
         except (OSError, UnicodeDecodeError) as error:
             raise Halt(f"{name} cannot be read as UTF-8 text: {type(error).__name__}") from None
-    if _TABLE not in files:
-        raise Halt(f"{folder.name} holds no {_TABLE}, which says what each account runs")
     try:
         table = tomllib.loads(files.pop(_TABLE))
     except (ValueError, RecursionError) as error:

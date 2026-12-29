@@ -1,7 +1,8 @@
 """The command that counts how often recorded quotes would be refused, at a step of maxima.
 
     python -m ithildinruntime.runtime.quote_refusals --lake FOLDER --instruments GLD USO \
-        --from DATE --through DATE [--decision TIME ...] [--normal-status STATUS]
+        --from DATE --through DATE [--decision TIME ...] [--normal-status STATUS] \
+        [--bundle FOLDER]
 
 A decision before the close halts until its strategy writes a maximum quote age
 and a widest spread. This prints what each choice would have refused on the
@@ -11,7 +12,10 @@ before the first run. Every figure it prints is exploratory, and it prints no
 price and no spread's value.
 
 It reads a folder that holds a copy of marketlake's lake, through
-`adapters.FolderBucket`, so it needs no credential. How it reads, in order.
+`adapters.FolderBucket`, so it needs no credential. `--bundle` names the folder of
+a strategy this repository does not hold, whose security master rows then name its
+instruments beside the tracked ones, as `runtime.given_bundle` says. How it
+reads, in order.
 
 1. **Each decision time is placed on each session** by `core.decision_on`,
    the rule the plan builder places a schedule's times by. `--decision` takes
@@ -85,7 +89,7 @@ from ithildinruntime.core import (
     to_utc,
 )
 from ithildinruntime.core.clock import CLOCK_BOUND
-from ithildinruntime.data import Mirror, QuoteLimits, SecurityMaster, load_master, load_quote_kinds
+from ithildinruntime.data import Mirror, QuoteLimits, SecurityMaster, load_quote_kinds
 from ithildinruntime.data.cycles import QuoteRead
 from ithildinruntime.data.mirror import LakeRoot
 from ithildinruntime.data.reference import (
@@ -96,10 +100,16 @@ from ithildinruntime.data.reference import (
     QuoteKinds,
 )
 from ithildinruntime.data.sealed import is_listed, partition_key, read_sealed
+from ithildinruntime.runtime.given_bundle import (
+    CHECKOUT,
+    add_bundle,
+    kept_with,
+    master_of,
+    source_given,
+)
 
 __all__ = [
     "AGES",
-    "CHECKOUT",
     "CUTOFF",
     "DECISION",
     "SEND",
@@ -267,6 +277,7 @@ def measure(
     *,
     normal_status: str | None,
     clock: Clock,
+    master: SecurityMaster,
     kinds: QuoteKinds | None = None,
     decision: ScheduleTime = DECISION,
 ) -> Measurement:
@@ -287,7 +298,6 @@ def measure(
         )
     held = Mirror(bucket, mirror)
     root = held.open()
-    master = load_master()
     out = []
     try:
         for day in days:
@@ -764,6 +774,7 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     # `extend` keeps every time when the option is given more than once.
     parser.add_argument("--decision", nargs="+", type=_time, action="extend")
     parser.add_argument("--normal-status")
+    add_bundle(parser)
     given = parser.parse_args(argv)
     given.decision = given.decision or [DECISION]
     if len(set(given.decision)) != len(given.decision):
@@ -809,6 +820,15 @@ def main(
         # Every time is placed on every session first, so a wrong one stops the run unread.
         for when in given.decision:
             placed(table, given.first, given.through, when)
+        source = source_given(given.bundle, hidden)
+        master = master_of(source)
+        instruments = [InstrumentId(i) for i in given.instruments]
+        known = {row.id for row in master.rows}
+        if source.bundle is not None and (lost := [i for i in instruments if i not in known]):
+            raise Halt(
+                f"no security master row has the id {lost[0]}, and --instruments takes an "
+                "instrument's id, which can differ from its ticker"
+            )
         timer = clock or WallClock(SystemTimer(), servers=None)
         measured = []
         for when in given.decision:
@@ -818,16 +838,18 @@ def main(
                     measure(
                         FolderBucket(lake),
                         Path(folder),
-                        [InstrumentId(t) for t in given.instruments],
+                        instruments,
                         given.first,
                         given.through,
                         normal_status=given.normal_status,
                         clock=timer,
+                        master=master,
                         kinds=kinds,
                         decision=when,
                     )
                 )
-        print(render_all(measured), end="", file=out or sys.stdout)
+        above = f"{kept}\n\n" if (kept := kept_with(source)) else ""
+        print(above + render_all(measured), end="", file=out or sys.stdout)
     except Exception as error:
         said = error.reason if isinstance(error, Halt) else f"{type(error).__name__}: {error}"
         print(f"quote_refusals: {one_line(said, hidden)}", file=err or sys.stderr)
@@ -835,7 +857,6 @@ def main(
     return 0
 
 
-CHECKOUT = Path(__file__).parents[3]
 _ABSOLUTE = re.compile(r"(?<![\w.>/])/[^\s'\":,]+")
 
 
