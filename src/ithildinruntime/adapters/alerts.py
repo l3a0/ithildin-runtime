@@ -15,9 +15,9 @@ those lines and pages each.
    line longer than its `LineMax` into several entries, and none of them reads
    as an alarm. So where the line would pass `LINE_BYTES`, the middle of its
    reason is cut out, with the number of characters cut said in its place. The
-   cut takes the letters, digits and key characters at each of its edges too, up
-   to 40, so it leaves no part of a credential that the log shipper, which
-   withholds by shape, would not know. The
+   cut takes the whole run of letters, digits and key characters at each of its
+   edges too, so it leaves no part of a credential for the log shipper, which
+   withholds by shape, to miss. The
    end stays, because a reason names the step a person takes last. The cause,
    the row and the first command stay whole, so the page is the one the whole
    reason would have sent. The line after it starts `WHOLE ALARM` and holds
@@ -38,7 +38,6 @@ nothing, as the `Alerts` column of 05-building-blocks.md's table of modes says.
 
 from __future__ import annotations
 
-import re
 import sys
 from bisect import bisect_right
 from dataclasses import replace
@@ -55,10 +54,9 @@ LINE_BYTES = 40_000
 # The characters kept from the end of a reason that is cut.
 REASON_END = 2_000
 
-# What a cut takes at each edge: `SPLIT_EDGE` characters of `SECRET_SHAPED`'s alphabet in
+# The characters whose whole run a cut takes at each edge: `SPLIT_RUN` in
 # host/ithildin_provision.py, which tests/test_shipper.py holds equal.
-_EDGE = 40
-_KEY = r"[A-Za-z0-9+/=_%\\-]*"
+_KEY = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_%\\-"
 
 
 def _checked(alarm: object) -> Alarm:
@@ -78,11 +76,10 @@ def _fitted(alarm: Alarm, component: str) -> str:
     if _size(line) <= LINE_BYTES:
         return line
     start, end = alarm.reason[:-REASON_END], alarm.reason[-REASON_END:]
-    end = re.sub(rf"\A{_KEY}", "", end[:_EDGE]) + end[_EDGE:]
+    end = end.lstrip(_KEY)
 
     def cut(kept: int) -> str:
-        edge = max(kept - _EDGE, 0)
-        head = start[:edge] + re.sub(rf"{_KEY}\Z", "", start[edge:kept])
+        head = start[:kept].rstrip(_KEY)
         gone = len(alarm.reason) - len(head) - len(end)
         said = f"{gone} characters cut here to fit one journal line"
         said = f"{head} [{said}, and the next line holds the whole alarm] {end}"

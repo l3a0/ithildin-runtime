@@ -167,7 +167,6 @@ PAGE_ROUTES: Mapping[str, PageRoute] = MappingProxyType(
                         "LINE_BYTES",
                         "LogAlerts",
                         "REASON_END",
-                        "_EDGE",
                         "_KEY",
                         "_checked",
                         "_fitted",

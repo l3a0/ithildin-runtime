@@ -1894,13 +1894,11 @@ SECRET_LONG = 40
 # The compact UTC times core/keys.py writes, to the second or the microsecond, or to the hour.
 PLATFORM_TIME = re.compile(r"\d{8}T\d{2}(?:\d{4}(?:\d{6})?)?Z")
 WITHHELD = "[withheld: shaped like a credential]"
-# Where journald ends an entry before its line ends, a credential may stand across the two
-# entries, each part too short or too plain for its shape to show. So up to `SPLIT_EDGE`
-# characters of the same alphabets are withheld on each side, whatever their shape. The
-# side after the split is not known to a shipper that restarted between the two.
-SPLIT_EDGE = 40
-SPLIT_END = re.compile(r"[A-Za-z0-9+/=_%\\-]+\Z")
-SPLIT_START = re.compile(r"\A[A-Za-z0-9+/=_%\\-]+")
+# Where journald splits a line, a credential may stand across the two entries, each part too
+# short or too plain for its shape to show. So the whole run of `SECRET_SHAPED`'s characters
+# on each side of the split is withheld, whatever its shape. The side after the split is not
+# known to a shipper that restarted between the two.
+SPLIT_RUN = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_%\\-"
 # Each alarm line the shipper writes, in runtime/alarms.py's form, which the forwarder pages.
 # tests/test_shipper.py holds each equal to that module's kind.
 ALARM_FORMAT = 1
@@ -1931,8 +1929,8 @@ class JournalLine:
     at: dt.datetime
     boot: str
     priority: str
-    # The connection to journald that wrote the entry, whether journald ended the entry before
-    # its line ended, and whether the entry goes on from one of the same stream that it so ended.
+    # The connection to journald that wrote the entry, whether journald ended the entry at its
+    # split length, and whether the entry goes on from one of the same stream that it so ended.
     stream: str = ""
     split: bool = False
     rest: bool = False
@@ -1966,8 +1964,9 @@ def journal_line(record: object) -> JournalLine:
         # A client of journald's own socket names its priority, at any length.
         priority if isinstance(priority, str) and re.fullmatch(r"[0-7]", priority) else "",
         stream if isinstance(stream, str) else "",
-        # journald gives this field where anything but a new line ended the entry.
-        record.get("_LINE_BREAK") is not None,
+        # journald's other values say the stream closed, the writer changed or a zero byte came,
+        # so no text goes on in the next entry.
+        record.get("_LINE_BREAK") == "line-max",
     )
 
 
@@ -2040,11 +2039,10 @@ def unit_of(stream: str) -> str:
 def ship_event(line: JournalLine) -> dict[str, object]:
     """One line as CloudWatch Logs takes it, with its cursor, so a reader tells a repeat."""
     message = withhold_secrets(line.message)
-    if line.rest:
-        message = SPLIT_START.sub(WITHHELD, message[:SPLIT_EDGE]) + message[SPLIT_EDGE:]
-    if line.split:
-        edge = max(len(message) - SPLIT_EDGE, 0)
-        message = message[:edge] + SPLIT_END.sub(WITHHELD, message[edge:])
+    if line.rest and (kept := message.lstrip(SPLIT_RUN)) != message:
+        message = WITHHELD + kept
+    if line.split and (kept := message.rstrip(SPLIT_RUN)) != message:
+        message = kept + WITHHELD
     # The size as JSON writes it, which takes six bytes for a control character.
     if len(json.dumps(message, ensure_ascii=False).encode()) > EVENT_BYTES:
         while len(json.dumps(message, ensure_ascii=False).encode()) > EVENT_BYTES:
@@ -2420,7 +2418,7 @@ class Shipper:
         self.pending: list[JournalLine] = []
         # The characters of the pending lines, held under `SHIP_HELD`.
         self._held = 0
-        # The streams whose last line journald ended early, so their next goes on from it.
+        # The streams whose last line journald split, so their next goes on from it.
         self._split: set[str] = set()
         self._last_read: str | None = self.cursor()
         self._last_at: dt.datetime | None = None

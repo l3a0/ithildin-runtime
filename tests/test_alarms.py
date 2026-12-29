@@ -209,7 +209,7 @@ def test_log_alerts_writes_one_line_per_alarm() -> None:
 
 
 @pytest.mark.parametrize(
-    ("letter", "takes"), [("x", 1), ("é", 2), ('"', 2), ("\x01", 6), ("\udc80", 6), ("\n", 1)]
+    ("letter", "takes"), [(".", 1), ("é", 2), ('"', 2), ("\x01", 6), ("\udc80", 6), ("\n", 1)]
 )
 def test_a_reason_too_long_for_a_line_is_cut_and_says_so(letter: str, takes: int) -> None:
     kind = Kind("test.long", "Alarms on operations", "A worker restarted", step="Do this")
@@ -246,7 +246,9 @@ def test_a_cut_reason_keeps_the_pull_it_asks_for(kind: Kind, step: str) -> None:
     assert "characters cut here" in back.reason and back.reason.endswith(step)
 
 
-@pytest.mark.parametrize("key", ["Zq7Kx2Vb9Lm4Tn8R", "AbCdEfGhIjKlMnOpQrStUvWxYzAbCdEfGhIjKlM9"])
+@pytest.mark.parametrize(
+    "key", ["Zq7Kx2Vb9Lm4Tn8R", "AbCdEfGhIjKlMnOpQrStUvWxYz" * 2, "Zq7K" * 100]
+)
 def test_a_cut_leaves_no_part_of_a_key_on_the_line(key: str) -> None:
     # The dots move each cut to each place in a key.
     for more in range(len(key) + 1):

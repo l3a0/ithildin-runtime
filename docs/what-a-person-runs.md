@@ -242,7 +242,7 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
    - a `MONITORING` line prints as monitoring wrote it, with the alarm's kind, its reason and its row
    - a line the shipper cut short at its bound of 200,000 bytes as JSON, or that is not an alarm's form, prints as the group holds it
 
-   The group holds what the shipper wrote, and the shipper withholds any run shaped like a credential, and up to 40 characters on each side of a place where the journal split a line, so a reason with such a run reads in full only in the VM's journal. The shipper sends each line at least once, and a line it sent twice prints once. Lines the group refused wait in the environment's bucket, and reach the group once it takes lines again, under the stream and time they always had.
+   The group holds what the shipper wrote, and the shipper withholds any run shaped like a credential, and the word on each side of a place where the journal split a line, so a reason with such a run reads in full only in the VM's journal. The shipper sends each line at least once, and a line it sent twice prints once. Lines the group refused wait in the environment's bucket, and reach the group once it takes lines again, under the stream and time they always had.
 
    After 500 events of one account it stops. Its last line before the closing one names a `--since`, to the second, whose read starts at the last event read, so a rerun goes on from there and repeats the lines of that one second. Where more than 500 events fall in one second, the line says to read that second in the VM's journal, and names the `--since` that goes on past it.
 

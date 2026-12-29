@@ -761,44 +761,72 @@ def test_a_line_of_journalds_split_length_is_shipped_whole() -> None:
     assert stored(provision.journal_line(record(MESSAGE=whole))) == whole
 
 
-SPLIT_KEYS = ("Zq7Kx2Vb9Lm4Tn8R", *PLANTED[:2], "AbCdEfGhIjKlMnOpQrStUvWxYzAbCdEfGhIjKlM9")
+SPLIT_KEYS = (
+    "Zq7Kx2Vb9Lm4Tn8R",
+    *PLANTED[:2],
+    "AbCdEfGhIjKlMnOpQrStUvWxYz" * 3,
+    # A secret in hexadecimal is known by its name alone, which the split can cut off.
+    f"TOKEN={'0a1b2c3d' * 8}",
+)
 
 
-@pytest.mark.parametrize("how", ["line-max", "pid-change", "eof", "nul"])
 @pytest.mark.parametrize("key", SPLIT_KEYS)
-def test_no_part_of_a_credential_journald_split_reaches_the_store(
-    tmp_path: Path, key: str, how: str
-) -> None:
+def test_no_part_of_a_credential_journald_split_reaches_the_store(tmp_path: Path, key: str) -> None:
+    split = {"_STREAM_ID": "one", "_LINE_BREAK": "line-max"}
     for at in range(1, len(key)):
         store = Store()
         made, _, _ = shipper(tmp_path, store)
-        of = {"_STREAM_ID": "one"}
         for said in (
-            record(MESSAGE=f"key: {key[:at]}", _LINE_BREAK=how, **of),
+            record(MESSAGE=f"key: {key[:at]}", **split),
             # Another stream of the same unit may write between the two.
             record(MESSAGE="another", _STREAM_ID="two"),
-            record(MESSAGE=f"{key[at:]} rest", **of),
-            record(MESSAGE="next", **of),
+            record(MESSAGE=f"{key[at:]} rest {key[:at]}", **split),
+            record(MESSAGE=key[at:], _STREAM_ID="one"),
+            record(MESSAGE="next", _STREAM_ID="one"),
         ):
             made.take(provision.journal_line(said))
         made.flush()
+        gone = provision.WITHHELD
         assert [one["message"] for one in store.messages()] == [
-            *(f"key: {provision.WITHHELD}", "another", f"{provision.WITHHELD} rest", "next")
+            *(f"key: {gone}", "another", f"{gone} rest {gone}", gone, "next")
         ]
 
 
-def test_a_split_withholds_no_more_than_its_edge() -> None:
-    text = "ab/" * 1_000
-    split = provision.journal_line(record(MESSAGE=text, _LINE_BREAK="line-max"))
-    edge = provision.SPLIT_EDGE
-    assert stored(split) == text[:-edge] + provision.WITHHELD
+def test_a_split_withholds_the_run_beside_it_and_no_more() -> None:
+    split = provision.journal_line(record(MESSAGE="one two.three", _LINE_BREAK="line-max"))
+    assert stored(split) == f"one two.{provision.WITHHELD}"
     rest = provision.replace(split, split=False, rest=True)
-    assert stored(rest) == provision.WITHHELD + text[edge:]
-    # The cut an alarm's own writer makes takes as much at each edge, of the same characters.
-    assert alerts._EDGE == edge
-    assert alerts._KEY.strip("*") == provision.SPLIT_END.pattern.removesuffix("+\\Z")
-    assert provision.SPLIT_START.pattern == "\\A" + alerts._KEY.strip("*") + "+"
-    assert provision.SECRET_SHAPED.pattern.startswith(alerts._KEY.strip("*"))
+    assert stored(rest) == f"{provision.WITHHELD} two.three"
+    for text in ("", "a dot."):
+        assert stored(provision.replace(split, message=text)) == text
+    # The cut an alarm's own writer makes takes the same characters.
+    assert provision.SPLIT_RUN == alerts._KEY
+    for code in range(0x3000):
+        shaped = provision.SECRET_SHAPED.fullmatch(chr(code) * 16)
+        assert (chr(code) in provision.SPLIT_RUN) is bool(shaped)
+
+
+def test_the_shippers_own_cut_leaves_no_part_of_a_key() -> None:
+    half = "a word " * 18_000
+    said = provision.journal_line(record(MESSAGE=f"{half}{PLANTED[0]}{half}"))
+    text = stored(said)
+    assert text.endswith(" [cut short]") and PLANTED[0][:4] not in text
+
+
+@pytest.mark.parametrize("how", ["pid-change", "eof", "nul"])
+def test_a_line_ended_early_with_nothing_to_follow_keeps_its_words(
+    tmp_path: Path, how: str
+) -> None:
+    # A person reads the command a page names in such a line, and the next line whole.
+    store = Store()
+    made, _, _ = shipper(tmp_path, store)
+    for said in (
+        record(MESSAGE="run ithildin status", _STREAM_ID="one", _LINE_BREAK=how),
+        record(MESSAGE="ALARM data {}", _STREAM_ID="one"),
+    ):
+        made.take(provision.journal_line(said))
+    made.flush()
+    assert store.texts() == ["ALARM data {}", "run ithildin status"]
 
 
 @pytest.mark.parametrize("said", ["9" * 300_000, "66", "x", None])
