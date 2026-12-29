@@ -99,7 +99,8 @@ _SHIPPER_LINES = "journalctl -u ithildin-shipper.service"
 SHIPPER_BEHIND = Kind(
     "shipper.behind",
     _OPERATIONS,
-    "The log buffer's fill or the shipping lag passes 75% of its bound",
+    "The log buffer's fill passes 75% of its bound, or a log line has waited an hour for the "
+    "log store",
     first=_SHIPPER_LINES,
 )
 SHIPPER_LOAD = Kind(
