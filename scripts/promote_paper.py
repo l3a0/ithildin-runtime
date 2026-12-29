@@ -66,7 +66,11 @@ a refusal a 1 to `Refused` with the reason as its dimension, so the page's first
 
 A public repository's logs are readable by anyone, so it prints only a pass for each step,
 or one line naming the step that refused and why in words of its own, and never what the
-AWS CLI, boto3, gh printed, which can name an account.
+AWS CLI, boto3, gh printed, which can name an account. It names no registration, strategy or
+instrument, and no count of decisions, and its output is the same with a registered sample open
+or not. Two cases differ, because each fails the run only where a sample counts as open: a
+sample's record that cannot be read, and a kept promotion record that leaves out a replay this
+run owes. Each prints one line that says a record in paper's bucket needs the owner.
 
 Before the first step, two checks end a run that promotes nothing and reports nothing.
 
@@ -369,7 +373,7 @@ class Promote:
         )
         # The registered samples open on paper, each of which the release owes a replay.
         self.samples = samples or (lambda: sample.open_samples(paper, PAPER.deployment.account))
-        self.unread: Sequence[sample.OpenSample] = ()
+        self.unread = False
         self.digest = ""
         self.commit = ""
 
@@ -519,15 +523,14 @@ class Promote:
     def record(self) -> None:
         self.outside_session()
         found = self.samples()
-        self.unread = [one for one in found if one.unread]
+        self.unread = any(one.unread for one in found)
         owed = sample.replays_owed(found)
         if not promotion.promotion_record(
             self.paper, self.digest, self.commit, self.run_id, self.now(), owed
         ):
             print("pass: the promotion record a run before created names this digest")
-        for one in found:
-            named = one.registration or "a sample whose name could not be read"
-            print(f"pass: the release owes a registered sample a replay, {named}: {one.why}")
+        # The same line with a sample open or not, so the public log never shows one is open.
+        print("pass: the record in paper's bucket names any replay the release owes")
 
     def pin(self) -> None:
         self.outside_session()
@@ -606,9 +609,9 @@ class Promote:
             if self.unread:
                 # An unread record holds no release back, and the page is what says it is unread.
                 print(
-                    f"::error::a registered sample's record on paper could not be read, so the "
-                    f"run reports {Reason.READ_FAILED}. Paper has the release, and its promotion "
-                    "record names the replay it may owe."
+                    "::error::a record in paper's bucket could not be read and needs the owner, "
+                    f"so the run reports {Reason.READ_FAILED}. Paper has the release, and its "
+                    "promotion record names the replay it may owe."
                 )
                 code, reason = 1, Reason.READ_FAILED
         try:

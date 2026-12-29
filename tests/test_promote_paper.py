@@ -258,6 +258,7 @@ class World:
         self.job_counts: dict[int, int] = {}
         self.git = _same_commit
         self.head = "HEAD"
+        self.now = lambda: NOW
         # Whether paper has a registered sample open, which the release owes a replay.
         self.sample = True
         self.samples_asked = 0
@@ -321,7 +322,7 @@ class World:
     def job(self) -> ModuleType:
         return SCRIPT.Promote(
             REPO, "9-1", self.shadow, self.paper, self.put_pin, self.reports.append,
-            run=self.run, read_apply=self.read_apply, now=lambda: NOW,
+            run=self.run, read_apply=self.read_apply, now=lambda: self.now(),
             git=lambda args: self.git(args), head=self.head,
             samples=None if self.samples_read else self.samples,
         )  # fmt: skip
@@ -2304,8 +2305,136 @@ def test_4_an_open_sample_takes_the_release_and_is_owed_its_replay(world: World,
         {"registration": "chan-1", "why": "it has opened and has not ended"}
     ]
     out = capsys.readouterr().out
-    assert "the release owes a registered sample a replay, chan-1" in out
-    assert "10 of 10 steps passed" in out
+    assert "chan-1" not in out and "10 of 10 steps passed" in out
+
+
+def _output(world: World, capsys, code: int) -> str:
+    """The whole of what one run prints, which ends with `code`."""
+    capsys.readouterr()
+    assert world.promote() == code
+    return "".join(capsys.readouterr())
+
+
+def _with_no_sample(tmp: Path, capsys) -> str:
+    """The whole of what a run that gives paper the release prints with no sample open."""
+    world = World(tmp)
+    _paper_on_older(world)
+    world.samples_read = True
+    return _output(world, capsys, 0)
+
+
+def _first_run(world: World) -> None:
+    pass
+
+
+def _pin_write_fails(world: World) -> None:
+    world.pin_fails = True
+
+
+def _goes_on_from_its_record(world: World) -> None:
+    world.pin_fails = True
+    world.promote()
+    world.pin_fails = False
+
+
+def _already_taken(world: World) -> None:
+    world.promote()
+
+
+def _report_fails(world: World) -> None:
+    class Failing(list):
+        def append(self, reason: Reason | None) -> None:
+            raise OSError("CloudWatch did not answer")
+
+    world.reports = Failing()
+
+
+def _record_is_refused(world: World) -> None:
+    class Refusing(FolderStore):
+        def create(self, key: str, data: bytes, sha256: str) -> str:
+            raise StoreUnavailable(key, "503 SlowDown")
+
+    world.paper = Refusing(world.tmp / "paper")
+
+
+def _record_of_another_digest(world: World) -> None:
+    """The record of another digest lands on the key after the run's own reads."""
+
+    class Raced(FolderStore):
+        def create(self, key: str, data: bytes, sha256: str) -> str:
+            other = json.dumps({"digest": OLDER}).encode()
+            super().create(key, other, sha256_of(other))
+            return super().create(key, data, sha256)
+
+    world.paper = Raced(world.tmp / "paper")
+
+
+def _record_raises(world: World) -> None:
+    class Raising(FolderStore):
+        def create(self, key: str, data: bytes, sha256: str) -> str:
+            raise RuntimeError("no answer of the store's own")
+
+    world.paper = Raising(world.tmp / "paper")
+
+
+def _hours_begin_before_the_pin(world: World) -> None:
+    clock = iter([NOW, NOW])
+    world.now = lambda: next(clock, datetime(2026, 12, 7, 14, 0, tzinfo=UTC))
+
+
+def _a_session_differs(world: World) -> None:
+    _only_session(world, end=Compared.DIFFERS)
+    write_deploy(world.shadow, OLDER, commit="b" * 40)
+    write_shadow_pin(world.shadow)
+
+
+@pytest.mark.parametrize(
+    ("before", "code", "end"),
+    [
+        (_first_run, 0, "10 of 10 steps passed"),
+        (_pin_write_fails, 1, "step 10 of 10 refused"),
+        (_goes_on_from_its_record, 0, "10 of 10 steps passed"),
+        (_hours_begin_before_the_pin, 0, "step 10 of 10 waits"),
+        (_already_taken, 0, "Nothing is written"),
+        (_a_session_differs, 0, "step 3 of 10 waits"),
+        (_block_paper, 1, "step 8 of 10 refused"),
+        (_pause, 1, "step 8 of 10 refused"),
+        (_report_fails, 1, "could not report"),
+        (_record_is_refused, 1, "could not be created"),
+        (_record_of_another_digest, 1, "kept for the digest names another digest"),
+        (_record_raises, 1, "raised RuntimeError"),
+    ],
+)
+def test_a_run_prints_the_same_with_a_sample_open_or_not(
+    tmp_path: Path, capsys, before, code: int, end: str
+) -> None:
+    # The log is public, so a line or a count that came and went would date the sample.
+    printed = []
+    for name in ("none", "open"):
+        world = World(tmp_path / name)
+        _paper_on_older(world)
+        if name == "open":
+            plant_sample(world.paper)
+        world.samples_read = True
+        before(world)
+        printed.append(_output(world, capsys, code))
+    assert printed[0] == printed[1] and end in printed[0]
+    line = "pass: the record in paper's bucket names any replay the release owes\n"
+    assert (line in printed[0]) is ("pass: the promotion record exists\n" in printed[0])
+
+
+def test_a_failed_pin_write_prints_the_same_with_a_sample_s_record_unread(
+    tmp_path: Path, capsys
+) -> None:
+    printed = []
+    for name in ("none", "unread"):
+        world = World(tmp_path / name)
+        _paper_on_older(world)
+        if name == "unread":
+            _bad_opening(world)
+        world.samples_read = world.pin_fails = True
+        printed.append(_output(world, capsys, 1))
+    assert printed[0] == printed[1]
 
 
 def test_4_a_sample_that_ended_is_owed_nothing(world: World) -> None:
@@ -2315,6 +2444,21 @@ def test_4_a_sample_that_ended_is_owed_nothing(world: World) -> None:
     assert world.promote() == 0
     assert world.reports == [None] and _pin(world) == DIGEST
     assert json.loads(world.paper.get(promotion_record_key(DIGEST)))["replay_owed"] == []
+
+
+# What a run says of a kept promotion record that leaves out a replay it owes, in full.
+_KEPT = (
+    "::error::step 9 of 10 refused, for check-failed. It requires that the promotion record "
+    "exists, but the digest's promotion record in paper's bucket is an earlier run's and needs "
+    "the owner. Give paper the digest with `ithildin pin set`, which writes a record of its "
+    "own.\n8 of 10 steps passed. Paper keeps its pin.\n"
+)
+
+
+def _kept(world: World, capsys) -> str:
+    """The whole output of a run that refuses such a record."""
+    passed = _with_no_sample(world.tmp / "none", capsys).partition("pass: the record in paper")[0]
+    return passed + _KEPT
 
 
 def _bad_opening(world: World) -> None:
@@ -2348,16 +2492,16 @@ def test_a_sample_whose_record_cannot_be_read_pages_and_holds_no_release(
         plant_sample(world.paper)
     breaks(world)
     world.samples_read = True
-    assert world.promote() == 1
+    out = _output(world, capsys, 1)
     # Paper has the release, its record owes the replay, and the run reports the failed read.
     assert world.reports == [Reason.READ_FAILED] and _pin(world) == DIGEST
     record = json.loads(world.paper.get(promotion_record_key(DIGEST)))
     assert [one["registration"] for one in record["replay_owed"]] == owed
-    out = capsys.readouterr().out
-    assert "10 of 10 steps passed. Paper's pin names" in out
-    assert "::error::a registered sample's record on paper could not be read" in out
-    assert "keeps its pin" not in out
-    assert ("a sample whose name could not be read" in out) is ("" in owed)
+    assert out == _with_no_sample(world.tmp / "none", capsys) + (
+        "::error::a record in paper's bucket could not be read and needs the owner, so the run "
+        "reports read-failed. Paper has the release, and its promotion record names the replay it "
+        "may owe.\n"
+    )
 
 
 def test_a_sample_that_opens_while_the_run_reads_is_owed_the_replay(
@@ -2398,9 +2542,9 @@ def test_a_kept_record_that_leaves_out_an_unread_sample_refuses_until_it_reads(
     world.pin_fails = False
     read = world.paper
     _unlisted_samples(world)
-    assert world.promote() == 1 and _pin(world) == OLDER
+    out = _output(world, capsys, 1)
+    assert out == _kept(world, capsys) and _pin(world) == OLDER
     assert world.reports[-1] is Reason.CHECK_FAILED
-    assert "does not hold the replay" in capsys.readouterr().out
     world.paper = read
     assert world.promote() == 0 and _pin(world) == DIGEST
 
@@ -2413,9 +2557,9 @@ def test_a_record_from_before_the_sample_never_hides_a_replay_owed(world: World,
         json.dumps({"format": 1, "digest": DIGEST, "replay_owed": []}).encode(),
     )
     _paper_on_older(world)
-    assert world.promote() == 1
+    out = _output(world, capsys, 1)
     assert world.reports == [Reason.CHECK_FAILED] and _pin(world) == OLDER
-    assert "`ithildin pin set`, which records the replay" in capsys.readouterr().out
+    assert out == _kept(world, capsys)
 
 
 def test_a_kept_record_that_owes_another_sample_never_hides_this_one_s_replay(
@@ -2427,9 +2571,9 @@ def test_a_kept_record_that_owes_another_sample_never_hides_this_one_s_replay(
     assert world.promote() == 1
     world.samples = lambda: (dataclasses.replace(OPEN, registration="a-later-1"),)
     world.pin_fails = False
-    assert world.promote() == 1 and _pin(world) == OLDER
+    out = _output(world, capsys, 1)
+    assert out == _kept(world, capsys) and _pin(world) == OLDER
     assert world.reports[-1] is Reason.CHECK_FAILED
-    assert "does not hold the replay" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -2473,7 +2617,12 @@ def test_a_decision_the_comparison_leaves_out_holds_the_digest(world: World, cap
     world.shadow = _Replacing(world.shadow, key, file)
     assert world.promote() == 0
     assert _pin(world) is None
-    assert "does not match 1 of 2 decisions" in capsys.readouterr().out
+    assert capsys.readouterr().out.endswith(
+        "step 3 of 10 waits. It requires that no comparison shadow stored on the digest differs, "
+        f"but shadow's session {RUN}'s comparison with a replay does not match on at least one "
+        "decision, so the digest is held until a later one.\n"
+        "Paper keeps its pin, and nothing pages.\n"
+    )
 
 
 class _Replacing:
@@ -2531,13 +2680,34 @@ def test_a_difference_in_any_session_on_the_digest_holds_it(
     write_deploy(shadow, at="2026-12-02T14:00:00Z")
     write_session(shadow, run="2026-12-02", at=AT - timedelta(days=1), end=first)
     write_session(shadow, end=second)
-    with pytest.raises(promotion.NotYet, match="does not match 1 of 1 decisions"):
+    with pytest.raises(promotion.NotYet, match="does not match on at least one decision"):
         promotion.differences(shadow, ["shadow"], DIGEST)
     matched = FolderStore(tmp_path / "matched")
     write_deploy(matched, at="2026-12-02T14:00:00Z")
     write_session(matched, run="2026-12-02", at=AT - timedelta(days=1))
     write_session(matched)
     promotion.differences(matched, ["shadow"], DIGEST)
+
+
+@pytest.mark.parametrize("differs", [0, 1], ids=["first", "last"])
+def test_a_difference_on_any_decision_of_a_session_holds_the_digest(
+    tmp_path: Path, differs: int
+) -> None:
+    shadow, times = FolderStore(tmp_path / "decisions"), (AT - timedelta(minutes=20), AT)
+    write_session(shadow, earlier=times[:1])
+    write_deploy(shadow)
+    ends = [Compared.DIFFERS if n == differs else Compared.MATCHED for n in range(2)]
+    compared = tuple(
+        DecisionCompared(at, end, "no difference") for at, end in zip(times, ends, strict=True)
+    )
+    replay = ReplayResult(
+        session=AT.date(), release=DIGEST, started_at=AT, ended_at=AT, seconds=1, replayed=2,
+        decisions=compared,
+    )  # fmt: skip
+    file = encode_output(ReplayResult, OutputFile(_header(REPLAY_STAGE, AT), (replay,), False))
+    key = output_key("shadow", RUN, AT, REPLAY_STAGE, REPLAY_OUTPUT)
+    with pytest.raises(promotion.NotYet, match="does not match on at least one decision"):
+        promotion.differences(_Replacing(shadow, key, file), ["shadow"], DIGEST)
 
 
 def test_a_difference_on_any_deployment_holds_the_digest(tmp_path: Path) -> None:
@@ -2566,7 +2736,7 @@ def test_a_run_that_halted_holds_the_digest_where_its_comparison_differs(
     )
     found = DecisionResult(header=_header(REPLAY_STAGE, earlier), outputs=(), halt=halt)
     _put(shadow, result_key("shadow", RUN, earlier, REPLAY_STAGE), encode(found))
-    with pytest.raises(promotion.NotYet, match="does not match 2 of 2 decisions"):
+    with pytest.raises(promotion.NotYet, match="does not match on at least one decision"):
         promotion.differences(shadow, ["shadow"], DIGEST)
 
 
@@ -2611,7 +2781,7 @@ def test_a_run_that_ended_with_no_record_holds_the_digest_where_its_comparison_d
     shadow = FolderStore(tmp_path / "lost")
     write_deploy(shadow)
     write_session(shadow, end=Compared.DIFFERS, lost_run=True)
-    with pytest.raises(promotion.NotYet, match="does not match 1 of 1 decisions"):
+    with pytest.raises(promotion.NotYet, match="does not match on at least one decision"):
         promotion.differences(shadow, ["shadow"], DIGEST)
 
 
@@ -2636,7 +2806,7 @@ def test_a_decision_the_comparison_lists_twice_must_match_both_times(tmp_path: P
     )  # fmt: skip
     file = encode_output(ReplayResult, OutputFile(_header(REPLAY_STAGE, AT), (replay,), False))
     key = output_key("shadow", RUN, AT, REPLAY_STAGE, REPLAY_OUTPUT)
-    with pytest.raises(promotion.NotYet, match="does not match 1 of 1 decisions"):
+    with pytest.raises(promotion.NotYet, match="does not match on at least one decision"):
         promotion.differences(_Replacing(shadow, key, file), ["shadow"], DIGEST)
 
 

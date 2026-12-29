@@ -286,13 +286,10 @@ def differences(shadow: BlobStore, deployments: Iterable[str], digest: str) -> N
                 raise Refused(
                     Reason.CHECK_FAILED, f"{where}'s comparison names a decision its plan does not"
                 )
-            unmatched = [
-                at for at in times if not ends.get(at) or any(e not in _MATCHES for e in ends[at])
-            ]
-            if unmatched:
+            if any(not ends.get(at) or any(e not in _MATCHES for e in ends[at]) for at in times):
                 raise NotYet(
-                    f"{where}'s comparison with a replay does not match {len(unmatched)} of "
-                    f"{len(times)} decisions, so the digest is held until a later one"
+                    f"{where}'s comparison with a replay does not match on at least one "
+                    "decision, so the digest is held until a later one"
                 )
 
 
@@ -407,7 +404,8 @@ def promotion_record(
     `owed` names each open sample the release owes a replay, as `runtime.sample.replays_owed`
     gives it, and the sample's verdict waits for a replay of the release over its sessions. A
     record kept from before that leaves one out refuses, because the record is never rewritten
-    and the verdict would wait for no replay.
+    and the verdict would wait for no replay. The refusal names no sample and does not say one
+    is open, because the job's log is public.
     """
     record = {
         "format": 1,
@@ -444,8 +442,8 @@ def promotion_record(
     if {one["registration"] for one in owed} - names:
         raise Refused(
             Reason.CHECK_FAILED,
-            "the digest's promotion record is an earlier run's and does not hold the replay this "
-            "one owes the open sample. "
-            "Give paper the digest with `ithildin pin set`, which records the replay",
+            "the digest's promotion record in paper's bucket is an earlier run's and needs the "
+            "owner. Give paper the digest with `ithildin pin set`, which writes a record of its "
+            "own",
         )
     return False

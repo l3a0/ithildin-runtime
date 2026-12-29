@@ -107,7 +107,7 @@ def test_3_each_half_written_or_unreadable_state_is_open(
     (one,) = sample.open_samples(store, ACCOUNT)
     assert one.registration == NAME and one.unread is unread
     assert one.why.startswith(why), one.why
-    # The promotion job prints this in a public log.
+    # This goes into the release's promotion record, so it carries nothing a sample's record says.
     assert "assumed-role" not in str(one) and len(one.why) < 90
     assert sample.sample_open(store, ACCOUNT)
 
