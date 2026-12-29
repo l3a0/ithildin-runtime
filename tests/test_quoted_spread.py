@@ -19,6 +19,7 @@ import pytest
 from ithildinruntime.adapters import FolderBucket
 from ithildinruntime.core import STRATEGIES, Halt, load_strategies, parse_strategy
 from ithildinruntime.cost import LinearCostModel
+from ithildinruntime.data import load_master
 from ithildinruntime.data.reference import QUOTE_SOURCE, QuoteKind, QuoteKindRow, QuoteKinds
 from ithildinruntime.runtime import quoted_spread as qs
 from tests.support import lake as lakes
@@ -31,6 +32,7 @@ from tests.test_quote_refusals import at, rows
 FIRST = DAYS.index(DAY)
 NARROW, WIDE, WIDER, REFUSED, OLD, UNSHARED = DAYS[FIRST : FIRST + 6]
 (CHAN,) = load_strategies(STRATEGIES, ["chan_bollinger"])
+MASTER = load_master()
 KIND = QuoteKind("a bid and ask", "a sale", "consolidated", "shares", "Normal", "a close")
 KINDS = QuoteKinds((QuoteKindRow(NARROW, QUOTE_SOURCE, NARROW, UNSHARED, KIND, "a test"),))
 
@@ -83,7 +85,14 @@ def run(lake: Path, *args: str, last: date = UNSHARED) -> tuple[int, str, str]:
 
 def test_each_sessions_half_spread_is_the_hand_calculations(lake: Path, tmp_path: Path) -> None:
     found = qs.measure(
-        FolderBucket(lake), tmp_path / "m", CHAN, NARROW, UNSHARED, clock=Clock(), kinds=KINDS
+        FolderBucket(lake),
+        tmp_path / "m",
+        CHAN,
+        NARROW,
+        UNSHARED,
+        clock=Clock(),
+        master=MASTER,
+        kinds=KINDS,
     )
     assert found.halves(GLD) == [d("0.0001"), d("0.0003"), d("0.0008")]
     assert found.halves(USO) == [d("0.0002"), d("0.0008"), d("0.0009")]
@@ -152,7 +161,14 @@ def test_a_session_that_lacks_one_legs_quote_is_refused(
 
     monkeypatch.setattr(qs, "read_sealed", without_uso)
     found = qs.measure(
-        FolderBucket(lake), tmp_path / "m", CHAN, NARROW, NARROW, clock=Clock(), kinds=KINDS
+        FolderBucket(lake),
+        tmp_path / "m",
+        CHAN,
+        NARROW,
+        NARROW,
+        clock=Clock(),
+        master=MASTER,
+        kinds=KINDS,
     )
     assert (found.quotes, found.refused) == ({}, {NARROW: {"no quote"}})
 
@@ -211,7 +227,9 @@ def test_a_strategy_that_closes_outside_the_auction_is_refused(tmp_path: Path) -
     more = alone + b'close_order = "market"\nclose_minutes = 20\n'
     mixed = parse_strategy("mixed", data.replace(alone, more))
     with pytest.raises(Halt, match="mixed does not hold"):
-        qs.measure(FolderBucket(tmp_path), tmp_path / "m", mixed, NARROW, OLD, clock=Clock())
+        qs.measure(
+            FolderBucket(tmp_path), tmp_path / "m", mixed, NARROW, OLD, clock=Clock(), master=MASTER
+        )
 
 
 @pytest.mark.parametrize(("kind", "named"), [(OSError, "OSError: "), (Halt, "")])
@@ -231,4 +249,6 @@ def test_a_strategy_that_writes_no_quote_limits_is_refused(tmp_path: Path) -> No
     cut = data.replace(b"[data.quotes]", b"").replace(b"max_age_seconds = 180", b"")
     bare = parse_strategy("bare", cut.replace(b"max_spread_share = 0.002", b""))
     with pytest.raises(Halt, match="writes no quote limits"):
-        qs.measure(FolderBucket(tmp_path), tmp_path / "m", bare, NARROW, OLD, clock=Clock())
+        qs.measure(
+            FolderBucket(tmp_path), tmp_path / "m", bare, NARROW, OLD, clock=Clock(), master=MASTER
+        )

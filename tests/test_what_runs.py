@@ -130,9 +130,7 @@ PAST = {
 # Each module that reads the image's own on purpose, and why.
 ALLOWED = {
     "deployment.py": "it resolves the value",
-    "stress_move.py": "a research command, which #959 moves",
-    "quoted_spread.py": "a research command, which #959 moves",
-    "quote_refusals.py": "a research command, which #959 moves",
+    "given_bundle.py": "it resolves what a research command measures, which no deployment runs",
     "held_out.py": "a research command over a checkout",
     "held_out_load.py": "a research command over a checkout",
     "sealed_rows.py": "marketlake's rows by the image's master, which #954 moves",
@@ -208,6 +206,19 @@ def test_no_caller_reads_the_image_s_strategies_past_the_value() -> None:
         if found := {one for one in found if (name, one) not in DEFAULTS}:
             seen[name] = found
     assert seen == {}
+
+
+def test_only_the_research_commands_import_what_they_measure() -> None:
+    """`given_bundle` gives the image's strategies where no folder is named, past the value."""
+    found = set()
+    for path in RUNTIME.parent.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import | ast.ImportFrom):
+                names = [getattr(node, "module", None) or "", *(one.name for one in node.names)]
+                if any(name.split(".")[-1] == "given_bundle" for name in names):
+                    found.add(path.relative_to(RUNTIME.parent).as_posix())
+    commands = ("stress_move", "quoted_spread", "quote_refusals")
+    assert found == {f"runtime/{command}.py" for command in commands}
 
 
 @pytest.mark.parametrize(
