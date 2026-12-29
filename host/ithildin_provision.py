@@ -2400,7 +2400,8 @@ class Shipper:
         self.batch_fault: str | None = None
         self._save_tried: float | None = None
         self._list_tried: float | None = None
-        # The last batch that failed, which the next sends start after.
+        # The last batch that failed, or that time ran out on before any of it was sent. The
+        # next sends start after it.
         self._failed_on = ""
         # The batches the bucket holds unsent, by name, with the tag the last list gave each.
         # One this shipper saved since has no tag, and waits for the next list.
@@ -2591,8 +2592,8 @@ class Shipper:
     def resend(self, began: float) -> None:
         """Send the saved batches, the oldest first, until `RESEND_BUDGET` has passed, the
         shipper is told to stop, or the log store or the bucket gives no answer. The next
-        sends start after the last batch that failed, so batches that can never be sent do
-        not hold back the ones after them."""
+        sends start after the last batch that failed, or that the time ran out on before any
+        of it was sent, so batches that can never be sent do not hold back the others."""
         self.batch_fault = None
         if self._owed is not None:
             # A batch the list no longer gives with that tag was emptied after all, changed
