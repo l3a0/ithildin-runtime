@@ -438,7 +438,7 @@ def test_the_runbook_finds_the_passed_over_lines_by_the_entries_the_alarm_names(
     argv = shlex.split(command.replace("<first>", named[1]).replace("<last>", named[2]))
     journal = "".join(
         json.dumps({"__CURSOR": line(n).cursor, "MESSAGE": f"line {n}"}) + "\n"
-        for n in (0xA0, *range(1, 30), 0xF0)
+        for n in (0xA0, *range(1, 30))
     )
     found = subprocess.run(argv, input=journal, capture_output=True, text=True, check=True)
     assert [json.loads(row)["MESSAGE"] for row in found.stdout.splitlines()] == [

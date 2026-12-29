@@ -714,7 +714,7 @@ An alarm of the cause `shipper.behind:passed-over` names two entries of the jour
 sudo journalctl --output=json --output-fields=_SYSTEMD_UNIT,MESSAGE | sed -n '/;i=<first>;/,/;i=<last>;/p'
 ```
 
-Where it prints lines between the two, the shipper's reader skipped them. The forwarder reads the journal the same way, so check each one whose message starts with `ALARM` against the phone, because it may never have paged. A repeat of a cause can be missing there because the forwarder held it. Monitoring sends its own pages, so a skipped `MONITORING` line lost none. Where the command prints nothing, rotation removed the first entry. Write `1` in place of `/;i=<first>;/` to print what the journal still holds up to the last.
+Where it prints lines between the two, the shipper's reader skipped them. The forwarder reads the journal the same way, so check each one whose message starts with `ALARM` against the phone, because it may never have paged. A repeat of a cause can be missing there because the forwarder held it. Monitoring sends its own pages, so a skipped `MONITORING` line lost none. Where the command prints nothing, rotation removed the first entry, and may have removed lines after it.
 
 The price is that a page no longer says which leg to cancel or which key failed. A person reads that on the laptop, or on the VM, before the step the page gives.
 
