@@ -21,8 +21,8 @@ those lines and pages each.
    the alarm whole, in as many entries as journald splits it into, so no text
    is lost. None of them pages, unless the split falls right before an
    `ALARM ` within the reason, which pages as a line the forwarder cannot
-   read. A line that no cut of its reason brings under
-   `LINE_BYTES` is written as it is, and the forwarder pages it as one it
+   read. A line that no cut of its reason brings under `LINE_BYTES` is written
+   as it is, and where journald splits it, the forwarder pages it as one it
    cannot read.
 3. **A line that cannot be written raises.** The caller then knows the alarm
    went nowhere, as it would from a channel that refused it.

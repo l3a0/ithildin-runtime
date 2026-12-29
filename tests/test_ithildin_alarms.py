@@ -120,8 +120,18 @@ def test_a_line_just_before_since_prints_because_the_read_starts_before_it() -> 
     assert shown(fake) == [SEEN.replace("15:00:41Z", "14:59:59Z")]
     assert fake.asked == [(int((SINCE - alarms.MARGIN).timestamp() * 1000), alarms.PATTERN, 500)]
     # The fake reads no pattern, so the pattern CloudWatch runs is pinned as written.
-    assert alarms.PATTERN == '{ ($.message = "ALARM*") || ($.message = "MONITORING*") }'
+    assert alarms.PATTERN == (
+        '{ ($.message = "ALARM*") || ($.message = "WHOLE ALARM*") || ($.message = "MONITORING*") }'
+    )
     assert alarms.MARGIN == dt.timedelta(minutes=5)
+
+
+def test_the_line_after_a_cut_alarm_prints_the_alarm_whole() -> None:
+    whole = f"WHOLE {ALARM}"
+    assert shown(Fake([event(ALARM, 41), event(whole, 42)])) == [
+        SEEN,
+        f"shadow1 2026-12-15T15:00:42Z ithildin-data.service {whole}",
+    ]
 
 
 def test_a_monitoring_line_prints_as_monitoring_wrote_it() -> None:

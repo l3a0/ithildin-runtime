@@ -24,12 +24,16 @@ import fnmatch
 import importlib.util
 import io
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
 import textwrap
 import threading
 import traceback
 import urllib.parse
+import uuid
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -45,6 +49,9 @@ from ithildinruntime.runtime.forwarder import entry_of, runtime_component
 from ithildinruntime.runtime.settings import read_forwarder_settings
 
 ROOT = Path(__file__).resolve().parent.parent
+# journald's default `LineMax`, which tests/test_forwarder.py holds the host's settings to.
+LINE_MAX = 48 * 1024
+JOURNAL = Path("/run/systemd/journal/stdout").exists() and shutil.which("systemd-cat") is not None
 if "ithildin_provision" in sys.modules:
     provision = sys.modules["ithildin_provision"]
 else:
@@ -723,7 +730,102 @@ def test_a_restarted_reader_reads_after_the_saved_cursor(tmp_path: Path) -> None
     )
     lines = provision.journal_reader("c1", command=(sys.executable, "-c", script))
     args = json.loads(lines(10.0).message)
-    assert "--after-cursor=c1" in args and "--follow" in args
+    assert args == [
+        *("--output=json", "--all"),
+        "--output-fields=MESSAGE,_SYSTEMD_UNIT,PRIORITY,_LINE_BREAK",
+        *("--follow", "--no-tail", "--no-pager", "--after-cursor=c1"),
+    ]
+
+
+def record(**fields: object) -> dict[str, object]:
+    return {
+        "__CURSOR": cursor(1),
+        "__REALTIME_TIMESTAMP": "1000000",
+        "_SYSTEMD_UNIT": "ithildin-data@1.service",
+        **fields,
+    }
+
+
+def stored(entry: object) -> str:
+    return json.loads(provision.ship_event(entry)["message"])["message"]
+
+
+@pytest.mark.parametrize("fields", [{"MESSAGE": None}, {}, {"MESSAGE": ["a", "b"]}])
+def test_an_entry_with_no_text_is_shipped_saying_so(fields) -> None:
+    assert stored(provision.journal_line(record(**fields))) == provision.NO_TEXT
+
+
+def test_a_line_of_journalds_split_length_is_shipped_whole() -> None:
+    whole = ("a word " * 8_000)[:LINE_MAX]
+    assert stored(provision.journal_line(record(MESSAGE=whole))) == whole
+
+
+@pytest.mark.parametrize("at", range(1, 20))
+def test_a_credential_journald_split_in_two_cannot_be_joined_again(at: int) -> None:
+    key = PLANTED[0]
+    ends = provision.journal_line(record(MESSAGE=f"key: {key[:at]}", _LINE_BREAK="line-max"))
+    assert ends.split and stored(ends) == f"key: {provision.WITHHELD}"
+    # The same text on a line that ended by itself is judged by its shape alone.
+    alone = provision.journal_line(record(MESSAGE="the key: word"))
+    assert not alone.split and stored(alone) == "the key: word"
+
+
+@pytest.mark.parametrize("text", ["\x01" * LINE_MAX, "é " * 200_000, "a \\" * 100_000])
+def test_no_event_is_past_what_the_store_takes(text: str) -> None:
+    event = provision.ship_event(provision.journal_line(record(MESSAGE=text)))
+    # CloudWatch Logs takes an event of at most 262,144 bytes, and refuses the whole call past it.
+    assert len(event["message"].encode()) + 26 <= 262_144
+    assert json.loads(event["message"])["message"].endswith(" [cut short]")
+
+
+def test_a_flood_of_long_lines_stops_a_pass_before_its_count_of_lines_would(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(provision, "SHIP_HELD", 1_000)
+    store = Store()
+    made, _, _ = shipper(tmp_path, store)
+    lines = feed([line(n, "a word " * 50) for n in range(1, 8)])
+    made.step(lines)
+    # Three lines of 350 characters fill a pass, and the next holds as many once they are sent.
+    assert len(store.messages()) == 3 and made.cursor() == cursor(3)
+    made.step(lines)
+    assert len(store.messages()) == 6
+    # The most the reader and a pass hold, at four bytes a character, is inside the unit's bound.
+    monkeypatch.undo()
+    ahead = provision.SHIP_QUEUE * LINE_MAX
+    assert 4 * (provision.SHIP_HELD + LINE_MAX + ahead) < 512 * 1024**2
+
+
+@pytest.mark.skipif(
+    not JOURNAL and "GITHUB_ACTIONS" not in os.environ, reason="this machine runs no journald"
+)
+def test_the_real_journal_hands_the_shipper_a_long_line_whole() -> None:
+    mark = f"ithildin-test-{uuid.uuid4().hex}"
+    key = "AKIA" + "Q7" * 8
+    sent = [
+        f"{mark} {'a word ' * 5_000}end",
+        f"{mark} {'a word ' * 7_000}"[: LINE_MAX - 10] + key + " the rest",
+        f"{mark} the last line",
+    ]
+    subprocess.run(
+        ["systemd-cat", f"--identifier={mark}"],
+        input="".join(f"{one}\n" for one in sent).encode(),
+        check=True,
+        timeout=30,
+    )
+    # The shipper's own arguments, on this test's entries alone.
+    lines = provision.journal_reader(
+        None,
+        command=("timeout", "60", "journalctl", "--boot", f"SYSLOG_IDENTIFIER={mark}"),
+    )
+    got = [lines(30.0) for _ in range(4)]
+    assert got[0].message == sent[0] and not got[0].split
+    assert got[1].message == sent[1][:LINE_MAX] and got[1].split
+    assert got[2].message == sent[1][LINE_MAX:] and not got[2].split
+    assert got[3].message == sent[2]
+    # The key is whole in the journal, and no two pieces of it reach the store.
+    assert got[1].message + got[2].message == sent[1]
+    assert stored(got[1]).endswith(provision.WITHHELD) and "AKIA" not in stored(got[1])
 
 
 @pytest.mark.parametrize(

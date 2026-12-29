@@ -83,7 +83,7 @@ Then it checks, in order, and stops at the first that fails.
 8. A worker whose settings are broken ends with 2, is not restarted, and its
    handler pages that it stays down. The forwarder reads that unit's alarm line
    from the journal through its mount and pages it, which the stand-in refuses,
-   so its marker names the line's cause. The line's reason is over 45,000
+   so its marker names the line's cause. The line's reason is over 60,000
    characters, so it is cut to the longest line the platform writes, and
    `journalctl` leaves out the text of a line that long unless it is asked for whole.
 9. systemd kills the host watchdog when it freezes, and its unit restarts it.
@@ -1269,7 +1269,8 @@ def a_setting_stops_a_worker_and_pages(push: PushServer) -> None:
     settings = RUN / "own" / "cost" / "settings.toml"
     kept = settings.read_text()
     # The refusal names the key no reader knows, so the alarm's reason is as long as the key.
-    broken = f'{kept}{"x" * 45_000} = ""\n'
+    # Uncut, its line is past journald's split length, and no piece of it would name this cause.
+    broken = f'{kept}{"x" * 60_000} = ""\n'
     write(settings, broken, USERS["cost"])
     try:
         sh("systemctl", "restart", unit)
@@ -1315,7 +1316,7 @@ def a_setting_stops_a_worker_and_pages(push: PushServer) -> None:
         )
     say(
         "8. a bad setting ended cost@2 with 2 and no restart, its handler paged, and the "
-        "forwarder paged its line, whose reason of over 45,000 characters was cut to fit"
+        "forwarder paged its line, whose reason of over 60,000 characters was cut to fit"
     )
 
 

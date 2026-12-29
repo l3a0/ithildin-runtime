@@ -1867,9 +1867,17 @@ SAVED_BYTES = 8_000_000
 # How long a shipper told to stop keeps reading what the journal holds, up to a call's worth,
 # before it writes them once. A clean shutdown loses the lines past that.
 DRAIN_SECONDS = 20.0
-# The lines read and not yet written, past which the reader waits, so a store that does not
-# answer leaves the rest in the journal rather than in memory.
-SHIP_QUEUE = BATCH_EVENTS
+# The characters of the lines one pass holds, past which it reads no further, and the lines
+# read ahead of it, past which the reader waits. journald gives a line of up to 48 KiB, so a
+# count of lines alone would let a flood of long ones pass the unit's `MemoryMax`. A store that
+# does not answer leaves the rest in the journal rather than in memory.
+SHIP_HELD = 20_000_000
+SHIP_QUEUE = 500
+# The fields of an entry the shipper reads. `journalctl` prints the cursor, the time and the
+# boot of each entry besides.
+SHIP_FIELDS = "MESSAGE,_SYSTEMD_UNIT,PRIORITY,_LINE_BREAK"
+# What the store holds for an entry the journal gave with no text.
+NO_TEXT = "[the journal gave this entry with no text]"
 # A run of 16 or more characters from base64's and base64url's alphabets, with the `-` and
 # `%` of a key written in groups or a percent-escaped secret and the `\` of JSON's escaped
 # slash, that holds a capital and a digit once the platform's own UTC times are set aside, or
@@ -1886,6 +1894,10 @@ SECRET_LONG = 40
 # The compact UTC times core/keys.py writes, to the second or the microsecond, or to the hour.
 PLATFORM_TIME = re.compile(r"\d{8}T\d{2}(?:\d{4}(?:\d{6})?)?Z")
 WITHHELD = "[withheld: shaped like a credential]"
+# The end of a line journald split, where a credential's first part may stand. Each part of a
+# split credential can be too short for its shape to show, so this end is withheld whatever
+# its shape, and no two pieces the store holds join into one.
+SPLIT_END = re.compile(r"[A-Za-z0-9+/=_%\\-]{1,40}\Z")
 # Each alarm line the shipper writes, in runtime/alarms.py's form, which the forwarder pages.
 # tests/test_shipper.py holds each equal to that module's kind.
 ALARM_FORMAT = 1
@@ -1916,6 +1928,8 @@ class JournalLine:
     at: dt.datetime
     boot: str
     priority: str
+    # Whether journald ended this entry at its split length, with the line's rest in the next.
+    split: bool = False
 
 
 def journal_line(record: object) -> JournalLine:
@@ -1939,10 +1953,11 @@ def journal_line(record: object) -> JournalLine:
     return JournalLine(
         record["__CURSOR"],
         unit if isinstance(unit, str) else None,
-        message if isinstance(message, str) else "",
+        message if isinstance(message, str) else NO_TEXT,
         at,
         boot if isinstance(boot, str) and re.fullmatch(r"[0-9a-f]{32}", boot) else "unknown",
         priority if isinstance(priority, str) else "",
+        record.get("_LINE_BREAK") == "line-max",
     )
 
 
@@ -2015,8 +2030,13 @@ def unit_of(stream: str) -> str:
 def ship_event(line: JournalLine) -> dict[str, object]:
     """One line as CloudWatch Logs takes it, with its cursor, so a reader tells a repeat."""
     message = withhold_secrets(line.message)
-    if len(message.encode()) > EVENT_BYTES:
-        message = message.encode()[:EVENT_BYTES].decode(errors="ignore") + " [cut short]"
+    if line.split and not message.endswith(WITHHELD):
+        message = SPLIT_END.sub(WITHHELD, message)
+    # The size as JSON writes it, which takes six bytes for a control character.
+    if len(json.dumps(message, ensure_ascii=False).encode()) > EVENT_BYTES:
+        while len(json.dumps(message, ensure_ascii=False).encode()) > EVENT_BYTES:
+            message = message[: len(message) // 2]
+        message += " [cut short]"
     body = {
         "cursor": line.cursor,
         "unit": line.unit,
@@ -2385,6 +2405,8 @@ class Shipper:
         self._monotonic = monotonic
         self.counts = ShipCounts()
         self.pending: list[JournalLine] = []
+        # The characters of the pending lines, held under `SHIP_HELD`.
+        self._held = 0
         self._last_read: str | None = self.cursor()
         self._last_at: dt.datetime | None = None
         self._saved = self._last_read
@@ -2470,10 +2492,11 @@ class Shipper:
                 )
         if shipped(line):
             self.pending.append(line)
+            self._held += len(line.message)
 
     def room(self) -> bool:
-        """Whether another line fits the next batch."""
-        return len(self.pending) < BATCH_EVENTS
+        """Whether this pass may hold another line."""
+        return len(self.pending) < BATCH_EVENTS and self._held < SHIP_HELD
 
     def flush(self) -> bool:
         """Write what is held, stream by stream, and save the cursor once all is written.
@@ -2521,6 +2544,7 @@ class Shipper:
         """Hold these lines no longer, now that a store has them."""
         gone = {id(line) for line in lines}
         self.pending = [line for line in self.pending if id(line) not in gone]
+        self._held = sum(len(line.message) for line in self.pending)
 
     def _settle(self) -> None:
         """Once nothing read is held, save the cursor, and let go of a save's last refusal,
@@ -2869,11 +2893,15 @@ class Shipper:
 def journal_reader(after: str | None, command: tuple[str, ...] = ("journalctl",)):
     """Start reading the whole journal after `after`, and give a function that waits up to
     the seconds given for the next line, `None` where none came, and raises `ShipEnded`
-    once the reader has stopped."""
+    once the reader has stopped.
+
+    Without `--all`, `journalctl` gives a field of 4,096 bytes or more as `null`, its name
+    counted, so a long line would be shipped with no text."""
     import queue
 
     lines: queue.Queue[JournalLine | ShipEnded] = queue.Queue(maxsize=SHIP_QUEUE)
-    args = [*command, "--output=json", "--follow", "--no-tail", "--no-pager"]
+    args = [*command, "--output=json", "--all", f"--output-fields={SHIP_FIELDS}"]
+    args += ["--follow", "--no-tail", "--no-pager"]
     if after is not None:
         args.append(f"--after-cursor={after}")
 
