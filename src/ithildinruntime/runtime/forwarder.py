@@ -21,7 +21,9 @@ forwarder that reads it ship together. #202 builds its unit.
    host, so its collapse spans all of them.
 4. **A line that starts `ALARM` and is not an alarm** pages as
    `FORWARDER_UNREAD`, naming the unit and none of the line, since the line
-   is not of this release's form and could hold anything.
+   is not of this release's form and could hold anything. So does a runtime
+   unit's entry that reaches the forwarder with no text, since it could have
+   been an alarm.
 5. **A push the server refuses** writes `refused.json` beside the cursor,
    naming the cause, when the forwarder learned of the refusal by its own
    clock, the refused line's time and the answer, which monitoring reads before
@@ -138,7 +140,7 @@ def entry_of(record: object) -> Entry:
     unit = record.get("_SYSTEMD_UNIT")
     message = record.get("MESSAGE")
     if isinstance(message, list):
-        # journalctl gives a message that is not UTF-8 as its bytes.
+        # journalctl gives a message with a control character, or not in UTF-8, as its bytes.
         try:
             message = bytes(message).decode(errors="replace")
         except (TypeError, ValueError):
@@ -173,6 +175,12 @@ class Journalctl:
         args = [
             *self._command,
             "--output=json",
+            # Without `--all`, journalctl writes `null` for a field of 4,096 bytes or more, its
+            # name counted, so a long alarm would read as an entry with no text. Naming the two
+            # fields `entry_of` reads keeps every other long field out. The cursor and the time
+            # are always written.
+            "--all",
+            "--output-fields=MESSAGE,_SYSTEMD_UNIT",
             "--follow",
             "--no-tail",
             "--no-pager",
@@ -391,21 +399,39 @@ class Forwarder:
     def handle(self, entry: Entry) -> Sent | None:
         """Page one entry where it is a runtime unit's alarm, and say what became of it."""
         component = runtime_component(entry.unit)
-        if component is None or entry.message is None or not entry.message.startswith("ALARM "):
+        if component is None:
             return None
-        try:
-            _, alarm = Alarm.from_line(entry.message)
-        except AlarmUnread:
-            alarm = FORWARDER_UNREAD(
-                f"a line of {entry.unit} starts ALARM and is not an alarm of this release's "
-                "form, so the page shows none of it. Read that unit's journal at "
-                f"{entry.at:%Y-%m-%dT%H:%M:%S}Z",
-                scope=str(entry.unit),
+        if entry.message is None:
+            alarm = self._unread(
+                entry,
+                f"an entry of {entry.unit} reached the forwarder with no text, so it may have "
+                "been an alarm",
             )
+        elif not entry.message.startswith("ALARM "):
+            return None
+        else:
             try:
-                # The page leaves the reason out, so the forwarder's own alarm is written whole
-                # first, as its own unit's `ALARM` line, which no forwarder pages.
-                self._record(alarm)
-            except Exception:
-                pass
+                _, alarm = Alarm.from_line(entry.message)
+            except AlarmUnread:
+                alarm = self._unread(
+                    entry,
+                    f"a line of {entry.unit} starts ALARM and is not an alarm of this release's "
+                    "form, so the page shows none of it",
+                )
         return self._pager.offer(component, alarm, entry.at)
+
+    def _unread(self, entry: Entry, said: str) -> Alarm:
+        """The forwarder's own alarm on an entry it cannot read, written to its own unit first.
+
+        The page leaves the reason out, so the alarm is written whole as its own unit's `ALARM`
+        line, which no forwarder pages.
+        """
+        alarm = FORWARDER_UNREAD(
+            f"{said}. Read that unit's journal at {entry.at:%Y-%m-%dT%H:%M:%S}Z",
+            scope=str(entry.unit),
+        )
+        try:
+            self._record(alarm)
+        except Exception:
+            pass
+        return alarm

@@ -83,7 +83,8 @@ Then it checks, in order, and stops at the first that fails.
 8. A worker whose settings are broken ends with 2, is not restarted, and its
    handler pages that it stays down. The forwarder reads that unit's alarm line
    from the journal through its mount and pages it, which the stand-in refuses,
-   so its marker names the line's cause.
+   so its marker names the line's cause. The line is over 10,000 bytes, and
+   `journalctl` leaves out the text of a line that long unless it is asked for whole.
 9. systemd kills the host watchdog when it freezes, and its unit restarts it.
 10. Each timer starts its own service.
 10a. A restart switch off refuses the forwarder's restart, which pages that it stays
@@ -1266,9 +1267,8 @@ def a_setting_stops_a_worker_and_pages(push: PushServer) -> None:
     unit = "ithildin-cost@2.service"
     settings = RUN / "own" / "cost" / "settings.toml"
     kept = settings.read_text()
-    broken = "".join(
-        line for line in kept.splitlines(keepends=True) if not line.startswith("mirror")
-    )
+    # The refusal names the key no reader knows, so the alarm's line is as long as the key.
+    broken = f'{kept}{"x" * 10_000} = ""\n'
     write(settings, broken, USERS["cost"])
     try:
         sh("systemctl", "restart", unit)
@@ -1314,7 +1314,7 @@ def a_setting_stops_a_worker_and_pages(push: PushServer) -> None:
         )
     say(
         "8. a bad setting ended cost@2 with 2 and no restart, its handler paged, and the "
-        "forwarder paged its line"
+        "forwarder paged its line of over 10,000 bytes"
     )
 
 

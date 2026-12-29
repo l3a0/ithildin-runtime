@@ -17,6 +17,7 @@ import importlib
 import io
 import pkgutil
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -24,7 +25,7 @@ from botocore.exceptions import ClientError
 
 import ithildinruntime
 from ithildinruntime.adapters import LogAlerts
-from ithildinruntime.adapters.alerts import RecordedAlerts
+from ithildinruntime.adapters.alerts import LINE_BYTES, RecordedAlerts
 from ithildinruntime.adapters.s3 import _refusal
 from ithildinruntime.core import (
     EXPLAIN,
@@ -202,6 +203,34 @@ def test_log_alerts_writes_one_line_per_alarm() -> None:
     LogAlerts("supervisor", stream).alarm(KIND("a\nb"))
     (line,) = stream.getvalue().splitlines()
     assert Alarm.from_line(line)[1].reason == "a b"
+
+
+@pytest.mark.parametrize("letter", ["x", "é", '"', "\x01", "\udc80", "\n"])
+def test_a_reason_too_long_for_a_line_is_cut_and_says_so(letter: str) -> None:
+    kind = Kind("test.long", "Alarms on operations", "A worker restarted", step="Do this")
+    reason = "first words " + letter * 100_000 + "last words"
+    stream = io.StringIO()
+    LogAlerts("execution", stream).alarm(kind(reason, scope="paper1"))
+    written = stream.getvalue().removesuffix("\n")
+    size = len(written.encode(errors="backslashreplace"))
+    # As full as one more character allows, and never over.
+    assert LINE_BYTES - 12 < size <= LINE_BYTES and "\n" not in written
+    component, back = Alarm.from_line(written)
+    kept, _, said = back.reason.rpartition(" [cut to fit one journal line, ")
+    left = int(said.removesuffix(" characters left out]"))
+    assert kept.startswith("first words ") and len(kept) + left == len(reason)
+    # All but the reason is what the alarm held.
+    assert replace(back, reason="x") == replace(kind(reason, scope="paper1"), reason="x")
+    assert component == "execution"
+
+
+def test_a_line_that_just_fits_is_written_whole() -> None:
+    room = LINE_BYTES - len(KIND("x").line("data")) + 1
+    for more, cut in ((0, False), (1, True)):
+        stream = io.StringIO()
+        LogAlerts("data", stream).alarm(KIND("x" * (room + more)))
+        assert ("cut to fit" in stream.getvalue()) is cut
+        assert (stream.getvalue() == KIND("x" * (room + more)).line("data") + "\n") is not cut
 
 
 def test_log_alerts_refuses_a_bare_reason() -> None:

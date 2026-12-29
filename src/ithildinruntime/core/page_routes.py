@@ -163,7 +163,13 @@ PAGE_ROUTES: Mapping[str, PageRoute] = MappingProxyType(
             says="the host's forwarder, which pushes each `ALARM` line of the other processes",
             code=MappingProxyType(
                 {
-                    "adapters/alerts.py": ("LogAlerts", "_checked"),
+                    "adapters/alerts.py": (
+                        "LINE_BYTES",
+                        "LogAlerts",
+                        "_checked",
+                        "_fitted",
+                        "_size",
+                    ),
                     "adapters/ntfy.py": _PAGER,
                     "core/alarms.py": (*_ALARM, "AlarmUnread"),
                     "runtime/alarms.py": ("FORWARDER_UNREAD",),

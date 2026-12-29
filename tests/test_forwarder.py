@@ -2,7 +2,8 @@
 
 `runtime/forwarder.py` says what holds. A stand-in journal hands entries after
 a cursor, as `journalctl --after-cursor` does, and a stand-in post records each
-page, so no test reads a real journal or reaches ntfy.
+page, so no test reaches ntfy. One test reads the real journal, where the machine has one,
+because what `journalctl` does with a long line is systemd's to say.
 """
 
 from __future__ import annotations
@@ -10,13 +11,17 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
+import subprocess
 import sys
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from ithildinruntime.adapters import LogAlerts
+from ithildinruntime.adapters.alerts import LINE_BYTES
 from ithildinruntime.adapters.ntfy import Refusal, Sent
 from ithildinruntime.core import Alarm, Kind
 from ithildinruntime.runtime import entry
@@ -132,7 +137,7 @@ def test_an_alarm_line_from_any_other_unit_pages_nothing(settings_file, unit) ->
 def test_a_runtime_units_other_lines_page_nothing(settings_file) -> None:
     journal, topic = Journal(), Topic()
     journal.add("ithildin-data.service", "a traceback line")
-    journal.add("ithildin-data.service", None)
+    journal.add("ithildin-data.service", "")
     journal.add("ithildin-data.service", " ALARM data {}")
     forwarder(settings_file, journal, topic).run()
     assert topic.bodies == []
@@ -145,7 +150,7 @@ def test_a_line_that_starts_alarm_and_is_not_one_pages_naming_the_unit_alone(set
     (body,) = topic.bodies
     # The unit and the time stay in the reason, which the page never carries.
     assert body.startswith(
-        "shadow alpha: A line of a runtime unit that starts `ALARM` and is not an alarm\n"
+        "shadow alpha: A line of a runtime unit that the forwarder cannot read\n"
     )
     assert "arn:aws" not in body and "said no" not in body
 
@@ -279,6 +284,8 @@ def test_journalctl_is_asked_to_follow_this_boot_from_the_cursor() -> None:
     assert reader.arguments("s=1") == [
         "journalctl",
         "--output=json",
+        "--all",
+        "--output-fields=MESSAGE,_SYSTEMD_UNIT",
         "--follow",
         "--no-tail",
         "--no-pager",
@@ -607,3 +614,130 @@ def test_a_count_file_monitoring_cannot_read_raises_rather_than_reading_as_none(
     state.count_file.write_text("{not json")
     with pytest.raises(ValueError):
         state.pages_on(START.date())
+
+
+# #977: a long alarm line, and an entry with no text
+
+# journald's default `LineMax`, the length at which it splits a line into several entries.
+LINE_MAX = 48 * 1024
+
+
+def record(**fields: object) -> dict[str, object]:
+    """One object of `journalctl --output=json`, as it writes an entry of data's unit."""
+    return {
+        "__CURSOR": "s=1;i=2",
+        "__REALTIME_TIMESTAMP": "1764252000000000",
+        "_SYSTEMD_UNIT": "ithildin-data.service",
+        **fields,
+    }
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        # What journalctl writes for a message of 4,088 bytes or more without `--all`.
+        {"MESSAGE": None},
+        {},
+        # What it writes for an entry that holds the field twice.
+        {"MESSAGE": ["ALARM data {}", "again"]},
+    ],
+)
+def test_a_runtime_units_entry_with_no_text_pages(settings_file, capsys, fields) -> None:
+    journal, topic = Journal(), Topic()
+    journal.entries.append(entry_of(record(**fields)))
+    forwarder(settings_file, journal, topic).run()
+    (body,) = topic.bodies
+    assert body.startswith("shadow data: A line of a runtime unit that the forwarder cannot read\n")
+    # The unit and the time are on the forwarder's own line, which a person reads next.
+    _, alarm = Alarm.from_line(capsys.readouterr().err.strip())
+    assert alarm.cause == "forwarder.unread:ithildin-data.service"
+    assert "with no text" in alarm.reason and "2025-11-27T14:00:00Z" in alarm.reason
+
+
+@pytest.mark.parametrize("unit", ["sshd.service", "ithildin-forwarder.service", None])
+def test_any_other_units_entry_with_no_text_pages_nothing(settings_file, unit) -> None:
+    journal, topic = Journal(), Topic()
+    journal.add(unit, None)
+    forwarder(settings_file, journal, topic).run()
+    assert topic.bodies == []
+
+
+def test_a_reason_of_any_length_sends_the_page_a_short_one_does(settings_file) -> None:
+    journal, topic = Journal(), Topic()
+    for number, reason in enumerate(("x", "x" * 4_096, "é" * 100_000)):
+        # Each of a cause of its own, so no page is held as a repeat.
+        kind = Kind(f"test.long{number}", STALL.section, "A stall", step="Pull the kill switch")
+        written = line("execution", reason, kind)
+        assert len(written.encode()) < LINE_MAX, "journald keeps the line whole"
+        journal.add("ithildin-execution@1.service", written)
+    forwarder(settings_file, journal, topic).run()
+    assert len(topic.bodies) == 3 and len(set(topic.bodies)) == 1
+    assert topic.bodies[0].startswith("shadow execution: A stall. Pull the kill switch\n")
+
+
+def test_a_line_journald_split_still_pages(settings_file) -> None:
+    # Only a cause this long passes the bound, since the reason alone is cut.
+    whole = line("data", "a stall", Kind("t." + "x" * 60_000, STALL.section, "A stall"))
+    assert len(whole) > LINE_MAX
+    journal, topic = Journal(), Topic()
+    for at in range(0, len(whole), LINE_MAX):
+        journal.add("ithildin-data.service", whole[at : at + LINE_MAX])
+    forwarder(settings_file, journal, topic).run()
+    (body,) = topic.bodies
+    assert body.startswith("shadow data: A line of a runtime unit that the forwarder cannot read\n")
+
+
+def test_the_hosts_journal_keeps_the_longest_alarm_line_whole() -> None:
+    assert LINE_BYTES < LINE_MAX
+    for place in ("shadow", "paper"):
+        folder = Path(__file__).resolve().parents[1] / "host" / place / "journald.conf.d"
+        held = "".join(file.read_text() for file in folder.iterdir())
+        assert "[Journal]" in held and "LineMax" not in held, "the default is what LINE_MAX says"
+
+
+# CI's runners run the VM's own Ubuntu release, so its systemd. A machine with no journal skips.
+_JOURNAL = Path("/run/systemd/journal/stdout").exists() and shutil.which("systemd-cat") is not None
+
+
+@pytest.mark.skipif(
+    not _JOURNAL and "GITHUB_ACTIONS" not in os.environ, reason="this machine runs no journald"
+)
+def test_the_real_journal_hands_over_a_long_alarm_whole(settings_file) -> None:
+    mark = f"ithildin-test-{uuid.uuid4().hex}"
+    # The longest line the platform writes, one with a control character, which journalctl gives
+    # as its bytes, and one no bound held, which journald splits.
+    sent = [
+        line("data", "é" * 100_000),
+        line("data", f"a stall \x7f {'x' * 5_000}"),
+        f"ALARM data {'x' * LINE_MAX}",
+        "the last line",
+    ]
+    assert len(sent[0].encode()) > LINE_BYTES - 10 and "\x7f" in sent[1]
+    subprocess.run(
+        ["systemd-cat", f"--identifier={mark}"],
+        input="".join(f"{one}\n" for one in sent).encode(),
+        check=True,
+        timeout=30,
+    )
+
+    def read(*drop: str) -> list[str | None]:
+        # The forwarder's own arguments, on this test's lines alone.
+        reader = Journalctl()
+        args = [one for one in reader.arguments(None) if one not in drop]
+        reader.arguments = lambda after: ["timeout", "60", *args, f"SYSLOG_IDENTIFIER={mark}"]
+        found: list[str | None] = []
+        for one in reader.entries(None):
+            found.append(one.message)
+            if one.message == sent[-1]:
+                break
+        return found
+
+    got = read()
+    assert got[:2] == sent[:2]
+    assert got[2] == sent[2][:LINE_MAX] and got[3] == sent[2][LINE_MAX:]
+    # Without `--all` the same entries come with no text, which is the fault #977 names.
+    assert read("--all")[:3] == [None, None, None]
+    journal, topic = Journal(), Topic()
+    journal.add("ithildin-data.service", got[0])
+    forwarder(settings_file, journal, topic).run()
+    assert [body.split("\n")[0] for body in topic.bodies] == ["shadow data: A stall"]
