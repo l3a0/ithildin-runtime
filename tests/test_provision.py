@@ -363,6 +363,24 @@ def test_a_file_is_written_again_well_before_the_credential_it_holds_expires() -
             b"",
             {},
         ),
+        (
+            "s3",
+            "GET",
+            "http://ithildin-runtime-shadow.s3.us-east-1.amazonaws.com/?continuation-token="
+            + urllib.parse.quote("1/a+b=", safe="")
+            + "&list-type=2&prefix="
+            + urllib.parse.quote("heartbeats/shadow/shipper/", safe=""),
+            b"",
+            {},
+        ),
+        (
+            "s3",
+            "PUT",
+            "http://ithildin-runtime-shadow.s3.us-east-1.amazonaws.com/heartbeats/shadow/"
+            "shipper/20260914T150000000000Z-0a1b2c3d.jsonl",
+            b'{"message": "m"}\n',
+            {"If-Match": '"0a1b"', "x-amz-checksum-sha256": "x"},
+        ),
     ],
 )
 def test_its_signature_is_botocores(
@@ -389,6 +407,48 @@ def test_its_signature_is_botocores(
     names = auth.signed_headers(auth.headers_to_sign(request))
     assert signed["authorization"].endswith(f"SignedHeaders={names}, Signature={expected}")
     assert signed["x-amz-security-token"] == OWN.token
+
+
+def test_a_write_names_the_object_it_may_replace_and_a_checksum() -> None:
+    sent = []
+
+    def opener(request, timeout):
+        sent.append(request)
+        return answers.pop(0)
+
+    made = provision.Aws("us-east-1", OWN, opener=opener, pause=lambda _: None)
+    answers = [(200, b""), (412, b""), (200, b"")]
+    assert made.put_object("b", "k", b"body", over=None)
+    assert not made.put_object("b", "k", b"body", over=None)
+    assert made.put_object("b", "k", b"", over='"tag"')
+    new, _, over = ({k.lower(): v for k, v in r.header_items()} for r in sent)
+    assert new["if-none-match"] == "*" and "if-match" not in new
+    assert over["if-match"] == '"tag"' and "if-none-match" not in over
+    assert new["x-amz-checksum-sha256"] == "Iw2DWNyOiJC0xY3utikS7i8gNXrpKlzIYbmOaP4xrLU="
+    assert [r.get_method() for r in sent] == ["PUT"] * 3
+    # Each is signed, so S3 refuses a request whose condition or body changed on the way.
+    for name in ("if-none-match", "x-amz-checksum-sha256"):
+        assert name in new["authorization"].split("SignedHeaders=")[1]
+
+
+@pytest.mark.parametrize(("tries", "calls"), [(3, 3), (1, 1)])
+def test_no_answer_is_a_failure_of_its_own_and_a_refusal_is_not(tries: int, calls: int) -> None:
+    asked = []
+
+    def opener(request, timeout):
+        asked.append(request)
+        return status, b""
+
+    made = provision.Aws("us-east-1", OWN, opener=opener, pause=lambda _: None, tries=tries)
+    status = 503
+    with pytest.raises(provision.NoAnswer):
+        made.get_object("b", "k")
+    assert len(asked) == calls
+    asked.clear()
+    status = 403
+    with pytest.raises(provision.Failed) as refused:
+        made.get_object("b", "k")
+    assert len(asked) == 1 and not isinstance(refused.value, provision.NoAnswer)
 
 
 # -- 1. settings -------------------------------------------------------------------------

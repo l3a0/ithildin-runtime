@@ -350,13 +350,12 @@ locals {
 
   grants = merge(local.stage_worker, {
     # The log shipper creates streams in the environment's host log group and writes to
-    # them, so it cannot read a line there, delete one or change a retention. It is to save
-    # the lines that group refuses under one prefix of the bucket, read them back once the
-    # group takes lines again, and write an empty object over each saved batch it has sent,
-    # as #972 builds. The bucket's own lifecycle expires every key under heartbeats/, so no
-    # delete is granted. The bucket's policy admits the role too, in
-    # infra/<environment>/bucket, on shadow and paper. Live's admits it only once the owner
-    # rules so.
+    # them, so it cannot read a line there, delete one or change a retention. It saves the
+    # lines that group refuses under one prefix of the bucket, reads them back once the
+    # group takes lines again, and writes an empty object over each saved batch it has sent.
+    # The bucket's own lifecycle expires every key under heartbeats/, so no delete is
+    # granted. The bucket's policy admits the role too, in infra/<environment>/bucket, on
+    # shadow and paper. Live's admits it only once the owner rules so.
     shipper = [
       {
         Sid      = "WriteTheHostsLogLines"

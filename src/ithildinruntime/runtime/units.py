@@ -114,6 +114,7 @@ from pathlib import Path
 
 from ithildinruntime.core import ACCOUNTS, Mode
 from ithildinruntime.core.broker_step import CONSOLE_STEP, site_step
+from ithildinruntime.core.keys import heartbeats_prefix
 
 from .deployment import (
     AFTER_SWEEP_EVERY,
@@ -239,13 +240,16 @@ JOURNAL_SETTINGS: Mapping[str, str] = {
     "RateLimitIntervalSec": "30s",
     "RateLimitBurst": "10000",
 }
-# How long the shipper's pass may go without telling systemd it is alive before systemd
-# kills it: past one pass's longest, five seconds of reading, 30 of writing, the call under
-# way then, which for a stream made again is four calls, each tried three times with its
-# pauses, 200 seconds, and the report's read of the journal's newest line, 10 seconds.
+# How long the shipper may go without telling systemd it is alive before systemd kills it.
+# It says so after writing, after saving in the bucket, after sending what was saved, and
+# after its report. The longest stretch is the first: five seconds of reading, 30 of writing,
+# and the call under way then, which for a stream made again is four calls, each tried three
+# times with its pauses, 200 seconds.
 SHIPPER_WATCHDOG = 300
-# How long its stop may take before systemd kills it: the pass under way when told to stop,
-# then 20 seconds of draining, then one write bounded as a pass's is, 495 seconds.
+# How long its stop may take before systemd kills it: that stretch and the report's read of
+# the journal's newest line, 10 seconds, since a shipper told to stop starts no save and no
+# send, then 20 seconds of draining, one write bounded as a pass's is, 230, and one save, 30
+# and a call under way of 50. That is 575 seconds.
 SHIPPER_STOP = 600
 # How long the reader of ended VMs may go without telling systemd it is alive: past its 20-second
 # wait and one pass's longest, four reads of the metadata service and one call to AWS tried three
@@ -1000,7 +1004,8 @@ def _shipper_unit(place: Environment) -> str:
         "CPUWeight=20",
         "MemoryMax=1G",
         f"ExecStart={_PROVISION} ship --log-group /ithildin/{place.name}/host "
-        f"--region {place.region}",
+        f"--region {place.region} --bucket {place.bucket} "
+        f"--saved {heartbeats_prefix(place.deployment.name, 'shipper')}",
         "",
         "[Install]",
         "WantedBy=multi-user.target",
