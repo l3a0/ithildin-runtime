@@ -168,7 +168,10 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
             "Kill execution with its switch off", "paper", push=False
         ),
         "shipper-behind": Drill(
-            "The log buffer's fill or the shipping lag passes 75% of its bound", "paper", push=True
+            "The log buffer's fill passes 75% of its bound, or a log line has waited an hour for "
+            "the log store",
+            "paper",
+            push=True,
         ),
         "shipper-load": Drill(
             "The host's journal takes log lines at the rate where planning another log shipper "
