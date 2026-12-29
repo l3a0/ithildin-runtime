@@ -10,8 +10,9 @@ release gives.
 **What is compared.** The in-session comparison, `monitoring/paper.py`, already runs each
 session again under the release it ran on, and stores the orders that replay emitted in
 `emitted.json`. That file is the baseline. This job runs the session again under the newer
-release, from the same recorded inputs, and compares the sample's strategy's orders alone, by
-their ids and on every field of `replay.ORDER_FIELDS`.
+release, from the same recorded inputs, and compares the sample's strategy's orders alone, in the
+order they were planned and on every field of `replay.ORDER_FIELDS` but the id. An id numbers an
+order across every strategy's, so another strategy's change would move it.
 
 **What each session keeps of its own.** Two things a replay reads would otherwise be today's.
 
@@ -33,7 +34,9 @@ nothing is owed.
    and pages. Paper can be rolled back before it runs a decision on the release, and then the
    sample goes on. Once it has run one, the supervisor ends the sample from that record.
 2. **A decision that could not be read** leaves the replay owed. It pages once for each set of
-   such decisions, and never reads as equal.
+   such decisions and reasons, and never reads as equal. A decision counts here where a stage
+   halts under this release and not in the session's own replay, or in other words, since a file
+   of another format halts a stage as a changed rule does.
 3. **No order compared** over the sessions run again is no evidence, so the replay stays owed.
 4. **Every order equal** stores a `ReplaysSettled`. One release then gives the recorded orders of
    every session, so it settles what every earlier release owed too.
@@ -55,6 +58,7 @@ import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from itertools import zip_longest
 from typing import Protocol
 
 from ithildinruntime.core import (
@@ -102,7 +106,14 @@ from ithildinruntime.journal import Journal, SampleOpenedEntry, View, decided_si
 from .alarms import RELEASE_DIFFERS, RELEASE_REPLAY_TIME, RELEASE_UNREAD
 from .load import NEAR
 from .pages import Paged, Pages
-from .paper import DecisionEmitted, Emitted, EmittedOrders, emitted_by
+from .paper import (
+    DecisionEmitted,
+    Emitted,
+    EmittedOrders,
+    _alike,
+    emitted_by,
+    halts_of,
+)
 from .replay import (
     ORDER_FIELDS,
     Compared,
@@ -116,7 +127,7 @@ from .replay import (
     _through,
 )
 
-__all__ = ["LIMIT", "ReleaseReplay", "Run", "SampleOwed", "Setting", "samples_owed"]
+__all__ = ["ReleaseReplay"]
 
 # The most time one release's replay of one sample may take, summed over its nights. A night's
 # window is about 15 hours, and a sample of 505 sessions, the size design.md designs for, was
@@ -124,6 +135,7 @@ __all__ = ["LIMIT", "ReleaseReplay", "Run", "SampleOwed", "Setting", "samples_ow
 LIMIT = timedelta(hours=12)
 # What starts each page's claim, so a sweep of the claims pushes this job's alone again.
 _PAGE = "release-replay"
+_COMPARED = tuple(name for name in ORDER_FIELDS if name != "client_order_id")
 
 
 @dataclass(frozen=True)
@@ -250,8 +262,16 @@ class ReleaseReplay:
         self._limit = limit
         self._journal = Journal(store, account)
         self._entries: _Shadow | None = None
-        # Whether the channel refused a page, which leaves its claim for the next try to push.
-        self.refused = False
+        self._refused = False
+
+    @property
+    def unsent(self) -> bool:
+        """Whether a page of this job's has no record that it went and a later try can push it.
+
+        A claim nobody can read is left out. It has paged already, and each later try would page
+        it again.
+        """
+        return self._refused or bool({*self._pages.owed} - {*self._pages.unread})
 
     def run(self) -> bool:
         """Whether nothing is left to replay under this release tonight."""
@@ -322,7 +342,8 @@ class ReleaseReplay:
         """Each session of the sample this release answers for, in order.
 
         One with no plan, or whose every decision a stage before the send stage halted, holds no
-        order to compare and no decision of the sample's.
+        order to compare and no decision of the sample's. One the journal holds a decision of
+        and no plan names is a lost record rather than an empty session.
         """
         found = []
         for day in sorted(self._sessions.sessions):
@@ -330,13 +351,13 @@ class ReleaseReplay:
                 continue
             run = run_part(self._mode, day, day)
             data = self._storage.find_blob(plan_key(self._deployment, run))
-            if data is None:
-                continue
             try:
-                plan = decode(data, Plan)
+                plan = None if data is None else decode(data, Plan)
             except CodecError as error:
                 raise Halt(f"the plan of {run} is none this release reads: {error}") from None
-            if not plan.decisions:
+            if plan is None or not plan.decisions:
+                if day in decided:
+                    raise Halt(f"the journal holds a decision of {run}, and no plan names one")
                 continue
             session = self._recorded(day, plan, decided.get(day, ()))
             if session is not None:
@@ -378,20 +399,12 @@ class ReleaseReplay:
         return found.entries[0], result.header.config_hashes
 
     def _answered(self, sample: SampleOwed, decided: Mapping[date, tuple[datetime, ...]]) -> bool:
-        """Whether a release already settled an ended sample, or differed once it had ended.
-
-        Its verdict reads the first and waits on a person after the second, so no later
-        release's replay adds anything.
-        """
+        """Whether a release already settled an ended sample through its last session."""
         name, home = sample.opened.registration, self._home(sample)
         folder = replays_settled_prefix(self._deployment, home, name)
         last = max(decided, default=None)
         for key in self._store.list(folder, None):
             if last is not None and key.removeprefix(folder).partition("/")[0] >= last.isoformat():
-                return True
-        assert sample.ended_at is not None
-        for key in self._store.list(release_differs_prefix(self._deployment, home, name), None):
-            if decode(self._storage.read_blob(key), ReleaseDiffers).at > sample.ended_at:
                 return True
         return False
 
@@ -498,11 +511,13 @@ class ReleaseReplay:
         if again is None:
             return DecisionReplayed(at, DecisionReplay.UNREAD, 0, why)
         try:
-            made = again.orders(at, read)
+            made = again.orders(recorded, read)
         except ReplayUnreadable as unread:
             return DecisionReplayed(at, DecisionReplay.UNREAD, 0, unread.reason)
-        except Halt:
+        except Outage:
             raise
+        except Halt as halt:
+            return DecisionReplayed(at, DecisionReplay.UNREAD, 0, halt.reason)
         except Exception as error:
             said = f"the replay raised {type(error).__name__}"
             return DecisionReplayed(at, DecisionReplay.UNREAD, 0, said)
@@ -517,6 +532,7 @@ class ReleaseReplay:
     def _differs(self, sample: SampleOwed, made: SessionReplayed, ran: Sequence[_Session]) -> None:
         opened, home = sample.opened, self._home(sample)
         name = opened.registration
+        folder = release_differs_prefix(self._deployment, home, name)
         record = ReleaseDiffers(
             format=RELEASE_REPLAY_FORMAT,
             account=self._account,
@@ -532,18 +548,33 @@ class ReleaseReplay:
             release_differs_key(self._deployment, home, name, self._release), encode(record)
         )
         wrong = len(made.ending(DecisionReplay.DIFFERS))
+        # The supervisor ends the sample over any release that differs and ran a decision of it,
+        # so an earlier one counts as much as this one.
+        differing = {
+            key.removeprefix(folder).removesuffix(".json") for key in self._store.list(folder, None)
+        }
+        traded = [one.run.release for one in ran if one.decisions and one.run.release in differing]
         if sample.ended_at is not None:
-            then = "The sample has ended, so nothing is rolled back for it, and its verdict waits"
-        elif any(not self._owed(one) for one in ran):
             then = (
-                "Paper has run a decision on it, so the supervisor ends the sample at its next "
-                "start, and no rollback brings it back"
+                "The sample has ended, so nothing is rolled back for it, and its verdict waits "
+                "for a release that gives every order"
+            )
+        elif traded:
+            then = (
+                f"Paper has run a decision on {traded[-1]}, whose replay changes an order, so the "
+                "supervisor ends the sample at its next start, and no rollback brings it back"
             )
         else:
+            back = ran[-1].run.release
             then = (
                 "Paper has run no decision on it yet. Rolled back before the next session's first "
-                f"decision, to {ran[-1].run.release}, paper keeps the sample open"
+                f"decision, to {back}, paper keeps the sample open"
             )
+            if not self._explains(sample, back, ran):
+                then += (
+                    ", unless that release differs too, since its own replay has not settled the "
+                    "sample"
+                )
         self._page(
             sample,
             RELEASE_DIFFERS(
@@ -556,6 +587,17 @@ class ReleaseReplay:
             f"differs-{_short(self._release)}",
         )
         self._say(f"sample {name}: {made.session.isoformat()} differs under this release")
+
+    def _explains(self, sample: SampleOwed, release: str, ran: Sequence[_Session]) -> bool:
+        """Whether `release` is known to give the recorded orders of every session of `ran`."""
+        others = [one.day for one in ran if one.run.release != release]
+        if not others:
+            return True
+        folder = replays_settled_prefix(
+            self._deployment, self._home(sample), sample.opened.registration
+        )
+        found = (key.removeprefix(folder).split("/") for key in self._store.list(folder, None))
+        return any(by == f"{release}.json" and day >= max(others).isoformat() for day, by in found)
 
     def _finish(
         self, sample: SampleOwed, ran: Sequence[_Session], made: Sequence[SessionReplayed]
@@ -596,7 +638,7 @@ class ReleaseReplay:
 
     def _unread(self, sample: SampleOwed, missed: Sequence[tuple[date, DecisionReplayed]]) -> None:
         name = sample.opened.registration
-        times = "\n".join(one.decision_at.isoformat() for _, one in missed)
+        what = "\n".join(f"{one.decision_at.isoformat()} {one.why}" for _, one in missed)
         never = sum(one.end is DecisionReplay.UNRECORDED for _, one in missed)
         day, _ = missed[0]
         self._page(
@@ -609,7 +651,7 @@ class ReleaseReplay:
                 f"{release_replays_prefix(self._deployment, self._home(sample), name)}",
                 scope=name,
             ),
-            f"unread-{hashlib.sha256(times.encode()).hexdigest()[:16]}",
+            f"unread-{hashlib.sha256(what.encode()).hexdigest()[:16]}",
         )
 
     def _near(
@@ -654,13 +696,17 @@ class ReleaseReplay:
         name = hashlib.sha256(sample.opened.registration.encode()).hexdigest()[:8]
         claim = page_claim_key(self._deployment, self._home(sample), f"{_PAGE}-{name}-{page}")
         if self._pages.page(alarm, claim) is Paged.REFUSED:
-            self.refused = True
+            self._refused = True
 
     def _send_again(self, sample: SampleOwed) -> None:
-        """Push each page of this job's that an earlier try claimed and could not send."""
+        """Push each page of this job's that an earlier try claimed and could not send.
+
+        A claim too young to push again is held as owed, so the night is not done without it.
+        """
         prefix = f"{pages_prefix(self._deployment, self._home(sample))}{_PAGE}-"
+        self._pages.hold_unsent(prefix)
         if any(paged is Paged.REFUSED for _, paged in self._pages.resend(prefix)):
-            self.refused = True
+            self._refused = True
 
 
 class _Again(_Comparing):
@@ -676,19 +722,30 @@ class _Again(_Comparing):
         self._entries = entries
         self._replayer = replayer
 
-    def orders(self, at: datetime, caps: bytes) -> dict[str, OrderIntent]:
-        """Each order this release's replay of the decision at `at` emits, by its id."""
+    def orders(self, recorded: DecisionEmitted, caps: bytes) -> dict[str, OrderIntent]:
+        """Each order this release's replay of a recorded decision emits, by its id.
+
+        A stage it halts that the session's own replay did not, or halted in other words, leaves
+        the decision unread, because a file this release cannot read halts a stage as a changed
+        rule does.
+        """
+        at = recorded.decision_at
         found: list[dict[str, OrderIntent]] = []
+        halts: list[str] = []
 
         def judge(made: Replayed) -> DecisionCompared:
             # A stage this release added has no stored result, and none is needed to read orders.
             read = ((name, self._read(at, name)) for name, _ in made.halts)
             stored = {name: one for name, one in read if isinstance(one, DecisionResult)}
             self._unanswered(at, stored, [record for _, record in self._entries.entries], made)
+            halts.extend(halts_of(made))
             found.append(emitted_by(self._replayed(made, _through(self._entries, at)), at))
             return DecisionCompared(at, Compared.MATCHED, "")
 
         self._replayer(caps)(self._inputs(at, self._entries), self._report, judge)
+        alone = [one for one in halts if not any(_alike(one, held) for held in recorded.halts)]
+        if alone:
+            raise ReplayUnreadable(f"halted under this release alone: {'; '.join(alone)}")
         return found[0]
 
 
@@ -699,23 +756,29 @@ class _Unnamed:
         pass
 
 
-def _of(strategy: str, orders: Iterable[OrderIntent]) -> dict[str, OrderIntent]:
-    return {one.client_order_id: one for one in orders if one.strategy == strategy}
+def _of(strategy: str, orders: Iterable[OrderIntent]) -> list[OrderIntent]:
+    return [one for one in orders if one.strategy == strategy]
 
 
-def _differing(ours: Mapping[str, OrderIntent], theirs: Mapping[str, OrderIntent]) -> list[str]:
-    """How the replay's orders differ from the recorded ones, which is empty where none does."""
-    said = [
-        f"order {name} is recorded and this release gives none" for name in ours.keys() - theirs
-    ]
-    said += [f"order {name} is this release's alone" for name in theirs.keys() - ours]
-    for name in ours.keys() & theirs.keys():
-        for field in ORDER_FIELDS:
-            mine, other = getattr(ours[name], field), getattr(theirs[name], field)
-            if mine != other:
-                said.append(f"order {name} has another {field}: {mine} recorded and {other} here")
-                break
-    return sorted(said)
+def _differing(ours: Sequence[OrderIntent], theirs: Sequence[OrderIntent]) -> list[str]:
+    """How the replay's orders differ from the recorded ones, which is empty where none does.
+
+    The two sides pair by their place among the strategy's own orders.
+    """
+    said = []
+    for mine, other in zip_longest(ours, theirs):
+        if other is None:
+            said.append(f"order {mine.client_order_id} is recorded and this release gives none")
+        elif mine is None:
+            said.append(f"order {other.client_order_id} is this release's alone")
+        else:
+            changed = [name for name in _COMPARED if getattr(mine, name) != getattr(other, name)]
+            said += [
+                f"order {mine.client_order_id} has another {name}: {getattr(mine, name)} recorded "
+                f"and {getattr(other, name)} here"
+                for name in changed[:1]
+            ]
+    return said
 
 
 def _short(release: str) -> str:

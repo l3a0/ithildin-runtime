@@ -82,7 +82,9 @@ writes, so the timers, the restart caps and the mounts have one source.
    shutdown, and journald's settings, `JOURNAL_SETTINGS`, which bound the host's
    journal as the shipper's buffer. And it gets the reader of the VMs the
    Auto Scaling group has ended, which runs that script's `ended` as root from
-   boot to shutdown and keeps execution's list of them.
+   boot to shutdown and keeps execution's list of them. On paper alone, the
+   overnight replay's unit runs that script's `release-replay` before its
+   container.
    The pin check is part of `ithildin.target`, and the supervisor's and the
    forwarder's units require it, so a run starts on a checked pin and keeps it
    until the stop. CI's one machine has none of them, because its units check
@@ -120,7 +122,9 @@ from .deployment import (
     ENVIRONMENTS,
     RELEASE_REPLAY_EVERY,
     RELEASE_REPLAY_FIRST,
+    RELEASE_REPLAY_GRACE,
     RELEASE_REPLAY_LAST,
+    RELEASE_REPLAY_SLICE,
     SESSION_STOP,
     SESSION_TIMER,
     WORKERS,
@@ -1288,9 +1292,10 @@ _REPLAY_PIN = f"{RUN}/release-replay"
 # The replay's own folder, monitoring's to write: its page count, its replay folder and `done`.
 _REPLAY_STATE = f"{_STATE}/ithildin-release-replay"
 # How long the replay's pin check may take before its try ends for the next one, and how long
-# systemd lets a whole try run, which ends the last one by `RELEASE_REPLAY_KILLED`.
+# systemd lets each command of a try run. The program ends itself by the clock 1 minute sooner, so
+# the second ends only what it cannot, such as a call to Docker that never returns.
 RELEASE_REPLAY_CHECK = 600
-RELEASE_REPLAY_TIMEOUT = 3600
+RELEASE_REPLAY_TIMEOUT = round((RELEASE_REPLAY_SLICE + RELEASE_REPLAY_GRACE).total_seconds() + 60)
 
 
 def release_replay_calendar() -> tuple[str, ...]:

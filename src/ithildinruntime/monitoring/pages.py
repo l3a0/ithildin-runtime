@@ -224,6 +224,12 @@ class Pages:
             return tuple(sorted(self._owed))
 
     @property
+    def unread(self) -> tuple[str, ...]:
+        """Each owed claim that cannot be read, which only a person's sent record clears."""
+        with self._lock:
+            return tuple(sorted(self._unreadable))
+
+    @property
     def unlisted(self) -> tuple[str, ...]:
         """Each prefix whose claims the store would not list as monitoring started."""
         with self._lock:

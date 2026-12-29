@@ -1423,6 +1423,15 @@ def test_the_provisioning_units_the_handler_names_are_the_ones_the_table_writes(
         if name.startswith("systemd/ithildin-") and "provision" in written[name]
     }
     assert host.PROVISIONING == {s for s in services if s.endswith(".service")}
+    paper = units.host_files(ENVIRONMENTS["paper"])
+    alone = {
+        name.removeprefix("systemd/")
+        for name, text in paper.items()
+        if name.startswith("systemd/ithildin-")
+        and name.endswith(".service")
+        and "provision" in text
+    }
+    assert host.PROVISIONING | host.NIGHT == alone
     timed = {
         line.removeprefix("Unit=")
         for name, text in written.items()
@@ -2044,6 +2053,34 @@ def test_the_overnight_replay_pages_as_a_timer_run_unit_and_holds_its_repeats() 
     assert host.due(None, happened, 100.0)
     assert not host.due({"outcome": happened, "at": 100.0}, happened, 1000.0)
     assert host.due({"outcome": happened, "at": 100.0}, happened, 100.0 + host.REPEAT)
+
+
+def test_the_overnight_replay_held_back_by_a_unit_it_requires_holds_its_repeats_too() -> None:
+    unit = "ithildin-release-replay.service"
+    blocked = ["ithildin-firewall.service, which it requires, failed"]
+    state = {"ActiveState": "inactive", "Result": "success", "NRestarts": "0"}
+    happened = host.outcome_of(unit, state, blocked)
+    title, body = host.alarm_text(unit, "paper", state, blocked=blocked)
+    assert title == f"ithildin paper: {unit} did not start"
+    assert blocked[0] in body and "let its timer run it again" in body
+    assert "until its last try at 07:45 New York" in body
+    # Its timer tries every 15 minutes, so a night of one failed unit pages once an hour.
+    assert not host.due({"outcome": happened, "at": 100.0}, happened, 1000.0)
+
+
+def test_the_overnight_replays_page_quotes_its_provisioning_step_where_that_failed(
+    tmp_path: Path,
+) -> None:
+    unit = "ithildin-release-replay.service"
+    said = "release pin not trusted: sha256:aa: a rollback blocked it"
+    (body,) = provisioning_page(tmp_path, unit, {"run2": f"ithildin-provision: {said}\n"})
+    assert f"It said: {said}" in body
+    # Where the step passed, the container failed, and the step's line would name no cause.
+    (tmp_path / "w").mkdir()
+    picked = f"ithildin-provision: {host.REPLAY_PICKED}sha256:aa, from the pin, with a test record"
+    lines = f"{picked}\nithildin-release-replay: a page has no record that it went\n"
+    (body,) = provisioning_page(tmp_path / "w", unit, {"run2": lines})
+    assert "It said" not in body and host.REPLAY_PICKED not in body
 
 
 def test_the_evening_step_pages_as_a_timer_run_unit_and_holds_its_repeats() -> None:

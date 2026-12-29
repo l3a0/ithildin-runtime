@@ -701,7 +701,7 @@ Every sentence of these pages that says what an alarm names or says, such as the
 
 1. **A halt's reason** is stored with the halt, and `ithildin halt explain` prints it on the laptop.
 2. **An alarm of any process but monitoring** is one `ALARM` line in the VM's journal, under the unit that raised it, which the host's log shipper copies to the environment's log group. The forwarder's own alarms, on a line it cannot read and on the day's count of pages, are `ALARM` lines under the forwarder's own unit, which it never pages.
-3. **An alarm of monitoring's**, the warning on the day's count of pages included where monitoring's page reached it, is one `MONITORING` line in the VM's journal, under monitoring's unit, holding the alarm's kind, its reason and its row, which the shipper copies the same way.
+3. **An alarm of monitoring's**, the warning on the day's count of pages included where monitoring's page reached it, is one `MONITORING` line in the VM's journal, under monitoring's unit, holding the alarm's kind, its reason and its row, which the shipper copies the same way. The overnight replay's are under its own unit, `ithildin-release-replay`.
 4. **A page that AWS raises**, such as the promotion job's, drift's or session-ready's, carries the lines Terraform writes for each alarm, then the time and the reason CloudWatch gives for the alarm's change of state, such as the threshold it crossed or a drill's own words, which name no order or account figure. Where the page names a GitHub run, as the promotion job's and drift's silent page do, that run's `::error::` line holds the reason. `gh run list --workflow <workflow> --limit 5` finds the run, and `gh run view <run id> --log-failed` prints the line. Otherwise the page's `Run first:` line, or the log group it names, holds the detail.
 
 On the laptop, `uv run --locked --extra ithildin ithildin alarm explain --since "<YYYY-MM-DD HH:MM>"` lists the lines of items 2 and 3 for every account, with no sign-in to the VM. A page holds no time, so `--since` is the time the phone shows for it, converted to UTC, and the read starts 5 minutes before it. A page can reach the phone long after its line, because the forwarder pages a backlog once it restarts and a page written outside a session once the next one starts. So where the reason is not listed, run it again with `--since "<YYYY-MM-DD of the weekday before the page in UTC, Friday for a Monday> 00:00"`, which for a page on a Monday is the Friday before, and earlier where the forwarder was down longer. Midnight UTC falls before that weekday's 09:00 New York start, so no time zone needs converting. Give the VM's `journalctl` below an earlier time the same way. It reads `/ithildin/<environment>/host`, where the shipper writes each line at its next pass and the group keeps it 30 days, as [The commands that read](#the-commands-that-read) says.
@@ -742,25 +742,35 @@ Before any of them, sign in with `aws login --profile ithildin-owner`. Then read
 
 #### When a release changes an order of an open sample
 
-Each night after paper takes a new release, a job on paper's VM replays an open sample's sessions under it, as [A new release over an open sample, on paper](architecture/06-runtime.md#a-new-release-over-an-open-sample-on-paper) says. Three alarms ask for a step. None of them stops trading, and nothing here clears a halt or a switch.
+Each night after paper takes a new release, a job on paper's VM replays an open sample's sessions under it, as [A new release over an open sample, on paper](architecture/06-runtime.md#a-new-release-over-an-open-sample-on-paper) says. Four alarms ask for a step. None of them stops trading, and nothing here clears a halt or a switch.
 
 Before any of them, sign in with `aws login --profile ithildin-owner`, and read the alarm's reason with `uv run --locked --extra ithildin ithildin alarm explain --account paper1 --since "<the phone's time in UTC>"`.
 
-**A release changes an order.** The reason says whether paper has run a decision of the sample on that release.
+**A release changes an order.** The reason says which of three cases it is.
 
-1. **Where it has not, decide before 09:00 New York time**, when the next session starts on the release paper's pin names. Rolling back keeps the sample open. The owner pauses promotion with [`ithildin promotion pause`](#ithildin-promotion-pause---reason-why), then runs `ithildin pin set --environment paper --digest <the release the reason names> --reason "<why>"`, by route 2 of [Roll paper back](#roll-paper-back). Its last steps lift the pause once a fix has merged and shadow has run it.
-2. **Where nobody rolls back**, paper trades on the release, and the supervisor ends the sample after its first decision there, under `release_changed_orders`. That is the right end where the change to the strategy's orders was meant. The strategy trades on, and a new sample needs a new registration.
-3. **Where paper has run a decision on it already**, the supervisor ends the sample at its next start, and no rollback brings it back. Follow the row `A strategy's registered sample ended` in [Alarms on strategy samples](halts-and-drills.md#alarms-on-strategy-samples).
-4. **Read what differs** with `aws s3 cp s3://ithildin-runtime-paper/<key> - --profile ithildin-paper`, where the key is the one the reason names. The file names orders, so it stays on the laptop. File an issue that names the release, the session and the kind of difference, with no order id, quantity or position, since issues are public.
+1. **The sample has ended already.** Roll nothing back for it. Its verdict waits until a later release gives every recorded order.
+2. **Paper has run a decision on this release, or on an earlier one that changed an order.** The supervisor ends the sample at its next start, and no rollback brings it back. Follow the row `A strategy's registered sample ended` in [Alarms on strategy samples](halts-and-drills.md#alarms-on-strategy-samples).
+3. **Paper has run no decision on it yet.** The owner decides before 09:00 New York time, when the next session starts on the release paper's pin names.
+   - **To keep the sample open**, the owner pauses promotion with [`ithildin promotion pause`](#ithildin-promotion-pause---reason-why), then runs `ithildin pin set --environment paper --digest <the release the reason names> --reason "<why>"`, by route 2 of [Roll paper back](#roll-paper-back). Its last steps lift the pause once a fix has merged and shadow has run it. Where the reason adds "unless that release differs too", that release's own replay has not finished, and the sample still ends if it finds a changed order.
+   - **Where nobody rolls back**, paper trades on the release, and the supervisor ends the sample after its first decision there, under `release_changed_orders`. That is the right end where the change to the strategy's orders was meant. The strategy trades on, and a new sample needs a new registration.
+
+In every case, **read what differs** with `aws s3 cp s3://ithildin-runtime-paper/<key> - --profile ithildin-paper`, where the key is the one the reason names. The file names orders, so it stays on the laptop. File an issue that names the release, the session and the kind of difference, with no order id, quantity or position, since issues are public.
 
 **A replay could not read a decision.** The replay stays owed, and the next night runs the session again by itself.
 
 1. Read the session's result under the folder the reason names. Each decision whose `end` is `unread` says in `why` which input was missing.
 2. Where every such decision is `unrecorded`, the session's own comparison stored no orders for it. No later release can mend that, so the sample's verdict has to say those sessions were never replayed. Record them as a dated line on [#919](https://github.com/l3a0/ithildin-runtime/issues/919), which holds the verdict.
 3. Where the `why` names a call to the broker no stored answer meets, or a field an older file lacks, the release reads something those sessions never recorded. Tell the owner, who decides whether that release's change is worth sessions no replay can judge.
-4. Any other input on one night alone needs no step. File an issue where the same input is unread on a second night.
+4. Where the `why` says a stage halted under this release alone, the release cannot read an older file, or halts where the session's own replay did not, or halts in other words. Tell the owner, who decides as in step 3.
+5. Any other input on one night alone needs no step. File an issue where the same input is unread on a second night.
 
 **A replay nears or passes its limit of 12 hours.** The page at 9 hours changes nothing by itself. File an issue to plan a replay that runs sessions side by side or reads less for each, and record the seconds the reason gives on [#957](https://github.com/l3a0/ithildin-runtime/issues/957).
+
+**No overnight replay ran on paper's release.** The page comes from the supervisor, in a session. It stops nothing, and the replay stays owed.
+
+1. Where paper's pin moved to the release after 07:45 New York time that morning, nothing is wrong, and the next night's replay is the first.
+2. Otherwise open a session on paper's VM and run `systemctl list-timers ithildin-release-replay.timer`. Where it lists nothing, turn the timer on as [Turn paper's overnight replay off and on](#turn-papers-overnight-replay-off-and-on) says, or, where systemd knows no such unit, tell the owner that the VM still lacks the apply that brings it.
+3. Where the timer is on, read why its tries failed with `sudo journalctl -u ithildin-release-replay.service --since "yesterday 17:45"`, and file an issue.
 
 #### When a writing command is needed
 
@@ -4540,9 +4550,9 @@ Paper's overnight replay, which [A new release over an open sample, on paper](ar
 
 ### Drill paper's overnight replay
 
-The replay's own unit has to reach the phone at night, when the forwarder has stopped. Run steps 1 to 6 once, after the VM apply that brings the timer to paper, and again after any change to its unit. Record each run as a dated line on [#957](https://github.com/l3a0/ithildin-runtime/issues/957), even after it closes, with who saw the page and when.
+The replay's own unit has to reach the phone at night, when the forwarder has stopped. Run steps 1 to 7 once, after the VM apply that brings the timer to paper, and again after any change to its unit. Record each run as a dated line on [#957](https://github.com/l3a0/ithildin-runtime/issues/957), even after it closes, with who saw the page and when.
 
-Run them on a Saturday or a Sunday between 09:00 and 17:00 New York time. No session runs then, and the timer starts no try between 07:45 and 17:45. The steps change one file under `/run`, which the drill removes, and touch no pin, no journal and no broker.
+Run them on a Saturday or a Sunday between 12:00 and 17:00 New York time. No session runs then, and the timer starts no try between 07:45 and 17:45. Before noon the host still counts the night before, whose work is usually done, so step 6 would start no container. Step 2 writes one file under `/run`, which the drill removes, and step 7 turns the timer off and on again. The steps touch no pin, no journal and no broker.
 
 1. **Open a session on paper's VM**, as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says, with `--profile ithildin-paper` and the group `ithildin-paper-vm`. Run `systemctl list-timers ithildin-release-replay.timer` and expect its next try at 17:45 New York time. Where it lists none, the apply has not reached this VM, so stop.
 2. **Make the unit fail before its first step.**
@@ -4562,16 +4572,17 @@ Run them on a Saturday or a Sunday between 09:00 and 17:00 New York time. No ses
    sudo systemctl daemon-reload
    ```
 
-6. **Start it once more**, with step 3's command, and expect it to succeed. `sudo journalctl -u ithildin-release-replay.service --since "10 minutes ago"` then shows the host's step reading paper's release and the container saying the time is outside 17:45 to 08:40. So the pull, the settings and the container's user all work, and nothing was replayed.
+6. **Start it once more**, after 12:00 New York time, with step 3's command, and expect it to succeed. `sudo journalctl -u ithildin-release-replay.service --since "10 minutes ago"` then shows the host's step reading paper's release and the container saying the time is outside 17:45 to 08:40. So the pull, the settings and the container's user all work, and nothing was replayed.
+7. **Turn the timer off and on**, as [Turn paper's overnight replay off and on](#turn-papers-overnight-replay-off-and-on) says. Run `sudo systemctl disable --now ithildin-release-replay.timer`, and expect `systemctl list-timers ithildin-release-replay.timer` to list no timer. Then run `sudo systemctl enable --now ithildin-release-replay.timer`, and expect that list to name 17:45 New York time again. Finish this step before 17:45, or that night starts late.
 
 A page from the job itself, about an order or an input, needs an open sample and a release that changes something, and nothing is planted in paper's records to cause one. So record the first night one comes instead, as a dated line on the same issue.
 
 #### Measure one session's replay
 
-The limit of 12 hours rests on paper's comparison of one session, which took 52 seconds, and not on the job itself. So after the first night that replays a session of an open sample, copy that release's results to a folder outside the repository and print each session's seconds, longest first.
+The limit of 12 hours rests on paper's comparison of one session, which took 52 seconds, and not on the job itself. So after the first night that replays a session of an open sample, copy that one release's results to a folder outside the repository and print each session's seconds, longest first.
 
 ```bash
-aws s3 cp --recursive --profile ithildin-paper --region us-east-1 s3://ithildin-runtime-paper/runs/paper/<the sample's first session>/monitoring/replays/<registration>/ <folder> --exclude "*/unread/*" --exclude "settled/*" --exclude "differs/*"
+aws s3 cp --recursive --profile ithildin-paper --region us-east-1 s3://ithildin-runtime-paper/runs/paper/<the sample's first session>/monitoring/replays/<registration>/<the release's digest>/ <folder> --exclude "unread/*"
 ```
 
 ```bash

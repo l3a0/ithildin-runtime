@@ -77,10 +77,12 @@ from ithildinruntime.core import (
     plan_key,
     read_retiring,
     release_differs_key,
+    replay_settled_key,
     result_key,
     retiring_text,
     sample_ended_key,
     sample_opened_key,
+    session_replayed_key,
     sha256_of,
     strategy_halt_key,
     strategy_halts_prefix,
@@ -100,6 +102,7 @@ from ithildinruntime.journal import (
 )
 from ithildinruntime.runtime.supervisor.alarms import (
     REGISTRATION_MISSING,
+    RELEASE_UNREPLAYED,
     RETIRE_MISSED,
     RETIRE_REACHED,
     RETIRE_UNMEASURED,
@@ -1584,10 +1587,12 @@ def test_7_a_release_that_changes_an_order_ends_the_sample_once_it_ran_a_decisio
     sample.play(DAYS[0], 1000, 1)
     key = _differs(sample, second)
     sample.release = second
-    # The run's start comes before the release has run a decision, so the sample is open yet.
+    # The run's start comes before the release has run a decision, so the sample is open yet. Its
+    # plan already names the release, and a rollback would still keep the sample.
+    sample.start(DAYS[1])
+    sample.plan(DAYS[1])
     sample.start(DAYS[1])
     assert _cause(sample) is None
-    sample.plan(DAYS[1])
     sample.snapshot(DAYS[1], 1000)
     sample.trade(DAYS[1], 0, 1000)
     sample.after_close(DAYS[1])
@@ -1625,6 +1630,71 @@ def test_7_a_release_paper_ran_before_its_replay_differed_ends_the_sample_at_the
     sample.release = first
     sample.start(DAYS[2])
     assert _cause(sample) == "release_changed_orders"
+
+
+def test_7_a_newer_sample_answers_for_no_decision_before_it_opened(sample: Sample) -> None:
+    first, second = RELEASES
+    sample.release = second
+    sample.play(DAYS[0], 1000, 1)
+    view = sample.journal.view()
+    ((seq, opened),) = view.samples.items()
+    later = max(view.decisions)
+    _differs(sample, second)
+    retiring = sample.match(DAYS[1])._retiring
+    assert retiring._orders_changed(view, seq, opened) is not None
+    assert retiring._orders_changed(view, later, opened) is None
+
+
+def test_7_an_earlier_plan_nobody_can_read_stops_no_match(sample: Sample) -> None:
+    sample.release = RELEASES[0]
+    sample.play(DAYS[0], 1000, 1)
+    sample.store.blobs[plan_key("paper", DAYS[0].isoformat())] = b"{}"
+    sample.release = RELEASES[1]
+    sample.play(DAYS[1], 1000, 1)
+    assert sample.paged(RELEASE_UNREPLAYED) == []
+
+
+def test_7_a_decided_session_with_no_plan_keeps_the_sample_open_and_halts_nothing(
+    sample: Sample,
+) -> None:
+    sample.release = RELEASES[0]
+    sample.play(DAYS[0], 1000, 1)
+    _differs(sample, RELEASES[1])
+    kept = plan_key("paper", DAYS[0].isoformat())
+    sample.store.blobs = {k: v for k, v in sample.store.blobs.items() if k != kept}
+    match = sample.match(DAYS[1])
+    view = sample.journal.view()
+    ((seq, opened),) = view.samples.items()
+    assert match._retiring._orders_changed(view, seq, opened) is None
+
+
+@pytest.mark.parametrize("stored", ["nothing", "a result", "settled", "differs"])
+def test_7_a_release_no_replay_ran_the_sample_on_pages_once_a_run(
+    sample: Sample, stored: str
+) -> None:
+    """A timer that is off, or that no apply brought to the VM, fails nothing by itself."""
+    first, second = RELEASES
+    sample.release = first
+    sample.play(DAYS[0], 1000, 1)
+    assert sample.paged(RELEASE_UNREPLAYED) == [], "the release ran every session itself"
+    home = FIRST.isoformat()
+    if stored == "a result":
+        key = session_replayed_key("paper", home, NAME, second, DAYS[0])
+        sample.store.create(key, b"{}", "")
+    elif stored == "settled":
+        sample.store.create(replay_settled_key("paper", home, NAME, DAYS[0], second), b"{}", "")
+    elif stored == "differs":
+        _differs(sample, second)
+    sample.release = second
+    sample.start(DAYS[1])
+    sample.plan(DAYS[1])
+    sample.tick(DAYS[1])
+    sample.tick(DAYS[1])
+    pages = sample.paged(RELEASE_UNREPLAYED)
+    assert len(pages) == (stored == "nothing")
+    assert _cause(sample) is None
+    if pages:
+        assert second in pages[0] and DAYS[0].isoformat() in pages[0]
 
 
 def test_7_another_samples_changed_order_ends_nothing(sample: Sample) -> None:

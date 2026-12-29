@@ -302,7 +302,7 @@ Daily reports hold `RUN` and `REPORT`. A `REPORT` is the daily report monitoring
 
 A comparison with a replay of the same day is the file `replay.json` that monitoring's stage `monitoring/replay` writes once a session, at its last decision, under `runs/<deployment>/<run>/<decision>/monitoring/replay/`, on shadow and on paper. Paper's promotion job reads shadow's, through the run's `plan.json`, which names that decision, and uses it only where the stage's result at that decision lists it by its SHA-256, so a file a halted attempt left counts for nothing. It is computed from the results the run stored, so losing one of a finished session of shadow's holds that session's digest from paper. Losing one of paper's makes monitoring page at the next session's first decision, and that session never reads as a match.
 
-On paper the stage also writes `emitted.json` beside it, with the orders each decision's replay gave, the hash each strategy's configuration was read under and the bytes of the caps blob. [The replay of a later release](06-runtime.md#a-new-release-over-an-open-sample-on-paper) compares an open sample's orders with it. Losing one leaves that session with no recorded orders, so no release can settle the sample's replay.
+On paper the stage also writes `emitted.json` beside it, with the orders each decision's replay gave, each halt it stored, the hash each strategy's configuration was read under and the bytes of the caps blob. [The replay of a later release](06-runtime.md#a-new-release-over-an-open-sample-on-paper) compares an open sample's orders with it. Losing one leaves that session with no recorded orders, so no release can settle the sample's replay.
 
 #### The simulated broker's account
 

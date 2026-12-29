@@ -2002,13 +2002,23 @@ def test_the_host_and_the_replay_name_one_night(hour: int) -> None:
         assert provision.replay_night(now) == release_replay.night_of(now).isoformat()
 
 
-def test_the_replay_runs_on_the_pin_and_never_on_the_days_plan(tmp_path: Path) -> None:
+def test_the_replay_runs_on_the_pin_and_never_on_the_days_plan(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     root = _replaying(tmp_path)
     fake, commands = Fake(), Commands(images=(OTHER,))
     fake.objects[PLAN] = (200, plan_of(OTHER))
     assert provision.write_replay_pin(MACHINE, aws(fake), commands, root) == DIGEST
     assert (root / "release-replay" / "pin").read_text() == DIGEST + "\n"
     assert not (root / "pin" / "pin").exists()
+    # The failure handler tells a step that passed by how its last line begins.
+    from tests.test_host_script import host
+
+    assert (
+        capsys.readouterr()
+        .out.splitlines()[-1]
+        .startswith(host.PROVISION_SAYS + host.REPLAY_PICKED)
+    )
     # The same records and attestation as the run's own pin, and the image pulled.
     assert fake.keys() == [
         keys.release_pin_key(),
@@ -2067,6 +2077,34 @@ def test_root_follows_no_link_the_replays_container_left(tmp_path: Path) -> None
     secret.write_text(f"{provision.replay_night(NOW)} {DIGEST}")
     (root / "state" / "ithildin-release-replay" / "done").symlink_to(secret)
     assert provision.write_replay_pin(MACHINE, aws(Fake()), Commands(), root) == DIGEST
+
+
+def test_root_reads_no_pipe_and_no_more_than_a_line_of_what_the_container_left(
+    tmp_path: Path,
+) -> None:
+    root = _replaying(tmp_path)
+    done = root / "state" / "ithildin-release-replay" / "done"
+    # A pipe with no writer would hold a plain open for good.
+    os.mkfifo(done)
+    assert provision._short_file(done) == ""
+    # One with a writer opens, and is no plain file.
+    held = os.open(done, os.O_RDWR | os.O_NONBLOCK)
+    try:
+        os.write(held, b"words")
+        assert provision._short_file(done) == ""
+    finally:
+        os.close(held)
+    done.unlink()
+    done.write_text("x" * 5000)
+    assert len(provision._short_file(done)) == 200
+
+
+def test_a_digest_blocked_after_the_replay_checked_it_starts_no_container(tmp_path: Path) -> None:
+    root, fake = _replaying(tmp_path), Fake()
+    provision.write_replay_pin(MACHINE, aws(fake), Commands(), root)
+    fake.objects[f"release/blocked/{DIGEST}.json"] = (200, b"{}")
+    with pytest.raises(provision.Failed):
+        provision.write_replay_pin(MACHINE, aws(fake), Commands(), root)
 
 
 @pytest.mark.parametrize("fault", ["blocked", "attestation", "pull", "ubuntu"])

@@ -552,24 +552,22 @@ class ReplayStage:
             kept = decision.keep(REPLAY_OUTPUT, ReplayResult, found)
             written, ref = kept.entry, kept.ref
         except Halt as halt:
-            return self._halted(decision, at, halt)
+            # Monitoring's stage never reads this row's result, so its halt pages here.
+            digest = halt_digest(halt.reason)
+            self._send(
+                REPLAY_HALT(self._halt_words(at, halt.reason), scope=f"replay:{digest}"),
+                f"replay-halt-{digest}",
+            )
+            return decision.halted(halt)
         self._page(written, ref.key)
         self._full(written.session, comparing.fullest)
         try:
-            # After the findings, so a store that will not take this file hides none of them.
             beside = self._beside(decision, comparing, session.day, mine or [at])
-        except Halt as halt:
-            return self._halted(decision, at, halt)
+        except Halt:
+            # The comparison itself is stored and stands. The result lists no such file, so a
+            # reader finds it missing and says so.
+            beside = ()
         return decision.done(ref, *beside)
-
-    def _halted(self, decision: StageDecision, at: datetime, halt: Halt) -> DecisionResult:
-        """The stage's halt, paged here, since monitoring's stage never reads this row's result."""
-        digest = halt_digest(halt.reason)
-        self._send(
-            REPLAY_HALT(self._halt_words(at, halt.reason), scope=f"replay:{digest}"),
-            f"replay-halt-{digest}",
-        )
-        return decision.halted(halt)
 
     def _beside(
         self, decision: StageDecision, comparing: _Comparing, session: date, times: list[datetime]

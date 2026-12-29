@@ -145,6 +145,7 @@ class Sampled:
         step: float = 0.0,
         stop: threading.Event | None = None,
         clock: Clock | None = None,
+        **named: object,
     ) -> int:
         """One try of the job, at `at` or at 20:00 New York on the newest session, on `release`.
 
@@ -188,6 +189,7 @@ class Sampled:
             alerts=self.channel,
             store=self.store,
             make=make,
+            **named,  # type: ignore[arg-type]
         )
 
     @property

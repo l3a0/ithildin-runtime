@@ -120,6 +120,7 @@ from ithildinruntime.core import (
     plan_key,
     read_retiring,
     release_differs_prefix,
+    release_replays_prefix,
     result_key,
     retiring_text,
     run_part,
@@ -149,6 +150,7 @@ from ithildinruntime.journal.stop import stop_spans
 
 from .alarms import (
     REGISTRATION_MISSING,
+    RELEASE_UNREPLAYED,
     RETIRE_MISSED,
     RETIRE_REACHED,
     RETIRE_UNMEASURED,
@@ -325,8 +327,10 @@ class Retiring:
         # Whether the sample opened at each entry raised a retired halt.
         self._retired: dict[int, bool] = {}
         self._recorded: set[int] = set()
-        # The releases whose replay changed an order of the sample opened at each entry.
-        self._differing: dict[int, set[str]] = {}
+        # The keys the overnight replay stored for the sample opened at each entry.
+        self._replays: dict[int, tuple[str, ...]] = {}
+        # The samples whose missing replay this run paged.
+        self._unreplayed: set[int] = set()
         self._compared = False
         # The caps the journal's verdicts kept, with the entries that kept each.
         self._caps: GateCaps | None = None
@@ -448,6 +452,8 @@ class Retiring:
             view = self._ends(
                 view, seq, found or self._standing_cause(view, seq, opened, registration)
             )
+        if self._open(view, seq):
+            self._replay_ran(view, seq, opened)
         return self._finish(view, state)
 
     # The registration
@@ -587,24 +593,71 @@ class Retiring:
         """
         home = run_part(self._mode, opened.session, opened.session)
         folder = release_differs_prefix(self._deployment, home, opened.registration)
-        if seq not in self._differing:
-            # The job writes only while no run is up, so one listing lasts this run.
-            self._differing[seq] = {
-                key.removeprefix(folder).removesuffix(".json")
-                for key in self._store.list(folder, None)
-            }
-        differing = self._differing[seq]
+        differing = {
+            key.removeprefix(folder).removesuffix(".json")
+            for key in self._replayed(seq, opened)
+            if key.startswith(folder)
+        }
         if not differing:
             return None
         for day in sorted(decided_since(view, seq, opened.strategy, self._sessions)):
-            plan = self._plan(day)
-            if plan is not None and plan.release in differing:
+            release = self._ran_on(day)
+            if release in differing:
                 return RELEASE_ORDERS, (
-                    f"the release {plan.release} ran a decision of {opened.strategy} on "
+                    f"the release {release} ran a decision of {opened.strategy} on "
                     f"{day.isoformat()}, and its replay changes an order of an earlier session, "
-                    f"as {folder}{plan.release}.json says"
+                    f"as {folder}{release}.json says"
                 )
         return None
+
+    def _ran_on(self, day: date) -> str | None:
+        """The release the run of `day` ran on, or `None` where its plan is lost or unreadable.
+
+        The overnight replay fails on such a plan each night and settles nothing, so it pages and
+        the sample gets no verdict. A halt here would stop every strategy's match besides.
+        """
+        try:
+            plan = self._plan(day)
+        except Halt:
+            return None
+        return None if plan is None else plan.release
+
+    def _replayed(self, seq: int, opened: SampleOpenedEntry) -> tuple[str, ...]:
+        """Each key the overnight replay stored for the sample, read once a run.
+
+        The job writes only while no run is up, so one listing lasts this run.
+        """
+        if seq not in self._replays:
+            home = run_part(self._mode, opened.session, opened.session)
+            folder = release_replays_prefix(self._deployment, home, opened.registration)
+            self._replays[seq] = tuple(self._store.list(folder, None))
+        return self._replays[seq]
+
+    def _replay_ran(self, view: View, seq: int, opened: SampleOpenedEntry) -> None:
+        """Page once a run where paper's release owes the sample a replay and stored nothing of one.
+
+        A timer that is off, or that no apply brought to this VM, fails nothing, so only the
+        absence of its records shows it. It stops nothing, since the sample's verdict waits for
+        the replay by itself.
+        """
+        if self._mode is not Mode.PAPER or seq in self._unreplayed:
+            return
+        release = self._ran_on(self._today)
+        if release is None or any(release in key for key in self._replayed(seq, opened)):
+            return
+        for day in sorted(decided_since(view, seq, opened.strategy, self._sessions)):
+            ran = self._ran_on(day)
+            if ran not in (None, release):
+                self._unreplayed.add(seq)
+                self._page(
+                    RELEASE_UNREPLAYED,
+                    opened.strategy,
+                    f"no overnight replay under {release} is stored for the sample "
+                    f"{opened.registration}, whose session of {day.isoformat()} ran on "
+                    f"{ran}. Where paper's pin moved to it after 07:45 New York this "
+                    "morning, tonight's replay is the first. Otherwise the job may not have run",
+                )
+                return
 
     def _broker_traded(
         self, view: View, seq: int, opened: SampleOpenedEntry

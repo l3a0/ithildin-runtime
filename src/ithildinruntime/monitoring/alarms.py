@@ -213,10 +213,10 @@ RELEASE_DIFFERS = Kind(
     _SAMPLES,
     "A release changes an order of an open sample",
     step=(
-        "Before the next session's first decision, pause promotion with `ithildin promotion "
-        "pause`, and roll paper back with `ithildin pin set` to the release this alarm names, "
-        "which keeps the sample open. Once paper has run a decision on the release, the sample "
-        "ends, and no rollback brings it back"
+        "Read this alarm's reason first. Where it says paper has run no decision on the release, "
+        "a rollback before the next session's first decision keeps the sample open: pause "
+        "promotion with `ithildin promotion pause`, and roll paper back with `ithildin pin set` "
+        "to the release the reason names. Where it says anything else, no rollback helps"
     ),
 )
 RELEASE_UNREAD = Kind(

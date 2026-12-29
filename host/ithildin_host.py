@@ -363,6 +363,9 @@ PROVISIONING = frozenset(
     for name in ("settings", "firewall", "credentials", "pin", "hook", "clock", "shipper", "ended")
 )
 PROVISION_SAYS = "ithildin-provision: "
+# How the overnight replay's own provisioning step begins its last line where it succeeded, so a
+# failure after it is its container's, whose lines go to the host's journal alone.
+REPLAY_PICKED = "the overnight replay runs on "
 # The pin check and the two units that require it. Starting one alone starts no run, so a
 # page of one that did not start gives the run's stop and start.
 RUN_ENTRY = frozenset(
@@ -392,6 +395,8 @@ def outcome_of(unit: str, state: Mapping[str, str], blocked: Sequence[str] = ())
     stopped after its own failure reads `inactive` too, with that failure's own state.
     """
     if state.get("ActiveState") == "inactive" and blocked:
+        if unit in NIGHT:
+            return "night unstarted"
         return "timer unstarted" if unit in TIMED else "unstarted"
     happened = outcome(state)
     if happened == "down" and unit in EVENING:
@@ -411,6 +416,11 @@ _OUTCOMES = {
     ),
     "night": (
         "failed",
+        "and its timer tries again every 15 minutes from 17:45"
+        " until its last try at 07:45 New York",
+    ),
+    "night unstarted": (
+        "did not start",
         "and its timer tries again every 15 minutes from 17:45"
         " until its last try at 07:45 New York",
     ),
@@ -581,7 +591,7 @@ def alarm_text(
         )
     elif happened == "unstarted":
         again = f"run `systemctl start {unit}`."
-    elif happened == "timer unstarted":
+    elif happened in ("timer unstarted", "night unstarted"):
         again = "let its timer run it again."
     elif unit == "ithildin-clock.service":
         # The launch hook requires the clock step, and starting the step alone starts no hook.
@@ -590,7 +600,7 @@ def alarm_text(
             "ithildin-hook.service`, which runs the clock step again before the hook. At a "
             "launch, the group replaces the VM if the hook's heartbeat runs out first."
         )
-    if happened in ("unstarted", "timer unstarted"):
+    if happened in ("unstarted", "timer unstarted", "night unstarted"):
         # No run of it started, so its result, status and count are its last run's, and no
         # line of that run is quoted.
         body = (
@@ -655,9 +665,10 @@ def provision_said(unit: str, runner: Run = run) -> str:
     """A provisioning step's last line of its own in the run that failed, or what stands in.
 
     It reads only that run's lines, by systemd's id for the run, so a run killed before it
-    wrote a line never quotes an earlier run's. Another unit gets nothing.
+    wrote a line never quotes an earlier run's. Another unit gets nothing, and neither does
+    the overnight replay's where its provisioning step succeeded and its container failed.
     """
-    if unit not in PROVISIONING:
+    if unit not in PROVISIONING | NIGHT:
         return ""
     shown = runner(["systemctl", "show", unit, "--property=InvocationID", "--value"])
     invocation = shown.stdout.strip()
@@ -671,6 +682,8 @@ def provision_said(unit: str, runner: Run = run) -> str:
         # journald can file a run's last line after systemd has forgotten the run's id, so
         # this says only what was found.
         return "no line of its own was found for its last run"
+    if unit in NIGHT and mine[-1].startswith(PROVISION_SAYS + REPLAY_PICKED):
+        return ""
     return mine[-1].removeprefix(PROVISION_SAYS)[:300]
 
 
@@ -713,7 +726,15 @@ def due(record: Mapping[str, object] | None, happened: str, now: float) -> bool:
     gives the step at the broker, `alarm`'s outcome ending " at the broker", is held as
     its outcome is, and pages at once where the last page gave no such step.
     """
-    held = ("restarts", "unread", "timer", "timer unstarted", "evening", "night")
+    held = (
+        "restarts",
+        "unread",
+        "timer",
+        "timer unstarted",
+        "evening",
+        "night",
+        "night unstarted",
+    )
     base = happened.removesuffix(" at the broker")
     if base not in held or record is None or record.get("outcome") != happened:
         return True

@@ -9,10 +9,13 @@ file, or whose code, a test changed. Each heading names the issue's own test by 
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import threading
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -23,14 +26,23 @@ from ithildinruntime.core import (
     REGISTERED_SIZE,
     VERDICT_ENDS,
     DecisionReplay,
+    DecisionReplayed,
     ExchangeTime,
+    Halt,
     HardCaps,
+    InstrumentId,
+    OrderIntent,
+    OrderType,
     ReleaseDiffers,
     ReplaysSettled,
     Retry,
     SessionReplayed,
+    Snapshot,
+    Storage,
+    TimeInForce,
     decode,
     load_sessions,
+    order_id,
     output_key,
     release_differs_key,
     replay_settled_key,
@@ -51,7 +63,7 @@ from ithildinruntime.runtime import release_replay, units
 from ithildinruntime.runtime.deployment import (
     RELEASE_REPLAY_EVERY,
     RELEASE_REPLAY_FIRST,
-    RELEASE_REPLAY_KILLED,
+    RELEASE_REPLAY_GRACE,
     RELEASE_REPLAY_LAST,
     RELEASE_REPLAY_SLICE,
     RELEASE_REPLAY_STOP,
@@ -181,6 +193,52 @@ def test_1_another_strategys_order_is_not_the_samples(sampled: Sampled) -> None:
     assert settled(sampled).orders == 2
 
 
+def test_1_another_strategys_order_in_the_recorded_ones_is_not_the_samples(
+    sampled: Sampled,
+) -> None:
+    from ithildinruntime.monitoring import paper
+
+    real = paper.emitted_by
+
+    def others(*a: object) -> dict:
+        found = real(*a)
+        one = next(iter(found.values()))
+        return {"x": replace(one, client_order_id="x", strategy="other"), **found}
+
+    sampled.patch.setattr(paper, "emitted_by", others)
+    sampled.session(0)
+    assert len(_emitted(sampled, 0).decisions[0].orders) == 3
+    sampled.replayed(B)
+    assert settled(sampled).orders == 2
+
+
+def test_1_another_strategys_change_moves_an_id_and_no_order_of_the_samples() -> None:
+    """`plan_orders` numbers an order across every strategy, so its number is not the sample's."""
+    at = datetime(2027, 1, 8, 20, 40, tzinfo=UTC)
+
+    def planned(*legs: tuple[str, str, int]) -> list[OrderIntent]:
+        return job._of(
+            "chan",
+            [
+                OrderIntent(
+                    order_id(name, at, place),
+                    name,
+                    InstrumentId(instrument),
+                    Decimal(qty),
+                    OrderType.MARKET,
+                    TimeInForce.CLS,
+                )
+                for place, (name, instrument, qty) in enumerate(legs, 1)
+            ],
+        )
+
+    chan = (("chan", "EWA", 3), ("chan", "EWC", -2))
+    before = planned(("alpha", "GLD", 1), ("alpha", "USO", 1), *chan)
+    assert job._differing(before, planned(("alpha", "GLD", 1), *chan)) == []
+    (said,) = job._differing(before, planned(("chan", "EWA", 3), ("chan", "EWC", -1)))
+    assert "another qty: -2 recorded and -1 here" in said
+
+
 def test_1_no_order_compared_is_no_evidence_so_the_replay_stays_owed(sampled: Sampled) -> None:
     sampled.session(0)
     # Neither side holds an order, as on a session whose signal asks for none.
@@ -264,8 +322,157 @@ def test_2_a_difference_is_found_past_a_session_that_could_not_be_read(sampled: 
     assert differs(sampled).session == sampled.days[1]
 
 
-def test_2_a_store_that_does_not_answer_fails_the_try_and_stores_nothing(
+def _halts(sampled: Sampled, when: Callable[[datetime], bool] = lambda at: True) -> None:
+    """The next release holds another field in a snapshot, so its stages halt on an older one."""
+    real = Storage.read_output
+
+    def older(self, key, result, listed, decision_at, entry, **named):  # noqa: ANN001, ANN003, ANN202
+        if entry is Snapshot and when(decision_at):
+            raise Halt(f"{listed.key} is no Snapshot file this release reads")
+        return real(self, key, result, listed, decision_at, entry, **named)
+
+    sampled.patch.setattr(Storage, "read_output", older)
+
+
+def test_2_a_file_an_older_release_wrote_leaves_the_replay_owed_and_changes_no_order(
     sampled: Sampled,
+) -> None:
+    sampled.session(0)
+    _halts(sampled)
+    assert sampled.replayed(B) == 0
+    (key,) = sampled.keys()
+    assert key.startswith(f"{B}/unread/")
+    (one,) = decode(
+        sampled.store.get(_key(sampled, session_unread_key, B, sampled.days[0], sampled.days[0])),
+        SessionReplayed,
+    ).decisions
+    assert one.end is DecisionReplay.UNREAD
+    assert "halted under this release alone" in one.why and "no Snapshot file" in one.why
+    assert causes(sampled) == [RELEASE_UNREAD.cause]
+
+
+def test_2_a_file_it_cannot_read_never_settles_a_session_that_gave_no_order(
+    sampled: Sampled,
+) -> None:
+    sampled.session(0)
+    sampled.session(1)
+    at = _decided(sampled, 1)
+    _halts(sampled, lambda when: when == at)
+    # The strategy's signal asked for no order in the second session.
+    real, asked = job._of, f"{at:%Y%m%dT}"
+    sampled.patch.setattr(
+        job,
+        "_of",
+        lambda name, orders: [o for o in real(name, orders) if asked not in o.client_order_id],
+    )
+    sampled.replayed(B)
+    assert record(sampled).orders == 2
+    assert not [key for key in sampled.keys() if key.startswith("settled/")]
+    assert causes(sampled) == [RELEASE_UNREAD.cause]
+
+
+def test_2_a_replay_that_halted_where_the_session_did_not_is_no_baseline(
+    sampled: Sampled,
+) -> None:
+    from ithildinruntime.monitoring import paper
+
+    sampled.patch.setattr(paper, "_halted_alone", lambda made, stored: True)
+    sampled.session(0)
+    assert _emitted(sampled, 0).decisions[0].end is Emitted.UNREAD
+    sampled.replayed(B)
+    assert record(sampled).decisions[0].end is DecisionReplay.UNRECORDED
+
+
+@pytest.mark.parametrize(
+    ("recorded", "here", "end"),
+    [
+        ("execution/send: x stands: entry 5 did it", "x stands: entry 9 did it", "equal"),
+        ("execution/send: x stands: entry 5 did it", "a file this release cannot read", "unread"),
+        ("portfolio/portfolio: a file", "a file", "unread"),
+        ("execution/send: x", None, "equal"),
+    ],
+)
+def test_2_a_halt_is_judged_against_the_one_the_sessions_own_replay_stored(
+    sampled: Sampled, recorded: str, here: str | None, end: str
+) -> None:
+    """A stage halted in both can still have met a file it cannot read, whatever the orders say."""
+    from ithildinruntime.monitoring import paper
+
+    real, words = paper.halts_of, {"now": (recorded,)}
+    sampled.patch.setattr(paper, "halts_of", lambda made: real(made) + words["now"])
+    sampled.session(0)
+    assert _emitted(sampled, 0).decisions[0].halts == (recorded,)
+    later = () if here is None else (f"execution/send: {here}",)
+    sampled.patch.setattr(job, "halts_of", lambda made: real(made) + later)
+    sampled.replayed(B)
+    folder = f"{B}/unread/" if end == "unread" else "settled/"
+    assert any(key.startswith(folder) for key in sampled.keys())
+    assert causes(sampled) == ([RELEASE_UNREAD.cause] if end == "unread" else [])
+
+
+def test_2_another_reason_at_the_same_decision_pages_again(sampled: Sampled) -> None:
+    sampled.session(0)
+    for release, words in ((B, "x"), (C, "x"), (C.replace("c", "d"), "y")):
+        sampled.patch.setattr(job, "halts_of", lambda made, words=words: (f"alpha: {words}",))
+        sampled.replayed(release)
+    assert causes(sampled) == [RELEASE_UNREAD.cause] * 2
+
+
+def test_2_a_broker_call_the_session_never_made_is_unread_and_no_difference(
+    sampled: Sampled,
+) -> None:
+    sampled.session(0)
+    real = release_replay.replay.Replayer.__call__
+
+    def asks(self, inputs, report, judge):  # noqa: ANN001, ANN202
+        more = (("execution/send", "account"),)
+        return real(self, inputs, report, lambda made: judge(replace(made, unanswered=more)))
+
+    sampled.patch.setattr(release_replay.replay.Replayer, "__call__", asks)
+    changes_an_order(sampled)
+    sampled.replayed(B)
+    assert not [key for key in sampled.keys() if key.startswith("differs/")]
+    assert causes(sampled) == [RELEASE_UNREAD.cause]
+
+
+@pytest.mark.parametrize("fault", ["missing", "no plan this release reads"])
+def test_2_a_decided_session_with_no_plan_fails_the_try_and_is_never_dropped(
+    sampled: Sampled, fault: str
+) -> None:
+    from ithildinruntime.core import plan_key
+
+    sampled.session(0)
+    sampled.session(1)
+    path = sampled.run.store_root / plan_key(trading.DEPLOYMENT, sampled.days[0].isoformat())
+    path.unlink()
+    if fault != "missing":
+        path.write_bytes(b"{}")
+    assert sampled.replayed(B) == 1
+    assert sampled.keys() == [] and sampled.days[0].isoformat() in sampled.said[-1]
+
+
+def test_2_a_difference_beside_an_unread_decision_stands_as_the_sessions_result(
+    sampled: Sampled,
+) -> None:
+    sampled.session(0)
+    at = _decided(sampled)
+    mixed = (
+        DecisionReplayed(at - timedelta(minutes=1), DecisionReplay.UNREAD, 0, "a missing file"),
+        DecisionReplayed(at, DecisionReplay.DIFFERS, 2, "an order"),
+    )
+    sampled.patch.setattr(job.ReleaseReplay, "_decisions", lambda *a: mixed)
+    sampled.replayed(B)
+    # The page names this key, so the result has to be there.
+    key = _key(sampled, session_replayed_key, B, sampled.days[0])
+    assert record(sampled).decisions == mixed and key in sampled.channel.alarms[0].reason
+
+
+@pytest.mark.parametrize(
+    "file",
+    ["plan.json", "monitoring/replay/result.json", "emitted.json", "data/snapshot.json"],
+)
+def test_2_a_store_that_does_not_answer_fails_the_try_and_stores_nothing(
+    sampled: Sampled, file: str
 ) -> None:
     from ithildinruntime.core import StoreUnavailable
 
@@ -273,7 +480,7 @@ def test_2_a_store_that_does_not_answer_fails_the_try_and_stores_nothing(
     real = type(sampled.store).get
 
     def down(self: object, key: str) -> bytes:
-        if key.endswith("plan.json"):
+        if key.endswith(file):
             raise StoreUnavailable(key, "no answer")
         return real(self, key)
 
@@ -299,6 +506,34 @@ def test_3_a_release_paper_already_ran_says_the_sample_ends(sampled: Sampled) ->
     assert differs(sampled).session == sampled.days[0]
     (page,) = sampled.channel.alarms
     assert "no rollback brings it back" in page.reason
+
+
+def test_3_a_fix_that_differs_too_offers_no_rollback_to_the_release_that_traded(
+    sampled: Sampled,
+) -> None:
+    sampled.session(0, A)
+    sampled.session(1, B)
+    changes_an_order(sampled)
+    sampled.replayed(B)
+    sampled.replayed(C)
+    last = sampled.channel.alarms[-1].reason
+    assert C in last and f"run a decision on {B}" in last and "no rollback brings it back" in last
+    assert "keeps the sample open" not in last
+
+
+@pytest.mark.parametrize("settles", [True, False])
+def test_5_a_rollback_is_promised_only_to_a_release_known_to_give_every_order(
+    sampled: Sampled, settles: bool
+) -> None:
+    sampled.session(0, A)
+    sampled.session(1, B)
+    if settles:
+        sampled.replayed(B)
+    changes_an_order(sampled)
+    sampled.replayed(C)
+    (page,) = sampled.channel.alarms
+    assert f"to {B}, paper keeps the sample open" in page.reason
+    assert ("unless that release differs too" in page.reason) is not settles
 
 
 def test_5_a_release_paper_has_not_run_says_where_to_roll_back_to(sampled: Sampled) -> None:
@@ -406,12 +641,76 @@ def test_6_every_bound_sits_between_a_sessions_stop_and_the_next_ones_start() ->
     # The longest systemd lets the stop of a session's run take.
     stop = units.STOP_WAITS + units._STOP_ALLOWANCE
     assert minutes(SESSION_STOP) * 60 + stop <= minutes(RELEASE_REPLAY_FIRST) * 60
-    last = minutes(RELEASE_REPLAY_LAST) * 60 + units.RELEASE_REPLAY_TIMEOUT
-    assert last <= minutes(RELEASE_REPLAY_KILLED) * 60
-    assert minutes(RELEASE_REPLAY_STOP) < minutes(RELEASE_REPLAY_KILLED) < minutes(SESSION_TIMER)
-    slice_ = RELEASE_REPLAY_SLICE.total_seconds()
-    assert units.RELEASE_REPLAY_CHECK + slice_ < units.RELEASE_REPLAY_TIMEOUT
+    # The program ends itself by 08:45, whenever its try started, as every page here says.
+    ended = minutes(RELEASE_REPLAY_STOP) + RELEASE_REPLAY_GRACE.total_seconds() / 60
+    assert minutes(RELEASE_REPLAY_LAST) < ended == 8 * 60 + 45 < minutes(SESSION_TIMER)
+    own = (RELEASE_REPLAY_SLICE + RELEASE_REPLAY_GRACE).total_seconds()
+    assert max(own, units.RELEASE_REPLAY_CHECK) < units.RELEASE_REPLAY_TIMEOUT
     assert RELEASE_REPLAY_EVERY == timedelta(minutes=15)
+
+
+@pytest.mark.parametrize("after", [timedelta(minutes=45), timedelta(minutes=44, seconds=59)])
+def test_6_a_try_ends_by_its_own_clock_between_two_sessions(
+    sampled: Sampled, after: timedelta
+) -> None:
+    sampled.session(0)
+    sampled.session(1)
+    clock = Clock(at_night(sampled.days[1]))
+    real, began = job.ReleaseReplay._replay, clock.at
+
+    def slow(self, sample, session):  # noqa: ANN001, ANN202
+        found = real(self, sample, session)
+        clock.at = began + after
+        return found
+
+    sampled.patch.setattr(job.ReleaseReplay, "_replay", slow)
+    assert sampled.replayed(B, clock=clock) == 0
+    over = after == RELEASE_REPLAY_SLICE
+    assert (sampled.root / "state" / "done").exists() is not over
+    assert len([key for key in sampled.keys() if key.startswith(f"{B}/")]) == (1 if over else 2)
+    if over:
+        assert "the try's time is over" in sampled.said[-1]
+        assert sampled.replayed(B, at_night(sampled.days[1], time(21))) == 0
+        assert settled(sampled, 1).replayed == 2
+
+
+@pytest.mark.parametrize("local", [time(12), time(17, 44), time(8, 40)])
+def test_6_a_start_outside_the_night_does_nothing(sampled: Sampled, local: time) -> None:
+    sampled.session(0)
+    assert sampled.replayed(B, at_night(sampled.days[0], local)) == 0
+    assert sampled.keys() == [] and not (sampled.root / "state" / "done").exists()
+    assert "is outside 17:45 to 08:40 New York" in sampled.said[-1]
+
+
+def test_6_a_decision_that_never_returns_ends_the_program_after_its_grace(
+    sampled: Sampled,
+) -> None:
+    sampled.session(0)
+    gave_up = threading.Event()
+    # The try's 45 minutes and its grace come to a tenth of a second.
+    grace = timedelta(seconds=0.1) - RELEASE_REPLAY_SLICE
+    sampled.patch.setattr(release_replay, "RELEASE_REPLAY_GRACE", grace)
+    sampled.patch.setattr(job.ReleaseReplay, "_decisions", lambda *a: gave_up.wait(30) and None)
+    sampled.replayed(B, give_up=gave_up.set)
+    assert gave_up.is_set() and sampled.keys() == []
+
+
+@pytest.mark.parametrize(
+    ("start", "longest"),
+    [(time(20), 50 * 60), (time(8, 3), 42 * 60), (time(8, 39), 6 * 60)],
+)
+def test_6_the_program_ends_itself_by_0845_whenever_the_try_started(
+    sampled: Sampled, start: time, longest: int
+) -> None:
+    now = at_night(sampled.days[0], start)
+    ends = release_replay.until(now)
+    assert ends is not None and release_replay.longest(now, ends) == longest
+
+
+def test_6_giving_up_ends_the_process_with_1_so_the_unit_fails() -> None:
+    code = "from ithildinruntime.runtime import release_replay as r; r._give_up()"
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1 and "outlasted the try" in done.stderr
 
 
 # 7. No sample open
@@ -467,7 +766,18 @@ def test_a_sample_that_ended_with_a_verdict_to_give_keeps_its_debt(
     assert sampled.keys() == kept
 
 
-def test_an_ended_sample_a_release_differs_on_waits_and_no_later_one_runs_it_again(
+def test_a_settlement_from_before_the_last_session_does_not_answer_an_ended_sample(
+    sampled: Sampled,
+) -> None:
+    sampled.session(0)
+    sampled.replayed(B)
+    sampled.session(1)
+    sampled.end(REGISTERED_SIZE, at_night(sampled.days[1], time(17)))
+    sampled.replayed(C)
+    assert (settled(sampled).sessions, settled(sampled, 1, C).sessions) == (1, 2)
+
+
+def test_an_ended_sample_a_release_differs_on_waits_for_one_that_gives_every_order(
     sampled: Sampled,
 ) -> None:
     sampled.session(0)
@@ -475,9 +785,11 @@ def test_an_ended_sample_a_release_differs_on_waits_and_no_later_one_runs_it_aga
     changes_an_order(sampled)
     sampled.replayed(B)
     assert "its verdict waits" in sampled.channel.alarms[0].reason
-    kept = sampled.keys()
+    from ithildinruntime.monitoring import paper
+
+    sampled.patch.setattr(job, "emitted_by", paper.emitted_by)
     sampled.replayed(C)
-    assert sampled.keys() == kept and len(sampled.channel.alarms) == 1
+    assert settled(sampled, release=C).orders == 2 and len(sampled.channel.alarms) == 1
 
 
 def test_the_causes_that_leave_a_verdict_are_the_three_sizes() -> None:
@@ -573,6 +885,27 @@ def test_a_replay_past_three_quarters_of_its_limit_pages_once_and_stops_at_the_l
     assert settled(sampled, 3, C).orders == 8
 
 
+@pytest.mark.parametrize(
+    ("spent", "pages"),
+    [(32_399, 0), (32_400, 1), (32_401, 1), (43_199, 1), (43_200, 2), (43_201, 2)],
+)
+def test_each_time_limit_holds_at_its_own_second(sampled: Sampled, spent: int, pages: int) -> None:
+    sampled.session(0)
+    sampled.session(1)
+    sampled.replayed(B, step=spent, stop=_after(sampled, 1))
+    # The next try asks what the first session took before it runs the second.
+    sampled.replayed(B)
+    assert causes(sampled) == [RELEASE_REPLAY_TIME.cause] * pages
+    assert bool([key for key in sampled.keys() if key.startswith("settled/")]) is (pages < 2)
+
+
+def _after(sampled: Sampled, sessions: int) -> threading.Event:
+    """A stop that comes once `sessions` results are stored."""
+    stop = threading.Event()
+    sampled.patch.setattr(stop, "is_set", lambda: len(sampled.keys()) >= sessions)
+    return stop
+
+
 def test_the_nights_a_session_could_not_be_read_count_toward_the_limit(sampled: Sampled) -> None:
     sampled.session(0)
     _missing_snapshot(sampled)
@@ -600,6 +933,55 @@ def test_a_page_the_channel_refused_fails_the_try_and_the_next_one_sends_it(
     assert causes(sampled) == [RELEASE_DIFFERS.cause]
     assert sampled.replayed(B, at_night(sampled.days[0], time(20, 30))) == 0
     assert len(sampled.channel.alarms) == 1
+
+
+def test_a_claim_nobody_can_read_pages_once_and_the_night_still_ends(sampled: Sampled) -> None:
+    sampled.session(0)
+    changes_an_order(sampled)
+    sampled.channel.refuse = True
+    assert sampled.replayed(B) == 1
+    sampled.channel.refuse = False
+    (claim,) = sampled.run.store_root.rglob("*release-replay*/claim.json")
+    claim.chmod(0o644)
+    claim.write_bytes(b"{}")
+    assert sampled.replayed(B, at_night(sampled.days[0], time(20, 15))) == 0
+    assert causes(sampled) == ["monitoring.claim-unread"]
+    assert (sampled.root / "state" / "done").exists()
+
+
+def test_a_page_claimed_too_lately_to_push_again_keeps_the_night_open(sampled: Sampled) -> None:
+    """A claim waits two minutes before another push, which a try can start within."""
+    sampled.session(0)
+    changes_an_order(sampled)
+    sampled.channel.refuse = True
+    assert sampled.replayed(B, at_night(sampled.days[0], time(20, 13, 30))) == 1
+    sampled.channel.refuse = False
+    assert sampled.replayed(B, at_night(sampled.days[0], time(20, 15))) == 1
+    assert not (sampled.root / "state" / "done").exists() and sampled.channel.alarms == []
+    assert sampled.replayed(B, at_night(sampled.days[0], time(20, 30))) == 0
+    assert causes(sampled) == [RELEASE_DIFFERS.cause]
+
+
+def test_a_store_that_will_not_take_the_baseline_leaves_the_comparison_standing(
+    sampled: Sampled,
+) -> None:
+    from ithildinruntime.core import DecisionResult
+    from ithildinruntime.monitoring.paper import PaperReplayStage
+
+    def full(*a: object, **named: object) -> None:
+        raise Halt("the store did not take it")
+
+    sampled.patch.setattr(PaperReplayStage, "_beside", full)
+    sampled.session(0)
+    key = result_key(
+        trading.DEPLOYMENT, sampled.days[0].isoformat(), _decided(sampled), "monitoring/replay"
+    )
+    found = decode(sampled.store.get(key), DecisionResult)
+    assert found.halt is None and [ref.key.rpartition("/")[2] for ref in found.outputs] == [
+        "replay.json"
+    ]
+    sampled.replayed(B)
+    assert record(sampled).decisions[0].end is DecisionReplay.UNRECORDED
 
 
 def test_it_writes_only_its_own_records_and_claims(sampled: Sampled) -> None:

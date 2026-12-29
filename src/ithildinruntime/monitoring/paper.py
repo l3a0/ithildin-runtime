@@ -61,7 +61,8 @@ of its `decision` entry and of each `close` entry it journaled.
 them under. A release paper takes while a sample is open has to give those same
 orders, which `monitoring/release_replay.py` checks overnight. It holds what this
 session's release gives rather than what paper sent, because a hold or a halt can
-stop an order, and a later release that changed it would then pass.
+stop an order, and a later release that changed it would then pass. A replay that a stage
+halted where paper's own did not gives no orders to compare, so its decision is kept as unread.
 
 A contract suite's orders carry the strategy `core.SUITE` and belong to no
 decision, so they are left out. An input that cannot be read, the time of the
@@ -90,6 +91,7 @@ from ithildinruntime.core import (
     EMITTED_OUTPUT,
     SUITE,
     BlobRef,
+    DecisionResult,
     JournalEntry,
     OrderIntent,
     Progress,
@@ -145,7 +147,14 @@ from .replay import (
     _verdicts,
 )
 
-__all__ = ["DecisionEmitted", "Emitted", "EmittedOrders", "PaperReplayStage", "emitted_by"]
+__all__ = [
+    "DecisionEmitted",
+    "Emitted",
+    "EmittedOrders",
+    "PaperReplayStage",
+    "emitted_by",
+    "halts_of",
+]
 
 type _Entries = Sequence[tuple[JournalEntry, Record]]
 
@@ -179,13 +188,16 @@ class Emitted(StrEnum):
 class DecisionEmitted:
     """One decision's orders as the session's own release gives them, and the caps it read.
 
-    `caps_sha256` names one of `EmittedOrders.caps`, and is `None` where no replay ran.
+    `caps_sha256` names one of `EmittedOrders.caps`, and is `None` where no replay ran. `halts`
+    holds each stage the replay halted, with its reason, so a later release's replay can tell a
+    halt of its own from one the session's release gives too.
     """
 
     decision_at: datetime
     end: Emitted
     orders: tuple[OrderIntent, ...]
     caps_sha256: str | None
+    halts: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -242,13 +254,13 @@ class _PaperComparing(_Comparing):
     def emitted(self, session: date, release: str, times: Iterable[datetime]) -> EmittedOrders:
         """What the replay of each decision in `times` emitted, once each was compared."""
         unread = Emitted.UNREAD
-        found = [self._emitted.get(at) or DecisionEmitted(at, unread, (), None) for at in times]
+        found = [self._emitted.get(at) or DecisionEmitted(at, unread, (), None, ()) for at in times]
         return EmittedOrders(session, release, tuple(self._caps.values()), tuple(found))
 
     @override
     def _early(self, at: datetime, name: str, reason: str) -> DecisionCompared:
         """A match where paper sent nothing past the halt, which the journal says."""
-        self._emitted[at] = DecisionEmitted(at, Emitted.HALTED, (), None)
+        self._emitted[at] = DecisionEmitted(at, Emitted.HALTED, (), None, ())
         stage = self._stage
         if stage.store is None or stage.account is None:
             why = (
@@ -284,7 +296,8 @@ class _PaperComparing(_Comparing):
         ours = {name: found.halt.reason for name, found in stored.items() if found.halt}
         theirs = {name: halt for name, halt in made.halts if halt is not None}
         emitted = emitted_by(replayed, at)
-        self._keep(at, made, emitted)
+        if not _halted_alone(made, stored):
+            self._keep(at, made, emitted)
         planned, sent = _orders(records, at), self._sent(shadow.entries, at, ended)
         standing = _standing(shadow.entries, at, ended, through)
         closing = {one.client_order_id for e in _closes(replayed, at).values() for one in e.orders}
@@ -356,7 +369,7 @@ class _PaperComparing(_Comparing):
         name = sha256_of(caps)
         self._caps[name] = caps
         orders = tuple(emitted.values())
-        self._emitted[at] = DecisionEmitted(at, Emitted.REPLAYED, orders, name)
+        self._emitted[at] = DecisionEmitted(at, Emitted.REPLAYED, orders, name, halts_of(made))
 
     def _ended(self, at: datetime) -> datetime:
         """The last time a record may carry and still count at the decision at `at`."""
@@ -407,6 +420,19 @@ def emitted_by(replayed: Sequence[Record], at: datetime) -> dict[str, OrderInten
     """Each order a replay emitted at `at`, by its id: one it planned and its gate passed."""
     passed = {v.client_order_id for v in _verdicts(replayed, at) if v.approved}
     return {name: one for name, one in _orders(replayed, at).items() if name in passed}
+
+
+def halts_of(made: Replayed) -> tuple[str, ...]:
+    """Each stage a replay halted, with its reason, in the order they ran."""
+    return tuple(f"{name}: {halt}" for name, halt in made.halts if halt is not None)
+
+
+def _halted_alone(made: Replayed, stored: Mapping[str, DecisionResult]) -> bool:
+    """Whether a stage halted in the replay and not in the session."""
+    return any(
+        halt is not None and (name not in stored or stored[name].halt is None)
+        for name, halt in made.halts
+    )
 
 
 def _alike(ours: str, theirs: str) -> bool:

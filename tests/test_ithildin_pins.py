@@ -1102,6 +1102,7 @@ FORMATS = {
     "core/runs.py SUPERVISOR_START_FORMAT": 2,
     "core/stages.py _CLAIM_FORMAT": 1,
     "core/switch.py SWITCH_FORMAT": 1,
+    "core/release_replays.py RELEASE_REPLAY_FORMAT": 1,
     "cost/stage.py _FORMAT": 1,
     "data/stage.py _FORMAT": 5,
     "execution/brokers/faults.py DRILL_FORMAT": 4,
