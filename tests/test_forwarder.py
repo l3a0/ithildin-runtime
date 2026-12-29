@@ -12,6 +12,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import uuid
@@ -42,11 +43,16 @@ START = datetime(2026, 11, 27, 14, 0, tzinfo=UTC)
 STALL = Kind("test.stall", "Alarms of the supervisor and the commands", "A stall")
 
 
-def line(component: str, reason: str, kind: Kind = STALL) -> str:
-    """The line `LogAlerts` writes for one alarm, as a worker would write it."""
+def written(component: str, reason: str, kind: Kind = STALL) -> list[str]:
+    """The lines `LogAlerts` writes for one alarm: one, and a second where its reason is cut."""
     stream = io.StringIO()
     LogAlerts(component, stream).alarm(kind(reason))
-    return stream.getvalue().rstrip("\n")
+    return stream.getvalue().removesuffix("\n").split("\n")
+
+
+def line(component: str, reason: str, kind: Kind = STALL) -> str:
+    """The `ALARM` line `LogAlerts` writes for one alarm, as a worker would write it."""
+    return written(component, reason, kind)[0]
 
 
 class Journal:
@@ -290,6 +296,7 @@ def test_journalctl_is_asked_to_follow_this_boot_from_the_cursor() -> None:
         "--no-tail",
         "--no-pager",
         "--boot",
+        "_TRANSPORT=stdout",
         "--directory=/var/log/journal",
         "--after-cursor=s=1",
     ]
@@ -664,19 +671,24 @@ def test_any_other_units_entry_with_no_text_pages_nothing(settings_file, unit) -
 
 def test_a_reason_of_any_length_sends_the_page_a_short_one_does(settings_file) -> None:
     journal, topic = Journal(), Topic()
+    counts = []
     for number, reason in enumerate(("x", "x" * 4_096, "é" * 100_000)):
         # Each of a cause of its own, so no page is held as a repeat.
         kind = Kind(f"test.long{number}", STALL.section, "A stall", step="Pull the kill switch")
-        written = line("execution", reason, kind)
-        assert len(written.encode()) < LINE_MAX, "journald keeps the line whole"
-        journal.add("ithildin-execution@1.service", written)
+        lines = written("execution", reason, kind)
+        assert len(lines[0].encode()) < LINE_MAX, "journald keeps the line whole"
+        counts.append(len(lines))
+        for one in lines:
+            journal.add("ithildin-execution@1.service", one)
     forwarder(settings_file, journal, topic).run()
+    # The whole alarm that follows a cut one pages nothing of its own.
+    assert counts == [1, 1, 2]
     assert len(topic.bodies) == 3 and len(set(topic.bodies)) == 1
     assert topic.bodies[0].startswith("shadow execution: A stall. Pull the kill switch\n")
 
 
 def test_a_line_journald_split_still_pages(settings_file) -> None:
-    # Only a cause this long passes the bound, since the reason alone is cut.
+    # Only a cause this long is written past the bound, since the reason alone is cut.
     whole = line("data", "a stall", Kind("t." + "x" * 60_000, STALL.section, "A stall"))
     assert len(whole) > LINE_MAX
     journal, topic = Journal(), Topic()
@@ -685,6 +697,46 @@ def test_a_line_journald_split_still_pages(settings_file) -> None:
     forwarder(settings_file, journal, topic).run()
     (body,) = topic.bodies
     assert body.startswith("shadow data: A line of a runtime unit that the forwarder cannot read\n")
+
+
+@pytest.mark.parametrize(
+    "poison",
+    [
+        "ALARM data " + "[" * 47_000,
+        *(
+            Kind("t.x", STALL.section, **{"row": "A stall", "first": "true", field: "\udc80"})(
+                "a stall"
+            ).line("data")
+            for field in ("row", "first", "step")
+        ),
+    ],
+)
+def test_a_line_that_would_end_the_forwarder_pages(settings_file, poison) -> None:
+    journal, topic = Journal(), Topic()
+    journal.add("ithildin-data.service", poison)
+    journal.add("ithildin-alpha.service", line("alpha", "a stall"))
+    forwarder(settings_file, journal, topic).run()
+    assert [body.split("\n")[0] for body in topic.bodies] == [
+        "shadow data: A line of a runtime unit that the forwarder cannot read",
+        "shadow alpha: A stall",
+    ]
+
+
+def test_a_forwarder_that_cannot_write_its_own_line_still_pages(settings_file) -> None:
+    def refuses(alarm: Alarm) -> None:
+        raise OSError("standard error is closed")
+
+    journal, topic = Journal(), Topic()
+    journal.add("ithildin-data.service", None)
+    made = forwarder(settings_file, journal, topic)
+    made._record = refuses
+    made.run()
+    assert len(topic.bodies) == 1
+
+
+def test_the_forwarders_own_line_is_bounded_as_any_other(capsys) -> None:
+    entry._forwarder_line(STALL("x" * 100_000))
+    assert capsys.readouterr().err.split("\n")[:2] == written("forwarder", "x" * 100_000)
 
 
 def test_the_hosts_journal_keeps_the_longest_alarm_line_whole() -> None:
@@ -704,6 +756,25 @@ _JOURNAL = Path("/run/systemd/journal/stdout").exists() and shutil.which("system
 )
 def test_the_real_journal_hands_over_a_long_alarm_whole(settings_file) -> None:
     mark = f"ithildin-test-{uuid.uuid4().hex}"
+
+    def read(until: str, *drop: str) -> list[str | None]:
+        # The forwarder's own arguments, on this test's entries alone.
+        reader = Journalctl()
+        args = [one for one in reader.arguments(None) if one not in drop]
+        reader.arguments = lambda after: ["timeout", "60", *args, f"SYSLOG_IDENTIFIER={mark}"]
+        found: list[str | None] = []
+        for one in reader.entries(None):
+            found.append(one.message)
+            if one.message == until:
+                break
+        return found
+
+    # An entry sent to journald's own socket, which bounds no field at `LineMax`. It is in the
+    # journal before the lines below, and the forwarder's own read leaves it out.
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as journald:
+        native = f"SYSLOG_IDENTIFIER={mark}\nMESSAGE=sent to the socket\n"
+        journald.sendto(native.encode(), "/run/systemd/journal/socket")
+    assert read("sent to the socket", "_TRANSPORT=stdout") == ["sent to the socket"]
     # The longest line the platform writes, one with a control character, which journalctl gives
     # as its bytes, and one no bound held, which journald splits.
     sent = [
@@ -712,7 +783,7 @@ def test_the_real_journal_hands_over_a_long_alarm_whole(settings_file) -> None:
         f"ALARM data {'x' * LINE_MAX}",
         "the last line",
     ]
-    assert len(sent[0].encode()) > LINE_BYTES - 10 and "\x7f" in sent[1]
+    assert len(sent[0].encode()) > LINE_BYTES - 2 and "\x7f" in sent[1]
     subprocess.run(
         ["systemd-cat", f"--identifier={mark}"],
         input="".join(f"{one}\n" for one in sent).encode(),
@@ -720,23 +791,11 @@ def test_the_real_journal_hands_over_a_long_alarm_whole(settings_file) -> None:
         timeout=30,
     )
 
-    def read(*drop: str) -> list[str | None]:
-        # The forwarder's own arguments, on this test's lines alone.
-        reader = Journalctl()
-        args = [one for one in reader.arguments(None) if one not in drop]
-        reader.arguments = lambda after: ["timeout", "60", *args, f"SYSLOG_IDENTIFIER={mark}"]
-        found: list[str | None] = []
-        for one in reader.entries(None):
-            found.append(one.message)
-            if one.message == sent[-1]:
-                break
-        return found
-
-    got = read()
+    got = read(sent[-1])
     assert got[:2] == sent[:2]
     assert got[2] == sent[2][:LINE_MAX] and got[3] == sent[2][LINE_MAX:]
     # Without `--all` the same entries come with no text, which is the fault #977 names.
-    assert read("--all")[:3] == [None, None, None]
+    assert read(sent[-1], "--all")[:3] == [None, None, None]
     journal, topic = Journal(), Topic()
     journal.add("ithildin-data.service", got[0])
     forwarder(settings_file, journal, topic).run()

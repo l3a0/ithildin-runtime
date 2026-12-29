@@ -8,14 +8,22 @@ live. So every other process writes its alarm to standard error, which the
 host's journal keeps under its unit, and `runtime.forwarder` on the host reads
 those lines and pages each.
 
-1. **An alarm is one line.** `core.Alarm.line` writes it: `ALARM`, the
+1. **An alarm is one `ALARM` line.** `core.Alarm.line` writes it: `ALARM`, the
    component, and the alarm as one JSON object, with each line break in it
    turned into a space.
-2. **A line is at most `LINE_BYTES` long.** journald splits a longer one than
-   its `LineMax` into several entries, and none of them reads as an alarm. So a
-   reason too long for the line is cut, and its last words say how many
-   characters were left out. The cause, the row and the first command stay
-   whole, so the page is the one the whole reason would have sent.
+2. **A reason too long for one journal line is cut on it.** journald splits a
+   line longer than its `LineMax` into several entries, and none of them reads
+   as an alarm. So where the line would pass `LINE_BYTES`, the middle of its
+   reason is cut out, with the number of characters cut said in its place. The
+   end stays, because a reason names the step a person takes last. The cause,
+   the row and the first command stay whole, so the page is the one the whole
+   reason would have sent. The line after it starts `WHOLE ALARM` and holds
+   the alarm whole, in as many entries as journald splits it into, so no text
+   is lost. None of them pages, unless the split falls right before an
+   `ALARM ` within the reason, which pages as a line the forwarder cannot
+   read. A line that no cut of its reason brings under
+   `LINE_BYTES` is written as it is, and the forwarder pages it as one it
+   cannot read.
 3. **A line that cannot be written raises.** The caller then knows the alarm
    went nowhere, as it would from a channel that refused it.
 4. **`heartbeat` sends nothing.** Only monitoring pings the dead-man check,
@@ -34,11 +42,14 @@ from typing import TextIO
 
 from ithildinruntime.core import Alarm
 
-__all__ = ["LINE_BYTES", "LogAlerts", "RecordedAlerts"]
+__all__ = ["LINE_BYTES", "REASON_END", "LogAlerts", "RecordedAlerts"]
 
 # The longest alarm line, in bytes, kept short of journald's default `LineMax` of 48 KiB, which
 # the host's journal settings leave as it is.
 LINE_BYTES = 40_000
+
+# The characters kept from the end of a reason that is cut.
+REASON_END = 2_000
 
 
 def _checked(alarm: object) -> Alarm:
@@ -53,24 +64,26 @@ def _size(line: str) -> int:
 
 
 def _fitted(alarm: Alarm, component: str) -> str:
-    """The alarm's line, with its reason cut where the line would pass `LINE_BYTES`."""
+    """The alarm's line, and where its reason had to be cut to fit, the whole alarm after it."""
     line = alarm.line(component)
     if _size(line) <= LINE_BYTES:
         return line
+    start, end = alarm.reason[:-REASON_END], alarm.reason[-REASON_END:]
 
     def cut(kept: int) -> str:
-        left = len(alarm.reason) - kept
-        said = f"{alarm.reason[:kept]} [cut to fit one journal line, {left} characters left out]"
+        said = f"{len(start) - kept} characters cut here to fit one journal line"
+        said = f"{start[:kept]} [{said}, and the next line holds the whole alarm] {end}"
         return replace(alarm, reason=said).line(component)
 
-    # The most characters that fit, found by trying, since JSON writes some as several bytes.
-    # Each takes at least one byte, so no more than `LINE_BYTES` of them can.
-    tries = range(min(len(alarm.reason), LINE_BYTES))
-    return cut(max(bisect_right(tries, LINE_BYTES, key=lambda kept: _size(cut(kept))) - 1, 0))
+    # The most characters of the start that fit, found by trying, since JSON writes some as
+    # several bytes. No more than `LINE_BYTES` are tried, so a huge reason is cut as fast.
+    tries = range(min(len(start), LINE_BYTES))
+    fits = bisect_right(tries, LINE_BYTES, key=lambda kept: _size(cut(kept)))
+    return f"{cut(fits - 1)}\nWHOLE {line}" if fits else line
 
 
 class LogAlerts:
-    """An `Alerts` that writes each alarm as one journal line, to standard error by default."""
+    """An `Alerts` that writes each alarm to the journal, through standard error by default."""
 
     def __init__(self, component: str, stream: TextIO | None = None) -> None:
         self._component = component

@@ -56,7 +56,8 @@ The forwarder needs four things of #202, which `07-deployment.md`'s
 
 1. Each runtime unit is named `ithildin-<component>[@<instance>].service`,
    which `RUNTIME_UNIT` reads.
-2. Each container's standard error reaches the journal under its own unit.
+2. Each container's standard error reaches the journal under its own unit,
+   through the unit's own standard output or error.
 3. A journal it reads from a mounted directory is mounted read-only, and its
    state directory is written by its own user alone. Its marker and its count
    are readable by its group, which holds monitoring's user and no other,
@@ -64,8 +65,8 @@ The forwarder needs four things of #202, which `07-deployment.md`'s
    its own user alone.
 4. The host's watchdog reads its heartbeat file as it reads each worker's.
 
-A journal that ends, or an entry it cannot read, ends the process with an
-error. Its unit restarts it from the last cursor, and its own `OnFailure`
+A journal that ends, or an entry with no cursor, with no time or not in JSON,
+ends the process with an error. Its unit restarts it from the last cursor, and its own `OnFailure`
 handler, which #202 builds, pages where the restarts run out.
 """
 
@@ -185,6 +186,11 @@ class Journalctl:
             "--no-tail",
             "--no-pager",
             "--boot",
+            # Only what a process wrote to its standard output or error, which is how every
+            # runtime unit's line comes, in entries journald keeps under its `LineMax`. An entry
+            # sent to journald's own socket can be hundreds of megabytes, and with `--all` the
+            # forwarder would load it whole.
+            "_TRANSPORT=stdout",
         ]
         # No `--unit=ithildin-*`: journalctl matches a pattern once, as it starts, against
         # the units the journal already names, so a worker whose first line comes after the
@@ -412,7 +418,12 @@ class Forwarder:
         else:
             try:
                 _, alarm = Alarm.from_line(entry.message)
-            except AlarmUnread:
+                # The page's own text, which the push sends as UTF-8.
+                f"{alarm.row}{alarm.step}{alarm.first}".encode()
+            except (AlarmUnread, RecursionError, UnicodeEncodeError):
+                # JSON nested thousands deep raises the second, and half of a character's
+                # escape the third. Either, let out, would end the forwarder at this line
+                # again after each restart.
                 alarm = self._unread(
                     entry,
                     f"a line of {entry.unit} starts ALARM and is not an alarm of this release's "

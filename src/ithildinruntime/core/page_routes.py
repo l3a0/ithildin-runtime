@@ -166,6 +166,7 @@ PAGE_ROUTES: Mapping[str, PageRoute] = MappingProxyType(
                     "adapters/alerts.py": (
                         "LINE_BYTES",
                         "LogAlerts",
+                        "REASON_END",
                         "_checked",
                         "_fitted",
                         "_size",
@@ -177,7 +178,6 @@ PAGE_ROUTES: Mapping[str, PageRoute] = MappingProxyType(
                         "_beat",
                         "_forwarder_line",
                         "_pager",
-                        "_record",
                         "forwarder_for",
                     ),
                     "runtime/forwarder.py": (

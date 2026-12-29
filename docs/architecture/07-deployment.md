@@ -102,7 +102,7 @@ flowchart TB
 The figure draws slice 1, where the environment has one VM, separate from marketlake's. Each container runs as its own unit and its own user. Every container but monitoring writes its alarm as one line to the host's journal, and the forwarder, one per host and an entry point of the same image, pages each line a runtime unit wrote, as [Alarms of the alert channel](../halts-and-drills.md#alarms-of-the-alert-channel) says. So no worker holds the push topic's address. The forwarder trusts the unit the journal records for each line, so it needs four things of the units [#202](https://github.com/l3a0/ithildin-runtime/issues/202) builds.
 
 1. Each runtime unit is named `ithildin-<component>[@<instance>].service`. A line from a unit named otherwise pages nothing.
-2. Each container's standard error reaches the journal under its own unit, which [#202](https://github.com/l3a0/ithildin-runtime/issues/202) arranges.
+2. Each container's standard error reaches the journal under its own unit, through the unit's own standard output or error, which is the only route the forwarder reads. [#202](https://github.com/l3a0/ithildin-runtime/issues/202) arranges it.
 3. A journal directory the forwarder reads from a mount is mounted read-only, and its state directory is written by its own user alone. Monitoring's user reads the forwarder's marker of a refused push and its count of pages a day there, through the forwarder's group, which holds monitoring's user and no other, and a read-only mount into monitoring's container. The directory is the forwarder's to write and its group's to enter, and the cursor stays the forwarder's alone.
 4. The host's watchdog reads the forwarder's heartbeat file as it reads each worker's.
 
