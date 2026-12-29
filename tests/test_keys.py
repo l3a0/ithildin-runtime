@@ -19,6 +19,8 @@ FIRED = datetime(2026, 11, 5, 20, 41, 0, 987654, tzinfo=UTC)
 HELD = datetime(2026, 11, 2, 20, 40, 1, 123456, tzinfo=UTC)
 SHA = "ab" * 32
 RUN = "2026-11-02"
+DAY, NIGHT = date(2026, 11, 3), date(2026, 11, 4)
+DIGEST = f"sha256:{SHA}"
 
 ROWS = [
     (core.plan_key("paper", RUN), "runs/paper/2026-11-02/plan.json"),
@@ -131,6 +133,38 @@ ROWS = [
     (core.samples_prefix("paper1"), "accounts/paper1/samples/"),
     (core.sample_opened_key("paper1", "chan-1"), "accounts/paper1/samples/chan-1/opened.json"),
     (core.sample_ended_key("paper1", "chan-1"), "accounts/paper1/samples/chan-1/ended.json"),
+    (
+        core.release_replays_prefix("paper", RUN, "chan-1"),
+        f"runs/paper/{RUN}/monitoring/replays/chan-1/",
+    ),
+    (
+        core.release_replay_prefix("paper", RUN, "chan-1", DIGEST),
+        f"runs/paper/{RUN}/monitoring/replays/chan-1/{DIGEST}/",
+    ),
+    (
+        core.session_replayed_key("paper", RUN, "chan-1", DIGEST, DAY),
+        f"runs/paper/{RUN}/monitoring/replays/chan-1/{DIGEST}/2026-11-03.json",
+    ),
+    (
+        core.session_unread_key("paper", RUN, "chan-1", DIGEST, DAY, NIGHT),
+        f"runs/paper/{RUN}/monitoring/replays/chan-1/{DIGEST}/unread/2026-11-04/2026-11-03.json",
+    ),
+    (
+        core.release_differs_prefix("paper", RUN, "chan-1"),
+        f"runs/paper/{RUN}/monitoring/replays/chan-1/differs/",
+    ),
+    (
+        core.release_differs_key("paper", RUN, "chan-1", DIGEST),
+        f"runs/paper/{RUN}/monitoring/replays/chan-1/differs/{DIGEST}.json",
+    ),
+    (
+        core.replays_settled_prefix("paper", RUN, "chan-1"),
+        f"runs/paper/{RUN}/monitoring/replays/chan-1/settled/",
+    ),
+    (
+        core.replay_settled_key("paper", RUN, "chan-1", DAY, DIGEST),
+        f"runs/paper/{RUN}/monitoring/replays/chan-1/settled/2026-11-03/{DIGEST}.json",
+    ),
     (core.release_key("paper1", SHA), f"accounts/paper1/releases/{SHA}.json"),
     (
         core.ping_entry_key("paper", RUN, AT),

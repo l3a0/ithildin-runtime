@@ -1,5 +1,5 @@
 """The VM's provisioning step: settings, credentials, pin, firewall, hook, install, clock, abandon,
-layer, ship, ended.
+layer, ship, ended, release-replay.
 
 The units under host/<environment>/systemd run each command as root on a VM in AWS,
 never on CI's one machine, whose units check writes its own stand-ins. Like
@@ -117,6 +117,15 @@ SHA-256, and installs them with item 6.
    VM's own role reads them, so execution's role gains no grant. A read that fails leaves the
    last list standing, because an ended VM never comes back. Once none has succeeded for
    `ENDED_LIMIT` seconds it ends with 1, which pages, and systemd starts it again.
+12. `release-replay`, which paper's `ithildin-release-replay.service` runs first at each start
+   of the night, picks the release the overnight replay runs on. It reads the pin alone, never
+   the day's plan, because a release promoted after the session is the one that owes the
+   replay. It admits the digest by the same records, and checks its attestation and its Ubuntu
+   release as `pin` does unless its own pin file already names that digest. It pulls the image
+   and writes that file, which is apart from the run's. Where the replay's `done` file says the
+   night's work under that digest is finished, it removes the file instead, and no container
+   starts. It installs no layer and removes no image, so the next session's start is the same
+   whether or not it ran.
 
 Nothing it prints names a credential, an account or an address other than a time
 server's, so no AWS answer's message is printed, only its code. Each failure ends with 1
@@ -1150,6 +1159,64 @@ def write_pin(
         install_layer(f"{IMAGE}@{digest}", digest, counts, runner)
     write_file(root / "pin" / "pin", digest + "\n", mode=0o444)
     say(f"the run starts on {digest}, from {source}, with a {record} record and its attestation")
+    return digest
+
+
+# The overnight replay's pin file and the file its container leaves once a night is done, which
+# runtime/units.py's units mount and tests/test_provision.py holds to them.
+REPLAY_PIN = "release-replay/pin"
+REPLAY_DONE = "state/ithildin-release-replay/done"
+
+
+def replay_night(now: dt.datetime) -> str:
+    """The New York date the night `now` falls in began on, which noon turns over."""
+    return (now.astimezone(ZONE) - dt.timedelta(hours=12)).date().isoformat()
+
+
+def _short_file(path: Path) -> str:
+    """A short file's text, or "" where it is missing, no plain file or not text.
+
+    The replay's container writes `done`, so root follows no link there and reads no more of
+    it than the line it should hold.
+    """
+    try:
+        held = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return ""
+    with os.fdopen(held, "rb") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            return ""
+        return file.read(200).decode("ascii", "replace").strip()
+
+
+def write_replay_pin(
+    machine: Machine, aws: Aws, runner: Run = run, root: Path | None = None
+) -> str:
+    """Pick the release the overnight replay runs on, or remove its pin where the night is done."""
+    root = root or RUN
+    path = root / REPLAY_PIN
+    try:
+        pin = aws.get_object(machine.bucket, "release/pin.json")
+    except Failed as error:
+        raise Unread(f"release pin missing or unreadable: {error.args[0]}") from None
+    if pin is None:
+        raise Unread("release pin missing or unreadable: the bucket holds no pin")
+    digest = _digest_in(pin, "release/pin.json", "digest")
+    if _short_file(root / REPLAY_DONE) == f"{replay_night(aws.clock())} {digest}":
+        path.unlink(missing_ok=True)
+        say(f"tonight's replay under {digest} is done, so no container starts")
+        return ""
+    record = recorded(machine, aws, digest)
+    known = _short_file(path) == digest
+    if not known:
+        # An older digest's file must not start a container where a check below fails.
+        path.unlink(missing_ok=True)
+        verify(digest, runner)
+    pull(digest, runner, aws.pause)
+    if not known:
+        same_release(digest, runner)
+        write_file(path, digest + "\n", mode=0o444)
+    say(f"the overnight replay runs on {digest}, from the pin, with a {record} record")
     return digest
 
 
@@ -2488,6 +2555,7 @@ def main(
             "layer",
             "ship",
             "ended",
+            "release-replay",
         ),
     )
     parser.add_argument("host", nargs="?", type=Path, help="install: the folder holding host/")
@@ -2557,6 +2625,8 @@ def main(
             say("wrote each process's credential")
         elif command == "pin":
             write_pin(machine, aws, runner, counts=vm_counts())
+        elif command == "release-replay":
+            write_replay_pin(machine, aws, runner)
         else:
             digest, source, _ = checked(machine, aws, runner)
             # A new VM that cannot install the release it would run never enters service.

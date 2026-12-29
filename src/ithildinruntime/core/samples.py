@@ -38,7 +38,11 @@ from .ports import BlobStore
 from .storage import BlobMissing, StoreError
 
 __all__ = [
+    "LONGEST_SPAN",
+    "MOST_TRADES",
+    "REGISTERED_SIZE",
     "SAMPLE_FORMAT",
+    "VERDICT_ENDS",
     "OpenSample",
     "SampleEnded",
     "SampleNeverOpened",
@@ -48,6 +52,13 @@ __all__ = [
 ]
 
 SAMPLE_FORMAT = 1
+
+# The ends that leave a sample with a verdict to give, by the cause its `sample_ended` entry
+# carries: it reached its registered size, its most trades or its longest span.
+REGISTERED_SIZE = "registered_size"
+MOST_TRADES = "most_trades"
+LONGEST_SPAN = "longest_span"
+VERDICT_ENDS = frozenset({REGISTERED_SIZE, MOST_TRADES, LONGEST_SPAN})
 
 
 @dataclass(frozen=True)

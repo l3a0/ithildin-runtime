@@ -1,0 +1,15 @@
+[Unit]
+Description=ithildin: replay an open sample's sessions under paper's newest release
+Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md
+Requires=ithildin-settings.service ithildin-firewall.service docker.service
+Wants=ithildin-credentials.service
+After=ithildin-settings.service ithildin-firewall.service docker.service ithildin-credentials.service
+OnFailure=ithildin-alarm@%n.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=3060s
+ExecStartPre=-/usr/bin/docker rm --force ithildin-release-replay
+ExecStart=/usr/bin/timeout 600 /usr/bin/python3 /usr/lib/ithildin/ithildin_provision.py release-replay
+ExecStart=/bin/sh -c '[ -s /run/ithildin/release-replay/pin ] || exit 0; d=$$(/usr/bin/timeout 10 /usr/bin/python3 /usr/lib/ithildin/ithildin_host.py digest /run/ithildin/release-replay/pin) || { echo "ithildin: no one sha256 digest was read from /run/ithildin/release-replay/pin in time" >&2; exit 2; }; exec /usr/bin/docker run --name ithildin-release-replay --rm --init --pull never --log-driver none --user 60108:60108 --group-add "60109" --cap-drop ALL --security-opt no-new-privileges --read-only --network bridge --ipc private --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m --env HOME=/tmp --env ITHILDIN_SETTINGS=/run/ithildin/own/settings.toml --mount type=bind,source=/run/ithildin/own/monitoring,target=/run/ithildin/own,readonly --mount type=bind,source=/run/ithildin/forwarder,target=/run/ithildin/forwarder,readonly --mount type=bind,source=/run/ithildin/release-replay,target=/run/ithildin/pin,readonly --mount type=bind,source=/run/ithildin/state/ithildin-release-replay,target=/run/ithildin/state "ghcr.io/l3a0/ithildin-runtime@$$d" ithildin-release-replay'
+ExecStopPost=-/usr/bin/docker rm --force ithildin-release-replay

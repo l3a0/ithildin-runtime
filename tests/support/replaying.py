@@ -262,8 +262,12 @@ class Replaying:
         assert set(calls.counts.values()) == {1}
         return at
 
-    def compare(self, at: datetime, replayer: Callable | None = None) -> ReplayResult:
-        """Run the comparison's stage at `at`, its session's one decision, and read its result."""
+    def compare(
+        self, at: datetime, replayer: Callable | None = None, stored: bool = False
+    ) -> ReplayResult:
+        """Run the comparison's stage at `at`, its session's one decision, and read its result.
+
+        `stored` stores the stage's own result too, as the receive loop does."""
         made = (
             partial(PaperReplayStage, ran={at: tuple(s.name for s in self.table.strategies)})
             if self.mode is Mode.PAPER
@@ -291,6 +295,8 @@ class Replaying:
         )
         result = stage(_At(at), lambda: None)
         assert result.halt is None, result.halt.reason
+        if stored:
+            self.made.storage.put_result(result_key(DEPLOYMENT, RUN, at, REPLAY_STAGE), result)
         key = output_key(DEPLOYMENT, RUN, at, REPLAY_STAGE, REPLAY_OUTPUT)
         (found,) = decode_output(self.made.store.get(key), ReplayResult).entries
         return found

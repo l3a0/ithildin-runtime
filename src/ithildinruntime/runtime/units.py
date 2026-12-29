@@ -82,7 +82,9 @@ writes, so the timers, the restart caps and the mounts have one source.
    shutdown, and journald's settings, `JOURNAL_SETTINGS`, which bound the host's
    journal as the shipper's buffer. And it gets the reader of the VMs the
    Auto Scaling group has ended, which runs that script's `ended` as root from
-   boot to shutdown and keeps execution's list of them.
+   boot to shutdown and keeps execution's list of them. On paper alone, the
+   overnight replay's unit runs that script's `release-replay` before its
+   container.
    The pin check is part of `ithildin.target`, and the supervisor's and the
    forwarder's units require it, so a run starts on a checked pin and keeps it
    until the stop. CI's one machine has none of them, because its units check
@@ -118,6 +120,11 @@ from .deployment import (
     AFTER_SWEEP_FIRST,
     AFTER_SWEEP_LAST,
     ENVIRONMENTS,
+    RELEASE_REPLAY_EVERY,
+    RELEASE_REPLAY_FIRST,
+    RELEASE_REPLAY_GRACE,
+    RELEASE_REPLAY_LAST,
+    RELEASE_REPLAY_SLICE,
     SESSION_STOP,
     SESSION_TIMER,
     WORKERS,
@@ -1279,6 +1286,93 @@ def _after_sweep(place: Environment) -> dict[str, str]:
     }
 
 
+# The folder of the pin the overnight replay runs on, apart from `_PIN`, which the run's stop
+# leaves naming the session's release. Root writes it, and host/ithildin_provision.py says when.
+_REPLAY_PIN = f"{RUN}/release-replay"
+# The replay's own folder, monitoring's to write: its page count, its replay folder and `done`.
+_REPLAY_STATE = f"{_STATE}/ithildin-release-replay"
+# How long the replay's pin check may take before its try ends for the next one, and how long
+# systemd lets each command of a try run. The program ends itself by the clock 1 minute sooner, so
+# the second ends only what it cannot, such as a call to Docker that never returns.
+RELEASE_REPLAY_CHECK = 600
+RELEASE_REPLAY_TIMEOUT = round((RELEASE_REPLAY_SLICE + RELEASE_REPLAY_GRACE).total_seconds() + 60)
+
+
+def release_replay_calendar() -> tuple[str, ...]:
+    """The timer's calendar: every 15 minutes of each night, 17:45 to 07:45 New York.
+
+    Every night counts, a weekend's included, since a release can reach paper on any of them.
+    """
+    first, last = RELEASE_REPLAY_FIRST.local, RELEASE_REPLAY_LAST.local
+    every = RELEASE_REPLAY_EVERY.seconds // 60
+    start, end = first.hour * 60 + first.minute, last.hour * 60 + last.minute + 24 * 60
+    hours: dict[int, list[int]] = {}
+    for minute in range(start, end + 1, every):
+        hours.setdefault(minute // 60 % 24, []).append(minute % 60)
+    return tuple(
+        f"*-*-* {hour:02d}:{','.join(f'{m:02d}' for m in held)}:00 America/New_York"
+        for hour, held in sorted(hours.items())
+    )
+
+
+def _release_replay(place: Environment) -> dict[str, str]:
+    """The overnight replay's timer and service: the pin's check, then one container, a oneshot.
+
+    The check runs as root and writes the replay's own pin file, or removes it where the night's
+    work under that release is done, and the container starts only while that file stands. The
+    container is monitoring's: its user, its credential, its settings and its groups. systemd
+    never starts a oneshot whose last start still runs, so no two tries overlap.
+    """
+    own = next(box for box in _containers(place) if box.component == "monitoring")
+    kept = tuple(
+        mount
+        for mount in own.mounts
+        if not mount.target.startswith((BEATS, _RELEASE, _STOPS, _STATE, _PIN))
+    )
+    box = replace(
+        own,
+        templated=False,
+        image_file=f"{_REPLAY_PIN}/pin",
+        mounts=(
+            *kept,
+            _Mount(_REPLAY_PIN, _PIN),
+            _Mount(_REPLAY_STATE, _STATE, writes=True),
+        ),
+        beats=False,
+        program="ithildin-release-replay",
+        name="ithildin-release-replay",
+        switch=False,
+    )
+    ordered = "ithildin-settings.service ithildin-firewall.service docker.service"
+    service = "\n".join(
+        [
+            "[Unit]",
+            "Description=ithildin: replay an open sample's sessions under paper's newest release",
+            f"Documentation={_DOCS}",
+            f"Requires={ordered}",
+            "Wants=ithildin-credentials.service",
+            f"After={ordered} ithildin-credentials.service",
+            _ALARM,
+            "",
+            "[Service]",
+            "Type=oneshot",
+            f"TimeoutStartSec={RELEASE_REPLAY_TIMEOUT}s",
+            f"ExecStartPre=-{_DOCKER} rm --force {box.container}",
+            f"ExecStart=/usr/bin/timeout {RELEASE_REPLAY_CHECK} {_PROVISION} release-replay",
+            f"ExecStart=/bin/sh -c '[ -s {_REPLAY_PIN}/pin ] || exit 0; {_docker_run(place, box)}'",
+            f"ExecStopPost=-{_DOCKER} rm --force {box.container}",
+        ]
+    )
+    return {
+        "ithildin-release-replay.timer": _timer(
+            "replay an open sample's sessions under paper's newest release, overnight",
+            release_replay_calendar(),
+            "ithildin-release-replay.service",
+        ),
+        "ithildin-release-replay.service": service + "\n",
+    }
+
+
 # How long systemd lets each provisioning step run before it kills it, past the step's own
 # worst case, which tests/test_provision.py works out from host/ithildin_provision.py's
 # tries and timeouts.
@@ -1504,6 +1598,12 @@ def _tmpfiles(place: Environment) -> str:
             f"d {_OWN}/shipper 0700 {user('shipper')} -",
             f"d {_SHIPPER} 0700 {user('shipper')} -",
         ]
+        if place.mode is Mode.PAPER:
+            lines += [
+                # The overnight replay's own pin, root's to write, and its own state folder.
+                f"d {_REPLAY_PIN} 0755 root root -",
+                f"d {_REPLAY_STATE} 0700 {user('monitoring')} -",
+            ]
     if place.machine is not None:
         # Every container's user writes the folder and the pipes, whichever user made a file.
         users = ",".join(f"u:{uid}:rwx" for name, uid in USERS.items() if name != "forwarder")
@@ -1727,6 +1827,8 @@ def host_files(place: Environment) -> dict[str, str]:
         files["machine.toml"] = _machine(place)
         if place.mode is Mode.SHADOW:
             files.update({f"systemd/{name}": text for name, text in _after_sweep(place).items()})
+        if place.mode is Mode.PAPER:
+            files.update({f"systemd/{name}": text for name, text in _release_replay(place).items()})
     elif place.layered:
         files["systemd/ithildin-pin.service"] = _pin_stand_in(place)
     if place.layered:

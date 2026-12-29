@@ -57,8 +57,8 @@ APART = {
     "execution/runner.py": {"Runner", "_CONTAINER", "_INVOCATION", "_VM", "_missing"},
     "monitoring/alarms.py": {
         "CHECKPOINT_WRONG", "CLAIM_UNREAD", "DIFFERS_ENTRY", "JOURNAL_MOVED",
-        "JOURNAL_MOVED_ENTRY", "PAPER_DIFFERS", "STEPS", "SWITCH_LATE", "SWITCH_UNREAD",
-        "_CHECKPOINT_ROW", "_MONITORING", "_ORDERS", "_SAMPLES", "_STORAGE",
+        "JOURNAL_MOVED_ENTRY", "PAPER_DIFFERS", "RELEASE_DIFFERS", "STEPS", "SWITCH_LATE",
+        "SWITCH_UNREAD", "_CHECKPOINT_ROW", "_MONITORING", "_ORDERS", "_SAMPLES", "_STORAGE",
     },
     "monitoring/ping.py": {"unreadable"},
     "runtime/alarms.py": {"_CHANNEL"},

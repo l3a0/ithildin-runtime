@@ -1,0 +1,25 @@
+[Unit]
+Description=ithildin: replay an open sample's sessions under paper's newest release, overnight
+Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md
+
+[Timer]
+OnCalendar=*-*-* 00:00,15,30,45:00 America/New_York
+OnCalendar=*-*-* 01:00,15,30,45:00 America/New_York
+OnCalendar=*-*-* 02:00,15,30,45:00 America/New_York
+OnCalendar=*-*-* 03:00,15,30,45:00 America/New_York
+OnCalendar=*-*-* 04:00,15,30,45:00 America/New_York
+OnCalendar=*-*-* 05:00,15,30,45:00 America/New_York
+OnCalendar=*-*-* 06:00,15,30,45:00 America/New_York
+OnCalendar=*-*-* 07:00,15,30,45:00 America/New_York
+OnCalendar=*-*-* 17:45:00 America/New_York
+OnCalendar=*-*-* 18:00,15,30,45:00 America/New_York
+OnCalendar=*-*-* 19:00,15,30,45:00 America/New_York
+OnCalendar=*-*-* 20:00,15,30,45:00 America/New_York
+OnCalendar=*-*-* 21:00,15,30,45:00 America/New_York
+OnCalendar=*-*-* 22:00,15,30,45:00 America/New_York
+OnCalendar=*-*-* 23:00,15,30,45:00 America/New_York
+AccuracySec=1s
+Unit=ithildin-release-replay.service
+
+[Install]
+WantedBy=timers.target

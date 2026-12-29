@@ -42,6 +42,7 @@ __all__ = [
     "RETIRE_MISSED",
     "RETIRE_REACHED",
     "RETIRE_UNMEASURED",
+    "RELEASE_UNREPLAYED",
     "SAMPLE_ENDED",
     "SAMPLE_RECORDS",
     "START_UNRECORDED",
@@ -243,6 +244,12 @@ REGISTRATION_MISSING = Kind(
     _HELD_STEP,
 )
 SAMPLE_ENDED = Kind("supervisor.sample-ended", _SAMPLES, "A strategy's registered sample ended")
+# Nothing else says the overnight job never ran, since a timer that is off or missing fails nothing.
+RELEASE_UNREPLAYED = Kind(
+    "supervisor.release-unreplayed",
+    _SAMPLES,
+    "Paper runs a release that no overnight replay has run an open sample on",
+)
 SAMPLE_RECORDS = Kind(
     "supervisor.sample-records",
     _SAMPLES,

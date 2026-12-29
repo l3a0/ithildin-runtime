@@ -90,7 +90,15 @@ __all__ = [
     "read_heartbeat_time",
     "read_order_id",
     "read_result_key",
+    "release_differs_key",
+    "release_differs_prefix",
     "release_key",
+    "release_replay_prefix",
+    "release_replays_prefix",
+    "replay_settled_key",
+    "replays_settled_prefix",
+    "session_replayed_key",
+    "session_unread_key",
     "release_pin_key",
     "strategies_prefix",
     "suite_clock_key",
@@ -699,10 +707,14 @@ def samples_prefix(account: str) -> str:
     return f"accounts/{_name(account, 'account')}/samples/"
 
 
-def _sample_prefix(account: str, registration: str) -> str:
+def _sample_name(registration: str) -> str:
     if not is_registration_name(registration):
         raise ValueError(f"registration {registration!r} cannot be part of a key")
-    return f"{samples_prefix(account)}{registration}/"
+    return registration
+
+
+def _sample_prefix(account: str, registration: str) -> str:
+    return f"{samples_prefix(account)}{_sample_name(registration)}/"
 
 
 def sample_opened_key(account: str, registration: str) -> str:
@@ -737,6 +749,51 @@ def pages_prefix(deployment: str, run: str) -> str:
 
 def page_claim_key(deployment: str, run: str, page: str) -> str:
     return f"{pages_prefix(deployment, run)}{_name(page, 'page')}/claim.json"
+
+
+def release_replays_prefix(deployment: str, run: str, registration: str) -> str:
+    """The folder of a sample's replays, under the run of its first session."""
+    return f"{_run_prefix(deployment, run)}/monitoring/replays/{_sample_name(registration)}/"
+
+
+def release_replay_prefix(deployment: str, run: str, registration: str, release: str) -> str:
+    """Every session's result of one release's replay of a sample."""
+    return f"{release_replays_prefix(deployment, run, registration)}{_digest(release)}/"
+
+
+def session_replayed_key(
+    deployment: str, run: str, registration: str, release: str, session: date
+) -> str:
+    prefix = release_replay_prefix(deployment, run, registration, release)
+    return f"{prefix}{session.isoformat()}.json"
+
+
+def session_unread_key(
+    deployment: str, run: str, registration: str, release: str, session: date, night: date
+) -> str:
+    """A session's result that `night` could not read, so the next night runs it again."""
+    prefix = release_replay_prefix(deployment, run, registration, release)
+    return f"{prefix}unread/{night.isoformat()}/{session.isoformat()}.json"
+
+
+def release_differs_prefix(deployment: str, run: str, registration: str) -> str:
+    return f"{release_replays_prefix(deployment, run, registration)}differs/"
+
+
+def release_differs_key(deployment: str, run: str, registration: str, release: str) -> str:
+    return f"{release_differs_prefix(deployment, run, registration)}{_digest(release)}.json"
+
+
+def replays_settled_prefix(deployment: str, run: str, registration: str) -> str:
+    """The folder that says which release settled a sample, by the last session it covers."""
+    return f"{release_replays_prefix(deployment, run, registration)}settled/"
+
+
+def replay_settled_key(
+    deployment: str, run: str, registration: str, through: date, release: str
+) -> str:
+    prefix = replays_settled_prefix(deployment, run, registration)
+    return f"{prefix}{through.isoformat()}/{_digest(release)}.json"
 
 
 def ping_entry_key(deployment: str, run: str, at: datetime) -> str:

@@ -108,6 +108,12 @@ __all__ = [
     "GROUP_LIMIT",
     "IMAGE",
     "PLANNING_LEVEL",
+    "RELEASE_REPLAY_EVERY",
+    "RELEASE_REPLAY_FIRST",
+    "RELEASE_REPLAY_GRACE",
+    "RELEASE_REPLAY_LAST",
+    "RELEASE_REPLAY_SLICE",
+    "RELEASE_REPLAY_STOP",
     "SESSION_READY_MARGIN",
     "SESSION_STOP",
     "SESSION_TIMER",
@@ -160,6 +166,21 @@ AFTER_SWEEP_FIRST = ExchangeTime(time(18, 40))
 AFTER_SWEEP_LAST = ExchangeTime(time(21, 40))
 # How often the timer tries, which is also how long one try may take before the next.
 AFTER_SWEEP_EVERY = timedelta(minutes=10)
+# On paper, when a newer release's replay of an open sample's sessions first starts, on the
+# exchange's clock. It is `SESSION_STOP` and the 780 seconds `ithildin-stop.service` may take,
+# so the replay never runs beside a session's workers.
+RELEASE_REPLAY_FIRST = ExchangeTime(time(17, 45))
+# The last start of the night, and how often it starts.
+# A promotion lands from 18:00 in winter and 19:00 in summer, so a release waits minutes.
+RELEASE_REPLAY_LAST = ExchangeTime(time(7, 45))
+RELEASE_REPLAY_EVERY = timedelta(minutes=15)
+# When a try ends between two decisions, and how long after its end the program ends itself where
+# one decision never returns. That is by 08:45, whenever the try started, which leaves 15 minutes
+# before the next session's 09:00 start.
+RELEASE_REPLAY_STOP = ExchangeTime(time(8, 40))
+RELEASE_REPLAY_GRACE = timedelta(minutes=5)
+# How long one try replays before it ends for the next to go on, under the pin that then stands.
+RELEASE_REPLAY_SLICE = timedelta(minutes=45)
 # The repository every environment on AWS pulls the release's image from, by digest.
 IMAGE = "ghcr.io/l3a0/ithildin-runtime"
 # The exchange's zone, which both schedules below name, as healthchecks.io's check does.

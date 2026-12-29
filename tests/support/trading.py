@@ -264,6 +264,13 @@ def open_run(
     records.write_text(RECORDS)
     opened = SESSIONS.session(days[first - 1]).close
     open_simulated(Mode.BACKTEST, store, ACCOUNT, CASH, opened)
+    return handlers_over(store, storage, records, days, first, table)
+
+
+def handlers_over(
+    store: FolderStore, storage: Storage, records: Path, days: list[date], first: int, table: Table
+) -> SetUp:
+    """Every handler but execution's, over an opened account, for `RUN` as it now stands."""
     made = dict(storage=storage, deployment=DEPLOYMENT, run=RUN, release=RELEASE, table=table)
     models: dict[str, Callable] = {**cost_handlers(**made), **alpha_handlers(**made)}
     handlers = {

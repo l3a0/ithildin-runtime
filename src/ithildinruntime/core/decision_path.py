@@ -30,9 +30,9 @@ Code is compared as Python parses it, with comments, docstrings and layout left 
 nobody closes a sample by editing a comment. The rest of the platform is outside the path:
 the rest of `core`, the stage that runs the model, and the function in `alpha/models.py` that
 builds it. design.md keeps a sample open through such a change once a replay of its sessions
-shows the strategy's orders unchanged, which #918 builds. A data file a model opens, a module
-it loads by a name worked out as it runs, and the versions of Python and of each library are
-outside too, and no model opens or loads one today.
+shows the strategy's orders unchanged, which `monitoring/release_replay.py` runs. A data file
+a model opens, a module it loads by a name worked out as it runs, and the versions of Python
+and of each library are outside too, and no model opens or loads one today.
 
 Four things a daily result reads are outside as well. The calendar's own file is extended
 for each new year, which should close no sample, so a correction to a past session's row is
