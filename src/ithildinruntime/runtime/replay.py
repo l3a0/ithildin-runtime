@@ -83,7 +83,6 @@ import shutil
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from decimal import Context, localcontext
 from pathlib import Path
 from typing import Protocol
 
@@ -488,10 +487,7 @@ def _ran(
 ) -> str | None:
     """Run one stage at `at` and store its result, as the receive loop does, and give its halt."""
     try:
-        # Every stage shares this thread, while a deployment runs each kind in its own process.
-        # So a decimal context a bundle's model left changed rounds nothing in the next stage.
-        with localcontext(Context()):
-            result = handler(Item(at, name), report)
+        result = handler(Item(at, name), report)
     except Halt as halt:
         return halt.reason
     except Exception as error:

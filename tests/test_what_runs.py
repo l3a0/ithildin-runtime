@@ -287,11 +287,17 @@ def test_the_holiday_holds_no_session() -> None:
 def pulls_first(reason: str) -> None:
     """The pull, what ends it, its clear and the broker's step stand in `reason` in this order."""
     parts = [
+        "may send orders, so pull the kill switch at once with "
+        if "with no supervisor" in reason
+        else "may still send orders, so pull the kill switch at once with ",
         "`ithildin switch pull --account shadow1 --name strategies-unknown`",
-        "it ends once each unit that raised this alarm has started without it",
+        "it ends once each unit that raised this alarm has started without it and the send of "
+        "each decision already due has ended",
         clear_step("shadow1", entry.STRATEGIES_UNKNOWN_ENTRY),
-        "Where nothing did, " + NO_SITE,
+        "`stage execution/send` line names the newest decision due",
+        "The pull's output says whether anything served it. Where nothing did, " + NO_SITE,
     ]
+    assert reason.count(NO_SITE) == 1
     at = [reason.index(part) for part in parts]
     assert at == sorted(at)
 
@@ -353,8 +359,9 @@ def test_the_page_pulls_before_it_sends_a_person_to_the_broker() -> None:
     step = STRATEGIES_UNKNOWN.step
     assert step.index("Read its reason now") < step.index("pull the kill switch")
     assert step.index("pull the kill switch") < step.index("on the broker's own site")
-    # No case sends a person to the broker without the pull.
-    assert "Otherwise" not in step and "Where it says" not in step
+    assert "Then pull the kill switch at once" in step
+    assert "served it. Where nothing did, check the account's orders" in step
+    assert step.count("on the broker's own site") == 1
 
 
 def test_on_paper_the_page_gives_the_step_at_the_broker(tmp_path, boot, monkeypatch) -> None:

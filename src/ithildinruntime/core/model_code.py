@@ -21,10 +21,9 @@ reach a value by a name worked out as the code runs. `id` and `hash` are there b
 gives another number in another process. It names nothing with two leading and trailing
 underscores but `_DUNDERS`, because the others lead from any function to its globals. It takes
 `localcontext` from `decimal` and none of the names that read or set the context of the thread,
-because a thread outlives a decision and the next one would then round another way. Two
-generators that each hold a `localcontext` open can still leave it changed, even after the
-decision ends, so `alpha/stage.py` starts each model in a new context, and
-`runtime/replay.py` each stage it runs again.
+because a thread outlives a decision and the next one would then round another way. It yields
+nothing inside a `with`, because a generator that holds a `localcontext` open can close after
+another has, and leave the thread's context changed.
 
 One mistake passes here, and whoever reviews a bundle looks for it. The order of a set of
 strings differs from one process to the next, so a model that loops over one, or makes a list
@@ -116,6 +115,9 @@ WITHHELD_BUILTINS = _BY_TEXT | {
 
 _DUNDERS = frozenset({"__all__", "__init__", "__name__", "__slots__"})
 
+# What leaves a function part way, with whatever it opened still open.
+_PAUSES = (ast.Yield, ast.YieldFrom)
+
 
 def run_time_import(node: ast.AST) -> bool:
     """Whether one node of a syntax tree imports, or runs text as code, as the code runs."""
@@ -177,6 +179,10 @@ def _refused(node: ast.AST, beside: Collection[str]) -> str | None:
         return f"uses the builtin `{node.id}`, which no model may use"
     if any(name in _CLOCKS for name in _attributes(node)):
         return "reads a clock"
+    if isinstance(node, ast.With) and any(isinstance(one, _PAUSES) for one in ast.walk(node)):
+        return "pauses inside a `with`, which can leave the thread's decimal context changed"
+    if isinstance(node, ast.AsyncFunctionDef):
+        return "defines a coroutine, which no model may use"
     return None
 
 

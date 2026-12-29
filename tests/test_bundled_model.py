@@ -9,20 +9,19 @@
 
 from __future__ import annotations
 
-import gc
 import re
 import subprocess
 import sys
 import textwrap
 from dataclasses import replace
 from datetime import date, time
-from decimal import Decimal, getcontext, localcontext
+from decimal import Decimal
 from pathlib import Path
-from types import MappingProxyType, SimpleNamespace
+from types import MappingProxyType
 
 import pytest
 
-from ithildinruntime.alpha import AlphaStage, build_model
+from ithildinruntime.alpha import build_model
 from ithildinruntime.core import (
     STRATEGIES,
     ExchangeTime,
@@ -36,7 +35,6 @@ from ithildinruntime.core import (
     load_strategies,
     read_records,
     to_utc,
-    why_refused,
 )
 from ithildinruntime.execution.orders import order_type, plan_orders
 from ithildinruntime.portfolio.sizing import size
@@ -210,54 +208,6 @@ def test_a_model_s_own_halt_on_its_settings_keeps_its_words() -> None:
     )
     with pytest.raises(Halt, match="^no such band$"):
         build_model(strategy_with(a=text))
-
-
-LEAKS = {
-    "as it is built": ("sum(a * b for a, b in zip(some(4, 3), some(4, 5)))", "pass"),
-    "as it forecasts": ("pass", "sum(a * b for a, b in zip(some(4, 3), some(4, 5)))"),
-    # Closed by the garbage collector, after the decision has ended.
-    "after it ends": (
-        "self.me, self.a, self.b = self, some(4, 3), some(4, 5); next(self.a); next(self.b)",
-        "pass",
-    ),
-}
-
-
-@pytest.mark.parametrize(("built", "forecasts"), list(LEAKS.values()), ids=list(LEAKS))
-def test_a_model_that_leaves_a_decimal_context_changed_changes_no_later_decision(
-    built: str, forecasts: str
-) -> None:
-    """Two generators that close out of order leave the inner one's precision behind."""
-    text = (
-        "from decimal import Decimal, localcontext\n"
-        "def some(n, digits):\n"
-        "    with localcontext() as c:\n"
-        "        c.prec = digits\n"
-        "        for i in range(n):\n"
-        "            yield Decimal(i) / 7\n"
-        "class Made:\n"
-        "    def __init__(self, s) -> None:\n"
-        f"        {built}\n"
-        "    def forecast(self, snapshot):\n"
-        "        snapshot.seen.append(Decimal(1) / 7)\n"
-        f"        {forecasts}\n"
-        "        return snapshot\n"
-    )
-    assert why_refused(text, set()) is None
-    stage = AlphaStage.__new__(AlphaStage)
-    stage._strategy = strategy_with(a=text)
-    leaky = SimpleNamespace(forecasts=(), seen=[])
-    with localcontext():
-        build_model(stage._strategy).forecast(leaky)
-        gc.collect()
-        assert getcontext().prec != 28, "the model does leave it changed"
-    with localcontext():
-        stage._made(leaky)
-        gc.collect()
-        after = SimpleNamespace(forecasts=(), seen=[])
-        stage._strategy = strategy_with(a=text.replace(built, "pass"))
-        stage._made(after)
-    assert after.seen == [Decimal("0.1428571428571428571428571429")]
 
 
 # 3. What a load leaves

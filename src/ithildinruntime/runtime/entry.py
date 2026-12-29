@@ -186,7 +186,7 @@ from ithildinruntime.core import (
     run_part,
     run_stop_key,
 )
-from ithildinruntime.core.broker_step import NO_SITE, site_step
+from ithildinruntime.core.broker_step import NO_SITE, SEND_ENDS, SENDS_ENDED, site_step
 from ithildinruntime.core.switch import clear_step, pull_step
 from ithildinruntime.data.reference import QuoteKinds
 from ithildinruntime.data.splits import SplitRecord
@@ -1510,8 +1510,9 @@ def _pulled_first(place: Environment) -> str:
     account = place.deployment.account
     return (
         f"{pull_step(account, STRATEGIES_UNKNOWN_ENTRY)} and a reason saying it ends once each "
-        "unit that raised this alarm has started without it, and clear it then with "
-        f"{clear_step(account, STRATEGIES_UNKNOWN_ENTRY)}. The pull's output says whether "
+        f"unit that raised this alarm has started without it and {SENDS_ENDED}, and clear it "
+        f"then with {clear_step(account, STRATEGIES_UNKNOWN_ENTRY)}. {SEND_ENDS}. The pull's "
+        "output says whether "
         f"anything served it. Where nothing did, {site_step(place.mode, _CHECK_AND_CANCEL)}"
     )
 

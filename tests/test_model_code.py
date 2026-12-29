@@ -48,6 +48,9 @@ def test_each_public_model_passes(name: str) -> None:
         ("from decimal import DefaultContext", "a name of a standard module that no list"),
         ("from decimal import BasicContext", "a name of a standard module that no list"),
         ("from decimal import ExtendedContext", "a name of a standard module that no list"),
+        ("def f():\n    with localcontext():\n        yield 1", "pauses inside a `with`"),
+        ("def f(x):\n    with localcontext():\n        yield from x", "pauses inside a `with`"),
+        ("async def f():\n    return 1", "defines a coroutine"),
         # The parser gives up on these with an error of its own kind each.
         ("x = " + "-" * 100_000 + "1", "is not Python this release parses"),
         ("x" + ".a" * 50_000, "is not Python this release parses"),

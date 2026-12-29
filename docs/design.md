@@ -4576,7 +4576,7 @@ keychain, or for the broker key in AWS Systems Manager Parameter Store, and a lo
 Lives in, Read by and May do, and the broker's row states that it holds no
 withdrawal or transfer permission and how that was checked.
 
-A strategy that comes from a [bundle](#where-a-strategy-comes-from) keeps in its bundle each setting this table puts in the strategy's tracked file, and its stress moves too.
+A strategy that comes from a [bundle](#where-a-strategy-comes-from) keeps in its bundle each setting this table puts in the strategy's tracked file, and its stress moves, registrations and reference rows too.
 
 **Table:** Each setting the platform reads, where it lives, and what it may do
 
@@ -5477,7 +5477,7 @@ This section lists every decision made on the project, oldest first, one heading
 
 ### 2026-12-29
 
-1. Settled in the build of [#953](https://github.com/l3a0/ithildin-runtime/issues/953): a bad bundle, or no answer on what an account runs, halts every process, execution's kill switch included. The metric was whether any process could act on an account without knowing what it trades. Turned down: execution serving the kill switch alone, as it does where a strategy file of the image does not load, because it takes the plan's decision times from the table the bundle was to give. The price is that a person cancels at the broker's own site until the bundle is right. Governs: [Where a strategy comes from](#where-a-strategy-comes-from).
+1. Settled in the build of [#953](https://github.com/l3a0/ithildin-runtime/issues/953): a bad bundle, or no answer on what an account runs, halts every process, execution's kill switch included. The metric was whether any process could act on an account without knowing what it trades. Turned down: execution serving the kill switch alone, as it does where a strategy file of the image does not load, because it takes the plan's decision times from the table the bundle was to give. The price is that a person cancels at the broker's own site, where no process that started earlier serves a pull, until the bundle is right. Governs: [Where a strategy comes from](#where-a-strategy-comes-from).
 2. Settled in the build of [#953](https://github.com/l3a0/ithildin-runtime/issues/953): a bundle's model is compiled again at each decision, and a load leaves no module behind. The metric was whether what one decision did could change the next, which a replay would not repeat. Turned down: loading it once as a module, which would keep a model's global values between decisions and let any code in the process import it. The price is a compile of a few small files at each decision. Governs: [Where a strategy comes from](#where-a-strategy-comes-from).
 
 ## Considered and rejected
