@@ -284,11 +284,11 @@ def test_the_holiday_holds_no_session() -> None:
     assert date(2026, 12, 25) not in days and date(2026, 12, 9) in days
 
 
-def pulls_first(reason: str, ends: str) -> None:
+def pulls_first(reason: str) -> None:
     """The pull, what ends it, its clear and the broker's step stand in `reason` in this order."""
     parts = [
         "`ithildin switch pull --account shadow1 --name strategies-unknown`",
-        f"it ends once a start of this unit {ends}",
+        "it ends once each unit that raised this alarm has started without it",
         clear_step("shadow1", entry.STRATEGIES_UNKNOWN_ENTRY),
         "Where nothing did, " + NO_SITE,
     ]
@@ -320,7 +320,7 @@ def test_every_worker_halts_and_builds_no_adapter(
     (alarm,) = alarms.alarms
     assert alarm.cause == f"{STRATEGIES_UNKNOWN.cause}:{component}@shadow"
     assert "or serves a cancel or the kill switch" in alarm.reason
-    pulls_first(alarm.reason, "raises this alarm no more")
+    pulls_first(alarm.reason)
     # The answer ships in the release, so a start in this session changes nothing.
     assert "a start of this unit alone reads the same release again" in alarm.reason
     again = "The unit starts execution again on its own"
@@ -343,7 +343,7 @@ def test_the_supervisor_writes_no_plan_and_pages(
     (alarm,) = sent
     assert alarm.cause == f"{STRATEGIES_UNKNOWN.cause}:supervisor@shadow"
     assert "writes no plan and no local release file" in alarm.reason
-    pulls_first(alarm.reason, "writes the local release file again")
+    pulls_first(alarm.reason)
     assert "workers this machine released earlier" in alarm.reason.lower()
     assert "a start of this unit alone reads the same release again" in alarm.reason
 

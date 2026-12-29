@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import dataclasses
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Context, Decimal, getcontext, localcontext
 from pathlib import Path
 
 import pytest
@@ -30,6 +30,7 @@ from ithildinruntime.core import (
     BrokerUnavailable,
     CashRead,
     FillsRead,
+    Halt,
     InstrumentId,
     JournalEntry,
     Mode,
@@ -76,7 +77,7 @@ from ithildinruntime.monitoring.replay import (
     _verdicts_differ,
 )
 from ithildinruntime.runtime.execution_worker import StoredAnswers, StoredBrokers
-from ithildinruntime.runtime.replay import PAGE, _Bounded, read_by_send
+from ithildinruntime.runtime.replay import PAGE, _Bounded, _ran, read_by_send
 
 # A decision at 20:00 UTC on a Monday the market is open, and its session's close.
 AT = datetime(2026, 11, 2, 20, 0, tzinfo=UTC)
@@ -708,3 +709,15 @@ def test_the_replay_runs_the_send_stage_and_every_stage_it_reads_and_no_other() 
         "portfolio",
         "execution/send",
     }
+
+
+def test_each_stage_starts_in_a_new_decimal_context() -> None:
+    """A model an earlier stage ran can leave the thread's context changed as it is closed."""
+
+    def handler(item, report):
+        raise Halt(f"at {getcontext().prec} digits")
+
+    with localcontext(Context(prec=3)):
+        assert (
+            _ran(None, handler, "send", datetime(2026, 12, 29, tzinfo=UTC), None) == "at 28 digits"
+        )
