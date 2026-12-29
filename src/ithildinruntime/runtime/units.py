@@ -233,9 +233,8 @@ HOST_USERS: Mapping[str, int] = {"shipper": 60110}
 # Every line goes to one file. By default journald gives each regular user, such as the
 # shipper's, a file of its own, and a `journalctl --follow` over several files can skip a line
 # written to one it has just checked, which #979 reproduced. The shipper and the forwarder
-# both follow the journal, so a skipped line could be an alarm that never pages. journald
-# starts a new file each hour, and the old one takes no more lines by then, so the change of
-# file skips none.
+# both follow the journal, so a skipped line could be an alarm that never pages. docs/design.md's
+# rule on log lines says why the hourly change of file skips none.
 JOURNAL_SETTINGS: Mapping[str, str] = {
     "Storage": "persistent",
     "SplitMode": "none",

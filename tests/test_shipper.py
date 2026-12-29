@@ -404,14 +404,14 @@ def test_lines_the_reader_passed_over_are_counted_and_paged_with_the_entries_aro
         "rotation removed them first, or the reader skipped them and the journal still holds them."
         in alarm.reason
     )
-    # A second gap adds to the first, and the minute report gives the sum.
-    made.take(line(18))
-    assert made.counts.passed_over == 5
+    # A gap of one line pages too, and adds to the first, and the minute report gives the sum.
+    made.take(line(17))
+    assert made.counts.passed_over == 4 and len(alarms(told)) == 2
     made.report()
-    assert " 5 passed over unread, 0 gaps not counted," in told[-1]
+    assert " 4 passed over unread, 0 gaps not counted," in told[-1]
     # A new sequence cannot be compared with the old, so it is counted apart, and pages.
     made.take(line(1, sequence="b" * 32))
-    assert made.counts.unmeasured == 1 and made.counts.passed_over == 5
+    assert made.counts.unmeasured == 1 and made.counts.passed_over == 4
     assert alarms(told)[-1][1].cause == "shipper.behind:unmeasured"
 
 
@@ -426,7 +426,9 @@ def test_the_runbook_finds_the_passed_over_lines_by_the_entries_the_alarm_names(
     tmp_path: Path,
 ) -> None:
     text = (ROOT / "docs" / "what-a-person-runs.md").read_text()
-    (command,) = re.findall(r"sudo journalctl --output=json \S+ \| (sed .*)", text)
+    (command,) = re.findall(
+        r"sudo journalctl --output=json --output-fields=_SYSTEMD_UNIT,MESSAGE \| (sed .*)", text
+    )
     made, told, _ = shipper(tmp_path, Store())
     made.take(line(10))
     made.take(line(15))
@@ -436,7 +438,7 @@ def test_the_runbook_finds_the_passed_over_lines_by_the_entries_the_alarm_names(
     argv = shlex.split(command.replace("<first>", named[1]).replace("<last>", named[2]))
     journal = "".join(
         json.dumps({"__CURSOR": line(n).cursor, "MESSAGE": f"line {n}"}) + "\n"
-        for n in range(1, 30)
+        for n in (0xA0, *range(1, 30), 0xF0)
     )
     found = subprocess.run(argv, input=journal, capture_output=True, text=True, check=True)
     assert [json.loads(row)["MESSAGE"] for row in found.stdout.splitlines()] == [
