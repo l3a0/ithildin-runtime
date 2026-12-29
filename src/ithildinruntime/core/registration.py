@@ -51,6 +51,7 @@ __all__ = [
     "REGISTRATIONS",
     "REGISTRATION_FORMAT",
     "Registration",
+    "RegistrationFiles",
     "SampleEnd",
     "is_end_cause",
     "load_end",
@@ -574,13 +575,52 @@ def parse_registration(name: str, data: bytes) -> Registration:
     return found
 
 
-def load_registration(folder: Path, name: str) -> Registration:
+@dataclass(frozen=True)
+class RegistrationFiles:
+    """The registration files a release reads: a folder of the image's, and a bundle's beside it.
+
+    `folder` is `None` where only the bundle's are read, and `added` maps each of the bundle's
+    file names to its bytes. A name both hold reads as the folder's, and `core.read_bundle`
+    refuses a bundle that repeats one.
+    """
+
+    folder: Path | None
+    added: Mapping[str, bytes] = field(default_factory=dict)
+
+    @property
+    def name(self) -> str:
+        return "registrations" if self.folder is None else self.folder.name
+
+    def files(self) -> list[str]:
+        """The name of every file held, and none of the folder's where there is no folder."""
+        there = self.folder is not None and self.folder.exists()
+        held = [path.name for path in self.folder.iterdir()] if there else []  # type: ignore[union-attr]
+        return sorted({*held, *self.added})
+
+    def holds(self, name: str) -> bool:
+        return name in self.added or (self.folder is not None and (self.folder / name).exists())
+
+    def read(self, name: str, where: str) -> bytes:
+        """One file's bytes, or a halt that calls what it should hold `where`."""
+        ours = None if self.folder is None else self.folder / name
+        if name in self.added and (ours is None or not ours.exists()):
+            return self.added[name]
+        if ours is None:
+            raise Halt(f"{where} has no file {self.name}/{name}")
+        return _bytes(ours, where)
+
+
+def _files(held: Path | RegistrationFiles) -> RegistrationFiles:
+    return held if isinstance(held, RegistrationFiles) else RegistrationFiles(held)
+
+
+def load_registration(folder: Path | RegistrationFiles, name: str) -> Registration:
     """Read the registration `name` from its file in `folder`."""
     _named(name)
-    return parse_registration(name, _bytes(folder / f"{name}{_FILE}", f"registration {name}"))
+    return parse_registration(name, _files(folder).read(f"{name}{_FILE}", f"registration {name}"))
 
 
-def load_registrations(folder: Path) -> tuple[Registration, ...]:
+def load_registrations(folder: Path | RegistrationFiles) -> tuple[Registration, ...]:
     """Every registration of `folder`, in order of name, all judged under one batch.
 
     Two that declare different controls halt, because a later one could loosen the control
@@ -614,28 +654,26 @@ def parse_end(registration: Registration, data: bytes) -> SampleEnd:
     return end
 
 
-def load_end(folder: Path, registration: Registration) -> SampleEnd | None:
+def load_end(folder: Path | RegistrationFiles, registration: Registration) -> SampleEnd | None:
     """The end declared beside `registration`, or None where no end file stands."""
-    path = folder / f"{registration.name}{_END}"
-    if not path.exists():
+    files, name = _files(folder), f"{registration.name}{_END}"
+    if not files.holds(name):
         return None
-    return parse_end(registration, _bytes(path, f"the end of registration {registration.name}"))
+    return parse_end(registration, files.read(name, f"the end of registration {registration.name}"))
 
 
-def registration_names(folder: Path) -> tuple[str, ...]:
+def registration_names(folder: Path | RegistrationFiles) -> tuple[str, ...]:
     """Every registration `folder` holds, in order of name, and none where there is no folder.
 
     A file that is neither a registration nor the end of one beside it halts, because a
     registration with a mistyped name would otherwise go unread.
     """
-    if not folder.exists():
-        return ()
     names, ends = set(), set()
-    for path in folder.iterdir():
-        held, suffix = (ends, _END) if path.name.endswith(_END) else (names, _FILE)
-        name = path.name.removesuffix(suffix)
-        if not path.name.endswith(suffix) or not is_registration_name(name):
-            raise Halt(f"{folder.name}/{shown(path.name)} is no registration and no end of one")
+    for file in _files(folder).files():
+        held, suffix = (ends, _END) if file.endswith(_END) else (names, _FILE)
+        name = file.removesuffix(suffix)
+        if not file.endswith(suffix) or not is_registration_name(name):
+            raise Halt(f"{folder.name}/{shown(file)} is no registration and no end of one")
         held.add(name)
     if orphans := sorted(ends - names):
         raise Halt(f"{folder.name} holds the end of {orphans[0]} and no registration of that name")

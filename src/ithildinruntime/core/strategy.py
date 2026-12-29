@@ -43,7 +43,7 @@ from __future__ import annotations
 import hashlib
 import tomllib
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -56,6 +56,7 @@ from .records import InstrumentId
 
 __all__ = [
     "NO_BYTES",
+    "ModelCode",
     "STRATEGIES",
     "StrategyConfig",
     "file_hashes",
@@ -72,6 +73,20 @@ NO_BYTES = hashlib.sha256(b"").hexdigest()
 
 
 @dataclass(frozen=True)
+class ModelCode:
+    """The code of the model a bundle's strategy names, as text.
+
+    `file` is the path of the file in the bundle that holds the class, and `name` the class.
+    `files` maps the path of every model file of the bundle to its text, since one may import
+    another. Every process holds the text, and `alpha/bundled.py` alone compiles it.
+    """
+
+    file: str
+    name: str
+    files: Mapping[str, str] = field(repr=False)
+
+
+@dataclass(frozen=True)
 class StrategyConfig:
     """One strategy's tracked configuration, as its file holds it.
 
@@ -79,7 +94,8 @@ class StrategyConfig:
     `sections` maps each section's name to its settings, read-only, with
     every empty table left out at every depth. A TOML table reads as a
     read-only mapping, an array as a tuple, a float as a `Decimal`, an integer
-    as an `int`, and a datetime in UTC.
+    as an `int`, and a datetime in UTC. `code` is the model's code where the
+    strategy came from a bundle, and `None` where the image holds both.
     """
 
     name: str
@@ -87,6 +103,7 @@ class StrategyConfig:
     instruments: tuple[InstrumentId, ...]
     sections: Mapping[str, Mapping[str, object]]
     source: str
+    code: ModelCode | None = None
 
     def section(self, name: str) -> Mapping[str, object]:
         """One section's settings, halting when the file holds none or an empty one."""

@@ -282,6 +282,18 @@ def test_a_run_time_import_fails(tmp_path: Path, source: str) -> None:
     assert reasons and all("imports at run time" in r for r in reasons), reasons
 
 
+@pytest.mark.parametrize("module", ["alpha.models", "alpha.bollinger", "runtime.entry"])
+def test_only_the_loader_of_a_bundle_s_models_may_run_text(tmp_path: Path, module: str) -> None:
+    root = _tree(tmp_path)
+    _plant(root, module, "exec('x = 1')\n")
+    (reason,) = _reasons(root)
+    assert "imports at run time" in reason
+    (tmp_path / "loader").mkdir()
+    root = _tree(tmp_path / "loader")
+    _plant(root, "alpha.bundled", "exec('x = 1')\n")
+    assert _reasons(root) == []
+
+
 # Case 7: an import inside a function body.
 def test_an_import_inside_a_function_fails(tmp_path: Path) -> None:
     root = _tree(tmp_path)

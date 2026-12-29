@@ -2,9 +2,13 @@
 writes them.
 
 A file holds every route the environment's deployment's stage table needs, from
-`deployment_table` in `runtime/deployment.py`, so the queues and rules its apply makes
-are the ones its workers read. `ROUTED` names the environments that have one: every row
-of `ENVIRONMENTS` that runs on AWS, shadow and paper today. `tests/test_environment_routes.py`
+`what_runs` in `runtime/deployment.py`, so the queues and rules its apply makes
+are the ones its workers read. It also holds the rules of every id a strategy bundle may name
+a strategy by, from `listed_routes`, on every environment, so a bundle needs no apply before
+it runs and the public file never says which environment runs one.
+
+`ROUTED` names the environments that have a file: every row of `ENVIRONMENTS` that runs on
+AWS, shadow and paper today. `tests/test_environment_routes.py`
 fails when a committed file differs from what this module writes. Rewrite them all with
 
     uv run python -m tests.support.environment_routes_file
@@ -36,7 +40,7 @@ import json
 from pathlib import Path
 
 from ithildinruntime.core import EventKind, Route
-from ithildinruntime.runtime.deployment import ENVIRONMENTS, deployment_table
+from ithildinruntime.runtime.deployment import ENVIRONMENTS, listed_routes, what_runs
 from ithildinruntime.runtime.loop import QueueSettings, routes, routes_file
 
 # Every environment on AWS, whose apply makes the queues and rules its routes file lists.
@@ -87,7 +91,8 @@ def text(environment: str, committed: str | None = None) -> str:
         written = path(environment)
         committed = written.read_text() if written.exists() else '{"rules": []}'
     rules = (
-        *routes(deployment_table(place.deployment), place.deployment.name),
+        *routes(what_runs(place).table(), place.deployment.name),
+        *listed_routes(place.deployment.name),
         *kept(committed),
     )
     settings = QueueSettings(

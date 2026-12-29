@@ -20,6 +20,7 @@ __all__ = [
     "SHIPPER_BEHIND",
     "SHIPPER_LOAD",
     "SHIPPER_SUPPRESSED",
+    "STRATEGIES_UNKNOWN",
     "STRATEGY_UNLOADED",
 ]
 
@@ -43,6 +44,22 @@ STRATEGY_UNLOADED = Kind(
     step=(
         f"{READ_REASON}. Where it says workers run on with no supervisor, pull the kill switch "
         f"at once with {pull_step('<account>', 'strategy-unloaded')}"
+    ),
+)
+
+# A strategy bundle `core.read_bundle` refuses, or no answer on whether a deployment runs one,
+# so no process knows what the account trades and none serves its kill switch.
+STRATEGIES_UNKNOWN = Kind(
+    "command.strategies-unknown",
+    _SUPERVISOR,
+    "No answer on what an account runs, or a strategy bundle that is refused",
+    # `runtime.entry.STRATEGIES_UNKNOWN_ENTRY` names the entry, which a test holds equal.
+    step=(
+        f"{READ_REASON}. Then pull the kill switch at once with "
+        f"{pull_step('<account>', 'strategies-unknown')}, because a process that started earlier "
+        "may still send orders. The pull's output says whether anything served it. Where nothing "
+        "did, check the account's orders and positions on the broker's own site, and cancel "
+        f"there each order still open. {ON_SHADOW}"
     ),
 )
 

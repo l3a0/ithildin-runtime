@@ -76,7 +76,7 @@ from ithildinruntime.execution.close import on_the_close_working
 
 from . import entry, loop
 from .cost_worker import stated_costs
-from .deployment import AFTER_SWEEP_EVERY, AFTER_SWEEP_FIRST, AFTER_SWEEP_LAST
+from .deployment import AFTER_SWEEP_EVERY, AFTER_SWEEP_FIRST, AFTER_SWEEP_LAST, what_runs
 from .execution_worker import ExecutionWorker
 from .loop import Item, Table
 from .settings import Settings
@@ -315,7 +315,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     """`ithildin-after-sweep data|execution|supervisor`: one step of the try the clock falls in.
 
     It ends with 0 where the step did its work or had none to do, and names
-    which on standard error. Any error it does not expect ends it as a
+    which on standard error. It ends with 6 where nothing says what the
+    deployment runs, or its strategy bundle is refused. Any error it does not expect ends it as a
     traceback, which fails the unit and pages through its `OnFailure` handler.
     """
     args = list(sys.argv[1:] if argv is None else argv)
@@ -339,10 +340,18 @@ def run(
     if place.mode is not Mode.SHADOW:
         _say(component, f"{place.mode.value} fills at the close itself, so nothing runs")
         return 0
+    try:
+        runs = what_runs(place)
+    except Halt as halt:
+        # The session's own processes alarm on this. The step reads nothing, and the host pages
+        # its failed unit.
+        _say(component, f"{halt.reason}, so nothing runs")
+        return entry.EXIT_PLAN
     if component == "supervisor":
-        store, storage, alerts, now = _supervisor_parts(settings, clients, timer)
+        table = runs.table()
+        store, storage, alerts, now = _supervisor_parts(settings, table, clients, timer)
     else:
-        parts = entry.parts_for(settings, component, stop, clients, timer)
+        parts = entry.parts_for(settings, component, stop, clients, timer, runs=runs)
         if parts.unloaded is not None:
             _say(component, f"no stage table builds: {parts.unloaded.reason}")
             return 0
@@ -379,7 +388,6 @@ def run(
         if filled is None:
             _say(component, "no evening read waits on the match, so nothing runs")
             return 0
-        table = entry.deployment_table(place.deployment)
         match = Match(
             store=store,
             storage=storage,
@@ -393,6 +401,7 @@ def run(
             alarm=raiser(alerts, deployment=deployment, live=place.mode is Mode.LIVE),
             strategies=table.strategies,
             costs=stated_costs(table),
+            registrations=runs.source.registrations,
         )
         ran = match.run(record=True)
         _say(component, f"the match ran at {ran.isoformat()} through entry {match.through}")
@@ -423,6 +432,7 @@ def run(
             run=found.run,
             release=plan.release,
             table=worker.table,
+            added=parts.added,
         )
 
         halted = halted_by(
@@ -495,12 +505,12 @@ def run(
 
 
 def _supervisor_parts(
-    settings: Settings, clients: AwsClients | None, timer: Timer | None
+    settings: Settings, table: Table, clients: AwsClients | None, timer: Timer | None
 ) -> tuple[BlobStore, Storage, LogAlerts, Callable[[], datetime]]:
     """The store, storage, alerts and clock the supervisor's match runs over, as its own."""
     place = settings.environment
     timer = timer or entry.SystemTimer()
     alerts = LogAlerts("supervisor")
-    store, _ = entry.supervisor_store(settings, entry.deployment_table(place.deployment), clients)
+    store, _ = entry.supervisor_store(settings, table, clients)
     storage = entry.supervisor_storage(store, timer, alerts, place.mode)
     return store, storage, alerts, timer.now

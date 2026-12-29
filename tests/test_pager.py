@@ -337,6 +337,7 @@ BOOK_REASON = (
 STEPPED = {
     "channel.pages-near-limit",
     "command.execution-halted",
+    "command.strategies-unknown",
     "command.strategy-unloaded",
     "execution.claim-wait-long",
     "execution.close-leg-open",
@@ -380,6 +381,7 @@ STEPPED = {
 # The kinds whose step is a cancel or a check at the broker's site, which says what shadow asks.
 SITE_STEPPED = {
     "command.execution-halted",
+    "command.strategies-unknown",
     "execution.claim-wait-long",
     "execution.given-up",
     "execution.in-doubt",
@@ -449,8 +451,12 @@ def test_the_kinds_with_a_step_are_the_written_ones_and_each_names_no_book() -> 
 def test_a_kill_switch_step_names_the_entry_its_page_pulls() -> None:
     from ithildinruntime.execution.alarms import CLAIM_WAIT_LONG
     from ithildinruntime.execution.send import CLAIM_ENTRY
-    from ithildinruntime.runtime.alarms import EXECUTION_HALTED, STRATEGY_UNLOADED
-    from ithildinruntime.runtime.entry import STRATEGY_UNLOADED_ENTRY
+    from ithildinruntime.runtime.alarms import (
+        EXECUTION_HALTED,
+        STRATEGIES_UNKNOWN,
+        STRATEGY_UNLOADED,
+    )
+    from ithildinruntime.runtime.entry import STRATEGIES_UNKNOWN_ENTRY, STRATEGY_UNLOADED_ENTRY
     from ithildinruntime.runtime.restarts import HALTED_ENTRY
     from ithildinruntime.runtime.supervisor import RUN_HALT_ENTRY
     from ithildinruntime.runtime.supervisor.alarms import RUN_HALT_IN_PLACE, RUN_HALT_UNSTORED
@@ -458,6 +464,7 @@ def test_a_kill_switch_step_names_the_entry_its_page_pulls() -> None:
     assert pull_step("<account>", CLAIM_ENTRY) in CLAIM_WAIT_LONG.step
     assert pull_step("<account>", HALTED_ENTRY) in EXECUTION_HALTED.step
     assert pull_step("<account>", STRATEGY_UNLOADED_ENTRY) in STRATEGY_UNLOADED.step
+    assert pull_step("<account>", STRATEGIES_UNKNOWN_ENTRY) in STRATEGIES_UNKNOWN.step
     for kind in (RUN_HALT_IN_PLACE, RUN_HALT_UNSTORED):
         assert pull_step("<account>", RUN_HALT_ENTRY) in kind.step
 

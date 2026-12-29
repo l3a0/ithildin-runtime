@@ -14,7 +14,8 @@ The version is one SHA-256 over five parts.
    where `StrategyConfig.config_hash` covers the file's bytes and changes with each.
 2. **The model's code**: the file under `alpha` that holds the class `alpha/models.py`
    gives the strategy's `[alpha] model`, that class's name, and every file of the package
-   that file imports, outside `core`.
+   that file imports, outside `core`. A strategy that came from a bundle takes that file and
+   each one it imports from the bundle, and every other part below from the package.
 3. **The cost model's code**: `cost/model.py`, followed the same way.
 4. **What a cost comes to**: what `_NAMED` lists in `core/records.py`, whose
    `CostSchedule.estimate` does the arithmetic. The list holds the base class and the
@@ -64,9 +65,9 @@ from pathlib import Path
 
 from .halt import Halt
 from .registration import REGISTRATIONS, load_end, load_registrations
-from .strategy import STRATEGIES, StrategyConfig, load_strategies
+from .strategy import STRATEGIES, ModelCode, StrategyConfig, load_strategies
 
-__all__ = ["decision_path_files", "decision_path_version", "drifted"]
+__all__ = ["decision_path_files", "decision_path_version", "drifted", "image_models"]
 
 _PACKAGE = Path(__file__).parents[1]
 _ROOT = "ithildinruntime"
@@ -118,7 +119,7 @@ def decision_path_version(strategy: StrategyConfig, package: Path = _PACKAGE) ->
         "instruments": list(strategy.instruments),
         "settings": _settled(strategy.sections),
         "model": model,
-        "code": {name: _node(_parsed(package, name)) for name in files},
+        "code": {name: _node(_read(package, name, strategy.code)) for name in files},
         "named": {name: _named(package, name, wanted) for name, wanted in _NAMED.items()},
     }
     text = json.dumps(parts, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
@@ -126,7 +127,14 @@ def decision_path_version(strategy: StrategyConfig, package: Path = _PACKAGE) ->
 
 
 def decision_path_files(strategy: StrategyConfig, package: Path = _PACKAGE) -> tuple[str, list]:
-    """The model's class name, and each file of the package the version reads, in order."""
+    """The model's class name, and each file the version reads, in order.
+
+    Each is a file of the package, or a model file of the bundle the strategy came from.
+    """
+    if strategy.code is not None:
+        code = strategy.code
+        shared = _followed(package, [_COST])
+        return code.name, sorted({*_beside(code), *shared, _RESULT})
     named = strategy.section("alpha").get("model")
     classes, imported = _models(package)
     if not isinstance(named, str) or named not in classes:
@@ -135,6 +143,11 @@ def decision_path_files(strategy: StrategyConfig, package: Path = _PACKAGE) -> t
     if name not in imported:
         raise Halt(f"{_MODELS} imports no {name}, so its code cannot be found")
     return name, sorted({*_followed(package, [imported[name], _COST]), _RESULT})
+
+
+def image_models(package: Path = _PACKAGE) -> frozenset[str]:
+    """The name of every model `alpha/models.py` holds, which no bundle's model may take."""
+    return frozenset(_models(package)[0])
 
 
 def drifted(
@@ -176,6 +189,34 @@ def _parsed(package: Path, name: str) -> ast.Module:
         return ast.parse((package / name).read_bytes())
     except (OSError, SyntaxError, ValueError) as error:
         raise Halt(f"the decision path's {name} cannot be read: {type(error).__name__}") from None
+
+
+def _read(package: Path, name: str, code: ModelCode | None) -> ast.Module:
+    """One file's syntax tree, from the strategy's bundle where it holds the file."""
+    if code is None or name not in code.files:
+        return _parsed(package, name)
+    try:
+        return ast.parse(code.files[name])
+    except (SyntaxError, ValueError) as error:
+        raise Halt(f"the decision path's {name} cannot be read: {type(error).__name__}") from None
+
+
+def _beside(code: ModelCode) -> set[str]:
+    """The bundle's file that holds the model's class, and every model file that one imports.
+
+    `core.read_bundle` admits one form of import between two of them, `from .name import`.
+    """
+    found: set[str] = set()
+    left = [code.file]
+    while left:
+        name = left.pop()
+        if name in found:
+            continue
+        found.add(name)
+        for node in ast.walk(_read(_PACKAGE, name, code)):
+            if isinstance(node, ast.ImportFrom) and node.level:
+                left.append(f"{name.rpartition('/')[0]}/{node.module}.py")
+    return found
 
 
 def _named(package: Path, name: str, wanted: tuple[str, ...]) -> object:

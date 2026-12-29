@@ -1296,3 +1296,44 @@ def test_the_entry_points_handler_reads_through_the_bucket_it_is_given(
     result = handler(Item(close(LAST), "data"), Reports())
     assert result.outputs[0].key == key()
     assert (tmp_path / "other-mirror" / "objects").is_dir()
+
+
+@pytest.mark.parametrize("bad", [True, False])
+def test_the_handler_reads_a_bundle_s_added_rows_and_halts_each_decision_on_a_bad_file(
+    lake: Path, tmp_path: Path, bad: bool
+) -> None:
+    """`core` cannot judge these files, since only `data` may import their loaders."""
+    from ithildinruntime.core import load_sessions
+    from ithildinruntime.data.added import load_reference
+    from tests.test_added_reference import RECORD, SECRET, WHOLE
+
+    _, storage, _ = stage(lake, tmp_path)
+    added = WHOLE | ({"reference/splits.csv": RECORD.replace("covered", SECRET)} if bad else {})
+    handler = data_handler(
+        mode=Mode.BACKTEST,
+        bucket=FolderBucket(lake),
+        live=FolderBucket(tmp_path / "no-live"),
+        mirror=tmp_path / "mirror",
+        storage=storage,
+        clock=Clock(),
+        timer=Timer(),
+        deployment=DEPLOYMENT,
+        run=RUN,
+        release="r1",
+        table=READS,
+        measured=False,
+        added=added,
+    )
+    if bad:
+        # Every decision, and not the first alone, since the handler is built once.
+        for _ in range(2):
+            with pytest.raises(Halt) as halted:
+                handler(Item(close(LAST), "data"), Reports())
+            reason = halted.value.reason
+            assert "the bundle's reference/splits.csv is refused at line 2" in reason
+            assert SECRET not in reason
+        return
+    result = handler(Item(close(LAST), "data"), Reports())
+    stored = decode_output((tmp_path / "store" / result.outputs[0].key).read_bytes(), Snapshot)
+    (snapshot,) = stored.entries
+    assert snapshot.splits.sha256 == load_reference(added, load_sessions()).splits.sha256

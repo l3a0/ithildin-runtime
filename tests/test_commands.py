@@ -315,10 +315,9 @@ CHILD = textwrap.dedent(
     import sys, threading, time
     from pathlib import Path
     from ithildinruntime.adapters import FolderStore, PipeQueue, SystemTimer
-    from ithildinruntime.core import Mode, Retry, Storage
+    from ithildinruntime.core import STRATEGIES, Mode, Retry, Storage, load_strategies
     from ithildinruntime.runtime import entry
-    from ithildinruntime.runtime.deployment import Deployment, deployment_table
-    from ithildinruntime.core import BeforeClose
+    from ithildinruntime.runtime.deployment import stage_table
     from datetime import timedelta
 
     root = Path(sys.argv[1])
@@ -342,7 +341,7 @@ CHILD = textwrap.dedent(
         mode=Mode.SHADOW, deployment="ci", account="acct1", run="2026-11-30", store=store,
         storage=storage, queue=PipeQueue(root / "pipes", "alpha", wait_seconds=0.2),
         bucket="folder",
-        table=deployment_table(Deployment("ci", "acct1", {"chan_bollinger": (BeforeClose(20),)})),
+        table=stage_table(load_strategies(STRATEGIES, ["chan_bollinger"])),
         timer=SystemTimer(), alerts=Alarms(), beat=beat, stop=stop, plan_every=0.05)
     code = entry.run_alpha(worker)
     print("ended", code, len(beats) > 1, flush=True)
@@ -515,8 +514,8 @@ def _idle_worker(root: Path, mode: Mode) -> entry.Worker:
     from datetime import timedelta
 
     from ithildinruntime.adapters import FolderStore, PipeQueue, SystemTimer
-    from ithildinruntime.core import Retry, Storage
-    from ithildinruntime.runtime.deployment import Deployment, deployment_table
+    from ithildinruntime.core import STRATEGIES, Retry, Storage, load_strategies
+    from ithildinruntime.runtime.deployment import stage_table
 
     class Alarms:
         def __init__(self) -> None:
@@ -548,7 +547,7 @@ def _idle_worker(root: Path, mode: Mode) -> entry.Worker:
         storage=storage,
         queue=PipeQueue(root / "pipes", "alpha", wait_seconds=0.2),
         bucket="folder",
-        table=deployment_table(Deployment("ci", "acct1", {"chan_bollinger": (BeforeClose(20),)})),
+        table=stage_table(load_strategies(STRATEGIES, ["chan_bollinger"])),
         timer=SystemTimer(),
         alerts=alarms,
         beat=lambda: None,
@@ -1587,9 +1586,8 @@ def test_serve_hands_execution_whether_it_measures_its_clock(measured: bool, mon
     parts = dataclasses.replace(parts, key=lambda: "the key")
     monkeypatch.setattr(entry, "parts_for", lambda *a, **k: parts)
     monkeypatch.setattr(entry, "run_execution", lambda worker, **given: handed.update(given) or 0)
-    assert (
-        entry.serve(types.SimpleNamespace(unit_started=None), "execution", threading.Event()) == 0
-    )  # type: ignore[arg-type]
+    settings = types.SimpleNamespace(unit_started=None, environment=ENVIRONMENTS["shadow"])
+    assert entry.serve(settings, "execution", threading.Event()) == 0  # type: ignore[arg-type]
     assert handed["measured"] is measured
     assert handed["key"] is parts.key
 
@@ -1607,7 +1605,7 @@ def test_serve_hands_execution_its_runner_and_the_stop_records(monkeypatch) -> N
     from datetime import UTC, datetime
 
     began = datetime(2026, 11, 30, 14, 31, tzinfo=UTC)
-    settings = types.SimpleNamespace(unit_started=began)
+    settings = types.SimpleNamespace(unit_started=began, environment=ENVIRONMENTS["shadow"])
     assert entry.serve(settings, "execution", threading.Event()) == 0  # type: ignore[arg-type]
     assert (handed["runner"], handed["stops"], handed["ended"]) == (runner, STOPS, ENDED)
     # The time the unit started this start, which the start's record is timed from.

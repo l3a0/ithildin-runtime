@@ -101,7 +101,7 @@ from ithildinruntime.journal import (
     SuiteEntry,
     record_of,
 )
-from ithildinruntime.runtime.deployment import Deployment, deployment_table
+from ithildinruntime.runtime.deployment import Deployment
 from ithildinruntime.runtime.supervisor import (
     EXIT_ASKED,
     EXIT_FAILED,
@@ -159,6 +159,7 @@ from tests.support.journals import (
     route,
 )
 from tests.support.starts import format_one
+from tests.support.tables import deployment_table
 
 SESSIONS = load_sessions()
 DEPLOYMENT = "paper"

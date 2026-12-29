@@ -133,6 +133,7 @@ def _built(out: Any) -> tuple[Suite, Any]:
     from .settings import read_settings
 
     settings = read_settings()
+    # It halts where nothing says what the account runs, or its bundle is refused.
     parts = parts_for(settings, "execution", threading.Event())
     if parts.unloaded is not None:
         # Every step refuses naming the file, as each did before execution served the switch

@@ -428,6 +428,58 @@
       }
     },
     {
+      "name": "monitoring-411dca0ad66d",
+      "reader": "monitoring",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-paper"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/alpha/s00/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "monitoring-b15cd7bd7ee7",
+      "reader": "monitoring",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-paper"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/alpha/s01/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
       "name": "monitoring-d639e8d93e0b",
       "reader": "monitoring",
       "pattern": {
@@ -473,6 +525,58 @@
             "key": [
               {
                 "suffix": "/cost/drill_rest/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "monitoring-2a9e392d7547",
+      "reader": "monitoring",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-paper"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/cost/s00/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "monitoring-8b19d2ff8b37",
+      "reader": "monitoring",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-paper"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/cost/s01/result.json"
               }
             ]
           }
@@ -766,6 +870,58 @@
       }
     },
     {
+      "name": "portfolio-288a2cae320a",
+      "reader": "portfolio",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-paper"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/alpha/s00/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "portfolio-372ad5896b2c",
+      "reader": "portfolio",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-paper"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/alpha/s01/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
       "name": "portfolio-525909b9d43f",
       "reader": "portfolio",
       "pattern": {
@@ -811,6 +967,58 @@
             "key": [
               {
                 "suffix": "/cost/drill_rest/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "portfolio-567ef86f6944",
+      "reader": "portfolio",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-paper"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/cost/s00/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "portfolio-462fafed2f03",
+      "reader": "portfolio",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-paper"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/cost/s01/result.json"
               }
             ]
           }

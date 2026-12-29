@@ -18,6 +18,7 @@ from ithildinruntime.core import (
     RISK_STAGE,
     StageKind,
     Storage,
+    StressRecords,
     read_records,
 )
 from ithildinruntime.risk import RiskStage
@@ -36,7 +37,7 @@ def risk_handler(
     run: str,
     release: str,
     table: Table,
-    stress_moves: Path,
+    stress_moves: Path | StressRecords,
 ) -> RiskStage:
     """The risk worker's handler for the receive loop.
 

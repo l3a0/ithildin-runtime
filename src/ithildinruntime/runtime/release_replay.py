@@ -19,10 +19,11 @@ this order.
 
 A page with no record that it went leaves its claim, so the try ends with 1 and writes no `done`.
 The unit then fails, the host's own alarm pages, and a later try pushes the claim again. Any
-other error ends the try with 1 too.
+other error ends the try with 1 too. A try ends with 6, and its unit fails the same way, where
+nothing says what the deployment runs or its strategy bundle is refused.
 
-The table of a session's replay is built from this release's strategy files, for the strategies
-that session ran, and names each by the hash the session's own files carry, since a stage halts
+The table of a session's replay is built from the strategies `deployment.what_runs` gives, for the
+ones that session ran, and names each by the hash the session's own files carry, since a stage halts
 on a file whose hash is not its own. `monitoring/release_replay.py` says why that is safe.
 """
 
@@ -40,18 +41,17 @@ from zoneinfo import ZoneInfo
 from ithildinruntime.adapters import AwsClients, LogAlerts, S3Store
 from ithildinruntime.core import (
     SEND_STAGE,
-    STRATEGIES,
-    STRESS_MOVES,
     BlobStore,
     Halt,
     Mode,
     Outage,
     Storage,
     StoreUnavailable,
+    StrategySource,
+    StressRecords,
     Timer,
     caps_key,
     load_sessions,
-    load_strategies,
 )
 from ithildinruntime.monitoring import Pages, ReleaseReplay, Replayer, ReplayUnreadable
 from ithildinruntime.monitoring.release_replay import Run, Setting
@@ -63,6 +63,7 @@ from .deployment import (
     RELEASE_REPLAY_SLICE,
     RELEASE_REPLAY_STOP,
     stage_table,
+    what_runs,
 )
 from .loop import Table
 from .replay import Reads
@@ -129,8 +130,8 @@ class Settings:
         deployment: str,
         release: str,
         timer: Timer,
-        folder: Path = STRATEGIES,
-        stress_moves: Path = STRESS_MOVES,
+        source: StrategySource,
+        stress_moves: Path | StressRecords | None = None,
         table: Callable[..., Table] = stage_table,
     ) -> None:
         self._store = store
@@ -139,8 +140,8 @@ class Settings:
         self._deployment = deployment
         self._release = release
         self._timer = timer
-        self._folder = folder
-        self._stress_moves = stress_moves
+        self._source = source
+        self._stress_moves = source.stress_moves if stress_moves is None else stress_moves
         self._table = table
 
     def __call__(self, run: Run) -> Setting:
@@ -167,7 +168,7 @@ class Settings:
         # A strategy the plan gave no decision still holds positions the shared stages read.
         names = [*(name for name in planned if name in hashes), *sorted(set(hashes) - {*planned})]
         try:
-            configs = load_strategies(self._folder, names)
+            configs = self._source.strategies(names)
             return self._table([replace(one, config_hash=hashes[one.name]) for one in configs])
         except Halt as halt:
             raise ReplayUnreadable(
@@ -193,7 +194,8 @@ def _give_up() -> None:
 def main() -> None:
     """`ithildin-release-replay`: one try of the night the clock falls in.
 
-    It ends with 0 where it replayed, or had nothing to, and names which on standard error.
+    It ends with 0 where it replayed, or had nothing to, and names which on standard error. The
+    module's docstring says when it ends with 1 or 6.
     """
     try:
         settings = read_monitoring_settings()
@@ -226,6 +228,11 @@ def run(
             f"{RELEASE_REPLAY_STOP.local:%H:%M} New York, so nothing runs"
         )
         return 0
+    try:
+        source = what_runs(place).source
+    except Halt as halt:
+        _say(f"{halt.reason}, so nothing runs")
+        return entry.EXIT_PLAN
     night, release = night_of(timer.now()), worker.release()
     account = place.deployment.account
     if store is None:
@@ -263,6 +270,7 @@ def run(
             deployment=place.deployment.name,
             release=release,
             timer=timer,
+            source=source,
         ),
         now=timer.now,
         monotonic=timer.monotonic,
