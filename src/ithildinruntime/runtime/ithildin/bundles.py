@@ -18,18 +18,16 @@ bundle just built, to one already stored, or to the image's strategies. docs/des
    run would never be closed, because every later decision halts on it. An instrument the new
    choice drops does the same, and so does a `max_order_qty` below what is held, since one order
    closes a position and the gate refuses one that large. What a live order could add counts as
-   held. Three more limits can refuse an order that closes, so none may be tighter than the old
-   choice's while anything is held: `max_net`, `max_open_orders` and `moc_cutoff`. A new model
-   under the same id and instruments is allowed, since it is the one way out when the model
-   itself is what fails.
+   held. A new model under the same id and instruments is allowed, since it is the one way out
+   when the model itself is what fails.
 4. **A session keeps the strategies it started with.** From a quarter of an hour before a
    session's run starts until its close, a change of strategy, instruments or decision times is
-   refused, and so is a tighter limit of the four in rule 3. A decision after the check could
-   open the position the check looks for, and the dead-man check would watch times the session
-   does not keep. The hours are read once more just before the pin is written, so that write has
-   the quarter of an hour to land in before a run reads the pin. A corrected model for the same
-   ones is not refused, and neither is a repair, before a plan is stored, of a pin whose choice
-   nothing can read, since a run almost always halts on that.
+   refused, and so is a smaller `max_order_qty`. A decision after the check could open the
+   position the check looks for, and the dead-man check would watch times the session does not
+   keep. The hours are read once more just before the pin is written, so that write has the
+   quarter of an hour to land in before a run reads the pin. A corrected model for the same ones
+   is not refused, and neither is a repair, before a plan is stored, of a pin whose choice nothing
+   can read, since a run almost always halts on that.
 5. **It writes in one order: the change record, the bundle, the pin.** A run that stopped part way
    leaves a pin that names what it named before or a stored bundle, and a second run finishes it.
    A stored bundle is never written over. The pin is written on the tag it was read with, or
@@ -39,9 +37,15 @@ Until `core.BUNDLE_READER` names the pull request that first reads the pin, no r
 a bundle the pin named, so the command takes the image's strategies alone. It does not yet ask
 whether shadow has run a bundle well before paper takes it, which that pull request adds.
 
-What it cannot judge is what a worker reads as it starts, whose loaders this tool may not import:
-the rows a bundle adds to `data`'s own files, whether its model starts, and the sections of its
-settings that alpha, portfolio construction, costs and execution read. It says so for each bundle.
+It cannot judge two things, and says so before the person answers.
+
+1. What a worker reads as it starts, whose loaders this tool may not import: the rows a bundle adds
+   to `data`'s own files, whether its model starts, and the sections of its settings that data,
+   alpha, portfolio construction, costs and execution read.
+2. What the gate weighs at a session's own prices and times. Every limit but `max_order_qty`, a
+   stress record and a decision time can each make it refuse an order that closes, and the journal
+   holds no price to tell. Refusing every tighter one instead would keep a strategy that always
+   holds something from ever taking one.
 """
 
 from __future__ import annotations
@@ -219,6 +223,8 @@ def bundle_set(
     takes = _taken_by(tools, places, held, changes)
     if choice.bundle is not None:
         say(_UNJUDGED)
+    if held.name != choice.name:
+        say(_AT_ITS_PRICES)
     # Until a release reads the pin, a run that has started runs the image's whatever it holds.
     unread = BUNDLE_READER is None
     was = _said_of(held.name) if held.name else "what this command cannot read"
@@ -277,8 +283,13 @@ def bundle_set(
 
 _UNJUDGED = (
     "this command cannot judge what a worker reads as it starts: the rows a bundle adds to data's "
-    "own files, whether its model starts, and its settings for alpha, portfolio construction, "
-    "costs and execution. A worker halts the session on one it refuses"
+    "own files, whether its model starts, and its settings for data, alpha, portfolio "
+    "construction, costs and execution. A worker halts the session on one it refuses"
+)
+_AT_ITS_PRICES = (
+    "this command cannot judge what the gate weighs at a session's prices and times. Where an "
+    "account holds anything, compare the two choices first: a tighter limit, a larger stress "
+    "record or a later decision time can make the gate refuse the order that closes it"
 )
 
 
@@ -417,24 +428,11 @@ def _still(
     return now
 
 
-def _tighter(old: Constraints, new: Constraints) -> str | None:
-    """A limit the new choice sets tighter, of those the gate holds a closing order to.
-
-    `max_order_qty` is left out, because the size held says whether it closes.
-    """
-    if new.max_net < old.max_net:
-        return "max_net"
-    if new.max_open_orders < old.max_open_orders:
-        return "max_open_orders"
-    # The minutes before the close from which no market-on-close order goes out.
-    return "moc_cutoff" if new.moc_cutoff > old.moc_cutoff else None
-
-
 def _changes(old: _Choice | None, new: _Choice, place: Account) -> bool:
     """Whether a session on the old choice could do what the new one must not be moved under.
 
-    It could where the strategies, their instruments or their times change, or where a limit on
-    a closing order tightens, since the old one could still open more than the new could close.
+    It could where the strategies, their instruments or their times change, or where a
+    `max_order_qty` falls, since the old one could still open more than the new could close.
     """
     if old is None:
         return True
@@ -442,11 +440,9 @@ def _changes(old: _Choice | None, new: _Choice, place: Account) -> bool:
         runs, limits = new.runs(place), new.limits(place)
     try:
         return old.runs(place) != runs or any(
-            _tighter(one, limits[name])
-            or any(
-                most > limits[name].max_order_qty[leg] for leg, most in one.max_order_qty.items()
-            )
+            most > limits[name].max_order_qty[leg]
             for name, one in old.limits(place).items()
+            for leg, most in one.max_order_qty.items()
         )
     except Halt:
         return True
@@ -512,7 +508,7 @@ def _checked(tools: Tools, places: Sequence[Account], held: _Held, choice: _Choi
     """
     for place in places:
         if held.name != choice.name:
-            _journal(tools, place, choice, held.choice)
+            _journal(tools, place, choice)
     for place in places:
         _caps(tools, place, choice)
 
@@ -547,7 +543,7 @@ def _caps(tools: Tools, place: Account, choice: _Choice) -> None:
             ) from None
 
 
-def _journal(tools: Tools, place: Account, choice: _Choice, old: _Choice | None) -> None:
+def _journal(tools: Tools, place: Account, choice: _Choice) -> None:
     """Refuse a choice that strands a position or an order, or lacks a sample's registration."""
     view = _view(tools.journal(place))
     # The least and the most each leg may come to hold, as its live orders fill or do not.
@@ -572,11 +568,6 @@ def _journal(tools: Tools, place: Account, choice: _Choice, old: _Choice | None)
         legs[strategy][leg] = max(abs(least[strategy, leg]), abs(most[strategy, leg]))
     with _halted("the choice"):
         trades = choice.limits(place)
-    # The journal holds no prices, so these limits are read against the old ones, not the book.
-    try:
-        before = {} if old is None else old.limits(place)
-    except Halt:
-        before = {}
     for strategy, sizes in sorted(legs.items()):
         allowed = trades[strategy].max_order_qty if strategy in trades else {}
         if strategy not in trades:
@@ -585,14 +576,12 @@ def _journal(tools: Tools, place: Account, choice: _Choice, old: _Choice | None)
             lacks = f"drops an instrument of {strategy}"
         elif any(size > allowed[leg] for leg, size in sizes.items()):
             lacks = f"sets a max_order_qty of {strategy} below it"
-        elif strategy in before and (one := _tighter(before[strategy], trades[strategy])):
-            lacks = f"sets a tighter {one} of {strategy} than the old one"
         else:
             continue
         raise Refused(
             f"{place.name} holds a position or a live order of {strategy}, and the choice {lacks}, "
-            "so nothing may be able to close it. Move to a choice that still runs it with those "
-            "instruments, sizes and limits until it holds nothing"
+            "so nothing would close it. Move to a choice that still runs it with those "
+            "instruments and sizes until it holds nothing"
         )
     ended = {end.opened for end in view.sample_ends.values()}
     files = choice.source.registrations
@@ -631,14 +620,13 @@ def _taken_by(tools: Tools, places: Sequence[Account], held: _Held, changes: boo
     if today is not None and now < today.close:
         planned = any(_planned(tools, place, today.day) for place in places)
         starts = to_utc(today.day, _RUN_STARTS, table)
-        # A run almost always halts on a pin whose choice nothing can read. The last line asks
-        # for a read after the close, for one that did not.
+        # A run almost always halts on a pin whose choice nothing can read.
         near = now >= starts - _AHEAD and held.choice is not None
         if changes and (planned or near):
             raise Refused(
                 f"the run of {today.day} has started or is about to, so a change of strategy, "
-                "instruments or decision times, or a tighter limit on a closing order, waits until "
-                f"the close at {today.close:%H:%M} UTC"
+                "instruments or decision times, or a smaller max_order_qty, waits until the close "
+                f"at {today.close:%H:%M} UTC"
             )
         if not planned:
             return _Takes(today.day, now < starts)

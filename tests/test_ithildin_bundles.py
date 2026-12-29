@@ -130,8 +130,9 @@ def run(
     now: datetime | Callable[[], datetime] = NOW,
     hub: Hub | None = None,
     why: str = "the drill",
+    out: io.StringIO | None = None,
 ) -> tuple[int, str, str]:
-    out, err = io.StringIO(), io.StringIO()
+    out, err = out or io.StringIO(), io.StringIO()
     clock = now if callable(now) else lambda: now
     tools = Tools(store, lambda: BY, hub or Hub(), clock, writer=WRITER)
     code = ithildin.main(
@@ -564,31 +565,34 @@ def test_a_smaller_max_order_waits_for_the_close(reads: None, tmp_path: Path) ->
     store = running(sized(tmp_path / "old", 5))
     put(store, plan_key("shadow", NEXT.isoformat()), b"{}")
     sized(tmp_path / "less", 2)
-    said = "or a tighter limit on a closing order, waits until the close"
+    said = "or a smaller max_order_qty, waits until the close"
     refused(store, said, "--folder", str(tmp_path / "less"), now=OPEN, typed=never)
     sized(tmp_path / "more", 6)
     assert run(store, "--folder", str(tmp_path / "more"), now=OPEN)[0] == ithildin.DONE
 
 
-@pytest.mark.parametrize(
-    ("limit", "tighter", "looser"),
-    [("max_net = 2000", 1999, 2001), ("max_open_orders = 2", 1, 3), ("moc_cutoff = 0", 1, 0)],
-)
-def test_a_tighter_limit_on_a_closing_order_waits_and_never_moves_under_a_position(
-    reads: None, drill: bytes, tmp_path: Path, limit: str, tighter: int, looser: int
+def test_a_limit_the_gate_weighs_at_a_price_is_named_and_not_judged(
+    reads: None, drill: bytes, tmp_path: Path
 ) -> None:
-    # Each can refuse an order that closes: closing one leg of a pair can widen the account's net.
-    name = limit.split()[0]
-    drilled(tmp_path / "less", **settings(limit, f"{name} = {tighter}"))
-    drilled(tmp_path / "more", **settings(limit, f"{name} = {looser}"))
-    less, more = (("--folder", str(tmp_path / one)) for one in ("less", "more"))
-    store = running(drill)
-    put(store, plan_key("shadow", NEXT.isoformat()), b"{}")
-    refused(store, "a tighter limit on a closing order, waits", *less, now=OPEN, typed=never)
-    assert run(Memory(dict(store.blobs)), *less, now=CLOSE)[0] == ithildin.DONE
-    holding(store, "s00")
-    refused(store, f"sets a tighter {name} of s00 than", *less, now=CLOSE, typed=never)
-    assert run(store, *more, now=OPEN)[0] == ithildin.DONE
+    store, said = holding(running(drill), "s00"), "cannot judge what the gate weighs"
+    drilled(tmp_path, **settings("max_net = 2000", "max_net = 1999"))
+    asked: list[str] = []
+    out = io.StringIO()
+
+    def typed(prompt: str) -> str:
+        # It is said before the person answers, whether the new choice is a bundle or the image.
+        asked.append(out.getvalue())
+        return willing()(prompt)
+
+    code, printed, err = run(store, "--folder", str(tmp_path), typed=typed, out=out)
+    assert (code, err) == (ithildin.DONE, "") and said in asked[0]
+    assert said in run(running(drill), "--image")[1]
+    # A bundle the store lost is the same choice again, so there is nothing to compare.
+    lost = running(drill)
+    del lost.blobs[bundle_key(sha256_of(drill))]
+    drilled(tmp_path / "same")
+    code, printed, _ = run(lost, "--folder", str(tmp_path / "same"))
+    assert code == ithildin.DONE and said not in printed
 
 
 @pytest.mark.parametrize("most", [4, 5])
@@ -607,10 +611,10 @@ def test_a_buy_and_a_sell_that_may_each_fill_alone_are_not_netted(
     choice, store = bundles._judged(data, sha256_of(data)), stocked()
     tools = SimpleNamespace(journal=lambda place: journal(store))
     if most == 5:
-        bundles._journal(tools, ACCOUNTS["shadow1"], choice, None)
+        bundles._journal(tools, ACCOUNTS["shadow1"], choice)
     else:
         with pytest.raises(bundles.Refused, match="sets a max_order_qty of s00 below it"):
-            bundles._journal(tools, ACCOUNTS["shadow1"], choice, None)
+            bundles._journal(tools, ACCOUNTS["shadow1"], choice)
 
 
 @pytest.mark.parametrize(
@@ -815,15 +819,29 @@ def test_a_change_of_the_dead_man_cron_prints_both_and_waits_for_the_word(
     assert store.blobs == before
 
 
-@pytest.mark.parametrize("after", ["refused", "no answer", "stopped", "mistyped"])
+@pytest.mark.parametrize(
+    ("after", "at"),
+    [
+        ("refused", ""), ("mistyped", ""), ("too late", ""), ("no answer", "record"),
+        ("no answer", "pin"), ("stopped", "record"), ("stopped", "pin"),
+    ],
+)  # fmt: skip
 def test_a_move_that_fails_after_the_check_was_moved_says_what_to_set_it_back_to(
-    reads: None, bands: bytes, after: str
+    reads: None, bands: bytes, after: str, at: str
 ) -> None:
     store, sha = stocked(Faulty()), sha256_of(bands)
+    clock, creates = [WAITS - timedelta(minutes=1)], store.create
     put(store, bundle_key(sha), bands)
     if after in ("no answer", "stopped"):
         gone = StoreUnavailable("k", "no answer") if after == "no answer" else KeyboardInterrupt()
-        store.key, store.error = CHANGE, gone
+        store.key, store.error = PIN if at == "pin" else pin_change_key(clock[0]), gone
+
+    def slow(*a: object) -> str:
+        if after == "too late":
+            clock[0] = WAITS
+        return creates(*a)
+
+    store.create = slow
 
     def typed(prompt: str) -> str:
         if "moved" in prompt and after == "refused":
@@ -832,8 +850,8 @@ def test_a_move_that_fails_after_the_check_was_moved_says_what_to_set_it_back_to
             return "Moved"
         return willing()(prompt)
 
-    code, _, err = run(store, "--bundle", sha, typed=typed)
-    refusals = ("refused", "mistyped")
+    code, _, err = run(store, "--bundle", sha, typed=typed, now=lambda: clock[0])
+    refusals = ("refused", "mistyped", "too late")
     assert code == (ithildin.REFUSED if after in refusals else ithildin.UNREACHABLE)
     old = ENVIRONMENTS["shadow"].deployment.check_cron
     assert "Unless the move is finished at once, set" in err
@@ -904,9 +922,6 @@ def test_an_old_choice_whose_limits_cannot_be_read_counts_as_a_change(
     data = bundles.build_bundle(tmp_path)
     old, new = (bundles._judged(one, sha256_of(one)) for one in (data, drill))
     assert bundles._changes(old, new, ACCOUNTS["shadow1"])
-    # It must not stop the choice that replaces it, whatever the account holds.
-    tools = SimpleNamespace(journal=lambda place: journal(holding(stocked(), "s00")))
-    bundles._journal(tools, ACCOUNTS["shadow1"], new, old)
 
 
 def test_a_corrected_choice_of_the_same_strategies_goes_through_during_a_session(
@@ -925,7 +940,7 @@ def test_new_decision_times_wait_for_the_close(reads: None, drill: bytes, tmp_pa
     put(store, plan_key("shadow", NEXT.isoformat()), b"{}")
     table = files_of(DRILL)["table.toml"].replace(", 'close-20'", "").replace("10:20", "10:40")
     made(tmp_path, **{"table.toml": table})
-    said = "decision times, or a tighter limit on a closing order, waits until the close"
+    said = "decision times, or a smaller max_order_qty, waits until the close"
     refused(store, said, "--folder", str(tmp_path), now=OPEN, typed=never)
 
 
@@ -986,7 +1001,7 @@ def test_a_plan_stored_while_the_person_types_is_refused(reads: None, drill: byt
     code, _, err = run(store, "--bundle", sha, typed=typed, now=lambda: clock[0])
     assert (
         code == ithildin.REFUSED
-        and "decision times, or a tighter limit on a closing order, waits until the close" in err
+        and "decision times, or a smaller max_order_qty, waits until the close" in err
     )
     assert names(store) == "image"
 
