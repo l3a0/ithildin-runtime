@@ -9,6 +9,7 @@ This page is for the owner and the operator. It is reference and how-to: the one
   - [The commands](#the-commands)
   - [From an alarm to a command](#from-an-alarm-to-a-command)
   - [Steps the owner takes once per account](#steps-the-owner-takes-once-per-account)
+  - [Measure a strategy this repository does not hold](#measure-a-strategy-this-repository-does-not-hold)
   - [Measure a stress move](#measure-a-stress-move)
   - [Write a row of the record of splits](#write-a-row-of-the-record-of-splits)
   - [Hold out a window, and load one](#hold-out-a-window-and-load-one)
@@ -1144,6 +1145,57 @@ A release from before [PR #896](https://github.com/l3a0/ithildin-runtime/pull/89
 
 On paper neither a dispute nor a hold keeps a new release back. So where these steps need a newer release, clear nothing to make way for it. [Bring a fix to a stopped paper account](#bring-a-fix-to-a-stopped-paper-account) gives the steps, and the account stays halted meanwhile.
 
+### Measure a strategy this repository does not hold
+
+A strategy needs figures before it can run, such as its stress move and its gap terms. A strategy kept out of this repository has no settings file here to read them from, so three commands take the folder that holds it with `--bundle <folder>`.
+
+1. `runtime.stress_move`, as [Measure a stress move](#measure-a-stress-move) says.
+2. `runtime.quote_refusals`, as [Count how often quotes would be refused](#count-how-often-quotes-would-be-refused) says.
+3. `runtime.quoted_spread`, as [Work out a strategy's gap terms](#work-out-a-strategys-gap-terms) says.
+
+Without the option each command reads only the files this repository tracks.
+
+#### What the folder holds
+
+It is the folder a [strategy bundle](design.md#where-a-strategy-comes-from) is built from, and a command refuses one no bundle can be made of.
+
+**Table:** The files of the folder a command measures
+
+| Path | What it holds | Needed |
+| --- | --- | --- |
+| `table.toml` | What each account runs, and the file and class of each model | Always |
+| `strategies/<id>.toml` | The strategy's settings, named by its neutral id, such as `s01` | Always |
+| `models/<name>.py` | The model's code | Always |
+| `reference/security_master.csv`, `reference/price_kinds.csv` | A row for each instrument and price source this repository's files lack | Where one is lacking |
+| `reference/splits.csv`, `reference/split_answers.csv` | A row for each split and covered span of such an instrument, and each answer it cites | Where a measure reads captured bars of one |
+| `reference/stress_moves.toml` | The strategy's stress records | Once one is measured |
+
+`table.toml` takes this form.
+
+```toml
+[accounts.shadow1]
+s01 = ["close-20"]
+
+[models.nudge]
+file = "models/nudge.py"
+class = "Nudge"
+```
+
+1. **The model can be a stand-in.** No command here runs it, so a file that holds `class Nudge: pass` is enough until the model is written. The settings' `[alpha]` section names it, as `nudge` here.
+2. **A row only adds.** One on an instrument or a source this repository's file holds refuses the run.
+3. **The folder sits outside this checkout.** One inside it is refused, because a file here is one commit away from public.
+4. **Any other file refuses the run**, a note or a saved table included. A name that starts with a dot is skipped.
+
+#### Where the output goes
+
+A command writes no file. With `--bundle` it first prints a line saying to keep what follows with the folder, and out of this repository, its issues and its pull requests, as [Keep a private strategy's sample out of public pages](#keep-a-private-strategys-sample-out-of-public-pages) says.
+
+1. A stress record goes in the folder's `reference/stress_moves.toml`.
+2. A gap term goes under `[cost]` in the folder's settings, and an age and a spread for quotes under `[data.quotes]`.
+3. A saved table goes beside the folder and not in it.
+
+A line that refuses a run writes `<bundle>` in place of where the folder is. It can still quote a setting or name an instrument, so keep it out of public pages too.
+
 ### Measure a stress move
 
 The risk gate's net cap follows the stress move, m, and every order halts until the hard caps name a record of it. [How the stress move is measured](architecture/05-building-blocks.md#how-the-stress-move-is-measured) says what the command reads and why, and [The stress move's record](architecture/08-crosscutting-concepts.md#the-stress-moves-record) what each key holds.
@@ -1153,15 +1205,18 @@ The risk gate's net cap follows the stress move, m, and every order halts until 
 It reads a folder that holds a copy of marketlake's lake, so it needs no credential, and it writes nothing but what it prints.
 
 ```bash
-uv run python -m ithildinruntime.runtime.stress_move --lake <folder> --strategy <name> --through <YYYY-MM-DD> --seam <YYYY-MM-DD>
+uv run python -m ithildinruntime.runtime.stress_move --lake <folder> --strategy <name> --through <YYYY-MM-DD> --seam <YYYY-MM-DD> [--bundle <folder>]
 ```
 
 1. `--through` is the last session, and `--seam` a session a new series starts on, given once for each in order. Each leg's start comes from the strategy's own file, and no option changes it.
 2. A run takes minutes, and longer the more partitions the lake lists.
-3. A run that refuses prints one line to stderr, nothing to stdout, and exits nonzero. The line names the lake's folder, the mirror's and the checkout's by a word for each.
+3. A run that refuses prints one line to stderr, nothing to stdout, and exits nonzero. The line names the lake's folder, the mirror's, the checkout's and the bundle's by a word for each.
 4. A comment line above the record names each record of the strategy that is larger, or whose move this run did not count. Read why before committing the new one.
+5. `--bundle` names the folder of [a strategy this repository does not hold](#measure-a-strategy-this-repository-does-not-hold).
 
 #### Commit a record
+
+The record of a strategy measured with `--bundle` goes in its folder's `reference/stress_moves.toml` in place of step 1's file, and steps 2, 4 and 5 hold for it unchanged. Step 6 does not apply, because `tests/test_stress.py` is public. At step 3 its `splits` is a hash of both records of splits, where the folder holds one, so measure again after either changes.
 
 1. Append what the command printed to `src/ithildinruntime/core/stress_moves.toml`. A record names its strategy, so for a private one first ask the owner where it goes, as [Keep a private strategy's sample out of public pages](#keep-a-private-strategys-sample-out-of-public-pages) says. Never change or remove a record that is there, apart from [withdrawing one](#withdraw-a-record).
 2. Fill in each flag's empty `what`, which says what the flagged price was. The reader refuses a record with one empty.
@@ -1437,7 +1492,7 @@ A decision before the close halts unless its strategy writes, under `[data.quote
 It reads a folder that holds a copy of marketlake's lake, so it needs no credential, and it writes nothing but what it prints.
 
 ```bash
-uv run python -m ithildinruntime.runtime.quote_refusals --lake <folder> --instruments <ticker> <ticker> --from <YYYY-MM-DD> --through <YYYY-MM-DD> [--decision <time> ...] [--normal-status <status>]
+uv run python -m ithildinruntime.runtime.quote_refusals --lake <folder> --instruments <ticker> <ticker> --from <YYYY-MM-DD> --through <YYYY-MM-DD> [--decision <time> ...] [--normal-status <status>] [--bundle <folder>]
 ```
 
 1. The folder needs `manifest.jsonl`, `quarantine.jsonl`, `actions/corporate_actions.jsonl`, each file under `reference/` that the manifest lists, and each instrument's sealed quotes, `quotes/ticker=<ticker>/date=<YYYY-MM-DD>.parquet`, for every session from `--from` to `--through`. Each file must have the SHA-256 the manifest records.
@@ -1445,6 +1500,7 @@ uv run python -m ithildinruntime.runtime.quote_refusals --lake <folder> --instru
 3. `--decision` takes one or more times to read at, each written `HH:MM` on New York's clock, such as `10:00`, or `close-N` for N minutes before the close, such as `close-20`. These are the two forms a strategy's schedule holds. Without it a run reads at close−20. A time places on each session as a plan places it, so a time on New York's clock at or after a half day's close, such as 13:00 or 15:40, skips that session, and what it prints counts the skip. A time before the open or past 16:00, a time that is neither form, and a time given twice each refuse the run before anything is read.
 4. A run reads each session once for each age at each time. One time takes a minute or more, and each further time adds about as long again.
 5. A run that refuses prints one line to stderr, nothing to stdout, and exits nonzero. A session the manifest lists no quotes for, a file the manifest lists and the folder lacks, and a file whose bytes differ from the manifest, each refuse the run, because none is a refusal a decision would meet.
+6. `--bundle` names the folder of [a strategy this repository does not hold](#measure-a-strategy-this-repository-does-not-hold), and `--instruments` then takes a ticker its security master adds.
 
 #### Read what it prints
 
@@ -1482,11 +1538,12 @@ Run it before a strategy's first registered sample opens, and never to change a 
 It reads the folder [Count how often quotes would be refused](#count-how-often-quotes-would-be-refused) reads, so it needs no credential, and it writes nothing but what it prints.
 
 ```bash
-uv run python -m ithildinruntime.runtime.quoted_spread --lake <folder> --strategy <name> --from <YYYY-MM-DD> --through <YYYY-MM-DD>
+uv run python -m ithildinruntime.runtime.quoted_spread --lake <folder> --strategy <name> --from <YYYY-MM-DD> --through <YYYY-MM-DD> [--bundle <folder>]
 ```
 
 1. It reads each session once at close−20, under the maximum age and widest spread the strategy's own file writes, so a run over 30 sessions takes under half a minute.
 2. A session it cannot read sealed, or a file whose bytes differ from the manifest, stops the run with one line on stderr.
+3. `--bundle` names the folder of [a strategy this repository does not hold](#measure-a-strategy-this-repository-does-not-hold).
 
 #### Read what it prints
 

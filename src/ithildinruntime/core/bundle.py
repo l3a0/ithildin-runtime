@@ -158,6 +158,10 @@ def build_bundle(folder: Path) -> bytes:
     cache, is left out, since a desktop writes both beside a person's own files. It judges
     nothing, and `read_bundle` judges what it gives.
     """
+    # Looked for first, so a wrong folder is refused before any file in it is opened. The
+    # folder's own name stays out of the refusal, because it can name a private place.
+    if not (folder / _TABLE).is_file():
+        raise Halt(f"the folder holds no {_TABLE}, which says what each account runs")
     files: dict[str, str] = {}
     for path in sorted(folder.rglob("*")):
         parts = path.relative_to(folder).parts
@@ -168,8 +172,6 @@ def build_bundle(folder: Path) -> bytes:
             files[name] = path.read_bytes().decode("utf-8")
         except (OSError, UnicodeDecodeError) as error:
             raise Halt(f"{name} cannot be read as UTF-8 text: {type(error).__name__}") from None
-    if _TABLE not in files:
-        raise Halt(f"{folder.name} holds no {_TABLE}, which says what each account runs")
     try:
         table = tomllib.loads(files.pop(_TABLE))
     except (ValueError, RecursionError) as error:

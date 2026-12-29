@@ -130,9 +130,7 @@ PAST = {
 # Each module that reads the image's own on purpose, and why.
 ALLOWED = {
     "deployment.py": "it resolves the value",
-    "stress_move.py": "a research command, which #959 moves",
-    "quoted_spread.py": "a research command, which #959 moves",
-    "quote_refusals.py": "a research command, which #959 moves",
+    "given_bundle.py": "it resolves what a research command measures, which no deployment runs",
     "held_out.py": "a research command over a checkout",
     "held_out_load.py": "a research command over a checkout",
     "sealed_rows.py": "marketlake's rows by the image's master, which #954 moves",

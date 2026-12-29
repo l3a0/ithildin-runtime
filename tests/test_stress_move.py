@@ -28,7 +28,8 @@ from ithildinruntime.core import (
     load_records,
     parse_strategy,
 )
-from ithildinruntime.data import DataSettings, LakeSource, Mirror, spike_flags
+from ithildinruntime.data import DataSettings, LakeSource, Mirror, load_master, spike_flags
+from ithildinruntime.data.added import Reference
 from ithildinruntime.data.mirror import MANIFEST
 from ithildinruntime.data.reference import SCHWAB_IMPORT, PriceKinds
 from ithildinruntime.data.spikes import MOVE
@@ -491,11 +492,10 @@ def measured(bucket: Bucket, tmp_path: Path) -> str:
         parse_strategy("chan", STRATEGY.format(first=FIRST, uso=FIRST).encode()),
         THROUGH,
         [SEAM],
-        made.KINDS,
+        Reference(load_master(), made.KINDS, COVERED),
         (),
         clock=Clock(),
         timer=Timer(),
-        splits=COVERED,
     )
 
 

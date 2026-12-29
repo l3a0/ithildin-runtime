@@ -1,11 +1,13 @@
 """The command that measures a strategy's stress move and prints the record of it.
 
     python -m ithildinruntime.runtime.stress_move --lake FOLDER --strategy NAME \
-        --through DATE [--seam DATE ...]
+        --through DATE [--seam DATE ...] [--bundle FOLDER]
 
 It reads a folder that holds a copy of marketlake's lake, through
 `data.LakeSource`, so it needs no credential. `--through` is the last session
-and each `--seam` a session a new series starts on. How it reads, in order.
+and each `--seam` a session a new series starts on. `--bundle` names the folder
+of a strategy this repository does not hold, and `--strategy` then names one of the
+folder's, as `runtime.given_bundle` says. How it reads, in order.
 
 1. **Each leg's start.** A leg starts at its own `[data.first_sessions]` in the
    strategy's file, and no option moves it, because a later one lowers the
@@ -23,13 +25,14 @@ and each `--seam` a session a new series starts on. How it reads, in order.
    session the read reaches, on bars not already adjusted for it, halts the
    read as it halts a decision, until #190 builds the read that applies one.
    The record names the file's SHA-256 and every split row its instruments
-   hold.
+   hold. Where a bundle adds rows to the record of splits, a pair may sit inside
+   one of those, and the SHA-256 is the one `data.splits.with_added` gives of both files.
 4. **The moves**, over the spans joined, so a seam one leg does not change at
    leaves nothing out on it.
 
 On any refusal it writes one line to stderr, nothing to stdout, and exits
 nonzero. The line names the lake's folder, the mirror's and the checkout's by a
-word for each.
+word for each, and the bundle's.
 docs/what-a-person-runs.md says when to run it and what to check in what it
 prints.
 """
@@ -52,8 +55,6 @@ from typing import NoReturn, TextIO
 from ithildinruntime.adapters import FolderBucket, SystemTimer, WallClock
 from ithildinruntime.core import (
     DAILY,
-    STRATEGIES,
-    STRESS_MOVES,
     STRESS_WINDOW,
     Bar,
     Bucket,
@@ -70,10 +71,9 @@ from ithildinruntime.core import (
     Timer,
     largest_move,
     leg_series,
-    load_records,
     load_sessions,
-    load_strategies,
     moves,
+    read_records,
     series_of,
     stress_vintage,
 )
@@ -83,11 +83,18 @@ from ithildinruntime.data import (
     Mirror,
     Reading,
     data_settings,
-    load_price_kinds,
 )
+from ithildinruntime.data.added import Reference
 from ithildinruntime.data.mirror import MANIFEST
-from ithildinruntime.data.reference import PriceKinds, load_master
-from ithildinruntime.data.splits import SplitRecord, load_splits, pairs
+from ithildinruntime.data.reference import PriceKinds
+from ithildinruntime.data.splits import ADDED, SplitRecord, pairs
+from ithildinruntime.runtime.given_bundle import (
+    CHECKOUT,
+    add_bundle,
+    kept_with,
+    reference_of,
+    source_given,
+)
 
 __all__ = ["main", "measure"]
 
@@ -98,19 +105,14 @@ def measure(
     strategy: StrategyConfig,
     through: date,
     seams: Sequence[date],
-    kinds: PriceKinds,
+    reference: Reference,
     records: Sequence[StressRecord],
     *,
     clock: Clock,
     timer: Timer,
-    splits: SplitRecord | None = None,
 ) -> str:
-    """The record of `strategy`'s stress move through `through`, as TOML, or a `Halt`.
-
-    `splits` is the record of splits it reads, the tracked file's where none is given.
-    """
+    """The record of `strategy`'s stress move through `through`, as TOML, or a `Halt`."""
     settings = data_settings([strategy])
-    record_of_splits = splits or load_splits(master=load_master(), sessions=load_sessions())
     starts = {leg: settings.first_sessions[leg] for leg in sorted(strategy.instruments)}
     spans = _spans(starts, through, seams)
     held = Mirror(bucket, mirror)
@@ -128,10 +130,9 @@ def measure(
                 stale_lag=0,
             ),
             last,
-            kinds,
+            reference,
             clock,
             timer,
-            record_of_splits,
         )
         manifests.add(reading.snapshot.ledgers[MANIFEST])
         if len(manifests) > 1:
@@ -155,7 +156,8 @@ def measure(
     for seam in seams:
         if not any(_changes(own, seam) for own in bars.values()):
             raise Halt(f"no leg changes series at the seam {seam.isoformat()}")
-    known = _splits_held(bars, record_of_splits, clock.now())
+    # A strategy of a bundle carries its model's code, and one of the tracked files does not.
+    known = _splits_held(bars, reference.splits, clock.now(), bundled=strategy.code is not None)
     two, one = largest_move(bars, STRESS_WINDOW), largest_move(bars, 1)
     # m is the larger of the two, and a tie names the two-session move.
     larger = one.move if one.move.size > two.move.size else two.move
@@ -177,7 +179,7 @@ def measure(
         flagged=tuple(sorted(flagged, key=lambda f: (f.session, f.instrument, f.rule, f.field))),
         manifest=manifest,
         measured_on=clock.now().date(),
-        splits=record_of_splits.sha256,
+        splits=reference.splits.sha256,
         split_rows=known,
     )
     counted = {
@@ -187,7 +189,11 @@ def measure(
 
 
 def _splits_held(
-    bars: Mapping[InstrumentId, Sequence[Bar]], record: SplitRecord, now: datetime
+    bars: Mapping[InstrumentId, Sequence[Bar]],
+    record: SplitRecord,
+    now: datetime,
+    *,
+    bundled: bool = False,
 ) -> tuple[KnownSplit, ...]:
     """Every split row the legs hold, once no pair of raw bars refuses the read.
 
@@ -195,12 +201,18 @@ def _splits_held(
     it halts a decision, so the command refuses it before it gets here.
     """
     table = load_sessions()
+    # A row that only a private strategy needs never goes in the tracked file.
+    own = (
+        f", or of the bundle's own {ADDED} where only a bundle names the instrument,"
+        if bundled
+        else ""
+    )
     for leg, held in bars.items():
         for pair in pairs({leg: {DAILY: tuple(held)}}, (), None, table):
             if record.covering(leg, pair.earlier, pair.later) is None:
                 raise Halt(
                     f"{leg}'s sessions {pair.earlier.isoformat()} and {pair.later.isoformat()} "
-                    "read a raw series that no covered row of data/splits.csv holds, and a "
+                    f"read a raw series that no covered row of data/splits.csv{own} holds, and a "
                     "stress record over captured bars rests on the record alone. A covered row "
                     f"reaching {pair.later.isoformat()} releases it"
                 )
@@ -253,10 +265,9 @@ def _read(
     bucket: Bucket,
     settings: DataSettings,
     last: date,
-    kinds: PriceKinds,
+    reference: Reference,
     clock: Clock,
     timer: Timer,
-    splits: SplitRecord,
 ) -> Reading:
     """One read just before the session after `last` opens, or a halt on any reason it holds.
 
@@ -275,8 +286,9 @@ def _read(
         clock=clock,
         timer=timer,
         measured=False,
-        kinds=kinds,
-        splits=splits,
+        master=reference.master,
+        kinds=reference.kinds,
+        splits=reference.splits,
     )
     reading = source.read(table.session(min(after)).open - timedelta(microseconds=1))
     if reading.halts:
@@ -409,6 +421,7 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--strategy", required=True)
     parser.add_argument("--through", required=True, type=_day)
     parser.add_argument("--seam", action="append", default=[], type=_day)
+    add_bundle(parser)
     return parser.parse_args(argv)
 
 
@@ -425,15 +438,16 @@ def main(
     argv: Sequence[str] | None = None,
     *,
     kinds: PriceKinds | None = None,
-    records: Path = STRESS_MOVES,
-    strategies: Path = STRATEGIES,
+    records: Path | None = None,
+    strategies: Path | None = None,
     clock: Clock | None = None,
     out: TextIO | None = None,
     err: TextIO | None = None,
     splits: SplitRecord | None = None,
 ) -> int:
+    """Run the command. A test hands in the files it made up for the tracked ones."""
     timer = SystemTimer()
-    hidden = {_CHECKOUT: "<checkout>"}
+    hidden = {CHECKOUT: "<checkout>"}
     try:
         given = _arguments(argv)
         lake = given.lake.absolute()
@@ -441,20 +455,28 @@ def main(
         with tempfile.TemporaryDirectory() as folder:
             mirror = Path(folder)
             hidden[mirror] = "<mirror>"
-            (strategy,) = load_strategies(strategies, [given.strategy])
+            source = source_given(given.bundle, hidden, tracked=strategies)
+            (strategy,) = source.strategies([given.strategy])
+            reference = reference_of(source)
+            reference = replace(
+                reference, kinds=kinds or reference.kinds, splits=splits or reference.splits
+            )
+            held = read_records(records or source.stress_moves)
+            if isinstance(held, Halt):
+                raise held
             text = measure(
                 FolderBucket(lake),
                 mirror,
                 strategy,
                 given.through,
                 given.seam,
-                load_price_kinds() if kinds is None else kinds,
-                load_records(records),
+                reference,
+                held,
                 clock=clock or WallClock(timer, servers=None),
                 timer=timer,
-                splits=splits,
             )
-        print(text, end="", file=out or sys.stdout)
+        above = f"# {kept}\n" if (kept := kept_with(source)) else ""
+        print(above + text, end="", file=out or sys.stdout)
     except Exception as error:
         said = error.reason if isinstance(error, Halt) else f"{type(error).__name__}: {error}"
         print(f"stress_move: {_one_line(said, hidden)}", file=err or sys.stderr)
@@ -462,7 +484,6 @@ def main(
     return 0
 
 
-_CHECKOUT = Path(__file__).parents[3]
 _ABSOLUTE = re.compile(r"(?<![\w.>/])/[^\s'\":,]+")
 
 
