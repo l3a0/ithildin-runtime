@@ -37,7 +37,8 @@ Until `core.BUNDLE_READER` names the pull request that first reads the pin, no r
 a bundle the pin named, so the command takes the image's strategies alone. It does not yet ask
 whether shadow has run a bundle well before paper takes it, which that pull request adds.
 
-Of a bundle it cannot judge two things, and says so before the person answers.
+Of a bundle it cannot judge two things. It says so before the person answers, the second only
+where the choice changes.
 
 1. What a worker reads as it starts, whose loaders this tool may not import: the rows a bundle adds
    to `data`'s own files, whether its model starts, and the sections of its settings that data,
