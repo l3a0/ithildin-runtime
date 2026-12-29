@@ -4,7 +4,7 @@
 strategy bundle is built from, as docs/design.md's `#### Where a strategy comes from` says.
 
 1. **The folder is read as a release reads its bundle**, through `core.build_bundle` and
-   `core.read_bundle`, so there is one layout and a command refuses each folder a release would.
+   `core.read_bundle`, so there is one layout and a folder no bundle can be made of is refused.
 2. **Its reference rows add to the tracked files' and replace none**, as `data.added` holds.
 3. **It sits outside every checkout of this repository**, because a file in one is one commit
    away from public. A session's checkout often sits inside the main one, so each parent of the
@@ -81,5 +81,5 @@ def kept_with(source: StrategySource) -> str:
         return ""
     return (
         f"This is of the folder --bundle names, whose bundle is {source.bundle.sha256}. Keep it "
-        "with that folder, and out of this repository, its issues and its pull requests."
+        "with that folder, and out of every public repository, issue, pull request and post."
     )

@@ -60,7 +60,7 @@ def kept(folder: Path) -> str:
     return (
         "This is of the folder --bundle names, whose bundle is "
         f"{hashlib.sha256(build_bundle(folder)).hexdigest()}. Keep it with that folder, and out "
-        "of this repository, its issues and its pull requests."
+        "of every public repository, issue, pull request and post."
     )
 
 
@@ -97,7 +97,11 @@ def files() -> dict[str, str]:
 
 @pytest.fixture
 def bundle(tmp_path: Path) -> Path:
-    return folder_of(tmp_path / PLACE, files())
+    """A sound folder beside another project's `src`, with a link under a dot name, both allowed."""
+    (tmp_path / "src").mkdir()
+    folder = folder_of(tmp_path / PLACE, files())
+    (folder / ".notes").symlink_to(tmp_path / "src")
+    return folder
 
 
 def ran(command, *args: object, **given: object) -> tuple[int, str, str]:
@@ -263,7 +267,7 @@ def tree(root: Path) -> dict[str, bytes]:
     }
 
 
-def test_a_run_writes_no_file_here_or_in_the_folder(
+def test_a_run_changes_no_file_of_the_package_or_the_folder(
     bars: Path,
     spread_lake: Path,  # noqa: F811
     bundle: Path,
@@ -351,7 +355,7 @@ def test_a_folder_inside_any_checkout_of_this_repository_is_refused(
 ) -> None:
     """The main checkout or another session's as much as this one, named outright or by a link."""
     (tmp_path / "clone/src/ithildinruntime").mkdir(parents=True)
-    inside = folder_of(tmp_path / "clone" / PLACE, files())
+    inside = folder_of(tmp_path / "clone/notes/more" / PLACE, files())
     link = tmp_path / "link"
     link.symlink_to(inside)
     module, args = COMMANDS[command]
