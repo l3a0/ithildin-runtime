@@ -897,7 +897,7 @@ def test_13_a_pair_of_captured_bars_past_the_last_covered_row_is_refused(tmp_pat
         splits=short,
     )
     refused(ran, "2026-11-19 and 2026-11-20", tmp_path)
-    assert "no covered row" in ran.err
+    assert "that no covered row of data/splits.csv holds, and a stress record" in ran.err
 
 
 def test_13_a_split_row_inside_the_span_on_raw_bars_is_refused(tmp_path: Path) -> None:
@@ -937,3 +937,28 @@ def test_13_chan_bollingers_record_measured_before_the_file_existed_still_reads(
 
     (tracked,) = (r for r in load_records(STRESS_MOVES) if r.strategy == "chan_bollinger")
     assert (tracked.splits, tracked.split_rows) == (None, ())
+
+
+def test_with_nothing_handed_in_the_command_reads_the_tracked_records(
+    lake: Path, tmp_path: Path
+) -> None:
+    """A smaller move than the tracked record's names that record, as a commit has to weigh it."""
+    folder = tmp_path / "the-strategies"
+    folder.mkdir()
+    (folder / "chan_bollinger.toml").write_text(STRATEGY.format(first=FIRST, uso=FIRST))
+    out, err = io.StringIO(), io.StringIO()
+    given = ["--lake", str(lake), "--strategy", "chan_bollinger", *ARGS]
+    code = stress_move.main(
+        given,
+        kinds=made.KINDS,
+        strategies=folder,
+        clock=Clock(),
+        out=out,
+        err=err,
+        splits=COVERED,
+    )
+    assert (code, err.getvalue()) == (0, "")
+    assert (
+        "with a stress_move of 0.34703196, is larger and was set by USO's move from "
+        in out.getvalue()
+    )

@@ -1164,17 +1164,18 @@ It is the folder a [strategy bundle](design.md#where-a-strategy-comes-from) is b
 | Path | What it holds | Needed |
 | --- | --- | --- |
 | `table.toml` | What each account runs, and the file and class of each model | Always |
-| `strategies/<id>.toml` | The strategy's settings, named by its neutral id, such as `s01` | Always |
+| `strategies/<id>.toml` | The strategy's settings, where `<id>` is one that `BUNDLE_STRATEGIES` in `core/accounts.py` lists | Always |
 | `models/<name>.py` | The model's code | Always |
 | `reference/security_master.csv`, `reference/price_kinds.csv` | A row for each instrument and price source this repository's files lack | Where one is lacking |
-| `reference/splits.csv`, `reference/split_answers.csv` | A row for each split and covered span of such an instrument, and each answer it cites | Where a measure reads captured bars of one |
+| `reference/splits.csv`, `reference/split_answers.csv` | A row for each split and covered span of such an instrument, and each answer it cites | Where a stress move reads bars of one that no source adjusted for splits |
 | `reference/stress_moves.toml` | The strategy's stress records | Once one is measured |
+| `registrations/<name>.toml` | A registration | Never here |
 
-`table.toml` takes this form.
+Each CSV file starts with the header line of the file of its name in `src/ithildinruntime/data/`. `table.toml` takes this form, whose id is a drill's and whose times and model are made up.
 
 ```toml
 [accounts.shadow1]
-s01 = ["close-20"]
+s00 = ["10:00", "close-20"]
 
 [models.nudge]
 file = "models/nudge.py"
@@ -1182,19 +1183,27 @@ class = "Nudge"
 ```
 
 1. **The model can be a stand-in.** No command here runs it, so a file that holds `class Nudge: pass` is enough until the model is written. The settings' `[alpha]` section names it, as `nudge` here.
-2. **A row only adds.** One on an instrument or a source this repository's file holds refuses the run.
-3. **The folder sits outside this checkout.** One inside it is refused, because a file here is one commit away from public.
-4. **Any other file refuses the run**, a note or a saved table included. A name that starts with a dot is skipped.
+2. **A row only adds.** One on an instrument or a source this repository's file holds refuses the run. Where that file holds it but not for the sessions a measure reads, the row it lacks goes there, once the owner has agreed.
+3. **The folder sits outside every checkout of this repository.** One inside a checkout is refused, because a file there is one commit away from public. No command can tell that another repository is public, so keep the folder out of those too.
+4. **A file no bundle holds refuses the run**, a note or a saved table included. A name that starts with a dot is skipped.
+
+#### What the settings hold first
+
+A new strategy has no figures yet, so run the commands in this order.
+
+1. `quote_refusals` needs only `instruments` and the `model` under `[alpha]`. It gives the counts the limits under `[data.quotes]` are chosen from.
+2. `stress_move` also needs `lookback`, `stale_lag` and `spike_multiple` under `[data]`, and each leg's first session under `[data.first_sessions]`.
+3. `quoted_spread` also needs `[data.quotes]`, `[execution]`, `[portfolio]`, and a `[cost]` entry for each leg with its charge and gap terms. Write each gap term as zero until this command gives it, and then run it again, because its round-trip table counts a zero term as no cost.
 
 #### Where the output goes
 
-A command writes no file. With `--bundle` it first prints a line saying to keep what follows with the folder, and out of this repository, its issues and its pull requests, as [Keep a private strategy's sample out of public pages](#keep-a-private-strategys-sample-out-of-public-pages) says.
+A command writes no file. With `--bundle` it first prints a line that gives the SHA-256 of the folder's bundle and says to keep what follows with the folder, and out of this repository, its issues and its pull requests, as [Keep a private strategy's sample out of public pages](#keep-a-private-strategys-sample-out-of-public-pages) says.
 
 1. A stress record goes in the folder's `reference/stress_moves.toml`.
 2. A gap term goes under `[cost]` in the folder's settings, and an age and a spread for quotes under `[data.quotes]`.
-3. A saved table goes beside the folder and not in it.
+3. A saved table goes beside the folder and not in it. The SHA-256 above it changes with any file of the folder, so where two tables differ in it, find what changed before comparing them.
 
-A line that refuses a run writes `<bundle>` in place of where the folder is. It can still quote a setting or name an instrument, so keep it out of public pages too.
+A line that refuses a run writes `<bundle>` in place of where the folder is. It can still quote a setting, name an instrument or a file, or repeat an option it does not know, so keep it out of public pages too.
 
 ### Measure a stress move
 
@@ -1216,9 +1225,15 @@ uv run python -m ithildinruntime.runtime.stress_move --lake <folder> --strategy 
 
 #### Commit a record
 
-The record of a strategy measured with `--bundle` goes in its folder's `reference/stress_moves.toml` in place of step 1's file, and steps 2, 4 and 5 hold for it unchanged. Step 6 does not apply, because `tests/test_stress.py` is public. At step 3 its `splits` is a hash of both records of splits, where the folder holds one, so measure again after either changes.
+The record of a strategy measured with `--bundle` goes in its folder's `reference/stress_moves.toml`. Every step below holds for it, apart from three things.
 
-1. Append what the command printed to `src/ithildinruntime/core/stress_moves.toml`. A record names its strategy, so for a private one first ask the owner where it goes, as [Keep a private strategy's sample out of public pages](#keep-a-private-strategys-sample-out-of-public-pages) says. Never change or remove a record that is there, apart from [withdrawing one](#withdraw-a-record).
+1. **At step 1 the folder's file stands in for the tracked one**, and nobody needs asking where it goes. A record there is never changed or removed either, apart from withdrawing one.
+2. **At step 3 the check is made once, before the record is saved.** Where the folder holds a `reference/splits.csv`, the record's `splits` is the SHA-256 of the text `<tracked file's SHA-256> <folder's SHA-256>`, both in hex with one space between. Where either file changed since the run, measure again and save that record instead. A saved record stands when either file changes later, because a second record of the same bars refuses the bundle. Where a change adds a split that captured bars of its instruments run across, the command refuses to measure those bars again. The saved record may then count the split as a move, which can only raise m.
+3. **At step 6 nothing is pinned**, because `tests/test_stress.py` is public. That test is what catches a record changed or removed, or a leg measured from later than its first session, and either can lower m and so raise the net cap. So keep a copy of the file beside the folder. Each time the folder changes, check by hand against the copy that every record saved before still stands as it was, apart from a `withdrawn` added, that its instruments are the strategy's, and that each leg's first `series` date is its date under `[data.first_sessions]`.
+
+The steps are these.
+
+1. Append what the command printed to `src/ithildinruntime/core/stress_moves.toml`. A record names its strategy, so for a private one with no folder first ask the owner where it goes, as [Keep a private strategy's sample out of public pages](#keep-a-private-strategys-sample-out-of-public-pages) says. Never change or remove a record that is there, apart from [withdrawing one](#withdraw-a-record).
 2. Fill in each flag's empty `what`, which says what the flagged price was. The reader refuses a record with one empty.
 3. Where the record's `series` hold captured bars, check that its `splits` names the SHA-256 of `src/ithildinruntime/data/splits.csv` at the commit you merge into, and that its `split_rows` are that file's split rows for its instruments. The command refuses a pair of captured bars that no covered row holds, so a record over them needs [a covered row](#write-a-row-of-the-record-of-splits) reaching its `through` first. While none does, the older record's age keeps running.
 4. Read each move under `left_out`, which m does not count. Where a source holds both its sides, compare it with m.
@@ -1266,7 +1281,7 @@ These floors are exploratory. Each floor at a multiple other than one is the mov
 
 #### Withdraw a record
 
-A withdrawal ends what the record held, so the net cap can grow with nothing halted, and caps that name the record halt every order once the release runs. So before the change merges, the owner writes `stress_move` to what should stand, never below a floor the caps hold, and moves the caps to another record the running release already carries where they name this one. Where there is no other, a release that carries a new measurement runs first, and the withdrawal comes in a later one. The change adds `withdrawn` with the reason, does the same in `PINNED`, and says which `stress_move`, `stress_vintage` and `stress_through` the owner's caps hold. A record of the same strategy and vintage is refused even beside a withdrawn one, so a right one is measured through another session.
+A withdrawal ends what the record held, so the net cap can grow with nothing halted, and caps that name the record halt every order once the release runs. So before the change merges, the owner writes `stress_move` to what should stand, never below a floor the caps hold, and moves the caps to another record the running release already carries where they name this one. Where there is no other, a release that carries a new measurement runs first, and the withdrawal comes in a later one. The change adds `withdrawn` with the reason, does the same in `PINNED` for a record of the tracked file, and says which `stress_move`, `stress_vintage` and `stress_through` the owner's caps hold. A record of the same strategy and vintage is refused even beside a withdrawn one, so a right one is measured through another session.
 
 ### Write a row of the record of splits
 
@@ -1492,7 +1507,7 @@ A decision before the close halts unless its strategy writes, under `[data.quote
 It reads a folder that holds a copy of marketlake's lake, so it needs no credential, and it writes nothing but what it prints.
 
 ```bash
-uv run python -m ithildinruntime.runtime.quote_refusals --lake <folder> --instruments <ticker> <ticker> --from <YYYY-MM-DD> --through <YYYY-MM-DD> [--decision <time> ...] [--normal-status <status>] [--bundle <folder>]
+uv run python -m ithildinruntime.runtime.quote_refusals --lake <folder> --instruments <id> <id> --from <YYYY-MM-DD> --through <YYYY-MM-DD> [--decision <time> ...] [--normal-status <status>] [--bundle <folder>]
 ```
 
 1. The folder needs `manifest.jsonl`, `quarantine.jsonl`, `actions/corporate_actions.jsonl`, each file under `reference/` that the manifest lists, and each instrument's sealed quotes, `quotes/ticker=<ticker>/date=<YYYY-MM-DD>.parquet`, for every session from `--from` to `--through`. Each file must have the SHA-256 the manifest records.
@@ -1500,7 +1515,7 @@ uv run python -m ithildinruntime.runtime.quote_refusals --lake <folder> --instru
 3. `--decision` takes one or more times to read at, each written `HH:MM` on New York's clock, such as `10:00`, or `close-N` for N minutes before the close, such as `close-20`. These are the two forms a strategy's schedule holds. Without it a run reads at close−20. A time places on each session as a plan places it, so a time on New York's clock at or after a half day's close, such as 13:00 or 15:40, skips that session, and what it prints counts the skip. A time before the open or past 16:00, a time that is neither form, and a time given twice each refuse the run before anything is read.
 4. A run reads each session once for each age at each time. One time takes a minute or more, and each further time adds about as long again.
 5. A run that refuses prints one line to stderr, nothing to stdout, and exits nonzero. A session the manifest lists no quotes for, a file the manifest lists and the folder lacks, and a file whose bytes differ from the manifest, each refuse the run, because none is a refusal a decision would meet.
-6. `--bundle` names the folder of [a strategy this repository does not hold](#measure-a-strategy-this-repository-does-not-hold), and `--instruments` then takes a ticker its security master adds.
+6. `--bundle` names the folder of [a strategy this repository does not hold](#measure-a-strategy-this-repository-does-not-hold), and `--instruments` then takes an `id` its security master adds, which can differ from the ticker. Give it for every private strategy, even one whose instruments this repository all holds, so that the output says to keep it private.
 
 #### Read what it prints
 

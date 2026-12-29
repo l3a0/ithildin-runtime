@@ -208,6 +208,19 @@ def test_no_caller_reads_the_image_s_strategies_past_the_value() -> None:
     assert seen == {}
 
 
+def test_only_the_research_commands_import_what_they_measure() -> None:
+    """`given_bundle` gives the image's strategies where no folder is named, past the value."""
+    found = set()
+    for path in RUNTIME.parent.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import | ast.ImportFrom):
+                names = [getattr(node, "module", None) or "", *(one.name for one in node.names)]
+                if any(name.split(".")[-1] == "given_bundle" for name in names):
+                    found.add(path.relative_to(RUNTIME.parent).as_posix())
+    commands = ("stress_move", "quoted_spread", "quote_refusals")
+    assert found == {f"runtime/{command}.py" for command in commands}
+
+
 @pytest.mark.parametrize(
     "text",
     [

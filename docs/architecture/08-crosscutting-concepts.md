@@ -626,8 +626,8 @@ A record is named by its strategy and its vintage, which is the SHA-256 of the b
 | `flagged` | A table for each flag the read raised: `instrument`, `session`, `field`, `rule`, and `what`, which the person who commits the record fills in | A person |
 | `manifest`, `measured_on` | The SHA-256 of the manifest the run read, and the run's date | A person |
 | `withdrawn` | The reason, on a record found wrong, and absent on any other | The hold, and the reader |
-| `splits` | The SHA-256 of `data/splits.csv` as the measure read it, absent on a record measured before that file existed | A person |
-| `split_rows` | A table for each split row of the record's instruments that file held: `instrument`, `first_session`, `new_shares`, `old_shares`, present only beside `splits` | A person |
+| `splits` | The SHA-256 of `data/splits.csv` as the measure read it, or where a bundle adds rows, the SHA-256 of the text `<that file's SHA-256> <the bundle's file's SHA-256>`, absent on a record measured before that file existed | A person |
+| `split_rows` | A table for each split row of the record's instruments those files held: `instrument`, `first_session`, `new_shares`, `old_shares`, present only beside `splits` | A person |
 
 The reader refuses each of these as a halt naming the file, and the record and the key where the fault is in one. No halt names the folder the file sits in.
 

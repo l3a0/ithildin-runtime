@@ -3,7 +3,8 @@
 A release reads five things of its strategies: their settings, the hash of each settings file,
 their models' code, their registrations and their stress records. `StrategySource` gives all
 five from one place, so a process never takes one from the image and another from a bundle.
-`runtime.deployment.what_runs` builds it, once in each process.
+`runtime.deployment.what_runs` builds it, once in each process, and `runtime.given_bundle`
+builds one for a research command.
 
 A bundle's registrations and stress records are read beside the image's rather than in their
 place, because an account's journal can name a sample, and its book hold a position, of a

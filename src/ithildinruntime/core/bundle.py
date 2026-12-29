@@ -165,7 +165,12 @@ def build_bundle(folder: Path) -> bytes:
     files: dict[str, str] = {}
     for path in sorted(folder.rglob("*")):
         parts = path.relative_to(folder).parts
-        if path.is_dir() or any(p.startswith(".") or p == "__pycache__" for p in parts):
+        if any(p.startswith(".") or p == "__pycache__" for p in parts):
+            continue
+        if path.is_dir():
+            # `rglob` never enters one, so its files would be left out with nothing said.
+            if path.is_symlink():
+                raise Halt("the folder holds a link to another folder, which no bundle follows")
             continue
         name = "/".join(parts)
         try:

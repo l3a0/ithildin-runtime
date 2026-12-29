@@ -24,10 +24,11 @@ import pytest
 
 from ithildinruntime.core import (
     BUNDLE_STRATEGIES,
-    STRATEGIES,
     STRESS_MOVES,
     InstrumentId,
+    KnownSplit,
     StressRecord,
+    build_bundle,
     load_records,
 )
 from ithildinruntime.data import load_master
@@ -52,7 +53,16 @@ PLACE = "a private place"
 SEAM, END = date(2026, 11, 2), date(2026, 11, 25)
 SESSIONS = made.days(date(2026, 9, 4), END)
 EVE = date(2026, 10, 14)
-KEPT = given_bundle._KEPT
+
+
+def kept(folder: Path) -> str:
+    """What stands above the output, with the bundle's hash worked out here."""
+    return (
+        "This is of the folder --bundle names, whose bundle is "
+        f"{hashlib.sha256(build_bundle(folder)).hexdigest()}. Keep it with that folder, and out "
+        "of this repository, its issues and its pull requests."
+    )
+
 
 MASTER = f"added,id,ticker,first_session,last_session\n2026-12-01,{ZZZ},{ZED},2006-04-10,\n"
 PRICE_KINDS = (
@@ -65,6 +75,7 @@ ANSWERS = (
 )
 SPLITS = (
     "added,kind,instrument,first_session,last_session,new_shares,old_shares,known_at,read_from\n"
+    f"2026-12-03,split,{ZZZ},2020-04-29,,1,8,2020-04-01T00:00Z,made up at sha256 {SHA}\n"
     f"2026-12-03,covered,{ZZZ},2026-10-30,{END},,,,made up at sha256 {SHA}\n"
 )
 
@@ -139,7 +150,7 @@ def test_the_stress_move_of_an_instrument_only_the_folder_names(
 ) -> None:
     code, out, err = stress(bars, "--bundle", bundle)
     assert (code, err) == (0, "")
-    assert out.startswith(f"# {KEPT}\n[[record]]\n")
+    assert out.startswith(f"# {kept(bundle)}\n[[record]]\n")
     found = record(out, tmp_path)
     assert (found.strategy, found.instruments, found.leg) == ("s01", ("GLD", ZZZ), ZZZ)
     assert (found.moved_from, found.stress_move) == (EVE, Decimal("0.25742575"))
@@ -148,6 +159,7 @@ def test_the_stress_move_of_an_instrument_only_the_folder_names(
     ours = hashlib.sha256((given_bundle.CHECKOUT / TRACKED_SPLITS).read_bytes()).hexdigest()
     theirs = hashlib.sha256(SPLITS.encode()).hexdigest()
     assert found.splits == hashlib.sha256(f"{ours} {theirs}".encode()).hexdigest()
+    assert found.split_rows == (KnownSplit(ZZZ, date(2020, 4, 29), 1, 8),)
 
 
 TRACKED_SPLITS = "src/ithildinruntime/data/splits.csv"
@@ -156,10 +168,10 @@ TRACKED_SPLITS = "src/ithildinruntime/data/splits.csv"
 def test_the_record_it_prints_reads_back_from_the_folder(bars: Path, bundle: Path) -> None:
     """A second run holds the first's record beside its own, as a tracked one is held."""
     _, out, _ = stress(bars, "--bundle", bundle)
-    kept = bundle / "reference/stress_moves.toml"
-    kept.write_text(filled(out), encoding="utf-8")
-    assert stress(bars, "--bundle", bundle) == (0, out, "")
-    kept.write_text(filled(out).replace('"0.25742575"', '"0.25742576"'), encoding="utf-8")
+    records, printed = bundle / "reference/stress_moves.toml", out.split("\n", 1)[1]
+    records.write_text(filled(out), encoding="utf-8")
+    assert stress(bars, "--bundle", bundle) == (0, f"# {kept(bundle)}\n{printed}", "")
+    records.write_text(filled(out).replace('"0.25742575"', '"0.25742576"'), encoding="utf-8")
     code, again, _ = stress(bars, "--bundle", bundle)
     assert code == 0 and "with a stress_move of 0.25742576, is larger\n" in again
 
@@ -210,7 +222,7 @@ def test_the_gap_terms_of_an_instrument_only_the_folder_names(
     manifest = hashlib.sha256((spread_lake / "manifest.jsonl").read_bytes()).hexdigest()
     said = PRINTED.format(first=NARROW, last=UNSHARED, manifest=manifest)
     said = said.replace("chan_bollinger", "s01").replace("USO", ZZZ)
-    assert (code, out, err) == (0, f"{KEPT}\n\n{said}", "")
+    assert (code, out, err) == (0, f"{kept(bundle)}\n\n{said}", "")
 
 
 def refusals(lake: Path, second: str, *args: object) -> tuple[int, str, str]:
@@ -228,12 +240,16 @@ def test_the_refusals_of_an_instrument_only_the_folder_names(
     """The counts are the ones USO's same quotes give, under the folder's name for them."""
     code, ours, _ = refusals(refusals_lake, "USO")
     before = hashlib.sha256((refusals_lake / "manifest.jsonl").read_bytes()).hexdigest()
-    assert code == 0 and not ours.startswith(KEPT)
+    assert code == 0 and "--bundle" not in ours
     as_zed(refusals_lake)
     after = hashlib.sha256((refusals_lake / "manifest.jsonl").read_bytes()).hexdigest()
     code, theirs, err = refusals(refusals_lake, ZZZ, "--bundle", bundle)
     said = ours.replace(before, after).replace("USO", ZZZ)
-    assert (code, theirs, err) == (0, f"{KEPT}\n\n{said}", "")
+    assert (code, theirs, err) == (0, f"{kept(bundle)}\n\n{said}", "")
+    # A ticker is no id, and would count every session as refused.
+    said = f"quote_refusals: no security master row has the id {ZED}, and --instruments takes "
+    code, out, err = refusals(refusals_lake, ZED, "--bundle", bundle)
+    assert (code, out) == (1, "") and err.startswith(said)
 
 
 # 2. Where what it prints goes
@@ -247,16 +263,24 @@ def tree(root: Path) -> dict[str, bytes]:
     }
 
 
-def test_a_run_writes_no_file_here_or_in_the_folder(bars: Path, bundle: Path) -> None:
+def test_a_run_writes_no_file_here_or_in_the_folder(
+    bars: Path,
+    spread_lake: Path,  # noqa: F811
+    bundle: Path,
+) -> None:
     package = Path(given_bundle.__file__).parents[1]
+    as_zed(spread_lake)
     before = tree(package), tree(bundle)
-    assert stress(bars, "--bundle", bundle)[0] == 0
+    given = ("--bundle", bundle)
+    assert stress(bars, *given)[0] == 0
+    lake = ("--lake", spread_lake, *SPREAD)
+    assert ran(quoted_spread, *lake, "--strategy", "s01", *given, kinds=KINDS)[0] == 0
+    assert ran(quote_refusals, *lake, "--instruments", "GLD", ZZZ, *given, kinds=KINDS)[0] == 0
     assert (tree(package), tree(bundle)) == before
 
 
-def test_no_tracked_record_or_settings_file_is_of_a_listed_id() -> None:
+def test_no_tracked_record_is_of_a_listed_id() -> None:
     assert not {r.strategy for r in load_records(STRESS_MOVES)} & set(BUNDLE_STRATEGIES)
-    assert not {p.stem for p in STRATEGIES.glob("*.toml")} & set(BUNDLE_STRATEGIES)
 
 
 # 3. Each folder that is refused
@@ -272,9 +296,24 @@ def write(path: str, text: str) -> Callable[[Path], None]:
     return lambda folder: folder_of(folder, {path: text}) and None
 
 
+def linked(folder: Path) -> None:
+    away = folder.parent / "elsewhere"
+    (folder / "reference").rename(away)
+    (folder / "reference").symlink_to(away)
+
+
 REFUSED: dict[str, tuple[Callable[[Path], object], str]] = {
     "no folder": (shutil.rmtree, "the folder holds no table.toml, which says"),
     "no table": (lambda f: (f / "table.toml").unlink(), "the folder holds no table.toml, which"),
+    "no table, beside a file that is no text": (
+        lambda f: (f / "table.toml").rename(f / f"{SECRET}.bin").write_bytes(b"\xff"),
+        "the folder holds no table.toml, which",
+    ),
+    "a link to a folder": (linked, "the folder holds a link to another folder, which no bundle"),
+    "a bad row of a file it may not read": (
+        write("reference/splits.csv", SECRET),
+        "reference/splits.csv is refused",
+    ),
     "another file": (write(f"{SECRET}.md", ""), "has a path in none of the places"),
     "a bad setting": (
         write("strategies/s01.toml", SECRET),
@@ -307,33 +346,48 @@ def test_a_folder_that_makes_no_bundle_is_refused_on_one_line(
 
 
 @pytest.mark.parametrize("command", COMMANDS)
-def test_a_folder_inside_this_checkout_is_refused(
+def test_a_folder_inside_any_checkout_of_this_repository_is_refused(
+    tmp_path: Path, command: str
+) -> None:
+    """The main checkout or another session's as much as this one, named outright or by a link."""
+    (tmp_path / "clone/src/ithildinruntime").mkdir(parents=True)
+    inside = folder_of(tmp_path / "clone" / PLACE, files())
+    link = tmp_path / "link"
+    link.symlink_to(inside)
+    module, args = COMMANDS[command]
+    said = (
+        f"{command}: --bundle names a folder inside a checkout of this repository, whose files "
+        "are one commit away from public, so move it out\n"
+    )
+    for named in (inside, link, given_bundle.CHECKOUT, given_bundle.CHECKOUT / "docs"):
+        given = ("--lake", tmp_path / "lake", *args, "--bundle", named)
+        assert ran(module, *given) == (1, "", said)
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_an_error_that_names_the_folder_prints_a_word_for_it(
     tmp_path: Path, bundle: Path, monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
-    """Whether it is named outright or by a link that sits outside."""
-    monkeypatch.setattr(given_bundle, "CHECKOUT", tmp_path)
-    link = tmp_path.parent / f"{tmp_path.name}-link"
+    """Whether the error holds the path as it was named, through a link, or the real one."""
+    link = bundle.parent / "another private place"
     link.symlink_to(bundle)
     module, args = COMMANDS[command]
-    for named in (bundle, link):
-        code, out, err = ran(module, "--lake", tmp_path / "lake", *args, "--bundle", named)
-        assert (code, out) == (1, "")
-        assert "--bundle names a folder inside this checkout" in err
 
-
-def test_the_checkout_is_this_repository_s() -> None:
-    assert (given_bundle.CHECKOUT / "pyproject.toml").is_file()
-
-
-def test_an_error_that_names_the_folder_prints_a_word_for_it(
-    bars: Path, bundle: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
     def broken(folder: Path) -> bytes:
-        raise OSError(f"{folder}/table.toml went missing")
+        raise OSError(f"{folder}/table.toml went missing, and so did {link}")
 
     monkeypatch.setattr(given_bundle, "build_bundle", broken)
-    said = "stress_move: OSError: <bundle>/table.toml went missing\n"
-    assert stress(bars, "--bundle", bundle) == (1, "", said)
+    said = f"{command}: OSError: <bundle>/table.toml went missing, and so did <bundle>\n"
+    assert ran(module, "--lake", tmp_path / "lake", *args, "--bundle", link) == (1, "", said)
+
+
+def test_a_link_that_leads_to_itself_prints_no_part_of_where_it_is(
+    tmp_path: Path, bundle: Path
+) -> None:
+    loop = bundle / "loop"
+    loop.symlink_to(loop)
+    code, out, err = stress(tmp_path, "--bundle", loop)
+    assert (code, out) == (1, "") and "<bundle>" in err and "private" not in err
 
 
 # 4. With no folder

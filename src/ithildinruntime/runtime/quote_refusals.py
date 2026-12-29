@@ -110,7 +110,6 @@ from ithildinruntime.runtime.given_bundle import (
 
 __all__ = [
     "AGES",
-    "CHECKOUT",
     "CUTOFF",
     "DECISION",
     "SEND",
@@ -823,6 +822,13 @@ def main(
             placed(table, given.first, given.through, when)
         source = source_given(given.bundle, hidden)
         master = master_of(source)
+        instruments = [InstrumentId(i) for i in given.instruments]
+        known = {row.id for row in master.rows}
+        if source.bundle is not None and (lost := [i for i in instruments if i not in known]):
+            raise Halt(
+                f"no security master row has the id {lost[0]}, and --instruments takes an "
+                "instrument's id, which can differ from its ticker"
+            )
         timer = clock or WallClock(SystemTimer(), servers=None)
         measured = []
         for when in given.decision:
@@ -832,7 +838,7 @@ def main(
                     measure(
                         FolderBucket(lake),
                         Path(folder),
-                        [InstrumentId(t) for t in given.instruments],
+                        instruments,
                         given.first,
                         given.through,
                         normal_status=given.normal_status,
