@@ -91,24 +91,32 @@ SHA-256, and installs them with item 6.
    it, and the VM waits for the hook's heartbeat as before.
 9. `layer --image <repository>` is CI's stand-in for `pin`: it installs the release's
    layer of the digest the pin file names, from that repository, as `pin` does.
-10. `ship --log-group /ithildin/<environment>/host --region <region>` is the log
-   shipper, which `ithildin-shipper.service` runs as its own user, never root, in the
+10. `ship --log-group /ithildin/<environment>/host --region <region> --bucket <bucket>
+   --saved heartbeats/<deployment>/shipper/` is the log shipper, which
+   `ithildin-shipper.service` runs as its own user, never root, in the
    `systemd-journal` group. It reads the whole host journal after its own cursor, kept
    under /var/lib/ithildin/shipper so a reboot keeps it, and writes each line of a
    platform unit, and journald's own lines, to the environment's log group in
    CloudWatch Logs, under its own role's credential, which `credentials` writes as it
    writes every process's. Each line goes to a stream named by the unit journald
    recorded for it and the boot, and carries its journal cursor, so a reader tells a
-   line sent twice after a restart from a second line of the same text. A run shaped like
-   a credential is withheld from every line. The journal is the buffer, with the bounds
-   `JOURNAL_MAX_USE` and `JOURNAL_RETENTION`, and the lag has its own, `SHIP_LAG_BOUND`.
-   The shipper counts each line of the journal its reader passed over, and each line
-   journald suppressed, and pages each, and pages once the journal's fill or the lag
-   passes `SHIP_WARN` of its bound. The lag runs from the oldest line read and not
-   written, or from the newest line the journal holds and the reader has not reached,
-   so a reader that stalls reads as behind. A pass that stops ends in systemd's
-   watchdog's kill and a restart, which pages as any unit's failure does. Told to stop, it
-   drains what the journal holds for `DRAIN_SECONDS`, up to a call's worth, before it ends.
+   line sent twice after a restart from a second line of the same text. A run shaped
+   like a credential is withheld from every line. The journal is the buffer, with the
+   bounds `JOURNAL_MAX_USE` and `JOURNAL_RETENTION`. Lines the log group refuses are
+   saved in the environment's bucket, under `--saved`, so they
+   outlast the VM. The shipper on any VM sends the saved batches once the group takes
+   lines again, and writes an empty object over each batch it has sent, because no role
+   may delete one. The bucket expires both after 7 days. The shipper counts each line
+   of the journal its reader passed over, and each line journald suppressed, and pages
+   each. It pages once the journal's fill passes `SHIP_WARN` of its bound, and once a
+   line has waited `SHIP_LAG_BOUND` for the log group. The wait runs from the oldest
+   line held, from the newest line the journal holds and the reader has not reached,
+   from the oldest line saved in the bucket, or from the bucket's last answer to a list
+   once it has stopped answering, whichever is longest, so a new VM counts on from what
+   an old one saved. A pass that stops ends in systemd's watchdog's kill
+   and a restart, which pages as any unit's failure does. Told to stop, it drains what
+   the journal holds for `DRAIN_SECONDS`, up to a call's worth, before it ends, and
+   saves in the bucket what the group did not take.
 11. `ended`, which `ithildin-ended.service` runs from boot to shutdown, keeps the list of
    the VMs this VM's group has ended, one instance id a line, in execution's own folder.
    Execution on a new VM reads it to tell that the VM which claimed a send stage has gone,
@@ -141,12 +149,15 @@ that failure during one.
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime as dt
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import re
+import secrets
 import signal
 import stat
 import subprocess
@@ -283,6 +294,10 @@ class Refused(Failed):
     def __init__(self, said: str, message: str) -> None:
         super().__init__(said)
         self.message = message
+
+
+class NoAnswer(Failed):
+    """An AWS service gave no answer, or none that says whether the call was done."""
 
 
 def last_line(text: str) -> str:
@@ -450,12 +465,14 @@ class Aws:
         opener: Open = open_url,
         clock: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.UTC),
         pause: Callable[[float], None] = time.sleep,
+        tries: int = TRIES,
     ) -> None:
         self.region = region
         self.credential = credential
         self.opener = opener
         self.clock = clock
         self.pause = pause
+        self.tries = tries
 
     def call(
         self, service: str, url: str, *, method: str = "GET", body: bytes = b"", **headers: str
@@ -465,7 +482,7 @@ class Aws:
         An answer below 500 is the answer, so a refusal or a missing key is never tried
         again. Only the status and the body leave this, never the request.
         """
-        for attempt in range(TRIES):
+        for attempt in range(self.tries):
             signed = sign(
                 method,
                 url,
@@ -479,19 +496,71 @@ class Aws:
             request = urllib.request.Request(url, data=body or None, headers=signed, method=method)
             try:
                 status, answer = self.opener(request, TIMEOUT)
-            except (OSError, urllib.error.URLError) as error:
+            except (OSError, http.client.HTTPException) as error:
+                # An answer cut short partway is an `HTTPException`, and no `OSError`.
                 status, answer = 0, type(error).__name__.encode()
             if 0 < status < 500:
                 return status, answer
-            if attempt < TRIES - 1:
+            if attempt < self.tries - 1:
                 self.pause(PAUSE)
-        raise Failed(f"{service} did not answer after {TRIES} tries, the last with {status}")
+        times = "1 try" if self.tries == 1 else f"{self.tries} tries"
+        raise NoAnswer(f"{service} did not answer after {times}, the last with {status}")
+
+    def _object(self, bucket: str, key: str) -> str:
+        path = urllib.parse.quote(key, safe="/-_.~")
+        return f"https://{bucket}.s3.{self.region}.amazonaws.com/{path}"
+
+    def put_object(self, bucket: str, key: str, body: bytes, *, over: str | None) -> None:
+        """Write the object, with a checksum S3 checks it against. No failure where S3 left the
+        key as it was, because `over`, the tag of the object it may replace, is no longer the
+        key's, or because `over` is None and the key already holds an object."""
+        condition = {"If-None-Match": "*"} if over is None else {"If-Match": over}
+        status, answer = self.call(
+            "s3",
+            self._object(bucket, key),
+            method="PUT",
+            body=body,
+            **{
+                "Content-Type": "application/octet-stream",
+                "x-amz-checksum-sha256": base64.b64encode(hashlib.sha256(body).digest()).decode(),
+                **condition,
+            },
+        )
+        if status not in (200, 412):
+            raise Failed(f"s3 refused a write of {key} with {status} {_code(answer)}")
+
+    def list_page(
+        self, bucket: str, prefix: str, token: str | None = None
+    ) -> tuple[list[tuple[str, int, str]], str | None]:
+        """One page of the keys under `prefix`, each with its size and tag, in the keys'
+        order, and the token of the next page, None on the last."""
+        # XML cannot hold every character a key can, so the keys are asked for encoded.
+        fields = {"encoding-type": "url", "list-type": "2", "prefix": prefix}
+        if token is not None:
+            fields["continuation-token"] = token
+        query = urllib.parse.urlencode(sorted(fields.items()), quote_via=urllib.parse.quote)
+        status, answer = self.call(
+            "s3", f"https://{bucket}.s3.{self.region}.amazonaws.com/?{query}"
+        )
+        if status != 200:
+            raise Failed(f"s3 refused a list of {prefix} with {status} {_code(answer)}")
+        try:
+            tree = ElementTree.fromstring(answer)
+            said = {_local(field.tag): field.text or "" for field in tree}
+            found = []
+            for held in tree:
+                if _local(held.tag) == "Contents":
+                    entry = {_local(field.tag): field.text or "" for field in held}
+                    key = urllib.parse.unquote_plus(entry["Key"])
+                    found.append((key, int(entry["Size"]), entry["ETag"]))
+            after = said["NextContinuationToken"] if said["IsTruncated"] == "true" else None
+        except (ElementTree.ParseError, LookupError, ValueError):
+            raise NoAnswer(f"s3 answered a list of {prefix} with no list of keys") from None
+        return found, after
 
     def get_object(self, bucket: str, key: str) -> bytes | None:
         """The object's bytes, or None where the bucket says it holds no such key."""
-        path = urllib.parse.quote(key, safe="/-_.~")
-        url = f"https://{bucket}.s3.{self.region}.amazonaws.com/{path}"
-        status, body = self.call("s3", url)
+        status, body = self.call("s3", self._object(bucket, key))
         if status == 200:
             return body
         if status == 404:
@@ -682,7 +751,7 @@ def metadata(opener: Open = open_url) -> tuple[Identity, Credential]:
     def read(request: urllib.request.Request) -> bytes:
         try:
             status, body = opener(request, TIMEOUT)
-        except (OSError, urllib.error.URLError) as error:
+        except (OSError, http.client.HTTPException) as error:
             raise Failed(
                 f"the instance metadata service did not answer: {type(error).__name__}"
             ) from None
@@ -1740,12 +1809,12 @@ def keep_time(
 # The host's journal is the buffer between each unit and the log store, and these are its
 # bounds, which runtime/units.py writes into journald's settings and tests/test_shipper.py
 # holds equal. It keeps seven days, past `SETTLED_AFTER` in monitoring/ping.py, the six days
-# of refused pages a person reads before a VM is replaced. The lag has a bound of its own, one
-# day, so a store that stops taking lines pages within a day, not within a week. Past
-# `SHIP_WARN` of the size or of the lag's bound, the shipper pages.
+# of refused pages a person reads before a VM is replaced. Past `SHIP_WARN` of the size the
+# shipper pages, before rotation removes a line. It also pages once a line has waited
+# `SHIP_LAG_BOUND` for the log store, whether the line is in the journal or saved in the bucket.
 JOURNAL_MAX_USE = 2 * 1024**3
 JOURNAL_RETENTION = dt.timedelta(days=7)
-SHIP_LAG_BOUND = dt.timedelta(days=1)
+SHIP_LAG_BOUND = dt.timedelta(hours=1)
 SHIP_WARN = 0.75
 # The lines a second the host's journal takes, every entry counted, over one report's minute,
 # at which planning a shipper of another shape starts, under docs/design.md's rule on log
@@ -1765,8 +1834,10 @@ JOURNALD_UNIT = "systemd-journald.service"
 SUPPRESSED = re.compile(r"Suppressed (\d+) messages from (\S+)")
 # What one PutLogEvents call takes: 10,000 events and 1,048,576 bytes, each event counted
 # as its message's bytes and 26 more, and an event of at most 262,144 bytes, kept short of.
+# A call whose events span more than 24 hours is refused whole.
 BATCH_EVENTS = 10_000
 BATCH_BYTES = 1_000_000
+BATCH_SPAN = dt.timedelta(hours=24)
 EVENT_BYTES = 200_000
 # How long the shipper gathers lines before it writes them, and how often it reports.
 SHIP_EVERY = 5.0
@@ -1774,6 +1845,25 @@ REPORT_EVERY = 60.0
 # The longest one pass spends writing before it keeps what is left for the next pass, so a
 # store that answers slowly cannot hold a pass past systemd's watchdog.
 FLUSH_BUDGET = 30.0
+# How often lines the store refuses are saved in the bucket, and the longest one save spends
+# before it keeps what is left. A pass that holds all it may is saved without the wait, so an
+# outage saves up to one pass's lines each time a write fails. That takes about 20 seconds where
+# the store's address refuses, 50 where it takes the call and never answers, and 260 where the
+# packets to its eight addresses are dropped.
+SAVE_EVERY = 60.0
+SAVE_BUDGET = 30.0
+# How often the saved batches are listed, and the longest one list and the sends after it take
+# before the rest wait for the next. Each call in it is tried once, since it comes again. A
+# list too long to finish in that time reads as no answer, which pages.
+RESEND_EVERY = 60.0
+RESEND_BUDGET = 30.0
+# A saved batch's name: its oldest line's UTC time, so the bucket lists the oldest first, and
+# eight random hex digits, so two VMs never write one name. `withhold_secrets` lets it pass.
+SAVED_TIME = "%Y%m%dT%H%M%S%fZ"
+SAVED_NAME = re.compile(r"(\d{8}T\d{12}Z)-[0-9a-f]{8}\.jsonl")
+# Past any batch the shipper writes: a line's quotes at most double its size in the batch, and
+# each of a call's lines adds its stream's name and the three names of its fields.
+SAVED_BYTES = 8_000_000
 # How long a shipper told to stop keeps reading what the journal holds, up to a call's worth,
 # before it writes them once. A clean shutdown loses the lines past that.
 DRAIN_SECONDS = 20.0
@@ -1801,7 +1891,10 @@ WITHHELD = "[withheld: shaped like a credential]"
 ALARM_FORMAT = 1
 SHIP_SECTION = "Alarms on operations"
 SHIP_ROWS = {
-    "shipper.behind": "The log buffer's fill or the shipping lag passes 75% of its bound",
+    "shipper.behind": (
+        "The log buffer's fill passes 75% of its bound, or a log line has waited an hour for "
+        "the log store"
+    ),
     "shipper.suppressed": "The host's journal suppressed lines of a runtime unit",
     "shipper.load": (
         "The host's journal takes log lines at the rate where planning another log shipper starts"
@@ -1908,6 +2001,16 @@ def stream_of(line: JournalLine) -> str:
     """
     unit = (line.unit or "none").replace(":", "_").replace("*", "_")
     return f"{unit}/{line.boot}"
+
+
+def unit_of(stream: str) -> str:
+    """The unit a stream is named for. A batch the shipper did not write may name any stream,
+    so any other text is left out, and so is a name longer than the 255 characters systemd
+    allows, which could make an alarm too long a line for the forwarder to read."""
+    unit = stream.partition("/")[0]
+    if len(unit) <= 255 and (SHIPPED_UNIT.fullmatch(unit) or unit == JOURNALD_UNIT):
+        return unit
+    return "no unit of the platform"
 
 
 def ship_event(line: JournalLine) -> dict[str, object]:
@@ -2060,18 +2163,26 @@ class Logs:
 def refused_events(answer: bytes, count: int) -> int:
     """How many of `count` events PutLogEvents' answer says it refused."""
     try:
-        info = json.loads(answer or b"{}").get("rejectedLogEventsInfo") or {}
+        info = json.loads(answer or b"{}").get("rejectedLogEventsInfo")
     except (ValueError, AttributeError):
+        return 0
+    if not isinstance(info, dict):
         return 0
     refused: set[int] = set()
     new = info.get("tooNewLogEventStartIndex")
     if isinstance(new, int):
         refused |= set(range(new, count))
-    for key in ("tooOldLogEventEndIndex", "expiredLogEventEndIndex"):
+    # AWS says the end of the too old ones is past the last. It says nothing of the expired
+    # ones' end, so that one counts as refused.
+    for key, past in (("tooOldLogEventEndIndex", 0), ("expiredLogEventEndIndex", 1)):
         end = info.get(key)
         if isinstance(end, int):
-            refused |= set(range(0, min(end + 1, count)))
+            refused |= set(range(0, min(end + past, count)))
     return len(refused)
+
+
+# An event as CloudWatch Logs takes it, with the stream it goes to.
+Filed = tuple[str, dict[str, object]]
 
 
 def _size(event: Mapping[str, object]) -> int:
@@ -2088,18 +2199,112 @@ def held_streams(lines: list[JournalLine]) -> dict[str, list[JournalLine]]:
     return streams
 
 
-def parts(held: list[JournalLine]) -> list[list[JournalLine]]:
-    """`held` cut into PutLogEvents calls, each within `BATCH_EVENTS` and `BATCH_BYTES`."""
-    cut: list[list[JournalLine]] = [[]]
+def parts(held: list[Filed]) -> list[list[Filed]]:
+    """`held`, in the order of its times, cut so each part fits one PutLogEvents call by
+    `BATCH_EVENTS`, `BATCH_BYTES` and `BATCH_SPAN`."""
+    cut: list[list[Filed]] = [[]]
     size = 0
-    for line in held:
-        grows = _size(ship_event(line))
-        if cut[-1] and (size + grows > BATCH_BYTES or len(cut[-1]) >= BATCH_EVENTS):
+    began = 0
+    for stream, event in held:
+        grows = _size(event)
+        at = int(str(event["timestamp"]))
+        if cut[-1] and (
+            size + grows > BATCH_BYTES
+            or len(cut[-1]) >= BATCH_EVENTS
+            or at - began >= BATCH_SPAN / dt.timedelta(milliseconds=1)
+        ):
             cut.append([])
             size = 0
-        cut[-1].append(line)
+        if not cut[-1]:
+            began = at
+        cut[-1].append((stream, event))
         size += grows
     return cut if cut[-1] else []
+
+
+def saved_name(oldest: dt.datetime) -> str:
+    """A new name for a batch whose oldest line is of `oldest`."""
+    return f"{oldest.astimezone(dt.UTC).strftime(SAVED_TIME)}-{secrets.token_hex(4)}.jsonl"
+
+
+def saved_time(name: str) -> dt.datetime | None:
+    """The time a saved batch's name gives its oldest line, `None` for any other name."""
+    found = SAVED_NAME.fullmatch(name)
+    if not found:
+        return None
+    try:
+        return dt.datetime.strptime(found.group(1), SAVED_TIME).replace(tzinfo=dt.UTC)
+    except ValueError:
+        return None
+
+
+def saved_body(events: list[Filed]) -> bytes:
+    """A batch as the bucket holds it: a line of JSON for each stream and event."""
+    return b"".join(
+        json.dumps({"stream": stream, **event}, ensure_ascii=False, sort_keys=True).encode() + b"\n"
+        for stream, event in events
+    )
+
+
+def saved_events(body: bytes) -> list[Filed]:
+    """The streams and events `saved_body` wrote, or `ValueError` for any other bytes."""
+    found: list[Filed] = []
+    for row in body.split(b"\n"):
+        if not row:
+            continue
+        try:
+            said = json.loads(row)
+        except RecursionError:
+            raise ValueError("a saved line is JSON nested too deep") from None
+        if not isinstance(said, dict) or said.keys() != {"stream", "timestamp", "message"}:
+            raise ValueError("a saved line is not a stream, a time and a message")
+        stream, at, message = said["stream"], said["timestamp"], said["message"]
+        if not isinstance(stream, str) or type(at) is not int or not isinstance(message, str):
+            raise ValueError("a saved line is not a stream, a time and a message")
+        # A character JSON can name and UTF-8 cannot hold raises here, before any send.
+        (stream + message).encode()
+        found.append((stream, {"timestamp": at, "message": message}))
+    return found
+
+
+class Saved:
+    """The batches the shipper saved in the bucket under its own prefix, on any VM.
+
+    `aws` writes a new batch, tried as any call is. `quick` makes every other call, tried
+    once, because each comes again a minute later. Both read the shipper's credential file
+    before each call, as `ship_writer` does.
+    """
+
+    def __init__(
+        self, aws: Aws, quick: Aws, bucket: str, prefix: str, credential: Callable[[], Credential]
+    ) -> None:
+        self.aws = aws
+        self.quick = quick
+        self.bucket = bucket
+        self.prefix = prefix
+        self._credential = credential
+
+    def _signed(self, aws: Aws) -> Aws:
+        aws.credential = self._credential()
+        return aws
+
+    def save(self, name: str, body: bytes) -> None:
+        """Write a new batch. A name already taken is this call's own earlier try, which
+        landed without an answer, since no two batches share a name."""
+        self._signed(self.aws).put_object(self.bucket, self.prefix + name, body, over=None)
+
+    def page(self, token: str | None) -> tuple[list[tuple[str, int, str]], str | None]:
+        """One page of the batches' names, sizes and tags, and the token of the next."""
+        found, after = self._signed(self.quick).list_page(self.bucket, self.prefix, token)
+        return [(key.removeprefix(self.prefix), size, tag) for key, size, tag in found], after
+
+    def read(self, name: str) -> bytes | None:
+        return self._signed(self.quick).get_object(self.bucket, self.prefix + name)
+
+    def rewrite(self, name: str, body: bytes, tag: str) -> None:
+        """Replace the batch read under `tag`. One another VM has changed since is left as
+        it is, and the next list says what it holds."""
+        self._signed(self.quick).put_object(self.bucket, self.prefix + name, body, over=tag)
 
 
 @dataclass
@@ -2107,6 +2312,8 @@ class ShipCounts:
     """What the shipper counted since it started, which its report gives."""
 
     shipped: int = 0
+    saved: int = 0
+    resent: int = 0
     passed_over: int = 0
     unmeasured: int = 0
     suppressed: int = 0
@@ -2131,11 +2338,23 @@ class Shipper:
     """Reads the host's journal after its own cursor and writes the platform's lines to the
     environment's log group, at least once each.
 
-    One pass of `step` takes what the reader has read, up to a batch, writes it, saves the
-    cursor once nothing read is unwritten, reports, and tells systemd's watchdog it is
-    alive. So a shipper whose pass stops ends in the watchdog's kill and a restart, which
-    pages, and a store that refuses keeps the lines unwritten, the cursor where it was, and the
-    lag growing until it pages, with the store's last refusal in the alarm's reason in the
+    One pass of `step` does five things in order, and tells systemd's watchdog it is alive
+    after each that calls AWS.
+
+    1. It takes what the reader has read, up to a batch.
+    2. It writes it to the log group.
+    3. Where the group refused, it saves what is held in the bucket, once a minute or as
+       soon as it holds all it may.
+    4. It lists the saved batches once a minute, and where the group took a line of the
+       pass's own, it sends the oldest batches and writes an empty object over each one sent.
+    5. It reports, once a minute.
+
+    The cursor moves once nothing read is held, so every line is in the journal after the
+    cursor, in the bucket or in the group. A crash between a write and the cursor's save, a
+    batch sent and not yet emptied, and two VMs that read one batch each send a line twice,
+    and its cursor tells a reader so. A shipper whose pass stops ends in the watchdog's kill
+    and a restart, which pages. Where the group refuses for an hour the lag pages, with the
+    last refusals, and what went wrong with a saved batch, in the alarm's reason in the
     shipper's own journal, which the page leaves out.
     """
 
@@ -2143,6 +2362,8 @@ class Shipper:
         self,
         *,
         write: Callable[[str, list[dict[str, object]]], int],
+        resend: Callable[[str, list[dict[str, object]]], int],
+        saved: Saved,
         state: Path = SHIP_STATE,
         usage: Callable[[], int] = journal_usage,
         newest: Callable[[], JournalLine | None] = journal_newest,
@@ -2150,8 +2371,12 @@ class Shipper:
         tell: Callable[[str], None] = say,
         notify: Callable[[bytes], None] = sd_notify,
         monotonic: Callable[[], float] = time.monotonic,
+        stopping: Callable[[], bool] = lambda: False,
     ) -> None:
         self._write = write
+        self._resend = resend
+        self._bucket = saved
+        self._stopping = stopping
         self._cursor_file = state / "cursor"
         self._usage = usage
         self._newest = newest
@@ -2170,6 +2395,23 @@ class Shipper:
         self._ticked = monotonic()
         self._written_then: tuple[str, int] | None = None
         self.refusal: str | None = None
+        self.save_refusal: str | None = None
+        self.list_refusal: str | None = None
+        # The first fault with a saved batch in the last pass that tried any.
+        self.batch_fault: str | None = None
+        self._save_tried: float | None = None
+        self._list_tried: float | None = None
+        # The last batch that failed, or that time ran out on before any of it was sent. The
+        # next sends start after it.
+        self._failed_on = ""
+        # The batches the bucket holds unsent, by name, with the tag the last list gave each.
+        # One this shipper saved since has no tag, and waits for the next list.
+        self.unsent: dict[str, str] = {}
+        self.strange = 0
+        self._answered = self._started
+        self._unanswered = False
+        # A batch sent whose object could not be written over, so it is never sent again.
+        self._owed: tuple[str, bytes, str] | None = None
 
     def cursor(self) -> str | None:
         try:
@@ -2241,34 +2483,226 @@ class Shipper:
     def flush(self) -> bool:
         """Write what is held, stream by stream, and save the cursor once all is written.
 
-        Stops at the first stream the store refuses, keeping it and every later one, so
-        one pass never waits on more than one refusal, and once `FLUSH_BUDGET` has passed,
-        keeping what is left for the next pass. True where all was written.
+        A stream the store refuses stays held, and the streams after it are still written. A
+        call the store does not answer ends the pass's writing, and so does `FLUSH_BUDGET`,
+        keeping what is left for the next pass. True where the store took a line or none
+        was held, and no call went unanswered, so it takes the saved ones too.
         """
         began = self._monotonic()
+        took = not self.pending
+        refused: list[str] = []
         for stream, held in held_streams(self.pending).items():
-            for part in parts(held):
+            for part in parts([(stream, ship_event(line)) for line in held]):
                 if self._monotonic() - began >= FLUSH_BUDGET:
-                    return False
+                    self._refused(refused)
+                    return took
                 try:
-                    self.counts.refused += self._write(stream, [ship_event(x) for x in part])
-                except Failed as error:
+                    aged = self._write(stream, [event for _, event in part])
+                except NoAnswer as error:
                     self.refusal = error.args[0]
                     self._tell(f"no line written to the log store: {self.refusal}")
                     return False
-                self.refusal = None
-                self.counts.shipped += len(part)
-                written = {id(line) for line in part}
-                self.pending = [line for line in self.pending if id(line) not in written]
-        if self._last_read is not None and self._last_read != self._saved:
+                except Failed as error:
+                    refused.append(f"{error.args[0]}, for {unit_of(stream)}")
+                    break
+                took = True
+                self.counts.refused += aged
+                self.counts.shipped += len(part) - aged
+                if aged:
+                    self._tell(f"the log store dropped {aged} lines as too old or too new")
+                self._release(held[: len(part)])
+                held = held[len(part) :]
+        self._refused(refused)
+        self._settle()
+        return took
+
+    def _refused(self, said: list[str]) -> None:
+        """Keep the first of a pass's refusals, one a stream, and say it once."""
+        self.refusal = said[0] if said else None
+        if said:
+            self._tell(f"the log store refused the lines of {len(said)} streams: {said[0]}")
+
+    def _release(self, lines: list[JournalLine]) -> None:
+        """Hold these lines no longer, now that a store has them."""
+        gone = {id(line) for line in lines}
+        self.pending = [line for line in self.pending if id(line) not in gone]
+
+    def _settle(self) -> None:
+        """Once nothing read is held, save the cursor, and let go of a save's last refusal,
+        since no line waits on it."""
+        if not self.pending:
+            self.save_refusal = None
+        if not self.pending and self._last_read is not None and self._last_read != self._saved:
             self._save(self._last_read)
+
+    def save_held(self) -> None:
+        """Save what is held in the bucket, in batches a later send can read whole, and the
+        cursor once all is saved. Stops at the first batch the bucket refuses, and once
+        `SAVE_BUDGET` has passed, so the rest stays held and the cursor where it was."""
+        began = self._monotonic()
+        self._save_tried = began
+        held = sorted(self.pending, key=lambda line: line.at)
+        for part in parts([(stream_of(line), ship_event(line)) for line in held]):
+            if self._monotonic() - began >= SAVE_BUDGET:
+                return
+            name = saved_name(held[0].at)
+            try:
+                self._bucket.save(name, saved_body(part))
+            except Failed as error:
+                self.save_refusal = error.args[0]
+                self._tell(f"no line saved in the bucket: {self.save_refusal}")
+                return
+            self.save_refusal = None
+            self.counts.saved += len(part)
+            self.unsent[name] = ""
+            self._release(held[: len(part)])
+            held = held[len(part) :]
+            self._tell(f"saved {len(part)} lines in the bucket as {name}")
+        self._settle()
+
+    def list_saved(self, began: float) -> bool:
+        """Read which saved batches are unsent. True where the bucket gave the whole list.
+
+        A refusal is said in the report and does not count as lag, because the check that
+        compares the role with the repository pages it. No answer does count, from the
+        bucket's last answer, a refusal included.
+        """
+        self._list_tried = began
+        unsent: dict[str, str] = {}
+        strange = 0
+        token: str | None = None
+        try:
+            while True:
+                if self._monotonic() - began >= RESEND_BUDGET:
+                    raise NoAnswer("s3 did not list every saved batch in time")
+                found, token = self._bucket.page(token)
+                for name, size, tag in found:
+                    if saved_time(name) is None or size > SAVED_BYTES:
+                        strange += 1
+                    elif size:
+                        unsent[name] = tag
+                if token is None:
+                    break
+        except Failed as error:
+            self._unanswered = isinstance(error, NoAnswer)
+            if not self._unanswered:
+                self._answered = self._clock()
+            self.list_refusal = error.args[0]
+            return False
+        self.unsent, self.strange = unsent, strange
+        self.list_refusal, self._unanswered = None, False
+        self._answered = self._clock()
         return True
+
+    def resend(self, began: float) -> None:
+        """Send the saved batches, the oldest first, until `RESEND_BUDGET` has passed, the
+        shipper is told to stop, or the log store or the bucket gives no answer. The next
+        sends start after the last batch that failed, or that the time ran out on before any
+        of it was sent, so batches that can never be sent do not hold back the others."""
+        self.batch_fault = None
+        if self._owed is not None:
+            # A batch the list no longer gives with that tag was emptied after all, changed
+            # by another VM or deleted, so nothing is owed.
+            name, _, tag = self._owed
+            if self.unsent.get(name) != tag:
+                self._owed = None
+            elif not self._write_over(*self._owed):
+                return
+        failed = self._failed_on
+        for name, tag in sorted(self.unsent.items(), key=lambda held: (held[0] <= failed, held)):
+            if self._stopping() or self._monotonic() - began >= RESEND_BUDGET:
+                return
+            if not self._send(name, tag, began):
+                return
+
+    def _faulted(self, name: str, said: str) -> None:
+        """Say what went wrong with a saved batch, and keep the pass's first for the alarm
+        and the last batch's name for the next sends."""
+        self._failed_on = name
+        self.batch_fault = self.batch_fault or said
+        self._tell(said)
+
+    def _write_over(self, name: str, body: bytes, tag: str) -> bool:
+        """Replace a batch whose lines were sent with `body`, the lines that were not."""
+        self._owed = (name, body, tag)
+        try:
+            self._bucket.rewrite(name, body, tag)
+        except Failed as error:
+            self._faulted(name, f"{name} was sent and still reads as unsent: {error.args[0]}")
+            return False
+        self._owed = None
+        if not body:
+            self.unsent.pop(name, None)
+        return True
+
+    def _send(self, name: str, tag: str, began: float) -> bool:
+        """Send one saved batch. False where no other should be tried this time.
+
+        A stream the log store refuses is kept and the rest are sent, so one stream never
+        holds the others back.
+        """
+        try:
+            body = self._bucket.read(name)
+        except Failed as error:
+            # The bucket answers a missing batch with 403, since the role lists its own prefix
+            # alone, so a refusal skips this batch and the next list says whether it is gone.
+            self._faulted(name, f"{name} was not read: {error.args[0]}")
+            return not isinstance(error, NoAnswer)
+        if body is None:
+            return True
+        try:
+            held = saved_events(body)
+        except ValueError:
+            self._faulted(
+                name, f"{name} is no batch the shipper wrote, so it stays until it expires"
+            )
+            return True
+        streams: dict[str, list[Filed]] = {}
+        for stream, event in held:
+            streams.setdefault(stream, []).append((stream, event))
+        kept: list[Filed] = []
+        taken = aged = 0
+        going = True
+        # A batch is saved in the order of its times, so each stream of it is in order too.
+        for stream, filed in streams.items():
+            for part in parts(filed):
+                if not going or self._monotonic() - began >= RESEND_BUDGET:
+                    going = False
+                    break
+                try:
+                    aged += self._resend(stream, [event for _, event in part])
+                except Failed as error:
+                    going = not isinstance(error, NoAnswer)
+                    self._faulted(
+                        name,
+                        f"lines of {name} were not sent: {error.args[0]}, for {unit_of(stream)}",
+                    )
+                    break
+                taken += len(part)
+                filed = filed[len(part) :]
+            kept += filed
+        self.counts.refused += aged
+        self.counts.resent += taken - aged
+        if taken:
+            lost = f", and the log store dropped {aged} as too old or too new" if aged else ""
+            self._tell(f"sent {taken - aged} lines of {name}, and kept {len(kept)}{lost}")
+            return self._write_over(name, saved_body(kept), tag) and going
+        # Nothing of it went, so one whose read takes all the time is not the next one tried.
+        self._failed_on = name
+        return going
 
     def lag(self, now: dt.datetime) -> dt.timedelta:
         """How long the oldest line read and not yet written has waited."""
         if not self.pending:
             return dt.timedelta(0)
         return max(now - min(line.at for line in self.pending), dt.timedelta(0))
+
+    def saved_lag(self, now: dt.datetime) -> dt.timedelta:
+        """How long the oldest line saved in the bucket has waited, or how long the bucket
+        has not answered a list, whichever is longer."""
+        since = [now, *([self._answered] if self._unanswered else [])]
+        since += [at for at in map(saved_time, self.unsent) if at is not None]
+        return now - min(since)
 
     def unread(self, now: dt.datetime) -> dt.timedelta:
         """How far the reader is behind the newest line the journal holds, or `OSError`.
@@ -2289,8 +2723,8 @@ class Shipper:
         return max(newest.at - since, dt.timedelta(0))
 
     def report(self) -> None:
-        """Say the fill, the lag, the rates and the counts, and page past `SHIP_WARN` and at
-        `SHIP_PLAN_RATE`.
+        """Say the fill, the lag, the rates and the counts, and page once the fill passes
+        `SHIP_WARN`, the lag its bound, or the rate `SHIP_PLAN_RATE`.
 
         The fill is read from the journal's files and the reader's place from the
         journal's newest entry, so a reading that fails reads as full, never as empty. The
@@ -2307,7 +2741,7 @@ class Shipper:
         newest: JournalLine | None = None
         try:
             newest = self._newest()
-            behind = max(self.lag(now), self._unread(now, newest))
+            behind = max(self.lag(now), self.saved_lag(now), self._unread(now, newest))
             lag = behind / SHIP_LAG_BOUND
         except OSError:
             lag = 1.0
@@ -2321,22 +2755,42 @@ class Shipper:
             else None
         )
         measured = "not measured" if written is None else f"{written:.1f}"
+        listed = f", {self.list_refusal}" if self.list_refusal else ""
         self._tell(
             f"fill {fill:.0%} of the journal's {JOURNAL_MAX_USE // 1024**3} GiB, lag "
-            f"{lag:.0%} of its {SHIP_LAG_BOUND.days} day, {measured} lines a second "
+            f"{lag:.0%} of its {SHIP_LAG_BOUND // dt.timedelta(hours=1)} hour, {measured} "
+            f"lines a second "
             f"written to the journal, {rate:.1f} lines a second shipped, "
             f"{counts.shipped} lines shipped, {counts.passed_over} passed over unread, "
             f"{counts.unmeasured} gaps not counted, {counts.suppressed} suppressed, "
-            f"{counts.refused} refused by the store"
+            f"{counts.refused} refused by the store, {counts.saved} saved in the bucket, "
+            f"{counts.resent} sent from it, {len(self.unsent)} batches there unsent, "
+            f"{self.strange} objects that are no batch{listed}"
         )
-        if fill >= SHIP_WARN or lag >= SHIP_WARN:
-            why = f" The store's last refusal: {self.refusal}." if self.refusal else ""
+        if fill >= SHIP_WARN or lag >= 1:
+            why = "".join(
+                f" {whose}: {said}."
+                for whose, said in (
+                    ("The log store's last refusal", self.refusal),
+                    ("The last fault with a saved batch", self.batch_fault),
+                    ("The bucket's last refusal of a save", self.save_refusal),
+                    ("The bucket's last refusal of a list", self.list_refusal),
+                )
+                if said
+            )
+            if self._unanswered:
+                why += (
+                    f" The bucket has not answered a list of its saved batches since "
+                    f"{self._answered:%Y-%m-%dT%H:%M:%S}Z, which counts as a wait because a "
+                    "line there may be waiting."
+                )
             self._tell(
                 alarm_line(
                     "shipper.behind",
-                    f"the host's journal holds {fill:.0%} of its size bound and the log "
-                    f"store is {lag:.0%} of its one-day bound behind the journal.{why} At "
-                    "100% of the size bound journald removes lines the store lacks",
+                    f"the host's journal holds {fill:.0%} of its size bound, and the longest "
+                    f"wait for the log store is {lag:.0%} of its one-hour bound.{why} At "
+                    "100% of the size bound journald removes lines, and the bucket removes a "
+                    "saved line after 7 days",
                 )
             )
         if written is not None and written >= SHIP_PLAN_RATE:
@@ -2355,7 +2809,10 @@ class Shipper:
         self._written_then = place
 
     def step(self, lines: Callable[[float], JournalLine | None]) -> None:
-        """One pass: take lines for up to `SHIP_EVERY` seconds, write, report, beat.
+        """One pass, as the class says, taking lines for up to `SHIP_EVERY` seconds.
+
+        Told to stop, it starts no save and no send, because the drain that follows saves
+        what is held within the time systemd gives a stop.
 
         `lines` waits up to the seconds given for the next line read, and gives `None`
         where none came.
@@ -2369,16 +2826,32 @@ class Shipper:
             if line is None:
                 break
             self.take(line)
-        self.flush()
+        # A pass that holds all it may reads no further, so it saves without waiting a minute.
+        full = not self.room() and self.save_refusal is None
+        takes = self.flush()
+        self._notify(b"WATCHDOG=1")
+        every = 0.0 if full else SAVE_EVERY
+        if self.refusal is not None and self.pending and self._due(self._save_tried, every):
+            self.save_held()
+            self._notify(b"WATCHDOG=1")
+        if self._due(self._list_tried, RESEND_EVERY):
+            began = self._monotonic()
+            if self.list_saved(began) and takes:
+                self.resend(began)
+            self._notify(b"WATCHDOG=1")
         if self._reported is None or self._monotonic() - self._reported >= REPORT_EVERY:
             self.report()
         self._notify(b"WATCHDOG=1")
 
+    def _due(self, tried: float | None, every: float) -> bool:
+        """Whether a save or a send last tried at `tried` is due, which none is in a stop."""
+        return not self._stopping() and (tried is None or self._monotonic() - tried >= every)
+
     def drain(self, lines: Callable[[float], JournalLine | None]) -> None:
         """Take what the journal holds for up to `DRAIN_SECONDS`, until a second passes with
-        no line, the reader ends or a call's worth is held, and write it once. A reader that
-        ends here is the stop's own end, as when its `journalctl` was told to stop too, so it
-        raises nothing."""
+        no line, the reader ends or a call's worth is held, write it once, and save in the
+        bucket what the log store did not take. A reader that ends here is the stop's own
+        end, as when its `journalctl` was told to stop too, so it raises nothing."""
         started = self._monotonic()
         while True:
             left = DRAIN_SECONDS - (self._monotonic() - started)
@@ -2394,6 +2867,8 @@ class Shipper:
             if not self.room():
                 break
         self.flush()
+        if self.pending:
+            self.save_held()
 
 
 def journal_reader(after: str | None, command: tuple[str, ...] = ("journalctl",)):
@@ -2456,6 +2931,8 @@ def ship_writer(
 def ship(
     group: str,
     region: str,
+    bucket: str,
+    prefix: str,
     opener: Open = open_url,
     reader: Callable[[str | None], Callable[[float], JournalLine | None]] | None = None,
     stopping: threading.Event | None = None,
@@ -2467,12 +2944,29 @@ def ship(
         raise Failed("ship takes --log-group, the environment's log group /ithildin/<name>/host")
     if not re.fullmatch(r"[a-z]{2}-[a-z]+-[0-9]", region):
         raise Failed("ship takes --region, the environment's region")
-    logs = Logs(Aws(region, Credential("", "", "", dt.datetime.now(dt.UTC)), opener=opener), group)
-    shipper = Shipper(write=ship_writer(logs, SHIP_CREDENTIAL), state=SHIP_STATE)
-    lines = (reader or journal_reader)(shipper.cursor())
+    if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", bucket):
+        raise Failed("ship takes --bucket, the environment's bucket")
+    if not re.fullmatch(r"heartbeats/[a-z0-9-]{1,40}/shipper/", prefix):
+        raise Failed("ship takes --saved, the prefix heartbeats/<deployment>/shipper/")
     if stopping is None:
         stopping = threading.Event()
         signal.signal(signal.SIGTERM, lambda number, frame: stopping.set())
+    none = Credential("", "", "", dt.datetime.now(dt.UTC))
+    patient, quick = (Aws(region, none, opener=opener, tries=tries) for tries in (TRIES, 1))
+    shipper = Shipper(
+        write=ship_writer(Logs(patient, group), SHIP_CREDENTIAL),
+        resend=ship_writer(Logs(quick, group), SHIP_CREDENTIAL),
+        saved=Saved(
+            patient,
+            quick,
+            bucket,
+            prefix,
+            lambda: read_credential(SHIP_CREDENTIAL, dt.datetime.now(dt.UTC)),
+        ),
+        state=SHIP_STATE,
+        stopping=stopping.is_set,
+    )
+    lines = (reader or journal_reader)(shipper.cursor())
     sd_notify(b"READY=1")
     while not stopping.is_set():
         shipper.step(lines)
@@ -2570,6 +3064,8 @@ def main(
     parser.add_argument("--image", help="layer: the repository the pinned digest is pulled from")
     parser.add_argument("--log-group", help="ship: the environment's log group")
     parser.add_argument("--region", help="ship: the environment's region")
+    parser.add_argument("--bucket", help="ship: the environment's bucket")
+    parser.add_argument("--saved", help="ship: the prefix refused lines are saved under")
     args = parser.parse_args(argv)
     command = args.command
     try:
@@ -2579,7 +3075,13 @@ def main(
             install(args.host, args.environment, runner=runner)
             return 0
         if command == "ship":
-            ship(args.log_group or "", args.region or "", opener)
+            ship(
+                args.log_group or "",
+                args.region or "",
+                args.bucket or "",
+                args.saved or "",
+                opener,
+            )
             return 0
         if command == "firewall":
             write_firewall(runner)
