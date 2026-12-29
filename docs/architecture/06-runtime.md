@@ -1306,12 +1306,12 @@ A difference found after paper traded on the release ends the sample too, since 
 2. **The host's step.** `ithildin_provision.py release-replay` reads the pin from the bucket. Where the night's work under that release is done it starts no container. Otherwise it checks the release's record and its attestation and pulls its image, as the morning's pin step does. It writes the digest to a file of its own, `/run/ithildin/release-replay/pin`, and leaves alone the pin file a run starts on.
 3. **The container.** It runs as monitoring's own user, with monitoring's settings and credentials and a state folder of its own.
 4. **One try.** A read the store does not answer ends it, and the next one reads again. Otherwise it replays for at most 45 minutes, `RELEASE_REPLAY_SLICE`, and no later than 08:40. Where one decision never returns, the program ends itself 5 minutes later, `RELEASE_REPLAY_GRACE`. Each session's result is stored as it ends, so the next try starts at the first session with none. A release promoted meanwhile waits for one try at most.
-5. **The morning.** No session starts while the job runs. A try stops between two decisions at 08:40, and the program ends itself by 08:45 where one never returns, whenever the try started. The host ends a program that could not end itself, such as one whose container never starts, 51 minutes after it began it. The run starts at 09:00.
+5. **The morning.** The job reads nothing once a session has started. A try stops between two decisions at 08:40, and the program ends itself by 08:45 where one never returns, whenever the try started. The host ends a program that could not end itself, such as one whose container never starts, 51 minutes after it began it. The run starts at 09:00. systemd starts the next try as soon as one that outlasted its slot ends, so a try can start as late as 08:40, and a container that never starts can then hold its unit past 09:00, with the run beside it. Its program has not started then, so it reads and writes nothing.
 6. **A night that never ran.** A timer that is off, or that no apply brought to the VM, fails nothing by itself. So the supervisor looks once a run, on paper: where an earlier session of an open sample ran on another release than the day's, and no replay under the day's release has stored anything, it pages. It halts nothing.
 
 #### How long it may take
 
-One release's replay of one sample may take 12 hours, `LIMIT`, summed over its nights. It pages at 9 hours, and again at the limit, where it stops. That release's replay then stays owed until a later release's settles it.
+One release's replay of one sample may take 12 hours, `LIMIT`, summed over the sessions it finished on every night. A session the job never finishes adds nothing, so it shows as the unit's failure or as a night that ends with the replay still owed. It pages at 9 hours, and again at the limit, where it stops. That release's replay then stays owed until a later release's settles it.
 
 A sample of 505 sessions is the size to design for. Paper's comparison in the session of 2026-12-28 took 52 seconds for 18 decisions, as [the proof on #908](https://github.com/l3a0/ithildin-runtime/issues/908#issuecomment-8164440642) records, and at that rate 505 sessions take about 7.3 hours, one night's window. Nobody has measured the job itself on the VM, which [#957](https://github.com/l3a0/ithildin-runtime/issues/957) does.
 
@@ -1319,14 +1319,14 @@ A sample of 505 sessions is the size to design for. Paper's comparison in the se
 
 The forwarder, which sends every other component's alarm lines, stops at 17:30. So the job uses two routes that need no forwarder.
 
-1. **Monitoring's own push** carries what the job finds: a difference, a decision it could not read, and the time limit. The page is claimed under the sample's first run, so it goes out once. A page with no record that it went fails the try, and a later one pushes it again.
+1. **Monitoring's own push** carries what the job finds: a difference, a decision it could not read, and the time limit. The page is claimed under the sample's first run, so it goes out once. A page with no record that it went fails the try, and a later one pushes it again. Once a sample has ended with no verdict due, nothing pushes an earlier page of it again, because the rollback it offers no longer helps, and the supervisor's own page has said that the sample ended.
 2. **The unit's failure handler on the host** carries a crash, a refused release, a try that ended itself, and the failure that follows a page that did not go. A refused release's page quotes why. It pages once an hour while the failure repeats.
 
 [Drill paper's overnight replay](../what-a-person-runs.md#drill-papers-overnight-replay) gives the drill.
 
 #### What the job costs, and what it cannot see
 
-The job adds no role, credential, store or permission. Monitoring's role already reads everything it needs and writes its own part of a run. The price has nine parts.
+The job adds no role, credential, store or permission. Monitoring's role already reads everything it needs and writes its own part of a run. The price has ten parts.
 
 1. Paper's VM holds one more timer, one more unit and one more command root runs, and they reach it only through a VM apply.
 2. A release that adds a call to the broker, or that reads a field an older session's files lack, cannot replay the sessions before it. They stay owed, and the page says so once.
@@ -1335,8 +1335,9 @@ The job adds no role, credential, store or permission. Monitoring's role already
 5. Each decision copies the journal into the replay's folder, so a longer journal makes every session slower, and past the folder's 64 MiB none can be replayed. The comparison in the session meets that limit first and pages at three quarters of it.
 6. A release that no longer ships the strategy, or a pin back to a release from before this job, replays nothing. The first leaves the sessions unread. The second fails each try and pages once an hour.
 7. The missing-night check shows only a release with nothing stored. A job that stops partway through a sample leaves its verdict waiting, and no page of its own says so.
-8. A release that rewords a halt leaves unread each older decision that halted in the old words, although nothing it does changed. The page's reason holds the new words, and the owner decides whether the sample's verdict can do without those decisions.
+8. A release that rewords a halt of the send stage leaves unread each older decision that halted in the old words, although nothing it does changed. The page's reason holds the new words, and the owner decides whether the sample's verdict can do without those decisions.
 9. An ended sample whose orders a later release changed on purpose never settles, so each release after it replays up to the first difference and pages once. [#919](https://github.com/l3a0/ithildin-runtime/issues/919), the verdict, has to say what such a sample gives.
+10. A decided session whose plan is lost, or that this release cannot read, fails every try, because nothing else says which release ran it. The sample can then never settle, and the host pages each hour of the night. The supervisor pages too, unless a result under the day's release is stored.
 
 ### The outcome match and the retiring check
 

@@ -43,7 +43,8 @@ class DecisionReplay(StrEnum):
     # A stage before the send stage halted, so the session's own release gave no order and no
     # replay ran. It is no evidence.
     HALTED = "halted"
-    # An input could not be read, so nothing is known. It never reads as equal.
+    # An input could not be read, or a stage halted under this release alone, so nothing is known.
+    # It never reads as equal.
     UNREAD = "unread"
     # The session's own comparison stored no orders for it, which no later release can mend.
     UNRECORDED = "unrecorded"

@@ -57,9 +57,10 @@ of its `decision` entry and of each `close` entry it journaled.
    error.
 
 **What a later release is compared with.** Beside `replay.json` the stage stores
-`emitted.json`, the orders each decision's replay emitted and the caps it read
-them under. A release paper takes while a sample is open has to give those same
-orders, which `monitoring/release_replay.py` checks overnight. It holds what this
+`emitted.json`, the orders each decision's replay emitted, the halts its stages
+stored and the caps it read them under. A release paper takes while a sample is
+open has to give those same orders, which `monitoring/release_replay.py`
+checks overnight. It holds what this
 session's release gives rather than what paper sent, because a hold or a halt can
 stop an order, and a later release that changed it would then pass. A replay that a stage
 halted where paper's own did not gives no orders to compare, so its decision is kept as unread.

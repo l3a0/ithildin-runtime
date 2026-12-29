@@ -294,6 +294,23 @@ def test_a_decision_the_replay_could_not_read_stores_no_orders_as_unread(paper: 
     assert (kept.end, kept.orders, kept.caps_sha256) == (Emitted.UNREAD, (), None)
 
 
+def test_a_replay_that_halted_where_the_session_did_not_stores_no_baseline(paper: Paper) -> None:
+    """A later release that does not halt there would else be compared with no orders at all."""
+    paper.replay._store.create(caps_key(ACCOUNT), b"the caps then", "")
+    paper.replay_halts = {SEND_STAGE: "no such file"}
+    paper.compare()
+    (kept,) = emitted(paper).decisions
+    assert (kept.end, kept.orders) == (Emitted.UNREAD, ())
+
+
+def test_a_halt_both_replays_stored_is_kept_beside_the_orders(paper: Paper) -> None:
+    paper.replay._store.create(caps_key(ACCOUNT), b"the caps then", "")
+    paper.replay_halts = {SEND_STAGE: "the caps refuse it"}
+    paper.compare(halt="the caps refuse it")
+    (kept,) = emitted(paper).decisions
+    assert (kept.end, kept.halts) == (Emitted.REPLAYED, (f"{SEND_STAGE}: the caps refuse it",))
+
+
 def test_a_replay_whose_folder_held_no_caps_stores_its_decision_as_unread(paper: Paper) -> None:
     paper.plans(paper.order(1))
     paper.sends(paper.order(1))

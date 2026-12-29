@@ -23,7 +23,10 @@ import pytest
 from ithildinruntime.core import (
     LONGEST_SPAN,
     MOST_TRADES,
+    RECOVER_STAGE,
     REGISTERED_SIZE,
+    RISK_STAGE,
+    SEND_STAGE,
     VERDICT_ENDS,
     DecisionReplay,
     DecisionReplayed,
@@ -410,6 +413,33 @@ def test_2_a_halt_is_judged_against_the_one_the_sessions_own_replay_stored(
     assert causes(sampled) == ([RELEASE_UNREAD.cause] if end == "unread" else [])
 
 
+@pytest.mark.parametrize("stage", [RECOVER_STAGE, SEND_STAGE])
+@pytest.mark.parametrize("spoilt", [True, False])
+def test_2_a_stage_result_that_is_gone_or_spoilt_leaves_the_decision_unread(
+    sampled: Sampled, stage: str, spoilt: bool
+) -> None:
+    """The replay reads the broker's clock and settings from them, so it cannot run without."""
+    sampled.session(0)
+    run, at = sampled.days[0].isoformat(), _decided(sampled)
+    path = sampled.run.store_root / result_key(trading.DEPLOYMENT, run, at, stage)
+    path.unlink()
+    if spoilt:
+        path.write_bytes(b"{}")
+    assert sampled.replayed(B) == 0
+    assert not [key for key in sampled.keys() if key.startswith(("settled/", "differs/"))]
+    assert causes(sampled) == [RELEASE_UNREAD.cause]
+
+
+def test_2_a_stage_this_release_added_has_no_stored_result_and_needs_none(
+    sampled: Sampled,
+) -> None:
+    sampled.session(0)
+    run, at = sampled.days[0].isoformat(), _decided(sampled)
+    (sampled.run.store_root / result_key(trading.DEPLOYMENT, run, at, RISK_STAGE)).unlink()
+    assert sampled.replayed(B) == 0
+    assert settled(sampled).replayed == 1
+
+
 def test_2_another_reason_at_the_same_decision_pages_again(sampled: Sampled) -> None:
     sampled.session(0)
     for release, words in ((B, "x"), (C, "x"), (C.replace("c", "d"), "y")):
@@ -469,7 +499,14 @@ def test_2_a_difference_beside_an_unread_decision_stands_as_the_sessions_result(
 
 @pytest.mark.parametrize(
     "file",
-    ["plan.json", "monitoring/replay/result.json", "emitted.json", "data/snapshot.json"],
+    [
+        "plan.json",
+        "monitoring/replay/result.json",
+        "emitted.json",
+        "data/snapshot.json",
+        "execution/recover/result.json",
+        "execution/send/result.json",
+    ],
 )
 def test_2_a_store_that_does_not_answer_fails_the_try_and_stores_nothing(
     sampled: Sampled, file: str
@@ -534,6 +571,20 @@ def test_5_a_rollback_is_promised_only_to_a_release_known_to_give_every_order(
     (page,) = sampled.channel.alarms
     assert f"to {B}, paper keeps the sample open" in page.reason
     assert ("unless that release differs too" in page.reason) is not settles
+
+
+def test_5_a_release_that_settled_before_a_later_session_is_promised_to_nobody(
+    sampled: Sampled,
+) -> None:
+    """B gave every order of session 0, and nobody has asked it about C's session since."""
+    sampled.session(0, A)
+    sampled.replayed(B)
+    sampled.session(1, C)
+    sampled.session(2, B)
+    changes_an_order(sampled)
+    sampled.replayed(f"sha256:{'d' * 64}")
+    (page,) = sampled.channel.alarms
+    assert f"to {B}, paper keeps the sample open, unless that release differs too" in page.reason
 
 
 def test_5_a_release_paper_has_not_run_says_where_to_roll_back_to(sampled: Sampled) -> None:
@@ -933,6 +984,21 @@ def test_a_page_the_channel_refused_fails_the_try_and_the_next_one_sends_it(
     assert causes(sampled) == [RELEASE_DIFFERS.cause]
     assert sampled.replayed(B, at_night(sampled.days[0], time(20, 30))) == 0
     assert len(sampled.channel.alarms) == 1
+
+
+def test_the_record_of_a_difference_is_stored_before_its_page_goes(sampled: Sampled) -> None:
+    """The program can end itself between the two, and the supervisor reads only the record."""
+    sampled.session(0)
+    changes_an_order(sampled)
+    push, stood = sampled.channel.push, []
+
+    def pushes(*said: object, **more: object) -> object:
+        stood.append(differs(sampled).release)
+        return push(*said, **more)
+
+    sampled.patch.setattr(sampled.channel, "push", pushes)
+    assert sampled.replayed(B) == 0
+    assert stood == [B]
 
 
 def test_a_claim_nobody_can_read_pages_once_and_the_night_still_ends(sampled: Sampled) -> None:

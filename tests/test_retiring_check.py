@@ -47,6 +47,7 @@ from ithildinruntime.core import (
     HaltRecord,
     MatchRecord,
     Mode,
+    Outage,
     OutputFile,
     Plan,
     PlanDecision,
@@ -1650,8 +1651,42 @@ def test_7_an_earlier_plan_nobody_can_read_stops_no_match(sample: Sample) -> Non
     sample.play(DAYS[0], 1000, 1)
     sample.store.blobs[plan_key("paper", DAYS[0].isoformat())] = b"{}"
     sample.release = RELEASES[1]
-    sample.play(DAYS[1], 1000, 1)
-    assert sample.paged(RELEASE_UNREPLAYED) == []
+    sample.start(DAYS[1])
+    sample.plan(DAYS[1])
+    sample.tick(DAYS[1])
+    # The match read the broken plan and went on, and the page names its session.
+    (page,) = sample.paged(RELEASE_UNREPLAYED)
+    assert f"{DAYS[0].isoformat()} ran on a release no plan can name" in page
+    assert _cause(sample) is None and sample.halts() == []
+
+
+def test_7_a_plan_the_store_does_not_answer_for_ends_no_walk_and_pages_no_missing_night(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store's own alarm says it. A later day still ends a sample a release changed."""
+    first, second = RELEASES
+    sample.release = first
+    sample.play(DAYS[0], 1000)
+    sample.release = second
+    sample.play(DAYS[1], 1000)
+    retiring = sample.match(DAYS[2])._retiring
+    view = sample.journal.view()
+    ((seq, opened),) = view.samples.items()
+    plan = retiring._plan
+
+    def silent(day: date) -> Plan | None:
+        if day == DAYS[0]:
+            raise Outage("the store did not answer")
+        return plan(day)
+
+    monkeypatch.setattr(retiring, "_plan", silent)
+    sample.plan(DAYS[2])
+    paged = sample.paged(RELEASE_UNREPLAYED)
+    retiring._replay_ran(view, seq, opened)
+    assert sample.paged(RELEASE_UNREPLAYED) == paged
+    _differs(sample, second)
+    retiring._replays.clear()
+    assert retiring._orders_changed(view, seq, opened) is not None
 
 
 def test_7_a_decided_session_with_no_plan_keeps_the_sample_open_and_halts_nothing(

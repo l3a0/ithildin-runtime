@@ -56,10 +56,11 @@ from __future__ import annotations
 import hashlib
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from itertools import zip_longest
-from typing import Protocol
+from typing import Protocol, override
 
 from ithildinruntime.core import (
     EMITTED_OUTPUT,
@@ -734,9 +735,11 @@ class _Again(_Comparing):
         halts: list[str] = []
 
         def judge(made: Replayed) -> DecisionCompared:
-            # A stage this release added has no stored result, and none is needed to read orders.
-            read = ((name, self._read(at, name)) for name, _ in made.halts)
-            stored = {name: one for name, one in read if isinstance(one, DecisionResult)}
+            stored = {}
+            for name, _ in made.halts:
+                # A stage this release added has no stored result, and its orders need none.
+                with suppress(ReplayUnreadable):
+                    stored[name] = self._read(at, name)
             self._unanswered(at, stored, [record for _, record in self._entries.entries], made)
             halts.extend(halts_of(made))
             found.append(emitted_by(self._replayed(made, _through(self._entries, at)), at))
@@ -747,6 +750,17 @@ class _Again(_Comparing):
         if alone:
             raise ReplayUnreadable(f"halted under this release alone: {'; '.join(alone)}")
         return found[0]
+
+    @override
+    def _read(self, at: datetime, stage: str) -> DecisionResult:
+        """`stage`'s result at `at`. One missing or spoilt leaves the decision unread, and a store
+        that does not answer ends the try."""
+        mine = self._stage
+        key = result_key(mine.deployment, mine.plan_run, at, stage)
+        found = mine.storage.read_result(key, at)
+        if found is None:
+            raise ReplayUnreadable(f"{key} is not stored")
+        return found
 
 
 class _Unnamed:

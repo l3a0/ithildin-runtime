@@ -34,6 +34,8 @@ nobody judged is judged before the newer one starts.
 5. While the sample is still open, what holds now ends it: a declared end, a
    changed decision path, a raised limit or lowered stress move in the caps, and a
    release that changes an order of an earlier session, once a decision ran on it.
+   Where nothing ends it, a page says so where no overnight replay ran on the release
+   paper runs.
 6. An end the journal holds gets its `ended.json` where it has none, and its page.
 
 **When a session is judged.** Today's is judged once the read after its close has
@@ -601,7 +603,11 @@ class Retiring:
         if not differing:
             return None
         for day in sorted(decided_since(view, seq, opened.strategy, self._sessions)):
-            release = self._ran_on(day)
+            try:
+                release = self._ran_on(day)
+            except Outage:
+                # Its alarm has gone, and a later day can still name a release that differs.
+                continue
             if release in differing:
                 return RELEASE_ORDERS, (
                     f"the release {release} ran a decision of {opened.strategy} on "
@@ -613,11 +619,16 @@ class Retiring:
     def _ran_on(self, day: date) -> str | None:
         """The release the run of `day` ran on, or `None` where its plan is lost or unreadable.
 
-        The overnight replay fails on such a plan each night and settles nothing, so it pages and
-        the sample gets no verdict. A halt here would stop every strategy's match besides.
+        A store that does not answer raises, so a caller can tell it from a lost plan.
+
+        The overnight replay fails on such a plan each night and stores nothing, so `_replay_ran`
+        pages it in the session and the sample gets no verdict. A halt here would stop every
+        strategy's match besides.
         """
         try:
             plan = self._plan(day)
+        except Outage:
+            raise
         except Halt:
             return None
         return None if plan is None else plan.release
@@ -642,22 +653,29 @@ class Retiring:
         """
         if self._mode is not Mode.PAPER or seq in self._unreplayed:
             return
-        release = self._ran_on(self._today)
-        if release is None or any(release in key for key in self._replayed(seq, opened)):
-            return
-        for day in sorted(decided_since(view, seq, opened.strategy, self._sessions)):
-            ran = self._ran_on(day)
-            if ran not in (None, release):
-                self._unreplayed.add(seq)
-                self._page(
-                    RELEASE_UNREPLAYED,
-                    opened.strategy,
-                    f"no overnight replay under {release} is stored for the sample "
-                    f"{opened.registration}, whose session of {day.isoformat()} ran on "
-                    f"{ran}. Where paper's pin moved to it after 07:45 New York this "
-                    "morning, tonight's replay is the first. Otherwise the job may not have run",
-                )
+        try:
+            release = self._ran_on(self._today)
+            if release is None or any(release in key for key in self._replayed(seq, opened)):
                 return
+            # The newest first, so a sample whose last session ran on another release costs one.
+            days = sorted(decided_since(view, seq, opened.strategy, self._sessions), reverse=True)
+            ran = ((day, self._ran_on(day)) for day in days)
+            owed = next(((day, one) for day, one in ran if one != release), None)
+        except Outage:
+            return
+        if owed is None:
+            return
+        self._unreplayed.add(seq)
+        day, other = owed
+        self._page(
+            RELEASE_UNREPLAYED,
+            opened.strategy,
+            f"no overnight replay under {release} is stored for the sample {opened.registration}, "
+            f"whose session of {day.isoformat()} ran on "
+            f"{other or 'a release no plan can name, since its own is lost or unreadable'}. Where "
+            "paper's pin moved to it after 07:45 New York this morning, tonight's replay is the "
+            "first. Otherwise the job may not have run",
+        )
 
     def _broker_traded(
         self, view: View, seq: int, opened: SampleOpenedEntry
