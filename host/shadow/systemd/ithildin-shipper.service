@@ -29,7 +29,7 @@ ReadWritePaths=/var/lib/ithildin/shipper
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 CPUWeight=20
 MemoryMax=1G
-ExecStart=/usr/bin/python3 /usr/lib/ithildin/ithildin_provision.py ship --log-group /ithildin/shadow/host --region us-east-1
+ExecStart=/usr/bin/python3 /usr/lib/ithildin/ithildin_provision.py ship --log-group /ithildin/shadow/host --region us-east-1 --bucket ithildin-runtime-shadow --saved heartbeats/shadow/shipper/
 
 [Install]
 WantedBy=multi-user.target
