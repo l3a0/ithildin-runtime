@@ -112,7 +112,8 @@ def open_samples(store: BlobStore, account: str) -> tuple[OpenSample, ...]:
     """Each sample of `account` that counts as open, by its registration's name.
 
     Neither field ever holds what a record says, or a folder's name that is no registration's,
-    because the promotion job prints both in a public log.
+    because both go into the release's promotion record. The promotion job's log is public, and
+    prints neither.
     """
     prefix = samples_prefix(account)
     try:
