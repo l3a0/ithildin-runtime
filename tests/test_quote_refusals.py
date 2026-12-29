@@ -26,6 +26,7 @@ from ithildinruntime.core import (
     quote_faults,
     to_utc,
 )
+from ithildinruntime.data import load_master
 from ithildinruntime.data.reference import QUOTE_SOURCE, QuoteKind, QuoteKindRow, QuoteKinds
 from ithildinruntime.runtime import quote_refusals as qr
 from tests.support import lake as lakes
@@ -138,6 +139,7 @@ def measured(lake: Path, tmp_path: Path) -> qr.Measurement:
         LAST,
         normal_status="Normal",
         clock=Clock(),
+        master=load_master(),
         kinds=EMPTY,
     )
 
@@ -285,6 +287,7 @@ def test_a_tracked_row_takes_the_place_of_the_stand_in(lake: Path, tmp_path: Pat
         LAST,
         normal_status="Normal",
         clock=Clock(),
+        master=load_master(),
         kinds=kinds,
     )
     assert [d.stand_in for d in m.days] == [True, False, True, True, True]
@@ -612,6 +615,7 @@ def measure_at(lake: Path, tmp_path: Path, when: object) -> qr.Measurement:
         HALF,
         normal_status="Normal",
         clock=Clock(),
+        master=load_master(),
         kinds=EMPTY,
         decision=when,  # type: ignore[arg-type]
     )

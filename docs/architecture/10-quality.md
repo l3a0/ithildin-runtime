@@ -94,6 +94,7 @@ package.
 | The close itself, which each decision's send stage plans and sends for what a strategy still holds after a broker's trade | [#152](https://github.com/l3a0/ithildin-runtime/issues/152) |
 | The flat and linear cost model, `CostSchedule` and `CostTerm`, the form of each strategy's cost section | [#8](https://github.com/l3a0/ithildin-runtime/issues/8) |
 | `chan_bollinger`'s cost terms, and the command that works out a strategy's gap terms from recorded quotes, `runtime.quoted_spread` | [#912](https://github.com/l3a0/ithildin-runtime/issues/912) |
+| The research commands' read of a strategy in a folder outside this repository, `runtime.given_bundle` | [#959](https://github.com/l3a0/ithildin-runtime/issues/959) |
 | Equal-risk-weight portfolio construction and its stage, the `[portfolio]` section of a strategy's file, `Sizing`, the record of how a target was sized, `share_step` in the hard caps, and a stage's reads of a file of several entries and of an input's configuration hashes | [#9](https://github.com/l3a0/ithildin-runtime/issues/9) |
 | `OrderPath` and `Account`, the controls read before a broker call, what each broker call answers, the fake broker and the sweep that nothing reaches a broker around the path | [#143](https://github.com/l3a0/ithildin-runtime/issues/143) |
 | The simulated broker, its fill rule, its prices, its account's log and its faults, with the relay broker and the adapter cases | [#144](https://github.com/l3a0/ithildin-runtime/issues/144) |

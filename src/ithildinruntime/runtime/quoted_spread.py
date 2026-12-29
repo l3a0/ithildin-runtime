@@ -1,7 +1,7 @@
 """The command that works out a strategy's gap terms from recorded quotes.
 
     python -m ithildinruntime.runtime.quoted_spread --lake FOLDER --strategy chan_bollinger \
-        --from DATE --through DATE
+        --from DATE --through DATE [--bundle FOLDER]
 
 A gap term is what an order pays between the quote's midpoint and its fill.
 The strategy's orders fill in the closing auction, and no such fill has been
@@ -16,8 +16,9 @@ holds anything but `order = "market_on_close"` is refused. The command does not
 check the time a strategy decides at, so whoever runs it does.
 
 It reads a folder that holds a copy of marketlake's lake, the one
-`runtime.quote_refusals` reads, so it needs no credential. How it works, in
-order.
+`runtime.quote_refusals` reads, so it needs no credential. `--bundle` names the
+folder of a strategy this repository does not hold, and `--strategy` then names one
+of the folder's, as `runtime.given_bundle` says. How it works, in order.
 
 1. **Each session is read once at close−20**, through `data.sealed.read_sealed`
    and at the maximum age and widest spread the strategy's own file writes, the
@@ -59,7 +60,6 @@ from typing import TextIO
 
 from ithildinruntime.adapters import FolderBucket, SystemTimer, WallClock
 from ithildinruntime.core import (
-    STRATEGIES,
     BeforeClose,
     Bucket,
     Clock,
@@ -69,18 +69,23 @@ from ithildinruntime.core import (
     Quote,
     StrategyConfig,
     load_sessions,
-    load_strategies,
     midpoint,
     quote_faults,
 )
 from ithildinruntime.cost import LinearCostModel
-from ithildinruntime.data import Mirror, load_master, load_quote_kinds
+from ithildinruntime.data import Mirror, SecurityMaster, load_quote_kinds
 from ithildinruntime.data.reference import QuoteKinds
 from ithildinruntime.data.sealed import read_sealed
 from ithildinruntime.data.settings import data_settings
 from ithildinruntime.portfolio import gross
-from ithildinruntime.runtime.quote_refusals import (
+from ithildinruntime.runtime.given_bundle import (
     CHECKOUT,
+    add_bundle,
+    kept_with,
+    master_of,
+    source_given,
+)
+from ithildinruntime.runtime.quote_refusals import (
     MISSING,
     Parser,
     check_held,
@@ -136,6 +141,7 @@ def measure(
     last: date,
     *,
     clock: Clock,
+    master: SecurityMaster,
     kinds: QuoteKinds | None = None,
 ) -> Spreads:
     """Read each session's quotes at close−20 as a decision does on a sealed day, or a `Halt`."""
@@ -151,7 +157,6 @@ def measure(
     table = load_sessions()
     at, _ = placed(table, first, last, DECISION)
     kinds = load_quote_kinds() if kinds is None else kinds
-    master = load_master()
     held = Mirror(bucket, mirror)
     root = held.open()
     counted: dict[date, Mapping[InstrumentId, Quote]] = {}
@@ -242,6 +247,7 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--strategy", required=True)
     parser.add_argument("--from", dest="first", required=True, type=session_day)
     parser.add_argument("--through", required=True, type=session_day)
+    add_bundle(parser)
     return parser.parse_args(argv)
 
 
@@ -258,7 +264,9 @@ def main(
         given = _arguments(argv)
         lake = given.lake.absolute()
         hidden[lake] = "<lake>"
-        (strategy,) = load_strategies(STRATEGIES, [given.strategy])
+        source = source_given(given.bundle, hidden)
+        (strategy,) = source.strategies([given.strategy])
+        master = master_of(source)
         with tempfile.TemporaryDirectory() as folder:
             hidden[Path(folder)] = "<mirror>"
             found = measure(
@@ -268,10 +276,12 @@ def main(
                 given.first,
                 given.through,
                 clock=clock or WallClock(SystemTimer(), servers=None),
+                master=master,
                 kinds=kinds,
             )
         schedule = LinearCostModel(strategy).stated()
-        print(render(found, strategy, schedule), end="", file=out or sys.stdout)
+        above = f"{kept}\n\n" if (kept := kept_with(source)) else ""
+        print(above + render(found, strategy, schedule), end="", file=out or sys.stdout)
     except Exception as error:
         said = error.reason if isinstance(error, Halt) else f"{type(error).__name__}: {error}"
         print(f"quoted_spread: {one_line(said, hidden)}", file=err or sys.stderr)
