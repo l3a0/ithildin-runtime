@@ -1587,9 +1587,8 @@ def test_serve_hands_execution_whether_it_measures_its_clock(measured: bool, mon
     parts = dataclasses.replace(parts, key=lambda: "the key")
     monkeypatch.setattr(entry, "parts_for", lambda *a, **k: parts)
     monkeypatch.setattr(entry, "run_execution", lambda worker, **given: handed.update(given) or 0)
-    assert (
-        entry.serve(types.SimpleNamespace(unit_started=None), "execution", threading.Event()) == 0
-    )  # type: ignore[arg-type]
+    settings = types.SimpleNamespace(unit_started=None, environment=ENVIRONMENTS["shadow"])
+    assert entry.serve(settings, "execution", threading.Event()) == 0  # type: ignore[arg-type]
     assert handed["measured"] is measured
     assert handed["key"] is parts.key
 
@@ -1607,7 +1606,7 @@ def test_serve_hands_execution_its_runner_and_the_stop_records(monkeypatch) -> N
     from datetime import UTC, datetime
 
     began = datetime(2026, 11, 30, 14, 31, tzinfo=UTC)
-    settings = types.SimpleNamespace(unit_started=began)
+    settings = types.SimpleNamespace(unit_started=began, environment=ENVIRONMENTS["shadow"])
     assert entry.serve(settings, "execution", threading.Event()) == 0  # type: ignore[arg-type]
     assert (handed["runner"], handed["stops"], handed["ended"]) == (runner, STOPS, ENDED)
     # The time the unit started this start, which the start's record is timed from.

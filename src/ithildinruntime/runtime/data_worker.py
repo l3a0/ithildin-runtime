@@ -31,9 +31,10 @@ build the wrapper, and the `data` package holds no branch on the mode.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, NamedTuple
 
 from ithildinruntime.adapters import FolderBucket, S3Bucket
@@ -57,6 +58,7 @@ from ithildinruntime.core import (
     sha256_of,
 )
 from ithildinruntime.data import STAGE, DataStage, LakeSource, Mirror, data_settings
+from ithildinruntime.data.added import Reference, load_reference
 from ithildinruntime.data.reference import QuoteKinds
 from ithildinruntime.data.source import Reading
 from ithildinruntime.data.spikes import MOVE, quote_flags
@@ -64,7 +66,18 @@ from ithildinruntime.data.splits import SplitRecord
 
 from .loop import Stage, Table
 
-__all__ = ["DATA_ROW", "DataBuckets", "ShadowMoveDrill", "data_buckets", "data_handler"]
+__all__ = [
+    "DATA_ROW",
+    "NOTHING_ADDED",
+    "DataBuckets",
+    "ShadowMoveDrill",
+    "data_buckets",
+    "data_handler",
+]
+
+# The reference rows of a deployment that runs the image's strategies, which adds none.
+NOTHING_ADDED: Mapping[str, str] = MappingProxyType({})
+
 
 DATA_ROW = Stage(STAGE, StageKind.CAPTURING)
 
@@ -127,6 +140,7 @@ def data_handler(
     table: Table,
     quote_kinds: QuoteKinds | None = None,
     splits: SplitRecord | None = None,
+    added: Mapping[str, str] = NOTHING_ADDED,
 ) -> DataStage:
     """Data's handler for the receive loop, reading `bucket` through a mirror in `mirror`.
 
@@ -143,12 +157,17 @@ def data_handler(
     `quote_kinds` is the tracked quote-kind table unless a test hands it a
     made-up row, since the tracked one holds none yet. `splits` is the tracked
     record of splits unless a test hands it one that covers its made-up dates.
+    `added` maps the path of each reference file a strategy bundle adds rows to
+    onto its text, and a fault in one halts each decision as a bad tracked file does.
     On shadow alone, `ShadowMoveDrill` wraps the source, reading the run's move
     drill blob from `storage`.
     """
     source: LakeSource | ShadowMoveDrill | Halt
+    reference: Reference | None = None
     try:
         settings = data_settings(table.strategies)
+        if added:
+            reference = load_reference(added, load_sessions())
     except Halt as halt:
         source = halt
     else:
@@ -160,7 +179,9 @@ def data_handler(
             timer=timer,
             measured=measured,
             quote_kinds=quote_kinds,
-            splits=splits,
+            master=None if reference is None else reference.master,
+            kinds=None if reference is None else reference.kinds,
+            splits=splits if reference is None else reference.splits,
         )
         if Mode(mode) is Mode.SHADOW:
             source = ShadowMoveDrill(source, storage, drill_move_key(deployment, run))

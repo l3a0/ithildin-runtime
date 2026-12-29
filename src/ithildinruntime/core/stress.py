@@ -52,6 +52,7 @@ __all__ = [
     "largest_move",
     "leg_series",
     "load_records",
+    "parse_records",
     "moves",
     "read_records",
     "stress_vintage",
@@ -324,13 +325,18 @@ def load_records(path: Path) -> tuple[StressRecord, ...]:
         raise Halt(f"{path.name} is missing") from None
     except OSError as error:
         raise Halt(f"{path.name} cannot be read: {type(error).__name__}") from None
+    return parse_records(path.name, data)
+
+
+def parse_records(name: str, data: bytes) -> tuple[StressRecord, ...]:
+    """The records in the bytes of a file, or a halt that calls the file `name`."""
     try:
-        return _records(path.name, tomllib.loads(data.decode("utf-8"), parse_float=Decimal))
+        return _records(name, tomllib.loads(data.decode("utf-8"), parse_float=Decimal))
     except (ValueError, ArithmeticError, RecursionError) as error:
         # `tomllib` lets through what a number too large or too many brackets raise, and an
         # int of too many digits raises once a halt shows it.
         why = f"{type(error).__name__}: {shown(str(error))}"
-        raise Halt(f"{path.name} cannot be read: {why}") from None
+        raise Halt(f"{name} cannot be read: {why}") from None
 
 
 def _records(name: str, document: Mapping[str, object]) -> tuple[StressRecord, ...]:
@@ -349,14 +355,17 @@ def _records(name: str, document: Mapping[str, object]) -> tuple[StressRecord, .
     return records
 
 
-def read_records(path: Path) -> StressRecords:
-    """The records in `path`, or the `Halt` that says why none can be read.
+def read_records(moves: Path | StressRecords) -> StressRecords:
+    """The records in the file `moves` names, or the `Halt` that says why none can be read.
 
     An entry point hands either on, so a bad file halts each decision and never
-    a worker's start.
+    a worker's start. `moves` may be records already read, as a bundle's are, which
+    are handed back.
     """
+    if not isinstance(moves, Path):
+        return moves
     try:
-        return load_records(path)
+        return load_records(moves)
     except Halt as halt:
         return halt
 

@@ -74,7 +74,7 @@ import hashlib
 import itertools
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Context, Decimal, InvalidOperation
 from pathlib import Path
@@ -99,6 +99,7 @@ from .reference import SCHWAB_IMPORT, SecurityMaster
 from .split_answers import ANSWERS, load_answers
 
 __all__ = [
+    "ADDED",
     "FALL",
     "HEADER",
     "HIGH",
@@ -113,7 +114,9 @@ __all__ = [
     "load_splits",
     "one_scale",
     "pairs",
+    "parse_splits",
     "split_halts",
+    "with_added",
 ]
 
 SPLITS = Path(__file__).with_name("splits.csv")
@@ -141,6 +144,8 @@ _RAW = "raw"
 _LATE = 5
 _FILE = "data/splits.csv"
 _LISTING = "data/split_answers.csv"
+# The file of a strategy bundle that adds rows to the record.
+ADDED = "reference/splits.csv"
 # How a row cites a saved answer, and what else looks like a digest, as the module
 # docstring lists them: the word, a long run of hex digits, and a SHA-256 in padded
 # base64 as S3 shows one. An EDGAR
@@ -170,7 +175,10 @@ _RELEASED_BY_A_ROW = (
 
 @dataclass(frozen=True)
 class SplitRecord:
-    """The rows of data/splits.csv as read, and the SHA-256 of its bytes."""
+    """The rows of data/splits.csv as read, and the SHA-256 of its bytes.
+
+    Where a strategy bundle adds rows, `with_added` says how both cover its file too.
+    """
 
     rows: tuple[SplitRow, ...]
     sha256: str
@@ -245,6 +253,25 @@ def load_splits(
         raise Halt(
             f"{name} is not UTF-8, so every decision halts until a release corrects it"
         ) from None
+    rows = parse_splits(
+        text, name, master=master, sessions=sessions, listed=listed, listing=listing
+    )
+    return SplitRecord(rows, hashlib.sha256(data).hexdigest())
+
+
+def parse_splits(
+    text: str,
+    name: str,
+    *,
+    master: SecurityMaster,
+    sessions: SessionTable,
+    listed: frozenset[str],
+    listing: str,
+) -> tuple[SplitRow, ...]:
+    """The rows in a record's text, raising `Halt` on any fault, naming the line.
+
+    `listed` holds the SHA-256 of every saved answer the file `listing` lists.
+    """
     numbered = [
         (n, line) for n, line in enumerate(text.splitlines(), 1) if not line.startswith("#")
     ]
@@ -262,7 +289,21 @@ def load_splits(
     if not rows:
         raise Halt(f"{name} holds no row, and an empty record of splits is a missing one")
     _refuse_keys(rows, name)
-    return SplitRecord(tuple(rows), hashlib.sha256(data).hexdigest())
+    return tuple(rows)
+
+
+def with_added(record: SplitRecord, rows: Iterable[SplitRow], text: str) -> SplitRecord:
+    """The image's record and the rows a strategy bundle adds, which `text` held.
+
+    Each added row says in `read_from` that its line is the bundle's, since a stored
+    snapshot's row has no other place for it and `split_halts` names the file from there. The
+    record's hash covers both files, the image's first.
+    """
+    added = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return SplitRecord(
+        (*record.rows, *(replace(r, read_from=f"{ADDED}: {r.read_from}") for r in rows)),
+        hashlib.sha256(f"{record.sha256} {added}".encode()).hexdigest(),
+    )
 
 
 def _row(n: int, line: str, name: str, master: SecurityMaster, sessions: SessionTable) -> SplitRow:
@@ -524,11 +565,16 @@ def split_halts(snapshot: Snapshot, day: date) -> list[str]:
                 continue
             reasons.append(
                 f"{instrument} has a recorded split of {row.new_shares} new shares for "
-                f"{row.old_shares} old from {row.first_session.isoformat()}, at {_FILE} line "
+                f"{row.old_shares} old from {row.first_session.isoformat()}, at {_file(row)} line "
                 f"{row.line}, and the decision reads bars of {instrument} not adjusted for it. "
                 f"{_RELEASED_BY_A_ROW}"
             )
     return reasons
+
+
+def _file(row: SplitRow) -> str:
+    """The file `row.line` is a line of: the image's, or the bundle's its `read_from` names."""
+    return f"the bundle's {ADDED}" if row.read_from.startswith(f"{ADDED}: ") else _FILE
 
 
 def _instrument(

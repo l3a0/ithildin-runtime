@@ -111,6 +111,7 @@ from ithildinruntime.core import (
     StoredBlob,
     StoreError,
     StoreUnavailable,
+    StressRecords,
     Timer,
     account_lease_key,
     caps_key,
@@ -189,7 +190,7 @@ class Replayer:
         run: str,
         release: str,
         table: Table,
-        stress_moves: Path,
+        stress_moves: Path | StressRecords,
         timer: Timer,
         limit: int = REPLAY_LIMIT,
     ) -> None:

@@ -42,10 +42,15 @@ from types import MappingProxyType
 
 from .records import Mode
 
-__all__ = ["ACCOUNTS", "DRILL_STRATEGIES", "Account", "account"]
+__all__ = ["ACCOUNTS", "BUNDLE_STRATEGIES", "DRILL_STRATEGIES", "Account", "account"]
 
 # Each strategy that trades no edge and exists for drills, which no live account may run.
-DRILL_STRATEGIES = frozenset({"drill_rest"})
+DRILL_STRATEGIES = frozenset({"drill_rest", "s00"})
+# The ids a strategy bundle may name a strategy by. An id says nothing of the strategy, since
+# its event rules in `infra/<environment>/routes.json` are public. One id names one strategy
+# for good, because the journal keeps its positions, off switches and halts under the name, so
+# this list only grows. `s00` is a drill's, and `s01` the first a strategy may take.
+BUNDLE_STRATEGIES = ("s00", "s01")
 
 
 @dataclass(frozen=True)

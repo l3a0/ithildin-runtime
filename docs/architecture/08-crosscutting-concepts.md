@@ -257,7 +257,7 @@ The blobs also make a question such as "how did the backtest's z-score on a deci
 
 #### The security master
 
-The security master holds `INSTRUMENT`. It is a small committed file, `src/ithildinruntime/data/security_master.csv`, that changes only through a pull request. The file ships in the release image, so the digest records the mapping. Each row holds the runtime's id, marketlake's ticker, and the first and last session the mapping holds. Rows only add, an id is never reused or removed, and a rename or a delisting is a new dated row, so a backtest's universe keeps the members that later failed. `tests/test_data_files.py` pins every row by hand, because CI's checkout holds no history to compare with. A decision that reads an instrument on a session no row covers halts. The price is that a renamed ticker needs a release.
+The security master holds `INSTRUMENT`. It is a small committed file, `src/ithildinruntime/data/security_master.csv`, that changes only through a pull request. The file ships in the release image, so the digest records the mapping. Each row holds the runtime's id, marketlake's ticker, and the first and last session the mapping holds. Rows only add, an id is never reused or removed, and a rename or a delisting is a new dated row, so a backtest's universe keeps the members that later failed. `tests/test_data_files.py` pins every row by hand, because CI's checkout holds no history to compare with. A decision that reads an instrument on a session no row covers halts. The price is that a renamed ticker needs a release. A [strategy bundle](../design.md#where-a-strategy-comes-from) may add rows for an instrument the file does not hold, and can change none of the file's.
 
 #### The journal
 
@@ -607,7 +607,7 @@ The tool writes every entry back with each pull or clear, on the tag it read, so
 
 #### The stress move's record
 
-Each measurement of a strategy's stress move is one `[[record]]` table of `core/stress_moves.toml`, a tracked file the release carries. A record is never removed or changed, so `tests/test_stress.py` pins every one by hand. One found wrong gains `withdrawn` with the reason, and no longer counts toward the largest m.
+Each measurement of a strategy's stress move is one `[[record]]` table of `core/stress_moves.toml`, a tracked file the release carries. A record is never removed or changed, so `tests/test_stress.py` pins every one by hand. A [strategy bundle](../design.md#where-a-strategy-comes-from) carries the records of its own strategies, which are read after the file's. One found wrong gains `withdrawn` with the reason, and no longer counts toward the largest m.
 
 A record is named by its strategy and its vintage, which is the SHA-256 of the bars the measurement read. The hash is over one UTF-8 line for each bar, in order of instrument and then of session. A line holds the instrument, the session, the partition's key and the partition's SHA-256, joined by tabs and ended by a newline. The bucket's version is left out, so a run on the bucket and one on a copy agree. The lines name the legs, so the vintage fixes them. The record keeps the hash and not the lines, so it can confirm which partitions a run read and cannot list them. The record holds no price, because the source's terms keep its bytes out of this repository.
 

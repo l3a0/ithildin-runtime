@@ -3,14 +3,29 @@ release's table."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 from pathlib import Path
 
 import pytest
 
-from ithildinruntime.core import EventKind, Route, kill_switch_key, run_stop_key
-from ithildinruntime.runtime.deployment import ENVIRONMENTS, WORKERS, deployment_table
+from ithildinruntime.core import (
+    BUNDLE_STRATEGIES,
+    STRATEGIES,
+    EventKind,
+    Route,
+    kill_switch_key,
+    load_strategies,
+    run_stop_key,
+)
+from ithildinruntime.runtime.deployment import (
+    ENVIRONMENTS,
+    WORKERS,
+    deployment_table,
+    listed_routes,
+    stage_table,
+)
 from ithildinruntime.runtime.loop import QueueSettings, routes, routes_file
 from tests.support import environment_routes_file as generator
 
@@ -43,13 +58,35 @@ def test_the_committed_routes_file_is_what_the_generator_writes(name: str) -> No
 def test_every_route_of_the_deployment_has_a_rule_on_its_own_bucket(name: str) -> None:
     place = ENVIRONMENTS[name]
     document = json.loads(generator.text(name, '{"rules": []}'))
-    wanted = routes(deployment_table(place.deployment), place.deployment.name)
-    assert [r["name"] for r in document["rules"]] == [r.name for r in wanted]
+    wanted = {
+        *routes(deployment_table(place.deployment), place.deployment.name),
+        *listed_routes(place.deployment.name),
+    }
+    assert sorted(r["name"] for r in document["rules"]) == sorted(r.name for r in wanted)
     assert {r["pattern"]["detail"]["bucket"]["name"][0] for r in document["rules"]} == {
         place.bucket
     }
     # Every worker hears at least the run's stop, so each has a queue.
     assert [q["reader"] for q in document["queues"]] == sorted(WORKERS)
+
+
+@EACH
+def test_each_listed_id_has_every_rule_its_stages_need(name: str) -> None:
+    """A table over the listed ids, whatever their settings, routes nothing the file lacks."""
+    (settings,) = load_strategies(STRATEGIES, ["drill_rest"])
+    committed = {r["name"] for r in json.loads(generator.path(name).read_text())["rules"]}
+    for one in BUNDLE_STRATEGIES:
+        table = stage_table([dataclasses.replace(settings, name=one)])
+        wanted = routes(table, ENVIRONMENTS[name].deployment.name)
+        assert {r.name for r in wanted} <= committed
+        own = [r for r in wanted if f"/{one}/" in r.key]
+        assert len(own) == 4
+        assert set(own) <= set(listed_routes(ENVIRONMENTS[name].deployment.name))
+
+
+def test_the_listed_ids_only_grow() -> None:
+    """An id names one strategy for good, so none is ever dropped or reused. Add to the end."""
+    assert BUNDLE_STRATEGIES[:2] == ("s00", "s01")
 
 
 @EACH

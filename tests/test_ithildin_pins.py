@@ -1086,6 +1086,8 @@ def test_every_start_format_past_the_first_names_its_first_reader() -> None:
 FORMATS = {
     "alpha/stage.py _FORMAT": 1,
     "core/alarms.py ALARM_FORMAT": 1,
+    # No release before the bundle reads one, and a form a release lacks refuses it whole.
+    "core/bundle.py BUNDLE_FORMAT": 1,
     "core/clock.py CLOCK_FORMAT": 3,
     "core/drills.py DRILL_RECORD_FORMAT": 1,
     "core/drills.py MOVE_DRILL_FORMAT": 1,
