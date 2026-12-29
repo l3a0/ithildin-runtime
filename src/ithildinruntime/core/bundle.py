@@ -156,7 +156,7 @@ def build_bundle(folder: Path) -> bytes:
     `folder` holds `table.toml`, whose two tables are the bundle's `accounts` and `models`,
     and each file at its own path. A name that starts with a dot, or a folder of Python's
     cache, is left out, since a desktop writes both beside a person's own files. A link to
-    another folder is refused. It judges nothing else, and `read_bundle` judges what it gives.
+    another folder is refused, and so is a file that is no text. `read_bundle` judges the rest.
     """
     # Looked for first, so a wrong folder is refused before any file in it is opened. The
     # folder's own name stays out of the refusal, because it can name a private place.
