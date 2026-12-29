@@ -13,6 +13,7 @@
             "arn:aws:iam::000000000000:role/ithildin-paper-portfolio",
             "arn:aws:iam::000000000000:role/ithildin-paper-execution",
             "arn:aws:iam::000000000000:role/ithildin-paper-monitoring",
+            "arn:aws:iam::000000000000:role/ithildin-paper-shipper",
             "arn:aws:iam::000000000000:role/ithildin-paper-vm",
             "arn:aws:iam::000000000000:role/ithildin-paper-apply",
             "arn:aws:iam::000000000000:role/ithildin-paper-vm-change",

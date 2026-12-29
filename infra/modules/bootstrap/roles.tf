@@ -53,6 +53,9 @@ locals {
   bucket = "arn:aws:s3:::${local.bucket_name}"
   runs   = "${local.bucket}/runs/${local.deployment}"
 
+  # Where the log shipper saves the lines the log group refuses, the whole prefix it lists by.
+  saved_log_lines = "heartbeats/${local.deployment}/shipper/"
+
   queues = "arn:aws:sqs:us-east-1:${local.account_id}:${local.queue_prefix}-*"
   rules  = "arn:aws:events:us-east-1:${local.account_id}:rule/${local.queue_prefix}-*"
 
@@ -347,13 +350,30 @@ locals {
 
   grants = merge(local.stage_worker, {
     # The log shipper creates streams in the environment's host log group and writes to
-    # them, and nothing else, so it cannot read a line, delete one or change a retention.
+    # them, so it cannot read a line there, delete one or change a retention. It saves the
+    # lines that group refuses under one prefix of the bucket, reads them back once the group
+    # takes lines again, and writes an empty object over each saved batch it has sent. The
+    # bucket's own lifecycle expires every key under heartbeats/, so no delete is granted.
+    # The bucket's policy admits the role too, in infra/<environment>/bucket.
     shipper = [
       {
         Sid      = "WriteTheHostsLogLines"
         Effect   = "Allow"
         Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
         Resource = ["arn:aws:logs:us-east-1:${local.account_id}:log-group:${local.host_log_group}:log-stream:*"]
+      },
+      {
+        Sid      = "SaveTheLinesTheLogGroupRefuses"
+        Effect   = "Allow"
+        Action   = ["s3:PutObject", "s3:GetObject"]
+        Resource = ["${local.bucket}/${local.saved_log_lines}*"]
+      },
+      {
+        Sid       = "ListTheSavedLines"
+        Effect    = "Allow"
+        Action    = ["s3:ListBucket"]
+        Resource  = [local.bucket]
+        Condition = { StringEquals = { "s3:prefix" = local.saved_log_lines } }
       },
     ]
     supervisor = concat([

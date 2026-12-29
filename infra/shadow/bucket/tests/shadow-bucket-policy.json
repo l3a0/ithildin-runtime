@@ -13,6 +13,7 @@
             "arn:aws:iam::000000000000:role/ithildin-shadow-portfolio",
             "arn:aws:iam::000000000000:role/ithildin-shadow-execution",
             "arn:aws:iam::000000000000:role/ithildin-shadow-monitoring",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-shipper",
             "arn:aws:iam::000000000000:role/ithildin-shadow-vm",
             "arn:aws:iam::000000000000:role/ithildin-shadow-deploy",
             "arn:aws:iam::000000000000:role/ithildin-shadow-apply",

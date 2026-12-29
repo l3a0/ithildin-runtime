@@ -13,6 +13,32 @@
     },
     {
       "Action": [
+        "s3:PutObject",
+        "s3:GetObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-paper/heartbeats/paper/shipper/*"
+      ],
+      "Sid": "SaveTheLinesTheLogGroupRefuses"
+    },
+    {
+      "Action": [
+        "s3:ListBucket"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "s3:prefix": "heartbeats/paper/shipper/"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-paper"
+      ],
+      "Sid": "ListTheSavedLines"
+    },
+    {
+      "Action": [
         "iam:PassRole"
       ],
       "Effect": "Deny",

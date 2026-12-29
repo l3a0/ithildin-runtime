@@ -53,7 +53,11 @@ locals {
   runtime_roles = [for c in ["supervisor", "data", "alpha", "cost", "risk", "portfolio", "execution", "monitoring"] :
     "${local.role}/ithildin-shadow-${c}"
   ]
-  vm_role = "${local.role}/ithildin-shadow-vm"
+  # The log shipper saves the log lines its log store refuses under its own prefix. It is no
+  # runtime principal below, whose writes must carry If-None-Match, because it writes an empty
+  # object over a batch it has sent. Its own grant reaches that prefix alone, and no delete.
+  shipper_role = "${local.role}/ithildin-shadow-shipper"
+  vm_role      = "${local.role}/ithildin-shadow-vm"
 
   # What paper's promotion role reads here, the same keys its own policy names in
   # infra/modules/bootstrap/promotion.tf, which tests/test_shadow_bootstrap.py holds equal:
@@ -78,11 +82,11 @@ module "bucket" {
   # runtime/deployment.py's bucket for shadow.
   name = "ithildin-runtime-shadow"
 
-  # Environment rule 5: that environment's own runtime, deploy, promotion and apply roles,
-  # and the owner's. The apply role holds no grant on the bucket.
+  # Environment rule 5: that environment's own runtime, log shipper, deploy, promotion and
+  # apply roles, and the owner's. The apply role holds no grant on the bucket.
   allowed_principal_arns = concat(
     local.runtime_roles,
-    [local.vm_role, local.deploy_role, local.apply_role, local.owner_role],
+    [local.shipper_role, local.vm_role, local.deploy_role, local.apply_role, local.owner_role],
     var.promotion_principal_arns,
   )
   runtime_principal_arns      = local.runtime_roles

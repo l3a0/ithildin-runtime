@@ -4,9 +4,10 @@
 #
 # 1. /ithildin/<environment>/host holds each line a platform unit writes to the host's journal,
 #    which the log shipper, host/ithildin_provision.py's `ship`, writes under its own role, in
-#    a stream per unit and boot. The shipper can only create streams and write, so no writer
-#    can change or delete a line or the group's retention. Only the owner reads it until an
-#    operator principal exists.
+#    a stream per unit and boot. In the group the shipper can only create streams and write, so
+#    no writer can change or delete a line or the group's retention. It saves the lines the group
+#    refuses in the environment's bucket, under its own prefix, until the group takes them. Only
+#    the owner reads the group until an operator principal exists.
 # 2. /aws/imagebuilder/ithildin-<environment>-vm holds each image build's log, which
 #    infra/modules/vm's image names, so a new image key makes no new group.
 #
