@@ -18,14 +18,15 @@ bundle just built, to one already stored, or to the image's strategies. docs/des
    run would never be closed, because every later decision halts on it. An instrument the new
    choice drops does the same, and so does a `max_order_qty` below what is held, since one order
    closes a position and the gate refuses one that large. What a live order could add counts as
-   held. A new model under the same id and
-   instruments is allowed, since it is the one way out when the model itself is what fails.
-4. **A session keeps the strategies it started with.** From the time a session's run starts
-   until its close, a change of strategy, instruments or decision times is refused, and so is a
-   smaller `max_order_qty`. A decision after the check could open the position the check looks
-   for, and the dead-man check would watch times the session does not keep. A corrected model for
-   the same ones is not refused, and neither is a repair, before a plan is stored, of a pin whose
-   choice nothing can read, since a run almost always halts on that.
+   held. A new model under the same id and instruments is allowed, since it is the one way out
+   when the model itself is what fails.
+4. **A session keeps the strategies it started with.** From a quarter of an hour before a
+   session's run starts until its close, a change of strategy, instruments or decision times is
+   refused, and so is a smaller `max_order_qty`. A decision after the check could open the
+   position the check looks for, and the dead-man check would watch times the session does not
+   keep. The quarter of an hour leaves the writes time to land before a run reads the pin. A
+   corrected model for the same ones is not refused, and neither is a repair, before a plan is
+   stored, of a pin whose choice nothing can read, since a run almost always halts on that.
 5. **It writes in one order: the change record, the bundle, the pin.** A run that stopped part way
    leaves a pin that names what it named before or a stored bundle, and a second run finishes it.
    A stored bundle is never written over. The pin is written on the tag it was read with, or
@@ -48,7 +49,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -109,6 +110,8 @@ _RULES = (
     _COMMAND,
 )
 _MOVED = "moved"
+# How long before a run starts a change stops, so its writes land before that run reads the pin.
+_AHEAD = timedelta(minutes=15)
 # How many files a refusal names.
 _SHOWN = 5
 
@@ -214,11 +217,9 @@ def bundle_set(
     takes = _taken_by(tools, places, held, changes)
     if choice.bundle is not None:
         say(_UNJUDGED)
-    accounts = " and ".join(place.name for place in places)
     # Until a release reads the pin, a run that has started runs the image's whatever it holds.
     unread = BUNDLE_READER is None
     was = _said_of(held.name) if held.name else "what this command cannot read"
-    read = f"After its close, read what {accounts} holds"
     say(
         f"{environment} runs {was} now, and will run {_said_of(choice.name)} from the session of "
         f"{takes.day}{'' if unread or takes.sure else ', if its start runs again'}, because {why}"
@@ -233,7 +234,12 @@ def bundle_set(
             for place, old, new in moved:
                 _check_moved(place, old, new, ask, say)
             _checked(tools, places, choice, same)
-            takes = _taken_by(tools, places, held, changes)
+            shown, takes = takes, _taken_by(tools, places, held, changes)
+            if changes and takes.day != shown.day:
+                raise Refused(
+                    f"the session of {shown.day} no longer takes it, because this command waited "
+                    "too long, so nothing was written. Run it again"
+                )
             if _pin(tools)[0] != digest:
                 raise Refused(
                     f"{environment}'s release moved while this command waited, so nothing was "
@@ -250,37 +256,26 @@ def bundle_set(
             }
             _record(tools, record)
             _publish(tools, choice)
-            _move(tools, held, choice)
-        now = _held_name(tools)
+            now = _move(tools, held, choice)
+        if now == choice.name:
+            now = _held_name(tools)
     except KeyboardInterrupt:
         raise Unreachable(f"it was stopped once the pin had moved. {_AGAIN}") from None
     if now != choice.name:
         raise Refused(
-            f"the pin moved to {_said_of(choice.name)}, and another writer has since moved it to "
-            f"{_said_of(now) if now else 'something that names nothing'}" + f". {_OTHER}"
+            f"another writer moved the pin to {_said_of(now) if now else 'what names nothing'}. "
+            "Its record under release/changes/ says who. Agree which choice stands, and run this "
+            "command for that one, which gives the times its dead-man check needs"
         )
-    after = _taken_by(tools, places, held, False)
-    if changes and after != takes:
-        if held.choice is not None:
-            read += (
-                ". Where the new choice does not run a strategy that holds something, drops an "
-                "instrument held, or sets a max_order_qty below a size held, move the pin back to "
-                f"{was}"
-            )
-        if back := _back(moved):
-            read += f". Set {back} on healthchecks.io until that close"
-        raise Refused(
-            f"the pin moved, and the run of {takes.day} may have started while this command ran, "
-            f"so that session may run {was}. {read}"
-        )
+    done = f"{environment}'s pin names {_said_of(choice.name)}. "
+    if unread or tools.now() < to_utc(takes.day, _RUN_STARTS, load_sessions()):
+        say(f"{done}The session of {takes.day} takes it")
+        return
+    accounts = " and ".join(place.name for place in places)
     say(
-        f"{environment}'s pin names {_said_of(choice.name)}. "
-        + (
-            f"The session of {after.day} takes it"
-            if unread or after.sure
-            else f"The run of {after.day} may have started already, so it takes this choice only "
-            "if its start runs again" + (f". {read}" if changes else "")
-        )
+        f"{done}The run of {takes.day} may have started already, so it takes this choice only if "
+        "its start runs again"
+        + (f". After its close, read what {accounts} holds" if changes else "")
     )
 
 
@@ -461,13 +456,6 @@ def _check_moved(
         raise Refused(f"{_MOVED} was not typed, so nothing was written")
 
 
-def _back(moved: Sequence[tuple[Account, str | None, str]]) -> str:
-    """Each moved dead-man check and its old expression, where the old choice could be read."""
-    return " and ".join(
-        f"{place.name}'s dead-man check back to `{old}`" for place, old, _ in moved if old
-    )
-
-
 @contextmanager
 def _set_back(moved: Sequence[tuple[Account, str | None, str]], was: str) -> Iterator[None]:
     """Where the pin may not have moved, say what the dead-man check goes back to.
@@ -481,7 +469,10 @@ def _set_back(moved: Sequence[tuple[Account, str | None, str]], was: str) -> Ite
         except KeyboardInterrupt:
             raise Unreachable(f"it was stopped part way. {_AGAIN}") from None
     except (Refused, Unreachable) as error:
-        if not (back := _back(moved)):
+        back = " and ".join(
+            f"{place.name}'s dead-man check back to `{old}`" for place, old, _ in moved if old
+        )
+        if not back:
             raise
         raise type(error)(
             f"{error}. Unless the move is finished at once, set {back} on healthchecks.io for as "
@@ -608,17 +599,18 @@ def _taken_by(tools: Tools, places: Sequence[Account], held: _Held, changes: boo
     today = table.sessions.get(now.date())
     if today is not None and now < today.close:
         planned = any(_planned(tools, place, today.day) for place in places)
-        started = planned or now >= to_utc(today.day, _RUN_STARTS, table)
+        starts = to_utc(today.day, _RUN_STARTS, table)
         # A run almost always halts on a pin whose choice nothing can read. The last line asks
         # for a read after the close, for one that did not.
-        if changes and started and (planned or held.choice is not None):
+        near = now >= starts - _AHEAD and held.choice is not None
+        if changes and (planned or near):
             raise Refused(
-                f"the run of {today.day} has started, and its strategies can trade until the "
-                f"close at {today.close:%H:%M} UTC. A change of strategy, instruments or decision "
-                "times, or a smaller max_order_qty, waits until then"
+                f"the run of {today.day} has started or is about to, so a change of strategy, "
+                "instruments or decision times, or a smaller max_order_qty, waits until the close "
+                f"at {today.close:%H:%M} UTC"
             )
         if not planned:
-            return _Takes(today.day, not started)
+            return _Takes(today.day, now < starts)
     later = [day for day in table.sessions if day > now.date()]
     if not later:
         raise Refused("the session table holds no later session. Tell the owner")
@@ -655,8 +647,12 @@ def _publish(tools: Tools, choice: _Choice) -> None:
         raise _said(error, f"the pin did not move, and {key} may not be stored", _BOTH) from None
 
 
-def _move(tools: Tools, held: _Held, choice: _Choice) -> None:
-    """Write the pin on the tag it was read with, or say what a failed write leaves."""
+def _move(tools: Tools, held: _Held, choice: _Choice) -> str:
+    """Write the pin on the tag it was read with, and say what it names now.
+
+    That is another choice where another writer came first. A write that failed for any other
+    reason says what it leaves.
+    """
     key = bundle_pin_key()
     data = _bytes({"strategies": choice.name})
     try:
@@ -664,7 +660,7 @@ def _move(tools: Tools, held: _Held, choice: _Choice) -> None:
             tools.store.create(key, data, sha256_of(data))
         else:
             tools.store.replace_if_match(key, data, sha256_of(data), held.tag)
-        return
+        return choice.name
     except StoreError as error:
         failed = error.answer
     # A write with no answer may have landed, so the pin itself says whether it moved.
@@ -677,20 +673,14 @@ def _move(tools: Tools, held: _Held, choice: _Choice) -> None:
             f"the pin may not have moved ({failed}), and reading it back failed too "
             f"({unread.answer}). {_AGAIN}"
         ) from None
-    if now == choice.name:
-        return
+    if now is not None and now != held.name:
+        return now
     if failed.startswith("403"):
         raise Refused(f"the pin did not move: the store refused this login ({failed}). {_BOTH}")
-    if now is not None and now != held.name:
-        raise Refused(f"another writer moved the pin to {_said_of(now)} ({failed}). {_OTHER}")
     raise Unreachable(f"the pin may not have moved ({failed}). {_AGAIN}")
 
 
 _AGAIN = "Run the same command again, which finishes the move or says there is nothing to do"
-_OTHER = (
-    "Its record under release/changes/ says who. Agree which choice stands, and run this command "
-    "for that one, which gives the times its dead-man check needs"
-)
 
 
 def _said_of(name: str) -> str:
