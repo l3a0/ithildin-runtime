@@ -2415,8 +2415,8 @@ A stop after any step below leaves the shipper working as before. On every stop,
 
 - Remove `<root>/check.tfplan` where one is left.
 - Record any override already used, as step 5 says.
-- End the sign-in, as step 7 says.
-- Write on [#972](https://github.com/l3a0/ithildin-runtime/issues/972) which applies ran, which step stopped and why, and tell the owner.
+- End the sign-in, as step 7 says, and close the tab.
+- Write on [#972](https://github.com/l3a0/ithildin-runtime/issues/972) which applies ran, which step stopped and why, with no account id, and tell the owner in chat, showing the plan where it held a change these steps do not expect.
 
 The owner then decides whether the steps go on or the change is taken back. The steps start again from step 1, because an apply that has run plans no change. Taking the change back is the owner's, by the applies [Roll back a bad apply on shadow](#roll-back-a-bad-apply-on-shadow) and [Roll back a bad apply on paper](#roll-back-a-bad-apply-on-paper) give, because the ruling covers a session adding the grant and not one removing it. Until one or the other is finished, the drift check's page for this difference can hold back its page for another, so the owner reads its report each day until the alarm reads `OK`, as [When the drift check finds a difference](#when-the-drift-check-finds-a-difference) says.
 
