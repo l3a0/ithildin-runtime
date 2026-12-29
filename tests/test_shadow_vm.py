@@ -260,13 +260,15 @@ def test_the_start_up_data_starts_every_unit_a_boot_wants() -> None:
     )
     joined = START.replace("\\\n", " ")
     lines = [line for line in joined.splitlines() if line.startswith("systemctl enable ")]
-    # Shadow's evening timer is enabled and started on a line of its own, which the template
-    # writes for shadow alone, so paper's start-up data stays as it was.
-    evening = "systemctl enable --now ithildin-after-sweep.timer"
-    assert lines[1:] == [evening]
-    shadow_only = '%{ if environment == "shadow" ~}\n'
-    block = START.split(shadow_only, 1)[1].split("%{ endif ~}\n", 1)[0]
-    assert evening in block
+    # Shadow's evening timer and paper's overnight one are each enabled and started on a line
+    # of their own, which the template writes for that environment alone.
+    alone = {"shadow": "ithildin-after-sweep.timer", "paper": "ithildin-release-replay.timer"}
+    assert lines[1:] == [f"systemctl enable --now {timer}" for timer in alone.values()]
+    for environment, timer in alone.items():
+        only = f'%{{ if environment == "{environment}" ~}}\n'
+        block = START.split(only, 1)[1].split("%{ endif ~}\n", 1)[0]
+        assert f"systemctl enable --now {timer}" in block
+        assert (ROOT / "host" / environment / "systemd" / timer).is_file()
     lines = lines[:1]
     wanted = [name for name in wanted if name != "ithildin-after-sweep.timer"]
     assert sorted(lines[0].split()[2:]) == wanted

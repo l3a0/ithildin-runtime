@@ -34,6 +34,7 @@ from ithildinruntime.core import (
     STRATEGIES,
     TARGET_OUTPUT,
     UNMEASURED,
+    VERDICT_ENDS,
     Alarm,
     BlobHeader,
     BlobRef,
@@ -75,6 +76,7 @@ from ithildinruntime.core import (
     output_key,
     plan_key,
     read_retiring,
+    release_differs_key,
     result_key,
     retiring_text,
     sample_ended_key,
@@ -180,6 +182,7 @@ class Sample:
         self.costs: Callable[[str], CostSchedule] | None = None
         self.strategies = (CONFIG,)
         self.place = 0
+        self.release = "r"
         self.storage = Storage(
             self.store,
             timer=self,
@@ -265,7 +268,7 @@ class Sample:
             "paper",
             run,
             Mode.PAPER,
-            "r",
+            self.release,
             (PlanDecision(self.decided(day), (CHAN,)),),
             (),
         )
@@ -1561,6 +1564,76 @@ def test_7_a_release_that_no_longer_runs_the_strategy_ends_its_sample(sample: Sa
     sample.strategies = ()
     sample.start(DAYS[0])
     assert _cause(sample) == "decision_path"
+
+
+RELEASES = [f"sha256:{one * 64}" for one in "ab"]
+
+
+def _differs(sample: Sample, release: str, data: bytes = b"{}") -> str:
+    """Overnight, the replay of the sample's sessions under `release` changed an order."""
+    key = release_differs_key("paper", FIRST.isoformat(), NAME, release)
+    sample.store.create(key, data, "")
+    return key
+
+
+def test_7_a_release_that_changes_an_order_ends_the_sample_once_it_ran_a_decision(
+    sample: Sample,
+) -> None:
+    first, second = RELEASES
+    sample.release = first
+    sample.play(DAYS[0], 1000, 1)
+    key = _differs(sample, second)
+    sample.release = second
+    # The run's start comes before the release has run a decision, so the sample is open yet.
+    sample.start(DAYS[1])
+    assert _cause(sample) is None
+    sample.plan(DAYS[1])
+    sample.snapshot(DAYS[1], 1000)
+    sample.trade(DAYS[1], 0, 1000)
+    sample.after_close(DAYS[1])
+    sample.tick(DAYS[1])
+    (end,) = sample.ends()
+    assert end.cause == "release_changed_orders"
+    assert key in end.reason and DAYS[1].isoformat() in end.reason
+    assert len(sample.paged(SAMPLE_ENDED)) == 1
+    assert end.cause not in VERDICT_ENDS
+
+
+def test_7_a_release_rolled_back_before_it_ran_a_decision_keeps_the_sample_open(
+    sample: Sample,
+) -> None:
+    first, second = RELEASES
+    sample.release = first
+    sample.play(DAYS[0], 1000, 1)
+    _differs(sample, second)
+    for day in DAYS[1:3]:
+        sample.play(day, 1000)
+    assert _cause(sample) is None and sample.paged(SAMPLE_ENDED) == []
+
+
+def test_7_a_release_paper_ran_before_its_replay_differed_ends_the_sample_at_the_next_start(
+    sample: Sample,
+) -> None:
+    first, second = RELEASES
+    sample.release = first
+    sample.play(DAYS[0], 1000, 1)
+    sample.release = second
+    sample.play(DAYS[1], 1000)
+    assert _cause(sample) is None
+    _differs(sample, second)
+    # Rolled back since, and a decision already ran on it.
+    sample.release = first
+    sample.start(DAYS[2])
+    assert _cause(sample) == "release_changed_orders"
+
+
+def test_7_another_samples_changed_order_ends_nothing(sample: Sample) -> None:
+    sample.release = RELEASES[0]
+    sample.play(DAYS[0], 1000, 1)
+    key = release_differs_key("paper", FIRST.isoformat(), "another-1", RELEASES[0])
+    sample.store.create(key, b"{}", "")
+    sample.start(DAYS[1])
+    assert _cause(sample) is None
 
 
 def test_7_an_end_the_owner_declared_ends_the_sample_under_its_cause(sample: Sample) -> None:

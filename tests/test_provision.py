@@ -1966,3 +1966,148 @@ def test_the_unit_that_keeps_the_list_runs_from_boot_and_never_stays_down() -> N
     start = (ROOT / "infra" / "modules" / "vm" / "vm_start.sh.tftpl").read_text()
     # Enabled for a reboot, and started at the first boot.
     assert start.count("ithildin-ended.service") == 2
+
+
+# -- 12. the overnight replay's pin, for #918 -------------------------------------------
+
+
+def _replaying(tmp_path: Path) -> Path:
+    root = tmp_path / "run"
+    for name in ("release-replay", "state/ithildin-release-replay", "pin"):
+        (root / name).mkdir(parents=True)
+    return root
+
+
+def _done(root: Path, words: str) -> Path:
+    path = root / "state" / "ithildin-release-replay" / "done"
+    path.write_text(words)
+    return path
+
+
+def test_the_replays_files_are_the_ones_its_unit_mounts() -> None:
+    from ithildinruntime.runtime import release_replay
+
+    assert provision.RUN / provision.REPLAY_PIN == Path(units._REPLAY_PIN) / "pin"
+    done = Path(units._REPLAY_STATE) / release_replay.DONE
+    assert provision.RUN / provision.REPLAY_DONE == done
+
+
+@pytest.mark.parametrize("hour", range(0, 24, 3))
+def test_the_host_and_the_replay_name_one_night(hour: int) -> None:
+    from ithildinruntime.runtime import release_replay
+
+    # Over both changes of the clock in New York.
+    for day in (dt.date(2027, 1, 8), dt.date(2027, 3, 14), dt.date(2027, 11, 7)):
+        now = dt.datetime.combine(day, dt.time(hour), dt.UTC)
+        assert provision.replay_night(now) == release_replay.night_of(now).isoformat()
+
+
+def test_the_replay_runs_on_the_pin_and_never_on_the_days_plan(tmp_path: Path) -> None:
+    root = _replaying(tmp_path)
+    fake, commands = Fake(), Commands(images=(OTHER,))
+    fake.objects[PLAN] = (200, plan_of(OTHER))
+    assert provision.write_replay_pin(MACHINE, aws(fake), commands, root) == DIGEST
+    assert (root / "release-replay" / "pin").read_text() == DIGEST + "\n"
+    assert not (root / "pin" / "pin").exists()
+    # The same records and attestation as the run's own pin, and the image pulled.
+    assert fake.keys() == [
+        keys.release_pin_key(),
+        keys.blocked_record_key(DIGEST),
+        keys.deploy_record_key(DIGEST),
+    ]
+    programs = [argv[:3] for argv, _ in commands.ran]
+    assert programs[:2] == [
+        ["/usr/bin/gh", "attestation", "verify"],
+        ["/usr/bin/docker", "pull", "--quiet"],
+    ]
+    # The session's own image stays, since the next start may still name it.
+    assert ["/usr/bin/docker", "image", "rm"] not in programs
+
+
+def test_a_digest_the_replay_already_checked_is_not_verified_again(tmp_path: Path) -> None:
+    root, commands = _replaying(tmp_path), Commands()
+    provision.write_replay_pin(MACHINE, aws(Fake()), commands, root)
+    commands.ran.clear()
+    provision.write_replay_pin(MACHINE, aws(Fake()), commands, root)
+    # The pull stays, because the run's own pin step may have removed the image since.
+    assert [argv[:2] for argv, _ in commands.ran] == [["/usr/bin/docker", "pull"]]
+
+
+@pytest.mark.parametrize(
+    ("words", "starts"),
+    [
+        (f"2026-12-02 {DIGEST}\n", False),
+        (f"2026-12-01 {DIGEST}\n", True),
+        (f"2026-12-02 {OTHER}\n", True),
+        ("", True),
+        ("\x00" * 5000, True),
+    ],
+    ids=["done", "another night", "another release", "empty", "no text"],
+)
+def test_a_night_already_done_starts_no_container(tmp_path: Path, words: str, starts: bool) -> None:
+    root, commands = _replaying(tmp_path), Commands()
+    pin = root / "release-replay" / "pin"
+    pin.write_text(DIGEST + "\n")
+    _done(root, words)
+    # 20:00 in New York on 2026-12-02.
+    late = provision.Aws(
+        "us-east-1",
+        OWN,
+        opener=Fake(),
+        clock=lambda: dt.datetime(2026, 12, 3, 1, tzinfo=dt.UTC),
+        pause=lambda seconds: None,
+    )
+    assert bool(provision.write_replay_pin(MACHINE, late, commands, root)) is starts
+    assert pin.exists() is starts and bool(commands.ran) is starts
+
+
+def test_root_follows_no_link_the_replays_container_left(tmp_path: Path) -> None:
+    root = _replaying(tmp_path)
+    secret = tmp_path / "secret"
+    secret.write_text(f"{provision.replay_night(NOW)} {DIGEST}")
+    (root / "state" / "ithildin-release-replay" / "done").symlink_to(secret)
+    assert provision.write_replay_pin(MACHINE, aws(Fake()), Commands(), root) == DIGEST
+
+
+@pytest.mark.parametrize("fault", ["blocked", "attestation", "pull", "ubuntu"])
+def test_a_release_the_checks_refuse_starts_no_container(tmp_path: Path, fault: str) -> None:
+    """The file of the release before goes first, so its container cannot run in its place."""
+    root, fake, commands = _replaying(tmp_path), Fake(), Commands()
+    pin = root / "release-replay" / "pin"
+    pin.write_text(OTHER + "\n")
+    if fault == "blocked":
+        fake.objects[f"release/blocked/{DIGEST}.json"] = (200, b"{}")
+    elif fault == "attestation":
+        commands = Commands(failing=("/usr/bin/gh",))
+    elif fault == "pull":
+        commands = Commands(failing=("/usr/bin/docker pull",))
+    else:
+        commands = Commands(release="20.04")
+    with pytest.raises(provision.Failed):
+        provision.write_replay_pin(MACHINE, aws(fake), commands, root)
+    # systemd starts no later command of a unit whose first one failed, and the next try finds
+    # no digest it may take as checked.
+    assert not pin.exists() or pin.read_text() == OTHER + "\n" and fault == "blocked"
+
+
+def test_a_pin_the_replay_cannot_read_is_said_so(tmp_path: Path) -> None:
+    fake = Fake()
+    fake.objects["release/pin.json"] = (403, b"<Error><Code>AccessDenied</Code></Error>")
+    with pytest.raises(provision.Unread, match="AccessDenied"):
+        provision.write_replay_pin(MACHINE, aws(fake), Commands(), _replaying(tmp_path))
+
+
+def test_the_command_writes_the_replays_pin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    machine_files(tmp_path, monkeypatch)
+    (provision.RUN / "release-replay").mkdir()
+    done = provision.main(
+        ["release-replay"],
+        opener=Fake(),
+        runner=Commands(),
+        pause=lambda seconds: None,
+        clock=lambda: NOW,
+    )
+    assert done == 0
+    assert (provision.RUN / "release-replay" / "pin").read_text() == DIGEST + "\n"

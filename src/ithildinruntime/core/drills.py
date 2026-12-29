@@ -228,6 +228,9 @@ OPENING_ALARMS: tuple[OpeningAlarm, ...] = (
         "orders or fills"
     ),
     OpeningAlarm("A session has no result of its comparison with its replay within its bound"),
+    OpeningAlarm("A release changes an order of an open sample"),
+    OpeningAlarm("A release's replay of a sample cannot read a decision"),
+    OpeningAlarm("A release's replay of a sample nears or passes its time limit"),
     OpeningAlarm("A price of unstated kind"),
     OpeningAlarm(
         "A quote fails the age and status check, its written widest spread and a crossed, "

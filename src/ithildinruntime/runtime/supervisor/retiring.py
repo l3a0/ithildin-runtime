@@ -32,7 +32,8 @@ nobody judged is judged before the newer one starts.
    who opened the newer one.
 4. An entry of a later session ends a sample still open.
 5. While the sample is still open, what holds now ends it: a declared end, a
-   changed decision path, and a raised limit or lowered stress move in the caps.
+   changed decision path, a raised limit or lowered stress move in the caps, and a
+   release that changes an order of an earlier session, once a decision ran on it.
 6. An end the journal holds gets its `ended.json` where it has none, and its page.
 
 **When a session is judged.** Today's is judged once the read after its close has
@@ -71,6 +72,9 @@ from pathlib import Path
 from ithildinruntime.core import (
     CLOSE_STAGE,
     DATA_STAGE,
+    LONGEST_SPAN,
+    MOST_TRADES,
+    REGISTERED_SIZE,
     REGISTRATION_LOST,
     REGISTRATIONS,
     RETIRED,
@@ -115,6 +119,7 @@ from ithildinruntime.core import (
     parse_caps,
     plan_key,
     read_retiring,
+    release_differs_prefix,
     result_key,
     retiring_text,
     run_part,
@@ -136,6 +141,7 @@ from ithildinruntime.journal import (
     StrategyOffEntry,
     StrategyOnEntry,
     View,
+    decided_since,
 )
 from ithildinruntime.journal.caps import GateCaps
 from ithildinruntime.journal.initial_risk import Position, positions
@@ -167,9 +173,7 @@ DECISION_PATH = "decision_path"
 RAISED_LIMIT = "raised_limit"
 LOWERED_STRESS = "lowered_stress_move"
 BROKER_TRADE = "broker_trade"
-REGISTERED_SIZE = "registered_size"
-MOST_TRADES = "most_trades"
-LONGEST_SPAN = "longest_span"
+RELEASE_ORDERS = "release_changed_orders"
 
 # The limits a larger value of which raises risk, by their field in `HardCaps`. `moc_cutoff` is
 # the one a smaller value raises, since it lets an order out later. The rest of the fields bound
@@ -321,6 +325,8 @@ class Retiring:
         # Whether the sample opened at each entry raised a retired halt.
         self._retired: dict[int, bool] = {}
         self._recorded: set[int] = set()
+        # The releases whose replay changed an order of the sample opened at each entry.
+        self._differing: dict[int, set[str]] = {}
         self._compared = False
         # The caps the journal's verdicts kept, with the entries that kept each.
         self._caps: GateCaps | None = None
@@ -439,7 +445,9 @@ class Retiring:
         view = self._release(view, seq, opened)
         if self._open(view, seq):
             found = cause and cause[1:]
-            view = self._ends(view, seq, found or self._standing_cause(seq, opened, registration))
+            view = self._ends(
+                view, seq, found or self._standing_cause(view, seq, opened, registration)
+            )
         return self._finish(view, state)
 
     # The registration
@@ -512,7 +520,7 @@ class Retiring:
         return self._sessions.opened_by(self._built_at(at)).day, end, reason
 
     def _standing_cause(
-        self, seq: int, opened: SampleOpenedEntry, registration: Registration | None
+        self, view: View, seq: int, opened: SampleOpenedEntry, registration: Registration | None
     ) -> tuple[str, str] | None:
         """What this release and the account's caps say now, after each session was judged."""
         caps = self._caps_now()
@@ -520,6 +528,7 @@ class Retiring:
             self._declared(registration)
             or self._path_changed(opened)
             or (None if caps is None else self._limit_raised(seq, opened, caps))
+            or self._orders_changed(view, seq, opened)
         )
 
     def _caps_now(self) -> HardCaps | None:
@@ -564,6 +573,37 @@ class Retiring:
             return RAISED_LIMIT, f"{', '.join(raised)} went past its value at the opening"
         if caps.stress_move < then.stress_move:
             return LOWERED_STRESS, "the stress move fell below its value at the opening"
+        return None
+
+    def _orders_changed(
+        self, view: View, seq: int, opened: SampleOpenedEntry
+    ) -> tuple[str, str] | None:
+        """A release whose replay changes an order of the sample, and that ran a decision of it.
+
+        `monitoring/release_replay.py` stores one record for each such release overnight, whose
+        key names the release, so a record of another format still ends the sample. A release
+        paper was rolled back from before any decision ran on it traded nothing, so the sample
+        goes on.
+        """
+        home = run_part(self._mode, opened.session, opened.session)
+        folder = release_differs_prefix(self._deployment, home, opened.registration)
+        if seq not in self._differing:
+            # The job writes only while no run is up, so one listing lasts this run.
+            self._differing[seq] = {
+                key.removeprefix(folder).removesuffix(".json")
+                for key in self._store.list(folder, None)
+            }
+        differing = self._differing[seq]
+        if not differing:
+            return None
+        for day in sorted(decided_since(view, seq, opened.strategy, self._sessions)):
+            plan = self._plan(day)
+            if plan is not None and plan.release in differing:
+                return RELEASE_ORDERS, (
+                    f"the release {plan.release} ran a decision of {opened.strategy} on "
+                    f"{day.isoformat()}, and its replay changes an order of an earlier session, "
+                    f"as {folder}{plan.release}.json says"
+                )
         return None
 
     def _broker_traded(

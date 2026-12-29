@@ -366,6 +366,9 @@ def test_each_row_that_points_at_the_table_of_paths_names_its_paths_drill() -> N
         ("A paper session's comparison with its replay found an error", ["stored-halt"]),
         ("A paper session's comparison cannot read", ["stored-halt"]),
         ("A session has no result of its comparison", ["stored-halt"]),
+        ("A release changes an order of an open sample", ["stored-halt"]),
+        ("A release's replay of a sample cannot read a decision", ["stored-halt"]),
+        ("A release's replay of a sample nears or passes its time limit", ["stored-halt"]),
     ]
     assert len(rows) == len(expected)
     for (first, drills), (start, pinned) in zip(rows, expected, strict=True):

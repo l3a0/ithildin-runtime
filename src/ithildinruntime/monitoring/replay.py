@@ -552,16 +552,30 @@ class ReplayStage:
             kept = decision.keep(REPLAY_OUTPUT, ReplayResult, found)
             written, ref = kept.entry, kept.ref
         except Halt as halt:
-            # Monitoring's stage never reads this row's result, so its halt pages here.
-            digest = halt_digest(halt.reason)
-            self._send(
-                REPLAY_HALT(self._halt_words(at, halt.reason), scope=f"replay:{digest}"),
-                f"replay-halt-{digest}",
-            )
-            return decision.halted(halt)
+            return self._halted(decision, at, halt)
         self._page(written, ref.key)
         self._full(written.session, comparing.fullest)
-        return decision.done(ref)
+        try:
+            # After the findings, so a store that will not take this file hides none of them.
+            beside = self._beside(decision, comparing, session.day, mine or [at])
+        except Halt as halt:
+            return self._halted(decision, at, halt)
+        return decision.done(ref, *beside)
+
+    def _halted(self, decision: StageDecision, at: datetime, halt: Halt) -> DecisionResult:
+        """The stage's halt, paged here, since monitoring's stage never reads this row's result."""
+        digest = halt_digest(halt.reason)
+        self._send(
+            REPLAY_HALT(self._halt_words(at, halt.reason), scope=f"replay:{digest}"),
+            f"replay-halt-{digest}",
+        )
+        return decision.halted(halt)
+
+    def _beside(
+        self, decision: StageDecision, comparing: _Comparing, session: date, times: list[datetime]
+    ) -> tuple[BlobRef, ...]:
+        """Any other file the stage stores of its comparison, which on shadow is none."""
+        return ()
 
     def _comparing(self, decision: StageDecision, report: Progress) -> _Comparing:
         """One comparison of a session, by shadow's rules."""

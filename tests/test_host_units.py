@@ -11,6 +11,7 @@ units, which CI's one machine stands in for and tests/test_provision.py checks.
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import os
 import re
@@ -90,6 +91,8 @@ def test_every_container_unit_is_one_the_forwarder_reads_and_no_host_unit_is() -
         assert not RUNTIME_UNIT.fullmatch(name)
     # Shadow's evening step pages through the forwarder too, once the next run starts it.
     assert RUNTIME_UNIT.fullmatch("ithildin-after-sweep.service")
+    # And so does paper's overnight replay.
+    assert RUNTIME_UNIT.fullmatch("ithildin-release-replay.service")
 
 
 def test_the_target_holds_every_unit_and_the_workers_start_on_the_release_file() -> None:
@@ -948,3 +951,82 @@ def test_a_vm_with_no_pin_skips_the_evening_try_without_failing_it() -> None:
     # A VM booted after the morning's pin step holds no pin, and an `ExecCondition` that
     # fails skips the unit rather than failing it, so it pages nothing.
     assert setting(text, "ExecCondition") == ["/usr/bin/test -s /run/ithildin/pin/pin"]
+
+
+# Paper's overnight replay of an open sample under its newest release, for #918
+
+PAPER = host_files(ENVIRONMENTS["paper"])
+REPLAY = "systemd/ithildin-release-replay"
+
+
+def test_only_paper_holds_the_overnight_replay() -> None:
+    for name, place in ENVIRONMENTS.items():
+        files = host_files(place)
+        assert {f"{REPLAY}.timer" in files, f"{REPLAY}.service" in files} == {name == "paper"}
+    named = {name for name in PAPER if "release-replay" in name}
+    assert named == {f"{REPLAY}.timer", f"{REPLAY}.service"}
+
+
+def test_the_replays_timer_tries_every_fifteen_minutes_of_every_night() -> None:
+    times = []
+    for line in setting(PAPER[f"{REPLAY}.timer"], "OnCalendar"):
+        days, clock, zone = line.split(" ")
+        assert (days, zone) == ("*-*-*", "America/New_York")
+        hour, minutes, seconds = clock.split(":")
+        assert seconds == "00"
+        times += [int(hour) * 60 + int(m) for m in minutes.split(",")]
+    # From 17:45 to 07:45, by the minutes since noon.
+    since_noon = sorted((m - 720) % 1440 for m in times)
+    assert since_noon == list(range(345, 345 + 14 * 60 + 1, 15))
+
+
+def test_the_replay_starts_no_container_without_a_pin_its_own_check_wrote() -> None:
+    text = PAPER[f"{REPLAY}.service"]
+    assert setting(text, "Type") == ["oneshot"]
+    assert setting(text, "OnFailure") == ["ithildin-alarm@%n.service"]
+    assert setting(text, "PartOf") == []
+    check, line = setting(text, "ExecStart")
+    limit = units.RELEASE_REPLAY_CHECK
+    script = "/usr/bin/python3 /usr/lib/ithildin/ithildin_provision.py release-replay"
+    assert check == f"/usr/bin/timeout {limit} {script}"
+    assert line.startswith("/bin/sh -c '[ -s /run/ithildin/release-replay/pin ] || exit 0; ")
+    # Never the run's own pin, whose release is the session's.
+    assert "source=/run/ithildin/pin," not in line and "/run/ithildin/pin/pin" not in line
+    assert "source=/run/ithildin/release-replay,target=/run/ithildin/pin,readonly" in line
+
+
+def test_the_replay_runs_as_monitoring_with_its_own_state_folder_and_no_more() -> None:
+    line = setting(PAPER[f"{REPLAY}.service"], "ExecStart")[1]
+    monitoring = setting(RELEASE["systemd/ithildin-monitoring@.service"], "ExecStart")[0]
+    user = f"--user {USERS['monitoring']}:{USERS['monitoring']}"
+    assert user in line and user in monitoring
+    assert line.endswith(" ithildin-release-replay'")
+    for flag in ("--read-only", "--cap-drop ALL", "--security-opt no-new-privileges"):
+        assert flag in line, flag
+    mounts = re.findall(r"source=([^,]+),target=([^, ]+)(,readonly)?", line)
+    assert [source for source, _, read in mounts if not read] == [
+        "/run/ithildin/state/ithildin-release-replay"
+    ]
+    assert {source for source, _, _ in mounts} == {
+        "/run/ithildin/own/monitoring",
+        "/run/ithildin/forwarder",
+        "/run/ithildin/release-replay",
+        "/run/ithildin/state/ithildin-release-replay",
+    }
+    folders = PAPER["tmpfiles.d/ithildin.conf"].splitlines()
+    assert "d /run/ithildin/release-replay 0755 root root -" in folders
+    kept = "0700 ithildin-monitoring ithildin-monitoring -"
+    assert f"d /run/ithildin/state/ithildin-release-replay {kept}" in folders
+
+
+def test_a_replay_past_its_time_is_killed_and_leaves_no_container_behind() -> None:
+    text = PAPER[f"{REPLAY}.service"]
+    assert setting(text, "TimeoutStartSec") == [f"{units.RELEASE_REPLAY_TIMEOUT}s"]
+    remove = ["-/usr/bin/docker rm --force ithildin-release-replay"]
+    assert setting(text, "ExecStartPre") == remove == setting(text, "ExecStopPost")
+
+
+def test_the_replays_program_is_one_the_image_installs() -> None:
+    scripts = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["scripts"]
+    module, _, name = scripts["ithildin-release-replay"].partition(":")
+    assert callable(getattr(importlib.import_module(module), name))

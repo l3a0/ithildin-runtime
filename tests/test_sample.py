@@ -143,8 +143,8 @@ def test_3_a_read_the_store_refuses_is_open(tmp_path: Path, fails: str) -> None:
 
 
 def test_sample_open_answers_from_open_samples(monkeypatch) -> None:
-    # The promotion job calls `open_samples`, and #918's replay reads `sample_open`, so the two
-    # never answer apart.
+    # The promotion job calls `open_samples`, and `sample_open` answers from the same function, so
+    # the two never answer apart.
     for found in ((), (sample.OpenSample(NAME, "it has opened"),)):
         monkeypatch.setattr(sample, "open_samples", lambda store, account, found=found: found)
         assert sample.sample_open(FolderStore(ROOT), ACCOUNT) is bool(found)

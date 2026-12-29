@@ -56,6 +56,13 @@ of its `decision` entry and of each `close` entry it journaled.
    is read first all the same, and an order sent past that halt is a found
    error.
 
+**What a later release is compared with.** Beside `replay.json` the stage stores
+`emitted.json`, the orders each decision's replay emitted and the caps it read
+them under. A release paper takes while a sample is open has to give those same
+orders, which `monitoring/release_replay.py` checks overnight. It holds what this
+session's release gives rather than what paper sent, because a hold or a halt can
+stop an order, and a later release that changed it would then pass.
+
 A contract suite's orders carry the strategy `core.SUITE` and belong to no
 decision, so they are left out. An input that cannot be read, the time of the
 send result included, leaves the decision not compared.
@@ -75,11 +82,14 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from enum import StrEnum
 from typing import Any, override
 
 from ithildinruntime.core import (
     CLOCK_BOUND,
+    EMITTED_OUTPUT,
     SUITE,
+    BlobRef,
     JournalEntry,
     OrderIntent,
     Progress,
@@ -87,8 +97,10 @@ from ithildinruntime.core import (
     StopState,
     Storage,
     StoreError,
+    caps_key,
     read_order_id,
     result_key,
+    sha256_of,
 )
 from ithildinruntime.journal import (
     ClearEntry,
@@ -127,12 +139,13 @@ from .replay import (
     _fuller,
     _of,
     _plain,
+    _Reads,
     _Shadow,
     _through,
     _verdicts,
 )
 
-__all__ = ["PaperReplayStage"]
+__all__ = ["DecisionEmitted", "Emitted", "EmittedOrders", "PaperReplayStage", "emitted_by"]
 
 type _Entries = Sequence[tuple[JournalEntry, Record]]
 
@@ -149,6 +162,44 @@ _BLOB = re.compile(r"\b(?:runs|journal|accounts)/[^\s:,]+")
 # The number of a journal's entry, as a halt over the loss stop writes it.
 _NUMBERED = re.compile(r"\b(entry|fired) \d+")
 _ID = re.compile(r"ith-[A-Za-z0-9_.-]+-[0-9]{8}T[0-9]{6}Z-[0-9]+")
+
+
+class Emitted(StrEnum):
+    """Whether a decision's replay gave its orders."""
+
+    # The replay ran, and `orders` holds what it emitted, which may be none.
+    REPLAYED = "replayed"
+    # A stage before the send stage halted, so no order could come of it and no replay ran.
+    HALTED = "halted"
+    # The replay could not read an input, so what it would emit is unknown.
+    UNREAD = "unread"
+
+
+@dataclass(frozen=True)
+class DecisionEmitted:
+    """One decision's orders as the session's own release gives them, and the caps it read.
+
+    `caps_sha256` names one of `EmittedOrders.caps`, and is `None` where no replay ran.
+    """
+
+    decision_at: datetime
+    end: Emitted
+    orders: tuple[OrderIntent, ...]
+    caps_sha256: str | None
+
+
+@dataclass(frozen=True)
+class EmittedOrders:
+    """What the replay of one paper session emitted, for a later release to be compared with.
+
+    `caps` holds the bytes of each caps blob a replay read, because the owner may rewrite
+    the blob before the sample ends, and a later replay reads the session's own.
+    """
+
+    session: date
+    release: str
+    caps: tuple[bytes, ...]
+    decisions: tuple[DecisionEmitted, ...]
 
 
 @dataclass(frozen=True)
@@ -183,9 +234,21 @@ class _PaperComparing(_Comparing):
 
     run = "paper"
 
+    def __init__(self, stage: _Reads, decision: StageDecision, report: Progress) -> None:
+        super().__init__(stage, decision, report)
+        self._emitted: dict[datetime, DecisionEmitted] = {}
+        self._caps: dict[str, bytes] = {}
+
+    def emitted(self, session: date, release: str, times: Iterable[datetime]) -> EmittedOrders:
+        """What the replay of each decision in `times` emitted, once each was compared."""
+        unread = Emitted.UNREAD
+        found = [self._emitted.get(at) or DecisionEmitted(at, unread, (), None) for at in times]
+        return EmittedOrders(session, release, tuple(self._caps.values()), tuple(found))
+
     @override
     def _early(self, at: datetime, name: str, reason: str) -> DecisionCompared:
         """A match where paper sent nothing past the halt, which the journal says."""
+        self._emitted[at] = DecisionEmitted(at, Emitted.HALTED, (), None)
         stage = self._stage
         if stage.store is None or stage.account is None:
             why = (
@@ -220,8 +283,8 @@ class _PaperComparing(_Comparing):
         send = self._stage.send
         ours = {name: found.halt.reason for name, found in stored.items() if found.halt}
         theirs = {name: halt for name, halt in made.halts if halt is not None}
-        passed = {v.client_order_id for v in _verdicts(replayed, at) if v.approved}
-        emitted = {name: one for name, one in _orders(replayed, at).items() if name in passed}
+        emitted = emitted_by(replayed, at)
+        self._keep(at, made, emitted)
         planned, sent = _orders(records, at), self._sent(shadow.entries, at, ended)
         standing = _standing(shadow.entries, at, ended, through)
         closing = {one.client_order_id for e in _closes(replayed, at).values() for one in e.orders}
@@ -283,6 +346,18 @@ class _PaperComparing(_Comparing):
         count = f"{len(sent)} order{'' if len(sent) == 1 else 's'}"
         return DecisionCompared(at, Compared.MATCHED, f"paper sent the {count} the replay emitted")
 
+    def _keep(self, at: datetime, made: Replayed, emitted: Mapping[str, OrderIntent]) -> None:
+        """Keep what the replay emitted, and the caps blob its folder held."""
+        try:
+            caps = made.store.get(caps_key(self._stage.account or ""))
+        except StoreError:
+            # With no caps a later release cannot replay the decision, so it stays unread.
+            return
+        name = sha256_of(caps)
+        self._caps[name] = caps
+        orders = tuple(emitted.values())
+        self._emitted[at] = DecisionEmitted(at, Emitted.REPLAYED, orders, name)
+
     def _ended(self, at: datetime) -> datetime:
         """The last time a record may carry and still count at the decision at `at`."""
         stage = self._stage
@@ -326,6 +401,12 @@ def _orders(records: Sequence[Record], at: datetime) -> dict[str, OrderIntent]:
     """Each order planned at `at`, by its id: the closes' first, then the decision's own."""
     plans = [*_closes(records, at).values(), _decided(records, at)]
     return {one.client_order_id: one for plan in plans if plan is not None for one in plan.orders}
+
+
+def emitted_by(replayed: Sequence[Record], at: datetime) -> dict[str, OrderIntent]:
+    """Each order a replay emitted at `at`, by its id: one it planned and its gate passed."""
+    passed = {v.client_order_id for v in _verdicts(replayed, at) if v.approved}
+    return {name: one for name, one in _orders(replayed, at).items() if name in passed}
 
 
 def _alike(ours: str, theirs: str) -> bool:
@@ -482,6 +563,15 @@ class PaperReplayStage(ReplayStage):
     @override
     def _comparing(self, decision: StageDecision, report: Progress) -> _Comparing:
         return _PaperComparing(self._reads, decision, report)
+
+    @override
+    def _beside(
+        self, decision: StageDecision, comparing: _Comparing, session: date, times: list[datetime]
+    ) -> tuple[BlobRef, ...]:
+        """The orders each replay emitted, which a later release's replay is compared with."""
+        assert isinstance(comparing, _PaperComparing)
+        found = comparing.emitted(session, self._release, times)
+        return (decision.keep(EMITTED_OUTPUT, EmittedOrders, found).ref,)
 
     @override
     def _halt_words(self, at: datetime, reason: str) -> str:

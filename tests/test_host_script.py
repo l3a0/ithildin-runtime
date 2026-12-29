@@ -2033,6 +2033,19 @@ def test_a_refused_restart_pages_that_turning_the_switch_on_restarts_nothing() -
     assert "restart switch" not in body
 
 
+def test_the_overnight_replay_pages_as_a_timer_run_unit_and_holds_its_repeats() -> None:
+    unit = "ithildin-release-replay.service"
+    down = {"ActiveState": "failed", "Result": "exit-code", "NRestarts": "0"}
+    title, body = host.alarm_text(unit, "paper", down, "release pin not trusted: x")
+    assert title == f"ithildin paper: {unit} failed"
+    assert "tries again every 15 minutes from 17:45 until its last try at 07:45 New York" in body
+    happened = host.outcome_of(unit, down)
+    # A night whose every try fails pages about once an hour, not once a try.
+    assert host.due(None, happened, 100.0)
+    assert not host.due({"outcome": happened, "at": 100.0}, happened, 1000.0)
+    assert host.due({"outcome": happened, "at": 100.0}, happened, 100.0 + host.REPEAT)
+
+
 def test_the_evening_step_pages_as_a_timer_run_unit_and_holds_its_repeats() -> None:
     unit = "ithildin-after-sweep.service"
     down = {"ActiveState": "failed", "Result": "exit-code", "NRestarts": "0"}

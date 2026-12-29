@@ -50,6 +50,7 @@ from .names import (
     COST_COMPONENT,
     DAILY,
     DATA_STAGE,
+    EMITTED_OUTPUT,
     FORECAST_OUTPUT,
     MONITORING_STAGE,
     PORTFOLIO_STAGE,
@@ -109,6 +110,8 @@ from .registration import *  # noqa: F403
 from .registration import __all__ as _registration
 from .release import *  # noqa: F403
 from .release import __all__ as _release
+from .release_replays import *  # noqa: F403
+from .release_replays import __all__ as _release_replays
 from .results import *  # noqa: F403
 from .results import __all__ as _results
 from .retiring import *  # noqa: F403
@@ -179,6 +182,7 @@ __all__ = [
     "COST_COMPONENT",
     "DAILY",
     "DATA_STAGE",
+    "EMITTED_OUTPUT",
     "FORECAST_OUTPUT",
     "MONITORING_STAGE",
     "REPLAY_OUTPUT",
@@ -291,6 +295,7 @@ __all__ = [
     *_samples,
     *_storage,
     *_release,
+    *_release_replays,
     *_results,
     *_retiring,
     *_stress,
