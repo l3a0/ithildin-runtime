@@ -580,19 +580,16 @@ def test_a_limit_the_gate_weighs_at_a_price_is_named_and_not_judged(
     out = io.StringIO()
 
     def typed(prompt: str) -> str:
-        # It is said before the person answers, whether the new choice is a bundle or the image.
+        # It is said before the person answers.
         asked.append(out.getvalue())
         return willing()(prompt)
 
     code, printed, err = run(store, "--folder", str(tmp_path), typed=typed, out=out)
     assert (code, err) == (ithildin.DONE, "") and said in asked[0]
-    assert said in run(running(drill), "--image")[1]
-    # A bundle the store lost is the same choice again, so there is nothing to compare.
-    lost = running(drill)
-    del lost.blobs[bundle_key(sha256_of(drill))]
-    drilled(tmp_path / "same")
-    code, printed, _ = run(lost, "--folder", str(tmp_path / "same"))
-    assert code == ithildin.DONE and said not in printed
+    for one in ("a tighter limit", "a larger stress record", "a later decision time", "order type"):
+        assert one in asked[0]
+    # A move to the image strands whatever a bundle's strategy holds, so nothing is left to compare.
+    assert said not in run(running(drill), "--image")[1]
 
 
 @pytest.mark.parametrize("most", [4, 5])

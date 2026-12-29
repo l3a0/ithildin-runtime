@@ -37,15 +37,15 @@ Until `core.BUNDLE_READER` names the pull request that first reads the pin, no r
 a bundle the pin named, so the command takes the image's strategies alone. It does not yet ask
 whether shadow has run a bundle well before paper takes it, which that pull request adds.
 
-It cannot judge two things, and says so before the person answers.
+Of a bundle it cannot judge two things, and says so before the person answers.
 
 1. What a worker reads as it starts, whose loaders this tool may not import: the rows a bundle adds
    to `data`'s own files, whether its model starts, and the sections of its settings that data,
    alpha, portfolio construction, costs and execution read.
 2. What the gate weighs at a session's own prices and times. Every limit but `max_order_qty`, a
-   stress record and a decision time can each make it refuse an order that closes, and the journal
-   holds no price to tell. Refusing every tighter one instead would keep a strategy that always
-   holds something from ever taking one.
+   stress record, a decision time and an order's type can each make it refuse an order that
+   closes, and the journal holds no price to tell. Refusing every tighter one instead would keep
+   a strategy that always holds something from ever taking one.
 """
 
 from __future__ import annotations
@@ -223,7 +223,8 @@ def bundle_set(
     takes = _taken_by(tools, places, held, changes)
     if choice.bundle is not None:
         say(_UNJUDGED)
-    if held.name != choice.name:
+        # The image's strategies share no name with a bundle's, so a move to them strands whatever
+        # one held, and only a move to a bundle has two choices to compare.
         say(_AT_ITS_PRICES)
     # Until a release reads the pin, a run that has started runs the image's whatever it holds.
     unread = BUNDLE_READER is None
@@ -289,7 +290,8 @@ _UNJUDGED = (
 _AT_ITS_PRICES = (
     "this command cannot judge what the gate weighs at a session's prices and times. Where an "
     "account holds anything, compare the two choices first: a tighter limit, a larger stress "
-    "record or a later decision time can make the gate refuse the order that closes it"
+    "record, a later decision time or another order type can make the gate refuse the order that "
+    "closes it"
 )
 
 
