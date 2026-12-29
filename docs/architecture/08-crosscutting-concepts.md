@@ -689,6 +689,39 @@ A start that a failed read cuts off keeps what it has folded, and goes on with t
 
 The supervisor writes the checkpoints after it has stored the run's stop, on shadow, paper and live. It writes each whole run of 500 entries that has none, so one missed on another day is made up. It reads the entries from their own keys, and stores the blob only where a start's own check of it passes. The same entries always give the same bytes, so two supervisors cannot disagree. A fault while it writes leaves the stop and the exit as they were, and one line in the host's log. The host takes the session as over once the supervisor exits, so until the write ends, which on most days is one listing or one blob, a worker that restarts too often still counts against its restart cap. No checkpoint sits at entry 1, whose key a policy refuses every runtime role.
 
+##### How long a killed supervisor takes to its first heartbeat
+
+A person who kills a hung supervisor waits for its first fresh heartbeat, and pulls the kill switch where none comes in time. That wait is 2 minutes, in [Bring back a supervisor whose heartbeat stopped](../what-a-person-runs.md#bring-back-a-supervisor-whose-heartbeat-stopped). A restarted supervisor stores no heartbeat until it has read the journal, so the time it needs grows with the journal.
+
+On 2026-12-28 shadow's supervisor [needed about 31 seconds](https://github.com/l3a0/ithildin-runtime/issues/784#issuecomment-8163786379), at 1,541 entries. That leaves a margin of about 89 seconds. The table estimates about 71 seconds at 4,000 entries, which leaves about 49.
+
+**Table:** What a killed supervisor does before its first heartbeat, in seconds
+
+| Part | At 1,541 entries | At 4,000 entries, by estimate |
+| --- | --- | --- |
+| The unit waits before it restarts the container | 15 | 15 |
+| The container starts | about 7 | about 7 |
+| The checks at the start read the journal | about 9 | about 29 |
+| The check on a registered sample reads each entry since the first one opened | there was none | about 20 |
+| Together | about 31 | about 71 |
+
+1. **The container's 7 seconds** are what execution's container [took on shadow's VM](https://github.com/l3a0/ithildin-runtime/issues/154#issuecomment-7969467685). The 9 seconds are what is left of the measured 31.
+2. **The 29 seconds** scale the 9 up to 4,000 entries, which gives about 23, and add a quarter for a fifth read. Four checks each read the journal once. A fifth reads it where a halt was ever stored for a strategy, and the drill did not note whether it ran.
+3. **The 20 seconds** are for a [registered sample](#the-two-records-of-a-sample) that opened at the first entry. They take about 5 milliseconds an entry, which is [an estimate](https://github.com/l3a0/ithildin-runtime/issues/842#issuecomment-8005141074) too. That read uses no checkpoint.
+
+`test_a_restart_reads_the_journal_four_times_before_its_first_heartbeat` in `tests/test_supervisor_checkpoints.py` and `test_a_start_with_an_open_sample_reads_the_entries_since_its_opening_once_more` in `tests/test_retiring_check.py` count these reads.
+
+On a usual day the parts fill 2 minutes at about 8,000 entries. On a day when S3 answers at half its usual speed the reads take twice as long, while the unit's wait and the container's start stay the same, and the parts fill them at about 4,000. So the kill is measured again once shadow's journal passes 4,000 entries. Paper's journal is shorter and grows as fast, so shadow's gets there first. Nothing tells anyone of that count yet, and [#950](https://github.com/l3a0/ithildin-runtime/issues/950) holds both the notice and the measurement.
+
+The estimate errs long while the older entries sit in checkpoints, because those reads then hardly grow. Two cases can take longer than the table says.
+
+1. **Entries in no good checkpoint.** Each of the four or five reads takes them from their own keys, at about 5 milliseconds an entry.
+2. **A registered sample with sessions still to judge,** as after the close. The start reads the whole journal once more for each.
+
+A wait that turns out too short costs a pull of the kill switch that was not needed. That pull cancels the resting orders, and stops every new one until a person clears it. So 1 minute could be too short, because the table's estimate of 71 seconds passes it.
+
+The price of 2 minutes is a run that goes unwatched for longer. The 2 minutes come on top of the minute or so until monitoring pages, and the time a person takes to reach the VM. In all that time nothing halts the run where an order in doubt or an unsettled cancel passes its deadline. Execution still serves a pull of the kill switch, and still reads every stop before each send.
+
 ##### How the daily report checks each checkpoint
 
 The daily report reads every entry from its own key once a session, and compares each checkpoint with what it read. Where one of its figures halts partway through the journal, or an entry is gone or fails a check, that read still goes on to the newest entry. Otherwise the first lost entry, which stays lost, would hide every later fault. It pages one of two faults. A lost or changed entry pages once, because it stays that way. A wrong checkpoint, which nobody can delete, pages at most twice, once while the journal reaches it and once while the journal ends before it, because a journal that comes to end before it may have lost its newest entries.

@@ -66,6 +66,7 @@ from ithildinruntime.core import (
     encode,
     encode_output,
     find_in,
+    journal_entry_key,
     kill_switch_key,
     load_registration,
     load_sessions,
@@ -415,6 +416,29 @@ class Sample:
 @pytest.fixture
 def sample(tmp_path: Path) -> Sample:
     return Sample(tmp_path)
+
+
+# What a start costs
+
+
+@pytest.mark.parametrize(("opened", "times"), [(False, 2), (True, 3)])
+def test_a_start_with_an_open_sample_reads_the_entries_since_its_opening_once_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opened: bool, times: int
+) -> None:
+    # The match and the retiring check each read the journal once, and the check on the caps
+    # each verdict names reads the entries past the opening. 08-crosscutting-concepts.md's
+    # `How long a killed supervisor takes to its first heartbeat` counts that read's time.
+    sample = Sample(tmp_path, open_it=opened)
+    sample.start(FIRST)
+    for _ in range(3):
+        newest = add(sample.journal, read(sample.at), sample.at)
+    seen: list[str] = []
+    get = sample.store.get
+    monkeypatch.setattr(sample.store, "get", lambda key: (seen.append(key), get(key))[1])
+    sample.start(FIRST)
+    assert seen.count(journal_entry_key(ACCOUNT, newest)) == times
+    # An entry before the opening is read by the first two alone.
+    assert seen.count(journal_entry_key(ACCOUNT, 1)) == 2
 
 
 # The fall against its limit

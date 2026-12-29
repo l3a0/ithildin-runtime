@@ -2012,7 +2012,7 @@ def test_the_stale_heartbeat_drill_names_the_page_and_the_keys_monitoring_writes
 def test_the_stale_heartbeat_drill_kills_only_where_the_hosts_handler_stores_no_halt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # The kill's two conditions are the handler's own: a restart under the cap and a switch
+    # The kill's last two conditions are the handler's own: a restart under the cap and a switch
     # that lets it run. The handler, driven on the state each leaves, stores a halt past either.
     from ithildinruntime.runtime.units import HOST_SCRIPT, RESTARTS
     from tests.test_restart_cap import KEPT, KILLED, WAITS, Host, Systemd, host
@@ -2044,9 +2044,14 @@ def test_the_stale_heartbeat_drill_kills_only_where_the_hosts_handler_stores_no_
     assert host.main(["restart-switch", unit]) == 0
     printed = capsys.readouterr().out.strip()
     read = f"sudo python3 {HOST_SCRIPT} restart-switch {unit}"
-    said = f"2. **The supervisor's restart switch reads on.** `{read}` on the VM prints `{printed}`"
+    said = f"3. **The supervisor's restart switch reads on.** `{read}` on the VM prints `{printed}`"
     assert said in section
-    assert "Where either fails, run steps 1 to 4 alone." in section
+    assert "Where any of them fails, run steps 1 to 4 alone." in section
+    # The first is the count of entries past which the last measurement no longer holds, in the
+    # page that works it out too.
+    assert "1. **Shadow's journal has passed 4,000 entries.**" in section
+    page = (DOCS / "architecture" / "08-crosscutting-concepts.md").read_text()
+    assert "once shadow's journal passes 4,000 entries" in page
     # The restart's own page is the host's, in the words it titles a unit that restarts.
     state = dict(line.split("=", 1) for line in WAITS.format(n=0).split())
     title, _ = host.alarm_text(unit, "shadow", state)
@@ -2081,6 +2086,7 @@ def test_the_stale_heartbeat_drill_judges_the_freeze_before_it_kills() -> None:
     back = RUNBOOK.read_text().split("#### Bring back a supervisor whose heartbeat stopped\n", 1)[1]
     assert "within 2 minutes of the kill" in back.split("\n#### ", 1)[0]
     assert "which the runbook expects within 2 minutes" in section
+    assert "no heartbeat newer than the kill within 2 minutes" in _stale_row()
     # A supervisor nobody can bring back leaves nothing watching the run, so the switch is pulled.
     pull = "pull the kill switch under `supervisor-stale`"
     assert f"Where no session opens, {pull}" in section
