@@ -699,6 +699,8 @@ Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alar
 
 For a strategy this repository does not hold, a row that asks for an issue or a pull request follows [Keep a private strategy's sample out of public pages](what-a-person-runs.md#keep-a-private-strategys-sample-out-of-public-pages).
 
+Where promotion was paused to keep a sample open, the sample's end can be the moment to lift the pause, as case 3 of [When a release changes an order of an open sample](what-a-person-runs.md#when-a-release-changes-an-order-of-an-open-sample) says.
+
 **Table:** Strategy sample alarms, the reason each writes, and its drill
 
 | Alarm | Reason it writes | Drill | Built on | Gate |
