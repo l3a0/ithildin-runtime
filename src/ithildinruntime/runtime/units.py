@@ -229,8 +229,13 @@ HOST_USERS: Mapping[str, int] = {"shipper": 60110}
 # holds an hour, so a line leaves within an hour of passing the day's bound. The limit on
 # lines a unit writes is journald's own default, written so it cannot move unseen. The disk
 # keeps 2 GiB free for the rest of the 20 GiB root volume, which infra/modules/vm names.
+# Every line goes to one file. By default journald gives each regular user, such as the
+# shipper's, a file of its own, and a `journalctl --follow` over several files can skip a line
+# written to one it has just checked, which #979 reproduced. The shipper and the forwarder
+# both follow the journal, so a skipped line could be an alarm that never pages.
 JOURNAL_SETTINGS: Mapping[str, str] = {
     "Storage": "persistent",
+    "SplitMode": "none",
     "SystemMaxUse": "2G",
     "SystemKeepFree": "2G",
     "SystemMaxFileSize": "128M",
@@ -1050,7 +1055,8 @@ def _journald() -> str:
     """journald's settings, which bound the host's journal as the log store's buffer."""
     lines = [
         "# Written by runtime/units.py. The host's journal is the buffer between each unit and",
-        "# the log store, and these are its bounds, as JOURNAL_SETTINGS says.",
+        "# the log store. These are its bounds, and SplitMode keeps every line in one file, as",
+        "# JOURNAL_SETTINGS says.",
         "[Journal]",
         *(f"{key}={value}" for key, value in JOURNAL_SETTINGS.items()),
     ]

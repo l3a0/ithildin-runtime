@@ -5183,7 +5183,7 @@ The rule goes on the VM rather than on the shipper's role in AWS. Paper's bootst
 
 While the rule stands, `ithildin alarm explain` cannot read any alarm reason paper has written since the refusal began. Read those on the VM the same day, as [Where an alarm's reason is read](#where-an-alarms-reason-is-read) says, because a merge that replaces the VM takes them with it.
 
-1. **Note the VM's instance id and the shipper's last count.** The id is the one the session was opened with. The count is the number before `removed by rotation unshipped` in the report that [Before the shipper's drills](#before-the-shippers-drills) reads.
+1. **Note the VM's instance id and the shipper's last count.** The id is the one the session was opened with. The count is the number before `passed over unread` in the report that [Before the shipper's drills](#before-the-shippers-drills) reads.
 2. **Start the timer, then insert the rule**, and list the chain. Expect `Running timer as unit: drill-shipper-behind.timer`, and a line holding `--uid-owner 60110 -j REJECT`, which is the shipper's user.
 
    ```bash
@@ -5228,7 +5228,7 @@ While the rule stands, `ithildin alarm explain` cannot read any alarm reason pap
    sudo iptables -S OUTPUT
    ```
 
-7. **Expect the shipper to catch up within 10 minutes.** The newest report shows `lag 0%`, and its count of lines `removed by rotation unshipped` is no higher than step 1's, so no line was lost.
+7. **Expect the shipper to catch up within 10 minutes.** The newest report shows `lag 0%`, and its count of lines `passed over unread` is no higher than step 1's, so no line was lost.
 
    ```bash
    sudo journalctl -u ithildin-shipper.service --since -5min -o cat | grep ': fill ' | tail -1

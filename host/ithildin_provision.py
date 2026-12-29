@@ -102,7 +102,7 @@ SHA-256, and installs them with item 6.
    line sent twice after a restart from a second line of the same text. A run shaped like
    a credential is withheld from every line. The journal is the buffer, with the bounds
    `JOURNAL_MAX_USE` and `JOURNAL_RETENTION`, and the lag has its own, `SHIP_LAG_BOUND`.
-   The shipper counts each line rotation removed before it was written, and each line
+   The shipper counts each line of the journal its reader passed over, and each line
    journald suppressed, and pages each, and pages once the journal's fill or the lag
    passes `SHIP_WARN` of its bound. The lag runs from the oldest line read and not
    written, or from the newest line the journal holds and the reader has not reached,
@@ -1862,12 +1862,13 @@ def seqnum(cursor: str) -> tuple[str, int] | None:
         return None
 
 
-def rotated_past(previous: str | None, cursor: str) -> int | None:
-    """How many entries journald removed between two the shipper read one after the other.
+def passed_over(previous: str | None, cursor: str) -> int | None:
+    """How many entries lie between two the shipper read one after the other.
 
     The shipper reads every entry, of every unit, so two it reads in a row are numbered one
-    apart in the journal's sequence unless rotation removed what lay between. `None` where
-    the two are of different sequences, whose gap cannot be counted.
+    apart in the journal's sequence unless rotation removed what lay between, or the reader
+    skipped it, as `journalctl --follow` can over more than one file. The numbers do not say
+    which. `None` where the two are of different sequences, whose gap cannot be counted.
     """
     if previous is None:
         return 0
@@ -2106,7 +2107,7 @@ class ShipCounts:
     """What the shipper counted since it started, which its report gives."""
 
     shipped: int = 0
-    rotated: int = 0
+    passed_over: int = 0
     unmeasured: int = 0
     suppressed: int = 0
     refused: int = 0
@@ -2188,7 +2189,7 @@ class Shipper:
 
     def take(self, line: JournalLine) -> None:
         """Count what a line says of drops, and hold it for the store where it is shipped."""
-        gap = rotated_past(self._last_read, line.cursor)
+        gap = passed_over(self._last_read, line.cursor)
         if gap is None:
             self.counts.unmeasured += 1
             self._tell(
@@ -2201,13 +2202,17 @@ class Shipper:
                 )
             )
         elif gap:
-            self.counts.rotated += gap
+            self.counts.passed_over += gap
+            last = seqnum(line.cursor)[1]
             self._tell(
                 alarm_line(
-                    "shipper.behind:rotated",
-                    f"journald's rotation removed {gap} lines before the shipper wrote them "
-                    "to the log store, so the store lacks them. Read the host's journal "
-                    f"before {line.at:%Y-%m-%dT%H:%M:%S}Z",
+                    "shipper.behind:passed-over",
+                    f"the shipper's reader passed over {gap} lines of the host's journal, "
+                    f"between its entries {last - gap - 1:x} and {last:x}, so the log store "
+                    "lacks each one a platform unit wrote. Either journald's "
+                    "rotation removed them first, or the reader skipped them and the journal "
+                    "still holds them. Read the host's journal before "
+                    f"{line.at:%Y-%m-%dT%H:%M:%S}Z",
                 )
             )
         self._last_read = line.cursor
@@ -2320,7 +2325,7 @@ class Shipper:
             f"fill {fill:.0%} of the journal's {JOURNAL_MAX_USE // 1024**3} GiB, lag "
             f"{lag:.0%} of its {SHIP_LAG_BOUND.days} day, {measured} lines a second "
             f"written to the journal, {rate:.1f} lines a second shipped, "
-            f"{counts.shipped} lines shipped, {counts.rotated} removed by rotation unshipped, "
+            f"{counts.shipped} lines shipped, {counts.passed_over} passed over unread, "
             f"{counts.unmeasured} gaps not counted, {counts.suppressed} suppressed, "
             f"{counts.refused} refused by the store"
         )

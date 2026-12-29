@@ -161,6 +161,8 @@ def test_journalds_settings_are_the_bounds_the_shipper_reads() -> None:
     assert provision.SHIP_LAG_BOUND == dt.timedelta(days=1)
     # A journal file holds an hour, so a line leaves within an hour of passing the bound.
     assert settings["MaxFileSec"] == "1h"
+    # One file for every user, because a reader that follows several can skip a line.
+    assert settings["SplitMode"] == "none"
     for key in ("SystemKeepFree", "SystemMaxFileSize", "RateLimitIntervalSec", "RateLimitBurst"):
         assert settings[key], key
     for name in ("shadow", "paper"):
@@ -264,25 +266,28 @@ def test_the_fill_counts_every_journal_file_and_nothing_else(tmp_path: Path) -> 
     assert provision.journal_usage(tmp_path) == 110
 
 
-def test_lines_rotation_removed_before_they_were_shipped_are_counted_and_paged(
+def test_lines_the_reader_passed_over_are_counted_and_paged_with_the_entries_around_them(
     tmp_path: Path,
 ) -> None:
     made, told, _ = shipper(tmp_path, Store())
     made.take(line(10))
     made.take(line(11))
-    assert made.counts.rotated == 0 and alarms(told) == []
+    assert made.counts.passed_over == 0 and alarms(told) == []
     made.take(line(15))
-    assert made.counts.rotated == 3
+    assert made.counts.passed_over == 3
     ((component, alarm),) = alarms(told)
-    assert component == "shipper" and alarm.cause == "shipper.behind:rotated"
-    assert "removed 3 lines" in alarm.reason
+    assert component == "shipper" and alarm.cause == "shipper.behind:passed-over"
+    # The numbers cannot say whether rotation or the reader lost them, so the page says neither
+    # alone, and names the entries on either side, in hex as a cursor writes them.
+    assert "passed over 3 lines" in alarm.reason and "entries b and f," in alarm.reason
+    assert "rotation removed them first, or the reader skipped them" in alarm.reason
     # A new sequence cannot be compared with the old, so it is counted apart, and pages.
     made.take(line(1, sequence="b" * 32))
-    assert made.counts.unmeasured == 1 and made.counts.rotated == 3
+    assert made.counts.unmeasured == 1 and made.counts.passed_over == 3
     assert alarms(told)[-1][1].cause == "shipper.behind:unmeasured"
 
 
-def test_a_restarted_shipper_counts_what_rotation_removed_past_its_saved_cursor(
+def test_a_restarted_shipper_counts_what_it_passed_over_past_its_saved_cursor(
     tmp_path: Path,
 ) -> None:
     first, _, _ = shipper(tmp_path, Store())
@@ -290,7 +295,7 @@ def test_a_restarted_shipper_counts_what_rotation_removed_past_its_saved_cursor(
     assert first.flush()
     again, told, _ = shipper(tmp_path, Store())
     again.take(line(20))
-    assert again.counts.rotated == 9 and alarms(told)
+    assert again.counts.passed_over == 9 and alarms(told)
 
 
 def test_journalds_suppressed_lines_of_a_runtime_unit_are_counted_and_paged(
@@ -1428,5 +1433,5 @@ def test_the_lag_drill_reads_the_lines_a_refused_shipper_writes(tmp_path: Path, 
     _names_its_page(drill, said)
     report = _greps(_paper_drill("Before the shipper's drills"))
     assert [row for row in said if report[0].search(row)] == [
-        row for row in said if "removed by rotation unshipped" in row
+        row for row in said if "passed over unread" in row
     ]
