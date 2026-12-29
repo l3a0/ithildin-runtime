@@ -373,7 +373,7 @@ class Promote:
         )
         # The registered samples open on paper, each of which the release owes a replay.
         self.samples = samples or (lambda: sample.open_samples(paper, PAPER.deployment.account))
-        self.unread: Sequence[sample.OpenSample] = ()
+        self.unread = False
         self.digest = ""
         self.commit = ""
 
@@ -523,7 +523,7 @@ class Promote:
     def record(self) -> None:
         self.outside_session()
         found = self.samples()
-        self.unread = [one for one in found if one.unread]
+        self.unread = any(one.unread for one in found)
         owed = sample.replays_owed(found)
         if not promotion.promotion_record(
             self.paper, self.digest, self.commit, self.run_id, self.now(), owed
@@ -611,7 +611,7 @@ class Promote:
                 print(
                     "::error::a record in paper's bucket could not be read and needs the owner, "
                     f"so the run reports {Reason.READ_FAILED}. Paper has the release, and its "
-                    "promotion record says which record and why."
+                    "promotion record names the replay it may owe."
                 )
                 code, reason = 1, Reason.READ_FAILED
         try:

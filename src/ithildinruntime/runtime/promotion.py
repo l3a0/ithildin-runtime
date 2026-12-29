@@ -345,7 +345,7 @@ def _replay(shadow: BlobStore, deployment: str, run: str, plan: Plan) -> ReplayR
     except CodecError:
         raise NotYet(f"{where}'s comparison is not one this checkout reads") from None
     if len(file.entries) != 1:
-        raise NotYet(f"{where}'s comparison does not hold one entry")
+        raise NotYet(f"{where}'s comparison holds {len(file.entries)} entries, not one")
     return file.entries[0]
 
 
