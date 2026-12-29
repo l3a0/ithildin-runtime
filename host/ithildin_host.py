@@ -31,8 +31,8 @@ pages none of it.
    each `REPEAT` while it goes on, and any change of outcome pages at once. A
    provisioning step's page carries the last line host/ithildin_provision.py
    wrote after its prefix, which says why and is never an alarm line, and the
-   credential writer and shadow's evening step, whose timers run them again,
-   are held as a restart is. So a
+   credential writer, shadow's evening step and paper's overnight replay, whose
+   timers run them again, are held as a restart is. So a
    crash loop cannot spend the push server's daily limit while each read of its
    state gets the same answer, and pages on each switch where systemd answers only
    some reads. Any other unit that stays down or reached its limit pages each time. It
@@ -363,6 +363,9 @@ PROVISIONING = frozenset(
     for name in ("settings", "firewall", "credentials", "pin", "hook", "clock", "shipper", "ended")
 )
 PROVISION_SAYS = "ithildin-provision: "
+# How the overnight replay's own provisioning step begins its last line where it succeeded, so a
+# failure after it is its container's, whose lines go to the host's journal alone.
+REPLAY_PICKED = "the overnight replay runs on "
 # The pin check and the two units that require it. Starting one alone starts no run, so a
 # page of one that did not start gives the run's stop and start.
 RUN_ENTRY = frozenset(
@@ -377,6 +380,8 @@ TIMED = frozenset({"ithildin-credentials.service"})
 # Shadow's evening step, whose timer tries again every 10 minutes until 21:40 New York, so a
 # failure repeats each try while its cause lasts, up to 19 times an evening.
 EVENING = frozenset({"ithildin-after-sweep.service"})
+# Paper's overnight replay, whose timer tries again every 15 minutes until 07:45 New York.
+NIGHT = frozenset({"ithildin-release-replay.service"})
 
 
 def outcome_of(unit: str, state: Mapping[str, str], blocked: Sequence[str] = ()) -> str:
@@ -390,10 +395,14 @@ def outcome_of(unit: str, state: Mapping[str, str], blocked: Sequence[str] = ())
     stopped after its own failure reads `inactive` too, with that failure's own state.
     """
     if state.get("ActiveState") == "inactive" and blocked:
+        if unit in NIGHT:
+            return "night unstarted"
         return "timer unstarted" if unit in TIMED else "unstarted"
     happened = outcome(state)
     if happened == "down" and unit in EVENING:
         return "evening"
+    if happened == "down" and unit in NIGHT:
+        return "night"
     return "timer" if happened == "down" and unit in TIMED else happened
 
 
@@ -404,6 +413,16 @@ _OUTCOMES = {
         "failed",
         "and its timer tries again every 10 minutes from 18:40"
         " until its last try at 21:40 New York",
+    ),
+    "night": (
+        "failed",
+        "and its timer tries again every 15 minutes from 17:45"
+        " until its last try at 07:45 New York",
+    ),
+    "night unstarted": (
+        "did not start",
+        "and its timer tries again every 15 minutes from 17:45"
+        " until its last try at 07:45 New York",
     ),
     "down": ("failed and stays down", "and systemd does not restart it"),
     "restarts": ("failed and restarts", "and systemd restarts it"),
@@ -572,7 +591,7 @@ def alarm_text(
         )
     elif happened == "unstarted":
         again = f"run `systemctl start {unit}`."
-    elif happened == "timer unstarted":
+    elif happened in ("timer unstarted", "night unstarted"):
         again = "let its timer run it again."
     elif unit == "ithildin-clock.service":
         # The launch hook requires the clock step, and starting the step alone starts no hook.
@@ -581,7 +600,7 @@ def alarm_text(
             "ithildin-hook.service`, which runs the clock step again before the hook. At a "
             "launch, the group replaces the VM if the hook's heartbeat runs out first."
         )
-    if happened in ("unstarted", "timer unstarted"):
+    if happened in ("unstarted", "timer unstarted", "night unstarted"):
         # No run of it started, so its result, status and count are its last run's, and no
         # line of that run is quoted.
         body = (
@@ -646,9 +665,10 @@ def provision_said(unit: str, runner: Run = run) -> str:
     """A provisioning step's last line of its own in the run that failed, or what stands in.
 
     It reads only that run's lines, by systemd's id for the run, so a run killed before it
-    wrote a line never quotes an earlier run's. Another unit gets nothing.
+    wrote a line never quotes an earlier run's. Another unit gets nothing, and neither does
+    the overnight replay's where its provisioning step succeeded and its container failed.
     """
-    if unit not in PROVISIONING:
+    if unit not in PROVISIONING | NIGHT:
         return ""
     shown = runner(["systemctl", "show", unit, "--property=InvocationID", "--value"])
     invocation = shown.stdout.strip()
@@ -662,6 +682,8 @@ def provision_said(unit: str, runner: Run = run) -> str:
         # journald can file a run's last line after systemd has forgotten the run's id, so
         # this says only what was found.
         return "no line of its own was found for its last run"
+    if unit in NIGHT and mine[-1].startswith(PROVISION_SAYS + REPLAY_PICKED):
+        return ""
     return mine[-1].removeprefix(PROVISION_SAYS)[:300]
 
 
@@ -693,8 +715,9 @@ def due(record: Mapping[str, object] | None, happened: str, now: float) -> bool:
     Only an exact repeat of the last page is held, so any change of outcome pages and a
     failure always reaches the owner. A unit that restarts can fail again on its own, and
     so can one whose state could not be read, since nothing shows it does not restart, and
-    so can the credential writer and shadow's evening step, whose own timers run them again,
-    so a repeat of any of these is held for `REPEAT`, which bounds a crash loop. Another unit
+    so can the credential writer, shadow's evening step and paper's overnight replay, whose own
+    timers run them again, so a repeat of any of these is held for `REPEAT`, which bounds a crash
+    loop. Another unit
     that stays down or reached its limit fails again only after a person or a timer starts
     it, and each such failure is news. This is the host's own rule, beside `adapters/ntfy.Pager`,
     because the handler must page when the image or the forwarder is what failed, so it
@@ -703,7 +726,15 @@ def due(record: Mapping[str, object] | None, happened: str, now: float) -> bool:
     gives the step at the broker, `alarm`'s outcome ending " at the broker", is held as
     its outcome is, and pages at once where the last page gave no such step.
     """
-    held = ("restarts", "unread", "timer", "timer unstarted", "evening")
+    held = (
+        "restarts",
+        "unread",
+        "timer",
+        "timer unstarted",
+        "evening",
+        "night",
+        "night unstarted",
+    )
     base = happened.removesuffix(" at the broker")
     if base not in held or record is None or record.get("outcome") != happened:
         return True

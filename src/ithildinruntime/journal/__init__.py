@@ -44,6 +44,7 @@ from .lone_legs import (
     working_closes,
 )
 from .orders import DOUBTFUL, ENDED, NOT_SENT, OPEN, lost_from
+from .samples import decided_since
 from .sessions import earlier_in_session
 from .stop import (
     NoFiringHeld,
@@ -83,6 +84,7 @@ __all__ = [
     "cancels_done",
     "done_read_at",
     "doubted_reads",
+    "decided_since",
     "earlier_in_session",
     "Closing",
     "closing_of",

@@ -32,7 +32,10 @@ nobody judged is judged before the newer one starts.
    who opened the newer one.
 4. An entry of a later session ends a sample still open.
 5. While the sample is still open, what holds now ends it: a declared end, a
-   changed decision path, and a raised limit or lowered stress move in the caps.
+   changed decision path, a raised limit or lowered stress move in the caps, and a
+   release that changes an order of an earlier session, once a decision ran on it.
+   Where nothing ends it, a page says so where no overnight replay ran on the release
+   paper runs.
 6. An end the journal holds gets its `ended.json` where it has none, and its page.
 
 **When a session is judged.** Today's is judged once the read after its close has
@@ -71,6 +74,9 @@ from pathlib import Path
 from ithildinruntime.core import (
     CLOSE_STAGE,
     DATA_STAGE,
+    LONGEST_SPAN,
+    MOST_TRADES,
+    REGISTERED_SIZE,
     REGISTRATION_LOST,
     REGISTRATIONS,
     RETIRED,
@@ -115,6 +121,8 @@ from ithildinruntime.core import (
     parse_caps,
     plan_key,
     read_retiring,
+    release_differs_prefix,
+    release_replays_prefix,
     result_key,
     retiring_text,
     run_part,
@@ -136,6 +144,7 @@ from ithildinruntime.journal import (
     StrategyOffEntry,
     StrategyOnEntry,
     View,
+    decided_since,
 )
 from ithildinruntime.journal.caps import GateCaps
 from ithildinruntime.journal.initial_risk import Position, positions
@@ -143,6 +152,7 @@ from ithildinruntime.journal.stop import stop_spans
 
 from .alarms import (
     REGISTRATION_MISSING,
+    RELEASE_UNREPLAYED,
     RETIRE_MISSED,
     RETIRE_REACHED,
     RETIRE_UNMEASURED,
@@ -167,9 +177,7 @@ DECISION_PATH = "decision_path"
 RAISED_LIMIT = "raised_limit"
 LOWERED_STRESS = "lowered_stress_move"
 BROKER_TRADE = "broker_trade"
-REGISTERED_SIZE = "registered_size"
-MOST_TRADES = "most_trades"
-LONGEST_SPAN = "longest_span"
+RELEASE_ORDERS = "release_changed_orders"
 
 # The limits a larger value of which raises risk, by their field in `HardCaps`. `moc_cutoff` is
 # the one a smaller value raises, since it lets an order out later. The rest of the fields bound
@@ -321,6 +329,10 @@ class Retiring:
         # Whether the sample opened at each entry raised a retired halt.
         self._retired: dict[int, bool] = {}
         self._recorded: set[int] = set()
+        # The keys the overnight replay stored for the sample opened at each entry.
+        self._replays: dict[int, tuple[str, ...]] = {}
+        # The samples whose missing replay this run paged.
+        self._unreplayed: set[int] = set()
         self._compared = False
         # The caps the journal's verdicts kept, with the entries that kept each.
         self._caps: GateCaps | None = None
@@ -439,7 +451,11 @@ class Retiring:
         view = self._release(view, seq, opened)
         if self._open(view, seq):
             found = cause and cause[1:]
-            view = self._ends(view, seq, found or self._standing_cause(seq, opened, registration))
+            view = self._ends(
+                view, seq, found or self._standing_cause(view, seq, opened, registration)
+            )
+        if self._open(view, seq):
+            self._replay_ran(view, seq, opened)
         return self._finish(view, state)
 
     # The registration
@@ -512,7 +528,7 @@ class Retiring:
         return self._sessions.opened_by(self._built_at(at)).day, end, reason
 
     def _standing_cause(
-        self, seq: int, opened: SampleOpenedEntry, registration: Registration | None
+        self, view: View, seq: int, opened: SampleOpenedEntry, registration: Registration | None
     ) -> tuple[str, str] | None:
         """What this release and the account's caps say now, after each session was judged."""
         caps = self._caps_now()
@@ -520,6 +536,7 @@ class Retiring:
             self._declared(registration)
             or self._path_changed(opened)
             or (None if caps is None else self._limit_raised(seq, opened, caps))
+            or self._orders_changed(view, seq, opened)
         )
 
     def _caps_now(self) -> HardCaps | None:
@@ -565,6 +582,100 @@ class Retiring:
         if caps.stress_move < then.stress_move:
             return LOWERED_STRESS, "the stress move fell below its value at the opening"
         return None
+
+    def _orders_changed(
+        self, view: View, seq: int, opened: SampleOpenedEntry
+    ) -> tuple[str, str] | None:
+        """A release whose replay changes an order of the sample, and that ran a decision of it.
+
+        `monitoring/release_replay.py` stores one record for each such release overnight, whose
+        key names the release, so a record of another format still ends the sample. A release
+        paper was rolled back from before any decision ran on it traded nothing, so the sample
+        goes on.
+        """
+        home = run_part(self._mode, opened.session, opened.session)
+        folder = release_differs_prefix(self._deployment, home, opened.registration)
+        differing = {
+            key.removeprefix(folder).removesuffix(".json")
+            for key in self._replayed(seq, opened)
+            if key.startswith(folder)
+        }
+        if not differing:
+            return None
+        for day in sorted(decided_since(view, seq, opened.strategy, self._sessions)):
+            try:
+                release = self._ran_on(day)
+            except Outage:
+                # Its alarm has gone, and a later day can still name a release that differs.
+                continue
+            if release in differing:
+                return RELEASE_ORDERS, (
+                    f"the release {release} ran a decision of {opened.strategy} on "
+                    f"{day.isoformat()}, and its replay changes an order of an earlier session, "
+                    f"as {folder}{release}.json says"
+                )
+        return None
+
+    def _ran_on(self, day: date) -> str | None:
+        """The release the run of `day` ran on, or `None` where its plan is lost or unreadable.
+
+        A store that does not answer raises, so a caller can tell it from a lost plan.
+
+        The overnight replay fails on such a plan each night and stores nothing, so `_replay_ran`
+        pages it in the session and the sample gets no verdict. A halt here would stop every
+        strategy's match besides.
+        """
+        try:
+            plan = self._plan(day)
+        except Outage:
+            raise
+        except Halt:
+            return None
+        return None if plan is None else plan.release
+
+    def _replayed(self, seq: int, opened: SampleOpenedEntry) -> tuple[str, ...]:
+        """Each key the overnight replay stored for the sample, read once a run.
+
+        The job writes only while no run is up, so one listing lasts this run.
+        """
+        if seq not in self._replays:
+            home = run_part(self._mode, opened.session, opened.session)
+            folder = release_replays_prefix(self._deployment, home, opened.registration)
+            self._replays[seq] = tuple(self._store.list(folder, None))
+        return self._replays[seq]
+
+    def _replay_ran(self, view: View, seq: int, opened: SampleOpenedEntry) -> None:
+        """Page once a run where paper's release owes the sample a replay and stored nothing of one.
+
+        A timer that is off, or that no apply brought to this VM, fails nothing, so only the
+        absence of its records shows it. It stops nothing, since the sample's verdict waits for
+        the replay by itself.
+        """
+        if self._mode is not Mode.PAPER or seq in self._unreplayed:
+            return
+        try:
+            release = self._ran_on(self._today)
+            if release is None or any(release in key for key in self._replayed(seq, opened)):
+                return
+            # The newest first, so a sample whose last session ran on another release costs one.
+            days = sorted(decided_since(view, seq, opened.strategy, self._sessions), reverse=True)
+            ran = ((day, self._ran_on(day)) for day in days)
+            owed = next(((day, one) for day, one in ran if one != release), None)
+        except Outage:
+            return
+        if owed is None:
+            return
+        self._unreplayed.add(seq)
+        day, other = owed
+        self._page(
+            RELEASE_UNREPLAYED,
+            opened.strategy,
+            f"no overnight replay under {release} is stored for the sample {opened.registration}, "
+            f"whose session of {day.isoformat()} ran on "
+            f"{other or 'a release no plan can name, since its own is lost or unreadable'}. Where "
+            "paper's pin moved to it after 07:45 New York this morning, tonight's replay is the "
+            "first. Otherwise the job may not have run",
+        )
 
     def _broker_traded(
         self, view: View, seq: int, opened: SampleOpenedEntry

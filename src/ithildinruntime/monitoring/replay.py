@@ -561,7 +561,19 @@ class ReplayStage:
             return decision.halted(halt)
         self._page(written, ref.key)
         self._full(written.session, comparing.fullest)
-        return decision.done(ref)
+        try:
+            beside = self._beside(decision, comparing, session.day, mine or [at])
+        except Halt:
+            # The comparison itself is stored and stands. The result lists no such file, so a
+            # reader finds it missing and says so.
+            beside = ()
+        return decision.done(ref, *beside)
+
+    def _beside(
+        self, decision: StageDecision, comparing: _Comparing, session: date, times: list[datetime]
+    ) -> tuple[BlobRef, ...]:
+        """Any other file the stage stores of its comparison, which on shadow is none."""
+        return ()
 
     def _comparing(self, decision: StageDecision, report: Progress) -> _Comparing:
         """One comparison of a session, by shadow's rules."""

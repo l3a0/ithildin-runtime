@@ -94,6 +94,10 @@ systemctl start --no-block ithildin-settings.service ithildin-firewall.service \
 # Shadow's evening step, which fills an order on the close once marketlake's sweep stored it.
 systemctl enable --now ithildin-after-sweep.timer
 %{ endif ~}
+%{ if environment == "paper" ~}
+# Paper's overnight replay, which runs an open sample's sessions again under a new release.
+systemctl enable --now ithildin-release-replay.timer
+%{ endif ~}
 # The units now hold the launch hook, so nothing after this abandons it.
 trap - ERR TERM
 say "started the units a boot starts"

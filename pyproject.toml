@@ -93,6 +93,8 @@ ithildin-monitoring = "ithildinruntime.runtime.entry:monitoring_main"
 ithildin-forwarder = "ithildinruntime.runtime.entry:forwarder_main"
 # Shadow's evening step after marketlake's sweep, in runtime/after_sweep.py.
 ithildin-after-sweep = "ithildinruntime.runtime.after_sweep:main"
+# Paper's overnight replay of an open sample under a new release, in runtime/release_replay.py.
+ithildin-release-replay = "ithildinruntime.runtime.release_replay:main"
 # The tool a person runs from a laptop, in runtime/ithildin, with exit codes of its own.
 ithildin = "ithildinruntime.runtime.ithildin:run"
 

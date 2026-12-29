@@ -38,6 +38,7 @@ __all__ = [
     "COST_COMPONENT",
     "DAILY",
     "DATA_STAGE",
+    "EMITTED_OUTPUT",
     "FORECAST_OUTPUT",
     "MONITORING_STAGE",
     "PORTFOLIO_STAGE",
@@ -126,6 +127,9 @@ REPORT_OUTPUT = "report"
 # once a session, after the send stage.
 REPLAY_STAGE = "monitoring/replay"
 REPLAY_OUTPUT = "replay"
+# The orders each decision's replay emitted, which paper's comparison stores beside its judgement
+# for a later release's replay of the session to compare with, as #918 says.
+EMITTED_OUTPUT = "emitted"
 
 DAILY = "1d"
 UNSTATED = "unstated"

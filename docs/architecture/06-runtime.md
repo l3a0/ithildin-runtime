@@ -18,6 +18,7 @@ This page is section 6 of [the architecture](00-README.md), in the order of the 
   - [What a missing daily report pages](#what-a-missing-daily-report-pages)
   - [The comparison with a replay of the same day](#the-comparison-with-a-replay-of-the-same-day)
   - [What a missing comparison pages](#what-a-missing-comparison-pages)
+  - [A new release over an open sample, on paper](#a-new-release-over-an-open-sample-on-paper)
   - [The outcome match and the retiring check](#the-outcome-match-and-the-retiring-check)
   - [If an instance dies in the middle of a send](#if-an-instance-dies-in-the-middle-of-a-send)
 - [When something is wrong](#when-something-is-wrong)
@@ -320,6 +321,7 @@ flowchart LR
 | 3. Send | Execution, then monitoring | Orders at the broker and the heartbeat's ping | A failed check, a refused order or an order in doubt |
 | After the close | Execution, then monitoring, then the supervisor | A result on each open order, the session's daily report and its comparison with a replay of the same day, a judgement of each request's outcome once it leaves flight, thirty minutes after the close or after the next session's close for an order on the close still working, then the run's stop | A read that fails or runs late, which pages the owner, or a difference, which halts and pages |
 | After the sweep, on shadow alone | Data, then execution, then the supervisor, each in a container of the evening step | A fill of each order on the close still working, at the session's official close, and a match that judges the decision it ended | A close marketlake has not stored by the last try at 21:40, which halts and pages, and leaves the order for the next session's first recover |
+| Overnight, on paper alone | Monitoring's overnight job | A comparison of an open sample's orders under paper's newest release with the recorded ones | An order that differs, which pages, or 08:40, after which it goes on the next night |
 
 ### The whole decision in order
 
@@ -1223,6 +1225,120 @@ A comparison that never ran pages nothing itself, so monitoring checks for its r
 
 The first session after a release that turns the comparison on for paper pages once, because the older release stored an empty result for the session before it.
 
+### A new release over an open sample, on paper
+
+A registered sample judges one strategy, and paper takes new releases while the sample runs. A release that changes one of that strategy's orders changes what the sample measures, so design.md's [A strategy is judged over a sample, and runs unchanged through it](../design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) asks each release for a replay of the sample's sessions. That replay runs overnight on paper's VM, in `monitoring/release_replay.py`, with the replayer of [How a decision is replayed](#how-a-decision-is-replayed). It holds back no promotion, no rollback and no session.
+
+The figure below is a C4 dynamic diagram of one night.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant T as The host's timer
+    participant P as The host's provisioning step
+    participant J as The replay's container
+    participant B as Paper's bucket
+    participant O as The owner's phone
+    participant V as The supervisor, next session
+    T->>P: starts a try every 15 minutes, 17:45 to 07:45 New York
+    P->>B: reads which release paper's pin names
+    P->>P: checks and pulls that release's image
+    P->>J: starts it as monitoring's own user
+    J->>B: reads the journal, for the sample and its decisions
+    loop each session of the sample that ran on another release
+        J->>B: reads the session's inputs and the orders its own release gave
+        J->>J: runs the session again under the new release
+        J->>B: stores how each decision compared
+    end
+    alt an order differs
+        J->>B: stores that this release differs
+        J->>O: pages the release and the first session that differs
+        V->>B: lists the releases that differ
+        V->>V: ends the sample if it ran a decision on one of them
+    else every order is the same
+        J->>B: stores that this release settles what is owed
+    end
+```
+
+#### What each release is compared with
+
+Each session is compared with the orders its own release gave. The comparison in the session, `monitoring/replay`, already replays each decision under the release that ran it. On paper it stores the orders that replay emitted, and each halt a stage of it stored, in `emitted.json`, beside `replay.json`. The night's job runs the session again under the newer release and compares the sample's strategy's orders alone.
+
+The orders paper sent would be a weaker measure, because a hold, a halt or a switch-off can stop an order, and a change to an order that was never sent would then pass. The release just replaced will not do either, because paper can take two releases between two sessions, and the first of them never ran a decision.
+
+Two things a replay reads would otherwise be tonight's rather than the session's, so the replay takes each from the session's own record.
+
+1. **The caps.** The owner may have rewritten the caps blob since, so `emitted.json` holds the bytes the session's comparison read.
+2. **The hash each stored file names its strategy's configuration by.** It covers the strategy file's bytes, a comment included, and a stage halts on a file whose hash is not its own. So the replay's stages carry the session's hashes. A changed setting still ends the sample, through the supervisor's own check of [the decision path](#what-ends-a-sample).
+
+Each decision's orders are compared in the order they were planned, by instrument, quantity, type and time in force. Their ids are left out, because an id numbers an order across every strategy's orders, so another strategy's change would move it.
+
+#### What is owed, and what settles it
+
+What is owed is read from paper's pin and from the plans its sessions stored, never from the promotion's records, because a promotion's record can name a release paper never ran.
+
+**Table:** What one release's replay of a sample ends as, once every session has a result
+
+| What the night found | What it stores | What follows |
+| --- | --- | --- |
+| An order of the strategy differs, is missing or is new | The session's result, and a record that this release differs | It stops at that session and pages. The next section says when the sample ends |
+| A decision could not be read, or has no recorded orders | The session's result, with why | The replay stays owed, and it pages once for each set of such decisions and reasons. It never reads as equal. A stage that halts under this release and not in the session's own replay counts here, or one that halts in other words, because a file of an older format halts a stage as a changed rule does. The next night runs again a session that could not be read |
+| Every decision read, and no order compared | Each session's result | No evidence, so the replay stays owed |
+| Every order equal | A record that this release settles the sample through its last session | Nothing is owed for any release before it |
+
+1. **One release settles every earlier one.** The debt ends once one release gives the recorded orders of every session, since that release then explains the whole sample. A session that ran on it counts as it stands. So no old image runs again.
+2. **A sample with no decision owes nothing,** because no session exists that a release could have changed.
+3. **An ended sample still owes its replay** where its end can give a verdict, which is an end by its size, its most trades or its longest span. Its later sessions are not the sample's, and none is replayed.
+4. **With no such sample the job reads the journal, writes that it had nothing to do, and pages nobody.**
+
+#### When a difference ends the sample
+
+Paper has traded on a release once the sample has run a decision on it, whether or not that decision sent an order.
+
+1. **Before then**, the owner can roll paper back, and the sample goes on. The page names the release to go back to, and says so where that release's own replay has not settled the sample yet, since it can still differ. [When a release changes an order of an open sample](../what-a-person-runs.md#when-a-release-changes-an-order-of-an-open-sample) gives the steps.
+2. **After it**, the supervisor ends the sample under the cause `release_changed_orders`. Its [retiring check](#the-retiring-check) lists the stored records of releases that differ, and ends the sample where a plan of a day the strategy decided on names one. That is at the next session's start where paper had already traded on the release, and just after the release's first decision where it had not. The job itself writes no journal entry.
+
+A difference found after paper traded on the release ends the sample too, since the rule looks at every release the sample has run.
+
+#### How a night runs
+
+1. **The timer.** `ithildin-release-replay.timer` starts a try every 15 minutes from 17:45 to 07:45 New York time, every night of the week. The run's stop is over by 17:45. A try still running when the next is due is left alone.
+2. **The host's step.** `ithildin_provision.py release-replay` reads the pin from the bucket. Where the night's work under that release is done it starts no container. Otherwise it checks the release's record and its attestation and pulls its image, as the morning's pin step does. It writes the digest to a file of its own, `/run/ithildin/release-replay/pin`, and leaves alone the pin file a run starts on.
+3. **The container.** It runs as monitoring's own user, with monitoring's settings and credentials and a state folder of its own.
+4. **One try.** A read the store does not answer ends it, and the next one reads again. Otherwise it replays for at most 45 minutes, `RELEASE_REPLAY_SLICE`, and no later than 08:40. Where one decision never returns, the program ends itself 5 minutes later, `RELEASE_REPLAY_GRACE`. Each session's result is stored as it ends, so the next try starts at the first session with none. A release promoted meanwhile waits for one try at most.
+5. **The morning.** The job reads nothing once a session has started. A try stops between two decisions at 08:40, and the program ends itself by 08:45 where one never returns, whenever the try started. The host ends a program that could not end itself, such as one whose container never starts, 51 minutes after it began it. The run starts at 09:00. systemd starts the next try as soon as one that outlasted its slot ends, so a try can start as late as 08:40, and a container that never starts can then hold its unit past 09:00, with the run beside it. Its program has not started then, so it reads and writes nothing.
+6. **A night that never ran.** A timer that is off, or that no apply brought to the VM, fails nothing by itself. So the supervisor looks once a run, on paper: where an earlier session of an open sample ran on another release than the day's, and no replay under the day's release has stored anything, it pages. It halts nothing.
+
+#### How long it may take
+
+One release's replay of one sample may take 12 hours, `LIMIT`, summed over the sessions it finished on every night. A session the job never finishes adds nothing, so it shows as the unit's failure or as a night that ends with the replay still owed. It pages at 9 hours, and again at the limit, where it stops. That release's replay then stays owed until a later release's settles it.
+
+A sample of 505 sessions is the size to design for. Paper's comparison in the session of 2026-12-28 took 52 seconds for 18 decisions, as [the proof on #908](https://github.com/l3a0/ithildin-runtime/issues/908#issuecomment-8164440642) records, and at that rate 505 sessions take about 7.3 hours, one night's window. Nobody has measured the job itself on the VM, which [#957](https://github.com/l3a0/ithildin-runtime/issues/957) does.
+
+#### How the job pages at night
+
+The forwarder, which sends every other component's alarm lines, stops at 17:30. So the job uses two routes that need no forwarder.
+
+1. **Monitoring's own push** carries what the job finds: a difference, a decision it could not read, and the time limit. The page is claimed under the sample's first run, so it goes out once. A page with no record that it went fails the try, and a later one pushes it again. Once a sample has ended with no verdict due, nothing pushes an earlier page of it again, because the rollback it offers no longer helps, and the supervisor's own page has said that the sample ended.
+2. **The unit's failure handler on the host** carries a crash, a refused release, a try that ended itself, and the failure that follows a page that did not go. A refused release's page quotes why. It pages once an hour while the failure repeats.
+
+[Drill paper's overnight replay](../what-a-person-runs.md#drill-papers-overnight-replay) gives the drill.
+
+#### What the job costs, and what it cannot see
+
+The job adds no role, credential, store or permission. Monitoring's role already reads everything it needs and writes its own part of a run. The price has ten parts.
+
+1. Paper's VM holds one more timer, one more unit and one more command root runs, and they reach it only through a VM apply.
+2. A release that adds a call to the broker, or that reads a field an older session's files lack, cannot replay the sessions before it. They stay owed, and the page says so once.
+3. A decision where a stage halted before the send stage gave no orders. It is counted apart, so a release that would no longer halt there is not seen. Neither is a change that shows only in a fill, a report or the retiring check, whose pull request has to say how its effect was judged.
+4. A release whose stress record is withdrawn, or replaced by a larger one, can give another order on a session's own caps. That reads as a difference, since the release would have sent another order.
+5. Each decision copies the journal into the replay's folder, so a longer journal makes every session slower, and past the folder's 64 MiB none can be replayed. The comparison in the session meets that limit first and pages at three quarters of it.
+6. A release that no longer ships the strategy, or a pin back to a release from before this job, replays nothing. The first leaves the sessions unread. The second fails each try and pages once an hour.
+7. The missing-night check shows only a release with nothing stored. A job that stops partway through a sample leaves its verdict waiting, and no page of its own says so.
+8. A release that rewords a halt of the send stage leaves unread each older decision that halted in the old words, although nothing it does changed. The page's reason holds the new words, and the owner decides whether the sample's verdict can do without those decisions.
+9. An ended sample whose orders a later release changed on purpose never settles, so each release after it replays up to the first difference and pages once. [#919](https://github.com/l3a0/ithildin-runtime/issues/919), the verdict, has to say what such a sample gives.
+10. A decided session whose plan is lost, or that this release cannot read, fails every try, because nothing else says which release ran it. The sample can then never settle, and the host pages each hour of the night. The supervisor pages too, unless a result under the day's release is stored.
+
 ### The outcome match and the retiring check
 
 A request lost without a record changes a strategy's sample with nobody deciding to. So the supervisor checks that each strategy's target at each decision ended in a recorded outcome, as design.md's [A strategy is judged over a sample, and runs unchanged through it](../design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) asks, in `runtime/supervisor/match.py`.
@@ -1314,6 +1430,7 @@ The first of these ends the sample. A `sample_ended` entry in the journal record
 | Its closed trades reached their upper bound | `most_trades` |
 | It ran its longest span in sessions, pauses included | `longest_span` |
 | The release's version of the strategy's decision path is not the one the sample opened on, or the release no longer runs the strategy | `decision_path` |
+| A release the sample ran a decision on gives another order than a recorded one, as [the overnight replay](#a-new-release-over-an-open-sample-on-paper) found | `release_changed_orders` |
 | A hard cap of the strategy's stood above its value at the opening | `raised_limit` |
 | The stress move stood below its value at the opening | `lowered_stress_move` |
 | The broker traded the strategy itself, so the sample has no verdict | `broker_trade` |
@@ -1338,7 +1455,7 @@ Each pass looks for ends in this order, and the first it finds is the sample's c
 
 1. Each session still to judge, oldest first: what the journal shows of that session or an earlier one, then the fall, then the counts. The journal shows a verdict whose caps stood above the opening's, or a trade the broker made itself.
 2. What the journal shows of a later session.
-3. What stands now: a declared end, the decision path, and the caps.
+3. What stands now: a declared end, the decision path, the caps, and a release that changed the strategy's orders.
 
 A pass that finds an order on its way to the broker writes no journal entry for that strategy's samples, and the next tick goes on from there. A session's `retired` halt takes no number in the journal, so it is written before any entry of that session, and another strategy's wait never holds it back. The halt for sessions that could not be measured comes after that entry, so it can wait with it. A session after one whose entry waits is judged on the pass that writes the entry, at most five minutes later. An order is on its way from its `intent` entry until its `sending` entry, and an entry written between the two would make execution give the order up. An `intent` more than five minutes old holds nothing back, because the process that wrote it has died.
 

@@ -41,6 +41,9 @@ __all__ = [
     "MOVE_FLAG",
     "PAPER_DIFFERS",
     "PAPER_UNCOMPARED",
+    "RELEASE_DIFFERS",
+    "RELEASE_REPLAY_TIME",
+    "RELEASE_UNREAD",
     "REPLAY_DIFFERS",
     "REPLAY_FULL",
     "REPLAY_HALT",
@@ -203,6 +206,27 @@ REPLAY_LATE = Kind(
     _SAMPLES,
     "A session has no result of its comparison with its replay within its bound",
 )
+# A release paper has taken, replayed overnight over an open sample's sessions. Nothing waits on
+# any of the three: the job holds no release back, and the supervisor alone ends a sample.
+RELEASE_DIFFERS = Kind(
+    "monitoring.release-differs",
+    _SAMPLES,
+    "A release changes an order of an open sample",
+    step=(
+        "Read this alarm's reason first. Where it says paper has run no decision on the release, "
+        "a rollback before the next session's first decision keeps the sample open: pause "
+        "promotion with `ithildin promotion pause`, and roll paper back with `ithildin pin set` "
+        "to the release the reason names. Where it says anything else, no rollback helps"
+    ),
+)
+RELEASE_UNREAD = Kind(
+    "monitoring.release-unread", _SAMPLES, "A release's replay of a sample cannot read a decision"
+)
+RELEASE_REPLAY_TIME = Kind(
+    "monitoring.release-replay-time",
+    _SAMPLES,
+    "A release's replay of a sample nears or passes its time limit",
+)
 # A replay folder past `load.NEAR` of its limit starts the plan for a mount of its own.
 REPLAY_FULL = Kind("monitoring.replay-full", _OPERATIONS, "A replay's folder nears its limit")
 REPLAY_SLOW = Kind(
@@ -254,6 +278,13 @@ SWITCH_UNREAD = Kind(
 # The fixed step of each kind monitoring raises that has one, by its cause.
 STEPS = {
     kind.cause: kind.step
-    for kind in (SWITCH_LATE, SWITCH_UNREAD, CHECKPOINT_WRONG, JOURNAL_MOVED, PAPER_DIFFERS)
+    for kind in (
+        SWITCH_LATE,
+        SWITCH_UNREAD,
+        CHECKPOINT_WRONG,
+        JOURNAL_MOVED,
+        PAPER_DIFFERS,
+        RELEASE_DIFFERS,
+    )
     if kind.step
 }

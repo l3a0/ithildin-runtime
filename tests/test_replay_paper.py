@@ -23,6 +23,7 @@ import pytest
 
 from ithildinruntime.core import (
     CLOCK_BOUND,
+    EMITTED_OUTPUT,
     RECOVER_STAGE,
     REPLAY_STAGE,
     RISK_STAGE,
@@ -35,8 +36,12 @@ from ithildinruntime.core import (
     OrderType,
     StopState,
     TimeInForce,
+    caps_key,
+    decode_output,
     order_id,
+    output_key,
     result_key,
+    sha256_of,
 )
 from ithildinruntime.core.runs import CANCEL_CUTOFF
 from ithildinruntime.execution.brokers.faults import Faults, OrderFault
@@ -66,6 +71,8 @@ from ithildinruntime.monitoring import (
     REPLAY_SLOW,
     Compared,
     DecisionCompared,
+    Emitted,
+    EmittedOrders,
     PaperReplayStage,
     Replayed,
     ReplayResult,
@@ -255,6 +262,68 @@ def test_the_orders_paper_sent_match_the_ones_the_replay_emitted(paper: Paper) -
     assert found.end is Compared.MATCHED
     assert found.why == "paper sent the 2 orders the replay emitted"
     assert pages(paper) == []
+
+
+def emitted(paper: Paper) -> EmittedOrders:
+    """What the comparison stored for a later release's replay to compare with."""
+    key = output_key(DEPLOYMENT, paper.day.run, paper.at, REPLAY_STAGE, EMITTED_OUTPUT)
+    (found,) = decode_output(paper.world.store.get(key), EmittedOrders).entries
+    return found
+
+
+def test_the_orders_the_replay_emitted_are_stored_with_the_caps_it_read(paper: Paper) -> None:
+    one, two = paper.order(1), paper.order(2, -10, instrument=USO)
+    paper.plans(one, two)
+    paper.sends(one, two)
+    paper.emits(one, two, refused=(two,))
+    paper.replay._store.create(caps_key(ACCOUNT), b"the caps then", "")
+    paper.compare()
+    found = emitted(paper)
+    (kept,) = found.decisions
+    # The replay's own orders past its gate, whatever paper sent.
+    assert (kept.end, kept.orders) == (Emitted.REPLAYED, (one,))
+    assert (found.release, found.caps) == ("r1", (b"the caps then",))
+    assert kept.caps_sha256 == sha256_of(b"the caps then")
+    assert found.session == paper.at.date()
+
+
+def test_a_decision_the_replay_could_not_read_stores_no_orders_as_unread(paper: Paper) -> None:
+    paper.fault = ReplayUnreadable("a file is gone")
+    paper.compare()
+    (kept,) = emitted(paper).decisions
+    assert (kept.end, kept.orders, kept.caps_sha256) == (Emitted.UNREAD, (), None)
+
+
+def test_a_replay_that_halted_where_the_session_did_not_stores_no_baseline(paper: Paper) -> None:
+    """A later release that does not halt there would else be compared with no orders at all."""
+    paper.replay._store.create(caps_key(ACCOUNT), b"the caps then", "")
+    paper.replay_halts = {SEND_STAGE: "no such file"}
+    paper.compare()
+    (kept,) = emitted(paper).decisions
+    assert (kept.end, kept.orders) == (Emitted.UNREAD, ())
+
+
+def test_a_halt_both_replays_stored_is_kept_beside_the_orders(paper: Paper) -> None:
+    paper.replay._store.create(caps_key(ACCOUNT), b"the caps then", "")
+    paper.replay_halts = {SEND_STAGE: "the caps refuse it"}
+    paper.compare(halt="the caps refuse it")
+    (kept,) = emitted(paper).decisions
+    assert (kept.end, kept.halts) == (Emitted.REPLAYED, (f"{SEND_STAGE}: the caps refuse it",))
+
+
+def test_a_replay_whose_folder_held_no_caps_stores_its_decision_as_unread(paper: Paper) -> None:
+    paper.plans(paper.order(1))
+    paper.sends(paper.order(1))
+    paper.emits(paper.order(1))
+    assert paper.compare().end is Compared.MATCHED
+    (kept,) = emitted(paper).decisions
+    assert (kept.end, kept.orders) == (Emitted.UNREAD, ())
+
+
+def test_a_decision_halted_before_its_send_stage_stores_no_orders_as_halted(paper: Paper) -> None:
+    paper.compare(halt=SAID, early=INPUTS[0])
+    (kept,) = emitted(paper).decisions
+    assert (kept.end, kept.orders) == (Emitted.HALTED, ())
 
 
 def test_a_decision_with_no_order_on_either_side_matches(paper: Paper) -> None:
