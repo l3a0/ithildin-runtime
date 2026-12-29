@@ -48,10 +48,15 @@ def test_each_public_model_passes(name: str) -> None:
         ("from decimal import DefaultContext", "a name of a standard module that no list"),
         ("from decimal import BasicContext", "a name of a standard module that no list"),
         ("from decimal import ExtendedContext", "a name of a standard module that no list"),
-        ("def f():\n    with localcontext():\n        yield 1", "pauses inside a `with`"),
+        (
+            "def f(x):\n    with localcontext():\n        for i in x:\n            yield i",
+            "pauses inside a `with` or a `try`",
+        ),
         ("def f(x):\n    with localcontext():\n        yield from x", "pauses inside a `with`"),
+        ("def f():\n    try:\n        yield 1\n    finally:\n        pass", "pauses inside"),
+        ("def f():\n    try:\n        yield 1\n    except* A:\n        pass", "pauses inside"),
         ("async def f():\n    return 1", "defines a coroutine"),
-        ("class A:\n    def __del__(self):\n        pass", "a double-underscore attribute"),
+        ("class A:\n    def __del__(self):\n        pass", "defines `__del__`"),
         # The parser gives up on these with an error of its own kind each.
         ("x = " + "-" * 100_000 + "1", "is not Python this release parses"),
         ("x" + ".a" * 50_000, "is not Python this release parses"),
@@ -92,6 +97,12 @@ def test_a_model_may_import_core_another_file_of_its_bundle_and_the_listed_names
         "class A:\n"
         "    def __init__(self) -> None:\n"
         "        self.at = max(1, 2)\n"
+        "    def __len__(self) -> int:\n"
+        "        return self.at\n"
+        "    def each(self):\n"
+        "        with localcontext():\n"
+        "            at = self.at\n"
+        "        yield at\n"
     )
     assert why_refused(text, {"beside"}) is None
 

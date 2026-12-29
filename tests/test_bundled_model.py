@@ -214,7 +214,7 @@ def test_a_model_s_own_halt_on_its_settings_keeps_its_words() -> None:
 # What a model may leave changed in its thread's decimal context: a precision, and a flag.
 LEAVES = (
     "with localcontext(prec=4):\n            wide = localcontext(prec=50)\n"
-    "        with wide:\n            Decimal(1) / 7\n"
+    "        with wide:\n            Decimal(1) / 7\n        Decimal(1) / 7\n"
 )
 
 
@@ -240,12 +240,13 @@ def test_a_model_that_leaves_a_decimal_context_changed_changes_no_later_decision
     decision = SimpleNamespace(forecasts=(), seen=[])
     with localcontext(Context()):
         build_model(stage._strategy).forecast(decision)
-        assert getcontext().prec == 4, "the model does leave it changed"
+        left = getcontext().prec, getcontext().flags[Inexact]
+        assert left == (4, True), "the model does leave it changed"
     # A thread whose context something else changed gives the model a new one too.
-    with localcontext(Context(prec=9)):
+    with localcontext(Context(prec=9, flags=[Inexact])):
         stage._made(decision)
         stage._made(decision)
-        assert (getcontext().prec, getcontext().flags[Inexact]) == (9, False)
+        assert (getcontext().prec, getcontext().flags[Inexact]) == (9, True)
     # The first run and the two decisions, each of which starts as the first did.
     if where == "as it forecasts":
         assert decision.seen == [(28, False)] * 3

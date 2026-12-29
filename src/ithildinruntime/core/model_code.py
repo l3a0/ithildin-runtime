@@ -18,17 +18,25 @@ A model reads no clock and draws nothing at random, because a replay of its deci
 then differ. `random` is in no list above, and `_CLOCKS` holds the methods of `datetime` that
 read the machine's clock. It uses none of `WITHHELD_BUILTINS`, which open a file, build code, or
 reach a value by a name worked out as the code runs. `id` and `hash` are there because each
-gives another number in another process. It names nothing with two leading and trailing
-underscores but `_DUNDERS`, because the others lead from any function to its globals. It takes
+gives another number in another process. It reads no name with two leading and trailing
+underscores but `_DUNDERS`, because the others lead from any function to its globals, though a
+class of its own may define one, such as `__len__`. It takes
 `localcontext` from `decimal` and none of the names that read or set the context of the thread,
 because a thread outlives a decision and the next one would then round another way.
 `alpha/stage.py` runs each model in a new context for the same reason. Python can also run a
-model's code after its decision has ended, as it frees what the model left, and no context
-holds that. So a model yields nothing inside a `with` and defines no `__del__`.
+model's code after its decision has ended, as it frees a function that paused part way or
+calls a `__del__`, and no context holds that. A paused function runs only what a `with` or a
+`try` around its `yield` leaves to run, so a model has no `yield` in either, and it defines no
+`__del__`.
 
-One mistake passes here, and whoever reviews a bundle looks for it. The order of a set of
-strings differs from one process to the next, so a model that loops over one, or makes a list
-of one, may decide otherwise in a replay. `sorted` gives one order.
+Two mistakes pass here, and whoever reviews a bundle looks for them.
+
+1. The order of a set of strings differs from one process to the next, so a model that loops
+   over one, or makes a list of one, may decide otherwise in a replay. `sorted` gives one
+   order.
+2. A value set on something the model imported from `ithildinruntime.core`, such as an
+   attribute of a class, is still there at the next decision. A model keeps its own values on
+   `self`, which is made again each time.
 
 **This holds an honest mistake, not an attack.** Whoever writes a bundle's model can move the
 account's orders with it, so the owner's approval of the bundle is what guards the code. A
@@ -116,8 +124,9 @@ WITHHELD_BUILTINS = _BY_TEXT | {
 
 _DUNDERS = frozenset({"__all__", "__init__", "__name__", "__slots__"})
 
-# What leaves a function part way, with whatever it opened still open.
+# What leaves a function part way, and what still runs when Python frees one left so.
 _PAUSES = (ast.Yield, ast.YieldFrom)
+_CLOSERS = (ast.With, ast.Try, ast.TryStar)
 
 
 def run_time_import(node: ast.AST) -> bool:
@@ -180,8 +189,10 @@ def _refused(node: ast.AST, beside: Collection[str]) -> str | None:
         return f"uses the builtin `{node.id}`, which no model may use"
     if any(name in _CLOCKS for name in _attributes(node)):
         return "reads a clock"
-    if isinstance(node, ast.With) and any(isinstance(one, _PAUSES) for one in ast.walk(node)):
-        return "pauses inside a `with`, which can leave the thread's decimal context changed"
+    if isinstance(node, _CLOSERS) and any(isinstance(one, _PAUSES) for one in ast.walk(node)):
+        return "pauses inside a `with` or a `try`, whose end can run after the decision"
+    if isinstance(node, ast.FunctionDef) and node.name == "__del__":
+        return "defines `__del__`, which Python can run after the decision"
     if isinstance(node, ast.AsyncFunctionDef):
         return "defines a coroutine, which no model may use"
     return None
@@ -222,6 +233,4 @@ def _attributes(node: ast.AST) -> Iterator[str]:
 def _names(node: ast.AST) -> Iterator[str]:
     if isinstance(node, ast.Name):
         yield node.id
-    elif isinstance(node, ast.FunctionDef):
-        yield node.name
     yield from _attributes(node)
