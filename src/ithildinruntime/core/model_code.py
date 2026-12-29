@@ -25,18 +25,20 @@ class of its own may define one, such as `__len__`. It takes
 because a thread outlives a decision and the next one would then round another way.
 `alpha/stage.py` runs each model in a new context for the same reason. Python can also run a
 model's code after its decision has ended, as it frees a function that paused part way or
-calls a `__del__`, and no context holds that. A paused function runs only what a `with` or a
-`try` around its `yield` leaves to run, so a model has no `yield` in either, and it defines no
+calls a `__del__`, and no context holds that. A paused function then runs the end of each
+`with` and `try` around its `yield`, so a model has no `yield` in either, and it defines no
 `__del__`.
 
-Two mistakes pass here, and whoever reviews a bundle looks for them.
+These mistakes pass here, so whoever reviews a bundle looks for them.
 
-1. The order of a set of strings differs from one process to the next, so a model that loops
-   over one, or makes a list of one, may decide otherwise in a replay. `sorted` gives one
-   order.
-2. A value set on something the model imported from `ithildinruntime.core`, such as an
-   attribute of a class, is still there at the next decision. A model keeps its own values on
-   `self`, which is made again each time.
+1. The order of a set, such as one of strings or dates, can differ from one process to the
+   next, so a model that loops over one, or makes a list of one, may decide otherwise in a
+   replay. `sorted` gives one order.
+2. A value set on something the model imported from outside the bundle, such as an attribute
+   of a class, is still there at the next decision. A model keeps its own values on `self`,
+   which is made again each time.
+3. `fromtimestamp` and `astimezone` with no zone read the machine's, so a machine set to
+   another zone gives another time. A model names the zone.
 
 **This holds an honest mistake, not an attack.** Whoever writes a bundle's model can move the
 account's orders with it, so the owner's approval of the bundle is what guards the code. A
