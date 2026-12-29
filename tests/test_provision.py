@@ -2220,3 +2220,12 @@ def test_the_command_writes_the_replays_pin(
     )
     assert done == 0
     assert (provision.RUN / "release-replay" / "pin").read_text() == DIGEST + "\n"
+
+
+@pytest.mark.parametrize("error", [OSError("gone"), http.client.IncompleteRead(b"half")])
+def test_metadata_that_gives_no_whole_answer_fails_by_name(error: Exception) -> None:
+    def cut(request, timeout):
+        raise error
+
+    with pytest.raises(provision.Failed, match=f"did not answer: {type(error).__name__}"):
+        provision.metadata(cut)

@@ -2042,7 +2042,59 @@ def test_a_save_ends_at_a_refused_batch_even_where_the_next_would_be_taken(
     assert rows(bucket) == [] and made.cursor() is None
 
 
-def test_an_object_larger_than_any_batch_is_counted_and_never_read(tmp_path: Path) -> None:
+@pytest.mark.parametrize("resent", [False, True])
+def test_a_refused_call_keeps_its_lines_when_its_stream_needs_two(
+    tmp_path: Path, monkeypatch, resent: bool
+) -> None:
+    monkeypatch.setattr(provision, "BATCH_BYTES", 300)
+    store, bucket, clock = Store(), Bucket(), Clock()
+    made, _, _ = vm(tmp_path / "a", store, bucket, clock)
+    held = [line(1, "a" * 80), line(2, "b" * 80)]
+    assert len(provision.parts(filed(held))) == 2
+    calls: list[str] = []
+
+    def once(stream, events):
+        calls.append(stream)
+        if len(calls) == 1:
+            raise provision.Failed("logs refused PutLogEvents with 400 ThrottlingException")
+        return store.write(stream, events)
+
+    monkeypatch.setattr(made, "_resend" if resent else "_write", once)
+    if resent:
+        name = PREFIX + "20261215T145900000000Z-0a1b2c3d.jsonl"
+        bucket.put(name, provision.saved_body(filed(held)))
+        made.step(feed([]))
+    else:
+        for each in held:
+            made.take(each)
+        made.flush()
+    # The stream's second call is not tried, and each line is still held or saved.
+    assert len(calls) == 1 and store.texts() == []
+    kept = [row["message"] for row in rows(bucket)] if resent else [x.message for x in made.pending]
+    assert kept == ["a" * 80, "b" * 80]
+
+
+def test_a_store_that_goes_silent_part_way_through_a_pass_takes_no_saved_batch(
+    tmp_path: Path, monkeypatch
+) -> None:
+    store, bucket, clock = Store(), Bucket(), Clock()
+    made, _, _ = vm(tmp_path / "a", store, bucket, clock)
+
+    def write(stream, events):
+        store.silent = bool(store.streams)
+        return store.write(stream, events)
+
+    monkeypatch.setattr(made, "_write", write)
+    made.take(line(1))
+    made.take(line(2, unit="ithildin-risk@1.service"))
+    assert made.flush() is False
+    assert len(store.texts()) == 1 and len(made.pending) == 1
+
+
+@pytest.mark.parametrize("past", [-1, 0, 1])
+def test_an_object_larger_than_any_batch_is_counted_and_never_read(
+    tmp_path: Path, past: int
+) -> None:
     # The widest batch: a call's worth of lines whose every character is escaped twice, or
     # that are short and carry the longest stream name a unit gives.
     wide = [line(1, '"' * (provision.BATCH_BYTES // 2 - 200))]
@@ -2054,10 +2106,13 @@ def test_an_object_larger_than_any_batch_is_counted_and_never_read(tmp_path: Pat
     store, bucket, clock = Store(), Bucket(), Clock()
     made, told, _ = vm(tmp_path / "a", store, bucket, clock)
     name = PREFIX + "20261215T145900000000Z-0a1b2c3d.jsonl"
-    bucket.put(name, b"x" * (provision.SAVED_BYTES + 1))
+    bucket.put(name, b"x" * (provision.SAVED_BYTES + past))
     made.step(feed([]))
-    assert "GET" not in [kind for kind, _ in bucket.calls]
-    assert "0 batches there unsent, 1 objects that are no batch" in told[-1]
+    assert ("GET" in [kind for kind, _ in bucket.calls]) == (past < 1)
+    counted = (
+        "0 batches there unsent, 1 objects" if past == 1 else "1 batches there unsent, 0 objects"
+    )
+    assert f"{counted} that are no batch" in told[-1]
 
 
 @pytest.mark.parametrize(

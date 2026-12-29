@@ -751,7 +751,7 @@ def metadata(opener: Open = open_url) -> tuple[Identity, Credential]:
     def read(request: urllib.request.Request) -> bytes:
         try:
             status, body = opener(request, TIMEOUT)
-        except (OSError, urllib.error.URLError) as error:
+        except (OSError, http.client.HTTPException) as error:
             raise Failed(
                 f"the instance metadata service did not answer: {type(error).__name__}"
             ) from None
@@ -2479,7 +2479,7 @@ class Shipper:
         A stream the store refuses stays held, and the streams after it are still written. A
         call the store does not answer ends the pass's writing, and so does `FLUSH_BUDGET`,
         keeping what is left for the next pass. True where the store took a line or none
-        was held, so it takes the saved ones too.
+        was held, and no call went unanswered, so it takes the saved ones too.
         """
         began = self._monotonic()
         took = not self.pending
