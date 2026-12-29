@@ -760,7 +760,8 @@ class _Figures:
         its first decision, whatever that entry is, since recover can journal a
         hold or an abandoned order before it reads the broker, or halt and never
         read it. The search starts after the last broker read of this session or
-        an earlier one, so it reads about a session's entries and no more.
+        an earlier one, so it is short. Where it finds a later session, the view
+        up to there is folded again from the first entry.
         """
         view = journal.view()
         decisions = self._stage._decisions  # noqa: SLF001

@@ -638,7 +638,7 @@ contract in `core` alone applies what follows, so no module branches on
 its kind. Most stages are deterministic: the same input blobs, release and
 configuration give the same bytes. That holds for alpha, risk, cost,
 portfolio construction, and monitoring's reconcile and report stages, the
-report reading no journal entry of a later session of its plan, and recording
+report counting no journal entry of a later session of its plan, and recording
 the last one it counted. When S3 refuses one of their writes because the key
 exists, the contract compares the stored blob's SHA-256 with the stage's
 own. Equal means an earlier attempt already did this work. Different means

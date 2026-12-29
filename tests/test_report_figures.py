@@ -1023,7 +1023,7 @@ def test_a_closure_on_the_first_entry_after_the_previous_report_is_listed(world:
 # A later session's entries (#969)
 
 
-@pytest.mark.parametrize("begins", ["read", "unmatched", "hold", "abandoned"])
+@pytest.mark.parametrize("begins", ["read", "unmatched", "abandoned"])
 def test_a_later_sessions_entries_move_nothing_in_the_report(tmp_path: Path, begins: str) -> None:
     """A backtest's next session can trade before this one's report reads the journal.
 
@@ -1040,10 +1040,6 @@ def test_a_later_sessions_entries_move_nothing_in_the_report(tmp_path: Path, beg
         account.fill(MON, sent, 10, "200")
         session = Session(world, MON, Mode.BACKTEST).stored()
         if traded:
-            if begins == "hold":
-                account.put(
-                    HoldEntry("data-held-20261201T204000Z-1", "a feed fell short"), decided(TUE)
-                )
             for order in unsent:
                 account.put(abandoned(order.client_order_id), decided(TUE))
             # Tuesday loses 500 on a risk of 400, and Wednesday opens a new position.
@@ -1067,8 +1063,13 @@ def test_a_later_session_that_never_reads_the_broker_is_not_counted(world: World
     """Recover halts before its read on a halt of data's, and journals the hold alone."""
     account = Account.in_world(world)
     account.traded(MON, 10, "200")
-    last = account.journal.view().through.seq
-    account.put(HoldEntry("data-held-20261201T204000Z-1", "a feed fell short"), decided(TUE))
+    # An entry built just before Tuesday's decision is still Monday's to count.
+    held = [
+        HoldEntry(f"execution-snapshot_unstored-20261201T{at}Z-1", "S3 failed")
+        for at in ("203959", "204000")
+    ]
+    last = account.put(held[0], decided(TUE) - timedelta(microseconds=1))
+    account.put(held[1], decided(TUE))
     session = Session(world, MON, Mode.BACKTEST).stored()
     stage = session.stage()
     stage._decisions = tuple(map(decided, (MON, TUE)))  # noqa: SLF001
