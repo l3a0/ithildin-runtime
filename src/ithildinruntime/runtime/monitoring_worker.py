@@ -13,7 +13,8 @@ no load either: the watch pages the load the release fixes and reads the VM's
 own, as `monitoring/watch.py` says.
 
 The worker also runs the daily report's row, `REPORT_ROW`, where the table holds
-it, after the read after the close. The report reads the deployment's account's
+it, after the read after the close, in the plan's order, because a report
+carries figures on from the report before it. The report reads the deployment's account's
 journal, which the worker names, and the tracked stress records. In shadow, paper
 and live its stage and its ping-only entries read the age of the report, of the
 outcome match's newest record and of the timed lone-leg check's, and on shadow
@@ -83,8 +84,9 @@ from .supervisor.deadline import STALL_AFTER_CLOSE
 
 __all__ = ["REPLAY_ROW", "REPLAY_SLOW_AFTER", "REPORT_ROW", "MonitoringWorker", "monitoring_row"]
 
-# The daily report, after the read after the close, which it reads, halted or not.
-REPORT_ROW = Stage(REPORT_STAGE, StageKind.DETERMINISTIC, inputs=(CLOSE_STAGE,))
+# The daily report, after the read after the close, which it reads, halted or not. It reads the
+# session before's report too, so it keeps the plan's order.
+REPORT_ROW = Stage(REPORT_STAGE, StageKind.DETERMINISTIC, inputs=(CLOSE_STAGE,), keeps_order=True)
 # The comparison with a replay of the same day, after the send stage, which it reads, halted or
 # not. Monitoring's stage reads none of its results.
 REPLAY_ROW = Stage(REPLAY_STAGE, StageKind.DETERMINISTIC, inputs=(SEND_STAGE,))

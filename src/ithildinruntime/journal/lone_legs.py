@@ -101,9 +101,9 @@ def lone_legs(
     """Each lone leg the session of `day` left, as the alarm's scope and its reason.
 
     Its alarm is one check, at the read after the close, which a read that halts
-    never reaches. The daily report reads it again over the journal as it stands
-    then, and shows what it finds without paging. The check a written time after
-    a first fill, which pages whether or not a halt holds, is
+    never reaches. The daily report reads it again over the journal through the
+    session's entries, and shows what it finds without paging. The check a
+    written time after a first fill, which pages whether or not a halt holds, is
     `execution.lone_leg`'s.
     """
     return [

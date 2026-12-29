@@ -51,7 +51,14 @@ from ithildinruntime.core import (
     worst_loss,
 )
 from ithildinruntime.core import OutputFile as File
-from ithildinruntime.journal import IntentEntry, Journal, Record, SendingEntry, VerdictEntry
+from ithildinruntime.journal import (
+    HoldEntry,
+    IntentEntry,
+    Journal,
+    Record,
+    SendingEntry,
+    VerdictEntry,
+)
 from ithildinruntime.journal.initial_risk import Counted, Position, positions, result_before_cost
 from ithildinruntime.monitoring import (
     CLOSED,
@@ -69,6 +76,7 @@ from tests.support.journals import (
     GLD,
     USO,
     WRITER,
+    abandoned,
     ack,
     bring_in,
     decision,
@@ -77,6 +85,7 @@ from tests.support.journals import (
     opening,
     planned,
     read,
+    unmatched_fill,
     verdict,
 )
 from tests.test_daily_report import TABLE, Day
@@ -378,7 +387,7 @@ def test_a_lone_leg_shows_though_an_unmatched_fill_leaves_the_journal_no_book(
     world: World, paired: bool, close: str
 ) -> None:
     from ithildinruntime.journal import StrategyOffEntry
-    from tests.support.journals import BY, bring_in, unmatched_fill
+    from tests.support.journals import BY
 
     account, closing = Account.in_world(world), close == "open"
     account.traded(MON, 3, "200")
@@ -1009,3 +1018,88 @@ def test_a_closure_on_the_first_entry_after_the_previous_report_is_listed(world:
     assert closing == tuesday.read_through + 1  # type: ignore[operator]
     (closed,) = Session(world, WED).stored().report().closed_results or ()
     assert closed.closed == closing
+
+
+# A later session's entries (#969)
+
+
+@pytest.mark.parametrize("begins", ["read", "unmatched", "abandoned"])
+def test_a_later_sessions_entries_move_nothing_in_the_report(tmp_path: Path, begins: str) -> None:
+    """A backtest's next session can trade before this one's report reads the journal.
+
+    Its first entry is a broker read, or one its recover journals before that read.
+    """
+
+    def monday(root: Path, traded: bool) -> DailyReport:
+        world = World(root)
+        account = Account.in_world(world)
+        # Monday's send stage ended before the second leg went, so Tuesday's recover abandons it.
+        legs = [(GLD, 10), (USO, -30)] if begins == "abandoned" else [(GLD, 10)]
+        sent, *unsent = account.decide(MON, *legs)
+        account.send(MON, sent)
+        account.fill(MON, sent, 10, "200")
+        session = Session(world, MON, Mode.BACKTEST).stored()
+        if traded:
+            for order in unsent:
+                account.put(abandoned(order.client_order_id), decided(TUE))
+            # Tuesday loses 500 on a risk of 400, and Wednesday opens a new position.
+            account.traded(TUE, -10, "150")
+            account.traded(WED, 5, "150")
+            if begins == "unmatched":
+                # A fill nobody sent, which leaves the newest view no book.
+                account.put(unmatched_fill(fill("x::1", "x-1", 1, "200"), 2), decided(WED))
+        stage = session.stage()
+        stage._decisions = tuple(map(decided, (MON, TUE, WED)))  # noqa: SLF001
+        session.runs.report(session.at, stage)
+        assert world.channel.alarms == []
+        return session.runs.written(session.at)
+
+    alone = monday(tmp_path / "alone", False)
+    assert alone.worst_losses and alone.closed_results == () and alone.missing == ()
+    assert monday(tmp_path / "traded", True) == alone
+
+
+def test_a_later_session_that_never_reads_the_broker_is_not_counted(world: World) -> None:
+    """Recover halts before its read on a halt of data's, and journals the hold alone."""
+    account = Account.in_world(world)
+    account.traded(MON, 10, "200")
+    # An entry built just before Tuesday's decision is still Monday's to count.
+    held = [
+        HoldEntry(f"execution-snapshot_unstored-20261201T{at}Z-1", "S3 failed")
+        for at in ("203959", "204000")
+    ]
+    last = account.put(held[0], decided(TUE) - timedelta(microseconds=1))
+    account.put(held[1], decided(TUE))
+    session = Session(world, MON, Mode.BACKTEST).stored()
+    stage = session.stage()
+    stage._decisions = tuple(map(decided, (MON, TUE)))  # noqa: SLF001
+    session.runs.report(session.at, stage)
+    assert session.runs.written(session.at).read_through == last
+
+
+def test_a_middle_sessions_report_counts_its_own_entries(world: World) -> None:
+    """The report ends before a later session, and never before its own or an earlier one."""
+    account = Account.in_world(world)
+    account.traded(MON, 10, "200")
+    account.traded(TUE, 5, "210")
+    last = account.journal.view().through.seq
+    account.traded(WED, -15, "150")
+    session = Session(world, TUE, Mode.BACKTEST).stored()
+    stage = session.stage()
+    stage._decisions = tuple(map(decided, (MON, TUE, WED)))  # noqa: SLF001
+    session.runs.report(session.at, stage)
+    made = session.runs.written(session.at)
+    assert made.read_through == last
+    # 15 GLD at 210, moving 0.2 against them.
+    assert made.worst_losses is not None
+    assert [one.loss for one in made.worst_losses] == [D("630")]
+
+
+def test_an_entry_no_later_session_of_the_plan_read_is_counted(world: World) -> None:
+    """A run of one session, as on shadow and paper, reads its journal to the end."""
+    account = Account.in_world(world)
+    account.traded(MON, 10, "200")
+    # Shadow's evening step reads at its own time, which no plan names.
+    evening = gates.TABLE.session(MON).close + timedelta(hours=3)
+    last = account.put(read(evening), evening)
+    assert Session(world, MON).stored().report().read_through == last
