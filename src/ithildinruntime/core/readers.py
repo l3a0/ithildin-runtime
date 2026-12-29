@@ -156,7 +156,8 @@ START_READERS: Mapping[int, int] = MappingProxyType({2: 754})
 # #845 reads a journal 16 entries at a time, and #868 starts from its checkpoints.
 LENGTH_READERS: Mapping[int, int] = MappingProxyType({2000: 845, 5000: 868})
 
-# #954's second pull request sets it.
+# #954's second pull request sets it, and makes `ithildin bundle set` refuse paper a bundle that
+# shadow has not run well in the same change, since nothing else asks that of one.
 BUNDLE_READER: int | None = None
 
 # #726's pull request.

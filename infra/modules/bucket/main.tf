@@ -16,8 +16,8 @@
 # one control that holds against a lifecycle rule.
 #
 # A multipart upload under a create-only prefix, runs/, journal/, sim/, release/deploys/,
-# each halts folder, each samples folder and drills/, is refused at its start, because its
-# first requests cannot carry If-None-Match.
+# each halts folder, each samples folder, drills/ and release/bundles/, is refused at its
+# start, because its first requests cannot carry If-None-Match.
 #
 # A read from another account, such as paper's promotion role reading shadow's records,
 # needs an Allow here as well as in the reader's own policy, so cross_account_reads adds one

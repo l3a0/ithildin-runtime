@@ -16,31 +16,38 @@ bundle just built, to one already stored, or to the image's strategies. docs/des
    data, and neither the release's code nor the bundle's runs here.
 3. **It strands nothing.** A position or a live order under a strategy the new choice does not
    run would never be closed, because every later decision halts on it. An instrument the new
-   choice drops does the same. A new model under the same id and instruments is allowed, since it
-   is the one way out when the model itself is what fails.
+   choice drops does the same, and so does a `max_order_qty` below what is held, since one order
+   closes a position and the gate refuses one that large. A new model under the same id and
+   instruments is allowed, since it is the one way out when the model itself is what fails.
 4. **A session keeps the strategies its plan was made for.** While a session with a stored plan
-   is open, a change of strategy or instruments is refused, because a decision after the check
-   could open the position the check looks for. A corrected choice of the same ones is not.
+   is open, a change of strategy, instruments or decision times is refused, and so is a smaller
+   `max_order_qty`, because a decision after the check could open the position the check looks
+   for, and the dead-man check would watch times the session does not keep. A corrected model for
+   the same ones is not.
 5. **It writes in one order: the change record, the bundle, the pin.** A run that stopped part way
    leaves a pin that names what it named before or a stored bundle, and a second run finishes it.
    A stored bundle is never written over. The pin is written on the tag it was read with, or
    created where none was stored.
 
 Until `core.BUNDLE_READER` names the pull request that first reads the pin, no release would run
-a bundle the pin named, so the command takes the image's strategies alone.
+a bundle the pin named, so the command takes the image's strategies alone. It does not yet ask
+whether shadow has run a bundle well before paper takes it, which that pull request adds.
 
-What it cannot judge is the rows a bundle adds to `data`'s own files, since `data`'s loaders
-judge those as its worker starts and this tool may not import them. It says so where there are any.
+What it cannot judge is what a worker reads as it starts, whose loaders this tool may not import:
+the rows a bundle adds to `data`'s own files, whether its model starts, and the sections of its
+settings that alpha, portfolio construction, costs and execution read. It says so for each bundle.
 """
 
 from __future__ import annotations
 
 import json
 import tempfile
+from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
-from datetime import date, time
+from dataclasses import dataclass, replace
+from datetime import date, time, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 from ithildinruntime.core import (
@@ -51,6 +58,7 @@ from ithildinruntime.core import (
     Account,
     BlobMissing,
     Bundle,
+    Constraints,
     ExchangeTime,
     Halt,
     KeyExists,
@@ -70,6 +78,7 @@ from ithildinruntime.core import (
     plan_key,
     read_bundle,
     read_records,
+    refused_by,
     sha256_of,
     to_utc,
     written_limits,
@@ -86,11 +95,12 @@ CHANGE_FORMAT = 1
 # The word the pin holds for the image's own strategies.
 IMAGE = "image"
 # What this command's answers rest on, which the release has to hold as this checkout does: the
-# whole of `core`, the image's strategies, registrations and reference rows, and the names of its
-# models, which no bundle's model may take.
+# whole of `core`, the journal's fold, the image's strategies, registrations and reference rows,
+# and the names of its models, which no bundle's model may take.
 _COMMAND = "runtime/ithildin/bundles.py"
 _RULES = (
     "core/**/*",
+    "journal/**/*",
     "strategies/*",
     "registrations/*",
     "data/*.csv",
@@ -102,6 +112,8 @@ _RULES = (
 # `tests/test_ithildin_bundles.py` holds them equal.
 _PLAN_DUE = ExchangeTime(time(9, 30))
 _MOVED = "moved"
+# How long after a session's start a second run says what a first may not have lived to.
+_SAID_FOR = timedelta(hours=15)
 # How many files a refusal names.
 _SHOWN = 5
 
@@ -132,9 +144,29 @@ class _Choice:
     def strategies(self, place: Account) -> tuple[StrategyConfig, ...]:
         return self.source.strategies(self.schedules(place))
 
-    def trades(self, place: Account) -> dict[str, frozenset[str]]:
-        """Each strategy the account would run, with its instruments."""
-        return {one.name: frozenset(map(str, one.instruments)) for one in self.strategies(place)}
+    def limits(self, place: Account) -> dict[str, Constraints]:
+        """The limits of each strategy the account would run, whose names are its instruments."""
+        found = {}
+        for one in self.strategies(place):
+            try:
+                found[one.name] = written_limits(one)
+            except Halt as halt:
+                raise self.said(
+                    halt, f"strategies/{one.name}.toml", "core.written_limits"
+                ) from None
+        return found
+
+    def runs(self, place: Account) -> dict[str, tuple[frozenset[str], tuple[ScheduleTime, ...]]]:
+        """Each strategy the account would run, with its instruments and its decision times."""
+        times = self.schedules(place)
+        return {
+            one.name: (frozenset(map(str, one.instruments)), tuple(times[one.name]))
+            for one in self.strategies(place)
+        }
+
+    def said(self, halt: Halt, path: str, judge: str) -> Halt:
+        """The refusal, with none of a bundle's text in it."""
+        return halt if self.bundle is None else refused_by(path, halt, judge)
 
 
 @dataclass(frozen=True)
@@ -143,7 +175,7 @@ class _Held:
 
     `name` is `None` where the pin's bytes name nothing, and `choice` where what it names cannot
     be read, so what the environment runs is not known. An environment with no pin stored has
-    only ever run the image's strategies.
+    only ever run the image's strategies, until a release reads the pin and halts without one.
     """
 
     name: str | None
@@ -166,6 +198,7 @@ def bundle_set(
     choice = _asked(tools, folder, sha256)
     if held.tag is not None and held.name == choice.name and _published(tools, choice):
         say(f"nothing to do: {environment}'s pin names {_said_of(choice.name)} already")
+        _said_late(tools, places, say)
         return
     if choice.bundle is not None and BUNDLE_READER is None:
         raise Refused(
@@ -174,62 +207,87 @@ def bundle_set(
         )
     by = _caller(tools)
     digest = _release(tools, environment)
+    same = held.name == choice.name
+    if same:
+        # One name is one choice, even where the store lost the bundle that has it.
+        held = replace(held, choice=choice)
     changes = any(_changes(held.choice, choice, place) for place in places)
     crons = [_crons(held.choice, choice, place) for place in places]
-    _checked(tools, places, choice)
-    day = _taken_by(tools, places, changes)
-    if choice.bundle is not None and choice.bundle.reference:
-        say(
-            "the bundle adds rows to data's own files, which this command cannot judge. The data "
-            "worker does as it starts, and halts the session on a row it refuses"
+    _checked(tools, places, choice, same)
+    takes = _taken_by(tools, places, held, changes)
+    if choice.bundle is not None:
+        say(_UNJUDGED)
+    accounts = " and ".join(place.name for place in places)
+    was = _said_of(held.name) if held.name else "what this command cannot read"
+    look = f"After its close, read what {accounts} holds"
+    if held.choice is not None:
+        look += (
+            ". Where that is under a strategy the new choice does not run, move the pin back to "
+            f"{was}"
         )
-    for place, (old, new) in zip(places, crons, strict=True):
-        if old != new:
-            _check_moved(place, old, new, ask, say)
-    was = "a pin that names nothing" if held.name is None else _said_of(held.name)
     say(
         f"{environment} runs {was} now, and will run {_said_of(choice.name)} from the session of "
-        f"{day}, because {why}"
+        f"{takes.day}{'' if same or takes.sure else ', if its start runs again'}, because {why}"
     )
     if ask(f"Type {environment} to go on: ").strip() != environment:
         raise Refused(f"{environment} was not typed, so nothing was written")
-    _checked(tools, places, choice)
-    day = _taken_by(tools, places, changes)
-    if _pin(tools)[0] != digest:
-        raise Refused(
-            f"{environment}'s release moved while this command waited, so nothing was written. "
-            "Run it again"
-        )
-    record = {
-        "format": CHANGE_FORMAT,
-        "digest": digest,
-        "strategies": choice.name,
-        "replaced_strategies": held.name,
-        "at": _utc(tools.now()),
-        "by": by,
-        "why": why,
-    }
+    moved = [
+        (place, *both) for place, both in zip(places, crons, strict=True) if both[0] != both[1]
+    ]
     try:
-        _record(tools, record)
-        _publish(tools, choice)
-        _move(tools, held, choice)
+        with _set_back(moved, was):
+            for place, old, new in moved:
+                _check_moved(place, old, new, ask, say)
+            _checked(tools, places, choice, same)
+            takes = _taken_by(tools, places, held, changes)
+            if _pin(tools)[0] != digest:
+                raise Refused(
+                    f"{environment}'s release moved while this command waited, so nothing was "
+                    "written. Run it again"
+                )
+            record = {
+                "format": CHANGE_FORMAT,
+                "digest": digest,
+                "strategies": choice.name,
+                "replaced_strategies": held.name,
+                "at": _utc(tools.now()),
+                "by": by,
+                "why": why,
+            }
+            _record(tools, record)
+            _publish(tools, choice)
+            _move(tools, held, choice)
         now = _held_name(tools)
     except KeyboardInterrupt:
-        raise Unreachable(f"it was stopped part way. {_AGAIN}") from None
+        raise Unreachable(f"it was stopped once the pin had moved. {_AGAIN}") from None
     if now != choice.name:
         raise Refused(
             f"the pin moved to {_said_of(choice.name)}, and another writer has since moved it to "
             f"{_said_of(now) if now else 'something that names nothing'}"
+            + (". Set the dead-man check for what the pin names now" if moved else "")
         )
-    takes = _taken_by(tools, places, False)
-    if changes and takes != day:
-        accounts = ", ".join(place.name for place in places)
+    after = _taken_by(tools, places, held, False)
+    if changes and after.day != takes.day:
         raise Refused(
-            f"the pin moved, and the plan of {day} was stored while this command ran, so that "
-            f"session may run {was}. After its close, read what {accounts} holds. Where that is "
-            f"under a strategy the new choice does not run, move the pin back to {was}"
+            f"the pin moved, and the plan of {takes.day} was stored while this command ran, so "
+            f"that session may run {was}. {look}"
         )
-    say(f"{environment}'s pin names {_said_of(choice.name)}. The session of {takes} takes it")
+    say(
+        f"{environment}'s pin names {_said_of(choice.name)}. "
+        + (
+            f"The session of {after.day} takes it"
+            if same or after.sure
+            else f"The run of {after.day} may have started and read {was} already, so it "
+            "takes this choice only if its start runs again" + (f". {look}" if changes else "")
+        )
+    )
+
+
+_UNJUDGED = (
+    "this command cannot judge what a worker reads as it starts: the rows a bundle adds to data's "
+    "own files, whether its model starts, and its settings for alpha, portfolio construction, "
+    "costs and execution. A worker halts the session on one it refuses"
+)
 
 
 # What the pin names, and what was asked for
@@ -242,7 +300,7 @@ def _held(tools: Tools) -> _Held:
         tag = tools.store.head(key).etag
         name = _named(tools.store.get(key))
     except BlobMissing:
-        return _Held(IMAGE, None, _Choice())
+        return _Held(IMAGE, None, _Choice()) if BUNDLE_READER is None else _Held(None, None, None)
     except StoreError as error:
         raise _said(error, f"the pin at {key} could not be read") from None
     if name is None or name == IMAGE:
@@ -355,13 +413,21 @@ def _rules(*roots: Path) -> list[str]:
 
 
 def _changes(old: _Choice | None, new: _Choice, place: Account) -> bool:
-    """Whether the account's strategies or their instruments change, or may."""
+    """Whether a session on the old choice could do what the new one must not be moved under.
+
+    It could where the strategies, their instruments or their times change, or where a
+    `max_order_qty` falls, since the old one could still open more than the new could close.
+    """
     if old is None:
         return True
     with _halted("the choice"):
-        trades = new.trades(place)
+        runs, limits = new.runs(place), new.limits(place)
     try:
-        return old.trades(place) != trades
+        return old.runs(place) != runs or any(
+            most > limits[name].max_order_qty[leg]
+            for name, one in old.limits(place).items()
+            for leg, most in one.max_order_qty.items()
+        )
     except Halt:
         return True
 
@@ -372,7 +438,9 @@ def _crons(old: _Choice | None, new: _Choice, place: Account) -> tuple[str | Non
         with _halted("the choice"):
             after = check_cron(new.schedules(place))
     except ValueError as error:
-        raise Refused(f"{place.name}'s dead-man check cannot follow the choice: {error}") from None
+        # The error names the times, which are a bundle's own text.
+        why = f"{error}" if new.bundle is None else "its times fit no one cron expression"
+        raise Refused(f"{place.name}'s dead-man check cannot follow the choice: {why}") from None
     try:
         return None if old is None else check_cron(old.schedules(place)), after
     except (Halt, ValueError):
@@ -392,11 +460,41 @@ def _check_moved(
         raise Refused(f"{_MOVED} was not typed, so nothing was written")
 
 
-def _checked(tools: Tools, places: Sequence[Account], choice: _Choice) -> None:
-    """Refuse a choice an account's caps or journal cannot take."""
+@contextmanager
+def _set_back(moved: Sequence[tuple[Account, str | None, str]], was: str) -> Iterator[None]:
+    """Where the pin may not have moved, say what the dead-man check goes back to.
+
+    The check may have been set whatever was typed, so the prompt is inside this too. An old
+    choice nothing could read has no times to go back to, and no run keeps any under it.
+    """
+    try:
+        try:
+            yield
+        except KeyboardInterrupt:
+            raise Unreachable(f"it was stopped part way. {_AGAIN}") from None
+    except (Refused, Unreachable) as error:
+        checks = " and ".join(
+            f"{place.name}'s dead-man check back to `{old}`" for place, old, _ in moved if old
+        )
+        if not checks:
+            raise
+        raise type(error)(
+            f"{error}. Where the pin still names {was} and the next run will not name the same "
+            f"choice, set {checks} on healthchecks.io"
+        ) from None
+
+
+def _checked(tools: Tools, places: Sequence[Account], choice: _Choice, same: bool) -> None:
+    """Refuse a choice an account's journal or caps cannot take.
+
+    The journals come first, since the owner would move the caps for a choice they still refuse.
+    A choice that changes nothing strands nothing it did not already, so only its caps are read.
+    """
+    for place in places:
+        if not same:
+            _journal(tools, place, choice)
     for place in places:
         _caps(tools, place, choice)
-        _journal(tools, place, choice)
 
 
 def _caps(tools: Tools, place: Account, choice: _Choice) -> None:
@@ -412,14 +510,16 @@ def _caps(tools: Tools, place: Account, choice: _Choice) -> None:
     moves = choice.source.stress_moves
     records = read_records(moves) if isinstance(moves, Path) else moves
     with _halted("the choice"):
-        written = [written_limits(one) for one in choice.strategies(place)]
-    for limits in written:
+        written = choice.limits(place)
+    for limits in written.values():
         try:
             hold_to_record(limits, caps, records)
         except Halt as halt:
+            # Its words can hold a figure of the bundle's own record.
+            why = f": {halt.reason}" if choice.bundle is None else ""
             raise Refused(
                 f"{place.name}'s hard caps do not fit {limits.strategy}, so every decision would "
-                f"halt: {halt.reason}. The caps name a stress record of the strategy by "
+                f"halt{why}. The caps name a stress record of the strategy by "
                 "stress_vintage, stress_through and stress_move, and each of its instruments under "
                 "max_order_qty and max_position. The owner moves them once the present run has "
                 "ended, and then runs this again"
@@ -429,31 +529,46 @@ def _caps(tools: Tools, place: Account, choice: _Choice) -> None:
 def _journal(tools: Tools, place: Account, choice: _Choice) -> None:
     """Refuse a choice that strands a position or an order, or lacks a sample's registration."""
     view = _view(tools.journal(place))
-    holds: dict[str, set[str]] = {}
+    # The least and the most each leg may come to hold, as its live orders fill or do not.
+    least: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
     for strategy, positions in view.book.positions_by_strategy.items():
-        found = {str(instrument) for instrument, qty in positions.items() if qty != 0}
-        if found:
-            holds.setdefault(strategy, set()).update(found)
+        for instrument, qty in positions.items():
+            if qty != 0:
+                least[strategy, str(instrument)] = qty
+    most = least.copy()
     for order in view.live.values():
+        intent = order.intent
         # A contract suite's order carries its own word in place of a strategy, and ends itself.
-        if order.intent.strategy != SUITE:
-            holds.setdefault(order.intent.strategy, set()).add(str(order.intent.instrument))
+        if intent.strategy != SUITE:
+            left = intent.qty - order.filled
+            (most if left > 0 else least)[intent.strategy, str(intent.instrument)] += left
+    # One order closes a leg, so its size is the largest either could need.
+    legs: dict[str, dict[str, Decimal]] = defaultdict(dict)
+    for strategy, leg in least.keys() | most.keys():
+        legs[strategy][leg] = max(abs(least[strategy, leg]), abs(most[strategy, leg]))
     with _halted("the choice"):
-        trades = choice.trades(place)
-    for strategy, instruments in sorted(holds.items()):
+        trades = choice.limits(place)
+    for strategy, sizes in sorted(legs.items()):
+        allowed = trades[strategy].max_order_qty if strategy in trades else {}
         if strategy not in trades:
             lacks = f"does not run {strategy}"
-        elif instruments - trades[strategy]:
+        elif sizes.keys() - allowed.keys():
             lacks = f"drops an instrument of {strategy}"
+        elif any(size > allowed[leg] for leg, size in sizes.items()):
+            lacks = f"sets a max_order_qty of {strategy} below it"
         else:
             continue
         raise Refused(
             f"{place.name} holds a position or a live order of {strategy}, and the choice {lacks}, "
             "so nothing would close it. Move to a choice that still runs it with those "
-            "instruments until it holds nothing"
+            "instruments and sizes until it holds nothing"
         )
+    ended = {end.opened for end in view.sample_ends.values()}
     files = choice.source.registrations
     for seq, sample in view.samples.items():
+        if seq in ended and sample.strategy not in trades:
+            # Its limit has nothing left to judge, so its registration's loss halts nothing.
+            continue
         name = f"{sample.registration}.toml"
         with _halted("the choice"):
             data = files.read(name, "a sample") if files.holds(name) else None
@@ -465,7 +580,15 @@ def _journal(tools: Tools, place: Account, choice: _Choice) -> None:
             )
 
 
-def _taken_by(tools: Tools, places: Sequence[Account], changes: bool) -> date:
+@dataclass(frozen=True)
+class _Takes:
+    """The session that takes the pin, and whether no run of it has started yet."""
+
+    day: date
+    sure: bool = True
+
+
+def _taken_by(tools: Tools, places: Sequence[Account], held: _Held, changes: bool) -> _Takes:
     """The session that takes the pin, or a refusal where one under way must not see it change.
 
     The UTC date stands for the exchange's. The two differ only before 05:00 UTC, when the
@@ -477,22 +600,45 @@ def _taken_by(tools: Tools, places: Sequence[Account], changes: bool) -> date:
     if today is not None and now < today.close:
         if not any(_planned(tools, place, today.day) for place in places):
             starts, due = (to_utc(today.day, one, table) for one in (_RUN_STARTS, _PLAN_DUE))
-            if changes and starts <= now < due:
+            # A run almost always halts on a pin whose choice nothing can read, so none is waited
+            # for. The line at the end asks for a read after the close, for one that did not.
+            if changes and held.choice is not None and starts <= now < due:
                 raise Refused(
                     f"the run of {today.day} is starting and has stored no plan yet, so which "
-                    "choice it read is not known. A change of strategy or instruments waits until "
-                    f"{due:%H:%M} UTC, or for the close where a plan is stored by then"
+                    "choice it read is not known. A change of strategy, instruments or decision "
+                    f"times, or a smaller max_order_qty, waits until {due:%H:%M} UTC, or "
+                    "for the close where a plan is stored by then"
                 )
-            return today.day
+            return _Takes(today.day, now < starts)
         if changes:
             raise Refused(
                 f"the plan of {today.day} is stored, and its strategies can trade until the close "
-                f"at {today.close:%H:%M} UTC. A change of strategy or instruments waits until then"
+                f"at {today.close:%H:%M} UTC. A change of strategy, instruments or decision times, "
+                "or a smaller max_order_qty, waits until then"
             )
     later = [day for day in table.sessions if day > now.date()]
     if not later:
         raise Refused("the session table holds no later session. Tell the owner")
-    return min(later)
+    return _Takes(min(later))
+
+
+def _said_late(tools: Tools, places: Sequence[Account], say: Say) -> None:
+    """What a run that stopped after it moved the pin did not live to say.
+
+    Only the session that began last can have begun on what the pin named before, and nothing
+    here knows when the pin moved, so the line says both and leaves it to the person.
+    """
+    now, table = tools.now(), load_sessions()
+    began = [(at, day) for day in table.sessions if (at := to_utc(day, _RUN_STARTS, table)) <= now]
+    if BUNDLE_READER is None or not began or now - max(began)[0] > _SAID_FOR:
+        return
+    at, day = max(began)
+    accounts = " and ".join(place.name for place in places)
+    say(
+        f"where the pin moved after {at:%H:%M} UTC on {day}, the session of {day} may run what it "
+        f"named before. After its close, read what {accounts} holds, and where the choice does "
+        "not run that strategy, move the pin back"
+    )
 
 
 def _planned(tools: Tools, place: Account, day: date) -> bool:

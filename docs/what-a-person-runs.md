@@ -588,28 +588,34 @@ Give one of three choices.
 - `--folder <path>` builds the bundle of the files in that folder, stores it and names it.
 - `--bundle <sha256>` names a bundle the environment's bucket already holds, which is how an earlier one comes back.
 
-**Today it takes `--image` alone.** No release reads the strategies' pin yet, so a bundle it named would not run. [#954](https://github.com/l3a0/ithildin-runtime/issues/954)'s second pull request makes each release read it.
+**Today it takes `--image` alone.** No release reads the strategies' pin yet, so a bundle it named would not run. [#954](https://github.com/l3a0/ithildin-runtime/issues/954)'s second pull request makes each release read it, and makes paper refuse a bundle that shadow has not run well.
 
 It checks these things first, and writes nothing where one fails.
 
 1. The checkout it runs from holds the same rules and strategy files as the release the environment's image pin names, byte for byte. Where one differs, the line names the commit to run from. Where the release is from before this command, wait until the environment takes one that has it.
-2. This release accepts the bundle. A refusal names the file and the rule, and quotes none of the bundle's text.
-3. Each account's hard caps fit each strategy, its stress record above all. Otherwise every decision would halt. The line names the fields of the caps to move.
-4. No account holds a position or a live order that the choice would leave with nothing to close it, because the choice does not run the strategy or drops the instrument. The line names the strategy alone. Move to a choice that still runs it until it holds nothing.
-5. The choice holds the registration of each sample the account's journal opened, with the bytes it opened on.
-6. No session is using the strategies the choice would change. From the time a session's plan is stored until its close, a change of strategy or instruments waits. So does one between 09:00 and 09:30 New York time while no plan is stored, because the run may have read the old choice already. A new model or setting for the same strategies and instruments passes at any hour.
+2. This release accepts the bundle. A refusal names the file and the rule, and quotes none of the bundle's text. The command cannot judge what a worker reads as it starts. That is the rows the bundle adds to `data`'s files, whether its model starts, and its settings for alpha, portfolio construction, costs and execution. A worker that refuses one halts the session. A bundle whose decision times fit no single cron expression is refused here too, because one dead-man check could not watch them.
+3. Each account's hard caps fit each strategy, its stress record above all. Otherwise every decision would halt. The line names the fields of the caps to move. The journals below are read first, so no caps move for a choice they refuse.
+4. No account holds a position or a live order that the choice would leave with nothing to close it, because the choice does not run the strategy, drops the instrument, or sets a `max_order_qty` below the size held. One order closes a position, and the gate refuses an order over `max_order_qty`. The line names the strategy alone. Move to a choice that still runs it, at that size or more, until it holds nothing.
+5. The choice holds the registration of each sample the account's journal opened, with the bytes it opened on. A sample that has ended needs it only while the choice still runs its strategy.
+6. No session is using the strategies the choice would change. From the time a session's plan is stored until its close, a change of strategy, instruments or decision times waits, and so does a smaller `max_order_qty`, because a later decision on the old choice could open more than the new one can close. So does one between 09:00 and 09:30 New York time while no plan is stored, because the run may have read the old choice already. Where the old choice cannot be read, a run has almost always halted on it, so that half hour does not wait, and the last line asks for a read after the close. A corrected model or any other setting passes at any hour.
+
+A choice that names what the pin names already, such as the image's strategies the first time, skips checks 4 and 5, because it strands nothing new.
 
 Then it asks for up to two answers.
 
-1. **Where the decision times change**, it prints the dead-man check's old and new expressions. Set the new one on healthchecks.io as [Set the dead-man check's schedule](#set-the-dead-man-checks-schedule) says, then type `moved`.
-2. **The environment's name.** It then checks the caps, the journals, the hours and the image pin again, since each can have changed meanwhile.
+1. **The environment's name.**
+2. **`moved`, where the decision times change.** It prints the dead-man check's old and new expressions. Set the new one on healthchecks.io as [Set the dead-man check's schedule](#set-the-dead-man-checks-schedule) says before typing it.
 
-It writes the change record under `release/changes/`, then the bundle, then the pin. The last line says which session takes the choice. Two endings ask for a step.
+It then checks the journals, the caps, the hours and the image pin again, since each can have changed meanwhile. It writes the change record under `release/changes/`, then the bundle, then the pin. The last line says which session takes the choice. Four endings ask for a step.
 
-1. **Exit code 3**, or a Ctrl-C part way. Run the same command again. It finishes the move, or says there is nothing to do.
+1. **Exit code 3**, or a Ctrl-C part way. Run the same command again. It finishes the move, or says there is nothing to do. Once releases read the pin, a line after that one says what to read after the close of a session that had started, because the first run stopped before it could.
 2. **Exit code 1 with "the pin moved, and the plan of `<day>` was stored while this command ran".** That session may run the old choice. After its close, read what each account holds with `ithildin status`. Where it is under a strategy the new choice does not run, move the pin back to the old choice.
+3. **Exit code 0 with "takes this choice only if its start runs again".** The day's run may have started, and it stored no plan, so it may have read the old choice. Where it halted, run `sudo systemctl start ithildin-stop.service` on the VM and then `sudo systemctl start ithildin-start.service`, because the start leaves a run alone while any of its units is up. Where the strategies changed, the line also says to read what each account holds after the close.
+4. **A line that names an expression to set the dead-man check back to.** The command stopped after it asked for `moved`, so the check may watch the new times while the pin still names the old choice. Run the command again to finish the move, or set the check back.
 
-Only the owner runs it, on shadow and paper, because a bundle holds code and only its pin says which code runs. Give a reason that says nothing of a private strategy beyond its neutral id, such as `s01`, since a person may quote the record.
+A later release can refuse a bundle the pin already names. The next session then halts and pages. Move the pin to `--image`, or to a corrected bundle with `--folder`.
+
+Only the owner runs it, on shadow and paper, because a bundle holds code and only its pin says which code runs. Give a reason that says nothing of a private strategy beyond its neutral id, such as `s01`. The change record holds the account's id and the time of the move, so quote none of it in public. The dead-man check's expressions give a bundle's decision times, so quote neither of those.
 
 ##### Hold promotion to paper
 
@@ -707,7 +713,7 @@ This closes an opening that stopped after `opened.json` and was not finished bef
 
 #### What a command outside the stop group asks of a person
 
-Every writing command outside the stop group does these things, apart from the eight that act on no live account. The two `sample` commands act on paper alone, so they take `--registration` in place of `--account`, and `sample open` takes no `--reason`, because the registration the owner merged gives it. `account open` opens a shadow or paper account and takes no `--reason`, `drill record` takes `--note` in place of it, and `promotion pause` and `promotion resume` act on paper's promotion rather than on an account, so they take no `--account`, and `promotion resume` takes no `--reason`. `pin set` and `pin unblock` act on an environment, so they take `--environment` in place of `--account`, `pin unblock` takes no `--reason`, and `pin set` makes the person type the environment's name on shadow and paper too. `restart off` and `restart on` write a parameter rather than journal an entry. `restart off` takes a reason of its own when none is given, so a switch is never held back by a missing word, and neither prints a plan or asks to confirm before it writes.
+Every writing command outside the stop group does these things, apart from the nine that act on no live account. The two `sample` commands act on paper alone, so they take `--registration` in place of `--account`, and `sample open` takes no `--reason`, because the registration the owner merged gives it. `account open` opens a shadow or paper account and takes no `--reason`, `drill record` takes `--note` in place of it, and `promotion pause` and `promotion resume` act on paper's promotion rather than on an account, so they take no `--account`, and `promotion resume` takes no `--reason`. `pin set` and `pin unblock` act on an environment, so they take `--environment` in place of `--account`, `pin unblock` takes no `--reason`, and `pin set` makes the person type the environment's name on shadow and paper too. `bundle set` acts on an environment as well, takes `--environment` and `--reason`, and makes the person type its name. `restart off` and `restart on` write a parameter rather than journal an entry. `restart off` takes a reason of its own when none is given, so a switch is never held back by a missing word, and neither prints a plan or asks to confirm before it writes.
 
 - They take a required `--reason`.
 - They print what they will do and to which account.
@@ -2008,7 +2014,7 @@ Paper's comparison needs the same reads, and so does its daily report, because t
 
 The strategies' pin says whether an environment runs the image's strategies or a bundle's. Its bucket has to refuse everyone but the owner a write to it, its VM has to be able to read it, and the pin has to be stored before a release reads it. A release that reads a missing pin halts every decision.
 
-Take these steps once, after the merge of the pull request that adds this section, shadow first, while no drill runs on the environment. The drift check compares `main` with each account every 15 minutes, so expect it to page once on shadow and once on paper between the merge and the applies. No release reads the pin or uses the grant yet, so nothing else changes meanwhile.
+Take these steps once, after the merge of the pull request that adds this section, shadow first, while no drill runs on the environment. The drift check compares `main` with each account every 15 minutes, so expect it to page once on shadow and once on paper between the merge and the applies, as [When the drift check finds a difference](#when-the-drift-check-finds-a-difference) says. A second difference sends no new page while the alarm is set. So take steps 1 to 3 soon after the merge, and read each drift run's report until the alarm reads `OK`. No release reads the pin or uses the grant yet, so nothing else changes meanwhile.
 
 1. **Apply shadow's bucket.** In a checkout of `main`, in a tab holding shadow's keys, take steps 1 to 5 of [Check a plan before an apply](#check-a-plan-before-an-apply) on `infra/shadow/bucket`, with `-var-file=$HOME/.config/ithildin-runtime/shadow-bucket.tfvars` on the plan. Without that file it removes all of paper's promotion reads. Expect the bucket's policy alone to change.
    - It gains `RefuseStrategyPinAndBundleWrites`, which refuses all but the owner a write or a delete of the pin and the bundles.

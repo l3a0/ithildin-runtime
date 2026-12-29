@@ -384,6 +384,20 @@ run "an_empty_list_of_caps_writers_refuses_everyone" {
     }]
     error_message = "An empty list of caps writers does not refuse every principal."
   }
+
+  assert {
+    condition = [for s in jsondecode(aws_s3_bucket_policy.this.policy).Statement : s if s.Sid == "RefuseStrategyPinAndBundleWrites"] == [{
+      Sid       = "RefuseStrategyPinAndBundleWrites"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = ["s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion"]
+      Resource = [
+        "arn:aws:s3:::example-runtime/release/bundle.json",
+        "arn:aws:s3:::example-runtime/release/bundles/*",
+      ]
+    }]
+    error_message = "An empty list of caps writers does not refuse every principal the strategies' pin and the bundles."
+  }
 }
 
 run "only_the_listed_writers_may_write_or_delete_the_strategies_pin_and_the_bundles" {
