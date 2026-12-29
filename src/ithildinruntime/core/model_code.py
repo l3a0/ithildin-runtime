@@ -37,10 +37,9 @@ These mistakes pass here, so whoever reviews a bundle looks for them.
 2. A value set on something the model imported from outside the bundle, such as an attribute
    of a class, is still there at the next decision. A model keeps its own values on `self`,
    which is made again each time.
-3. `astimezone` and `timestamp` read a time that carries no zone in the machine's, and so does
-   `fromtimestamp` where it is given none, so a machine set to another zone gives another
-   answer. A model gives every time its zone as it makes it, and uses no `date.fromtimestamp`,
-   which takes none.
+3. Python can fall back on the machine's time zone where a time or a conversion names none, so
+   a machine set to another zone can give another answer. A model gives every time its zone as it
+   makes it, and names the zone in each conversion.
 
 **This holds an honest mistake, not an attack.** Whoever writes a bundle's model can move the
 account's orders with it, so the owner's approval of the bundle is what guards the code. A
