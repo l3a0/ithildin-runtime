@@ -117,7 +117,7 @@ class LegSeries:
 
 @dataclass(frozen=True)
 class KnownSplit:
-    """A split row of data/splits.csv known when a record was measured, by its key and ratio."""
+    """A split row held when a record was measured, by its key and ratio."""
 
     instrument: InstrumentId
     first_session: date
@@ -157,8 +157,9 @@ class StressRecord:
     manifest: str
     measured_on: date
     withdrawn: str | None = None
-    # The SHA-256 of data/splits.csv as the measure read it, and every split row of its
-    # instruments that file held. A record measured before the file existed holds neither.
+    # The SHA-256 of data/splits.csv as the measure read it, or the one `data.splits.with_added`
+    # gives of that file and a bundle's, and every split row of its instruments they held. A
+    # record measured before the tracked file existed holds neither.
     splits: str | None = None
     split_rows: tuple[KnownSplit, ...] = ()
 
