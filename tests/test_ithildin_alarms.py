@@ -86,7 +86,8 @@ CLOSING = (
     'Friday for a Monday> 00:00", or earlier '
     "where the forwarder was down longer. Lines not copied yet, the shipper's own alarms and "
     "withheld runs are read in the VM's journal, as docs/what-a-person-runs.md's "
-    "`#### Where an alarm's reason is read` says"
+    "`#### Where an alarm's reason is read` says. Lines the group refused wait in the "
+    "environment's bucket and are listed once it takes them"
 )
 
 

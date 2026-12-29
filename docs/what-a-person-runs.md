@@ -706,7 +706,7 @@ Every sentence of these pages that says what an alarm names or says, such as the
 
 On the laptop, `uv run --locked --extra ithildin ithildin alarm explain --since "<YYYY-MM-DD HH:MM>"` lists the lines of items 2 and 3 for every account, with no sign-in to the VM. A page holds no time, so `--since` is the time the phone shows for it, converted to UTC, and the read starts 5 minutes before it. A page can reach the phone long after its line, because the forwarder pages a backlog once it restarts and a page written outside a session once the next one starts. So where the reason is not listed, run it again with `--since "<YYYY-MM-DD of the weekday before the page in UTC, Friday for a Monday> 00:00"`, which for a page on a Monday is the Friday before, and earlier where the forwarder was down longer. Midnight UTC falls before that weekday's 09:00 New York start, so no time zone needs converting. Give the VM's `journalctl` below an earlier time the same way. It reads `/ithildin/<environment>/host`, where the shipper writes each line at its next pass and the group keeps it 30 days, as [The commands that read](#the-commands-that-read) says.
 
-The shipper's own alarms, whose row names the shipper's lines first, are about the shipper, so read them in the VM's journal with the command their page names. The shipper copies its own lines too, but while the store refuses they wait in the bucket, so the alarm that says the store refuses reaches the group late, and the laptop's listing is no place to wait for it. Where any other line is not there yet, or is older than 30 days, or the shipper is down, or a run of it was withheld as shaped like a credential, read the VM's own journal too. On the VM, `sudo journalctl -u 'ithildin-*' --since "<YYYY-MM-DD HH:MM> UTC" --output short-iso | grep -E ' (ALARM|MONITORING) '` lists the same lines from the page's time.
+The shipper's own alarms, whose row names the shipper's lines first, are about the shipper, so read them in the VM's journal with the command their page names. The shipper copies its own lines too, but while the store refuses they wait in the bucket, so the alarm that says the store refuses reaches the group late, and the laptop's listing is no place to wait for it. A line a replaced VM saved in the bucket is in neither place, and the listing holds it once the group takes it. Where any other line is not there yet, or is older than 30 days, or the shipper is down, or a run of it was withheld as shaped like a credential, read the VM's own journal too. On the VM, `sudo journalctl -u 'ithildin-*' --since "<YYYY-MM-DD HH:MM> UTC" --output short-iso | grep -E ' (ALARM|MONITORING) '` lists the same lines from the page's time.
 
 The price is that a page no longer says which leg to cancel or which key failed. A person reads that on the laptop, or on the VM, before the step the page gives.
 
@@ -1009,19 +1009,19 @@ To stop the shipper at once, as when a line carries a credential the withholding
 
 1. Open a Session Manager session on the VM as [Work on shadow's VM](#work-on-shadows-vm) says, and run `sudo touch /var/lib/ithildin/shipper.stop`. The shipper's unit names this file, so no start passes until a person removes it, the morning start's and a reboot's included.
 2. Run `sudo systemctl kill --signal=SIGKILL ithildin-shipper.service; sudo systemctl stop ithildin-shipper.service`. It ends the shipper with no further write and cancels the restart systemd would make on its own 30 seconds later. A plain `systemctl stop` alone would write for minutes first. The kill pages "ithildin-shipper.service failed and restarts", which is expected, unless the shipper paged a restart within the hour.
-3. Tell the owner the unit, boot id and `cursor` of each line that may carry the credential, in every unit that may have written it, never its text, so the credential reaches no chat, ticket or shell history. The owner runs steps 4 and 5 for each such line. Step 6 restarts the shipper once, and the owner runs its search for each line's cursor. The stored event where a line was found carries all three, as its stream's name and its `cursor` field. On the VM, `sudo journalctl -u <unit> -o json --output-fields=_SYSTEMD_UNIT --since <time> --until <time>` around a line's time prints each entry's cursor and boot id with no message text.
-4. The owner deletes each stream of that unit that may hold the credential. The owner lists them with `aws logs describe-log-streams --log-group-name /ithildin/<e>/host --log-stream-name-prefix <unit>/ --profile ithildin-<e>`, and deletes each with `aws logs delete-log-stream --log-group-name /ithildin/<e>/host --log-stream-name <unit>/<boot id> --profile ithildin-<e>`, which only the owner's role may do.
-5. The owner deletes each batch saved in the environment's bucket that holds the line, whether or not it was sent. The bucket keeps an earlier version of a sent batch for a day or two, so the first command reads every version. It prints the name and version of each one that holds the cursor and never the line, and the second deletes one. Only the owner's role may do either.
+3. Tell the owner the unit, boot id and `cursor` of each line that may carry the credential, in every unit that may have written it, never its text, so the credential reaches no chat, ticket or shell history. The owner runs steps 4 and 5 for each such line, in that order, because a new VM's shipper sends each saved batch to the log store. Step 6 restarts the shipper once, and the owner runs its search for each line's cursor. The stored event where a line was found carries all three, as its stream's name and its `cursor` field. On the VM, `sudo journalctl -u <unit> -o json --output-fields=_SYSTEMD_UNIT --since <time> --until <time>` around a line's time prints each entry's cursor and boot id with no message text.
+4. The owner deletes each batch saved in the environment's bucket that holds the line, whether or not it was sent. The bucket keeps an earlier version of a sent batch for a day or two, so the first command reads every version. It prints the name and version of each one that holds the cursor and never the line, and the second deletes one. Only the owner's role may do either.
 
    ```bash
    aws s3api list-object-versions --bucket ithildin-runtime-<e> --prefix heartbeats/<e>/shipper/ --query 'Versions[?Size>`0`].[Key,VersionId]' --output text --profile ithildin-<e> | while read -r key version; do aws s3api get-object --bucket ithildin-runtime-<e> --key "$key" --version-id "$version" --profile ithildin-<e> /dev/stdout </dev/null | grep -qF '<cursor>' && echo "$key $version"; done
    aws s3api delete-object --bucket ithildin-runtime-<e> --key <key> --version-id <version> --profile ithildin-<e>
    ```
 
-   Run it before step 6, because the shipper sends a saved batch to the log store as it was saved, with no second withholding.
+   The shipper sends a saved batch as it was saved, with no second withholding, so finish this step before step 6. A batch holds every unit's lines of its minute. So deleting one that was not sent leaves its other lines in that VM's journal alone, for up to seven days. A `Broken pipe` error from the first command is harmless, because the search stops at its first match.
+5. The owner deletes each stream of that unit that may hold the credential. The owner lists them with `aws logs describe-log-streams --log-group-name /ithildin/<e>/host --log-stream-name-prefix <unit>/ --profile ithildin-<e>`, and deletes each with `aws logs delete-log-stream --log-group-name /ithildin/<e>/host --log-stream-name <unit>/<boot id> --profile ithildin-<e>`, which only the owner's role may do.
 6. The fix teaches the withholding the leaked form, so the shipper withholds every copy it ships after it starts again, since it resumes from its saved place and ships each line since. Once the fix is on the VM, run `sudo rm /var/lib/ithildin/shipper.stop` and `sudo systemctl start ithildin-shipper.service`. Once the lag has caught up, the owner searches the unit's streams for any copy of the line that came back with `aws logs filter-log-events --log-group-name /ithildin/<e>/host --log-stream-name-prefix <unit>/ --filter-pattern '"<cursor>"' --query 'events[].logStreamName' --output text --profile ithildin-<e>`. It prints only stream names, never the line, and the owner deletes each stream it prints, withheld or not, because a copy can hold a withheld part beside a whole credential. It usually prints nothing, because the shipper's saved place lies past a line it had already shipped.
 
-A new VM starts with no stop file, so repeat the steps there if its unit may write the credential before the fix. The host's own journal keeps the line until journald's size or age bound removes it, readable by root and the shipper's group only. [The log store's drills](halts-and-drills.md) list the drill of these steps.
+A new VM starts with no stop file and sends what an older one saved. So take steps 1 and 2 on a VM that starts before step 4 is done, whatever its units write, and repeat all the steps on one whose unit may write the credential before the fix. Step 6's search finds a copy a new VM sent in between. The host's own journal keeps the line until journald's size or age bound removes it, readable by root and the shipper's group only. [The log store's drills](halts-and-drills.md) list the drill of these steps.
 
 #### Say who may clear a halt on the account
 
@@ -1601,7 +1601,7 @@ Each component runs as its own process, from a command that `pyproject.toml` ins
 | `ithildin-monitoring` | Starts the time servers, waits for the day's plan, pages each decision's stored halts and flags once, and each target a limit cut below what its strategy holds once a session for each set of limits and depth, pings the dead-man check after each decision and at each ping-only entry of the plan, watches the clock, the supervisor's heartbeat and the VM's memory and CPU between decisions, and pages the load the release fixes |
 | `ithildin-forwarder` | Reads the host's journal from where it left off and pages each alarm line a runtime unit writes to the environment's push topic, one page per cause. One runs per host, and a journal that ends stops it with an error, so its unit restarts it |
 | `ithildin-release-replay` | On paper alone, replays an open sample's sessions under paper's newest release for one try of a night, as [A new release over an open sample, on paper](architecture/06-runtime.md#a-new-release-over-an-open-sample-on-paper) says. It does nothing outside 17:45 to 08:40 New York time. A timer starts it, outside the run, and a try that ends with 1 is tried again at the next quarter hour |
-| `ithildin_provision.py ship` | Reads the host's journal after its own cursor and writes each platform unit's lines to the environment's log group. It runs from the host's own script rather than a command `pyproject.toml` installs, from boot to shutdown and outside the run, on a VM on AWS alone, as [Turn the log store on](#turn-the-log-store-on) says |
+| `ithildin_provision.py ship` | Reads the host's journal after its own cursor and writes each platform unit's lines to the environment's log group, and saves the lines that group refuses in the environment's bucket until it takes them. It runs from the host's own script rather than a command `pyproject.toml` installs, from boot to shutdown and outside the run, on a VM on AWS alone, as [Turn the log store on](#turn-the-log-store-on) says |
 
 #### What a command reads
 
@@ -5171,7 +5171,7 @@ A second attempt waits an hour after the last `shipper.load` alarm in the shippe
 The shipper pages once a line has waited an hour for the log store. While the store refuses, the shipper saves the waiting lines in paper's bucket, and the shipper on any later VM sends them. So the drill shows two things in about an hour, and neither needs one VM to live through it.
 
 1. **The page.** A batch is planted in the bucket whose name says its line is already 30 minutes old, for a stream the log store always refuses, because [a stream's name cannot hold a colon](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_CreateLogStream.html). The shipper on whichever VM runs then pages it about 30 minutes later.
-2. **The saved lines.** For 10 minutes a line in the VM's `/etc/hosts` file sends the log store's address to the VM itself, where nothing answers. The shipper saves its lines in the bucket, and sends them once the address works again. A timer on the VM removes the line, whether or not anyone is there.
+2. **The saved lines.** For 10 minutes a line in the VM's `/etc/hosts` file sends the log store's address to the VM itself, where nothing answers. The shipper saves its lines in the bucket, and sends them once the address works again. A timer on the VM removes the line, whether or not anyone is there. A reboot drops the timer and keeps the line, so after one run the first command of step 3's second block.
 
 **Table:** The lag drill's times, counted from the plant
 
@@ -5185,7 +5185,7 @@ The shipper pages once a line has waited an hour for the log store. While the st
 
 `ithildin alarm explain` lacks the lines of those 10 minutes until the shipper sends them. Read any alarm's reason on the VM meanwhile, as [Where an alarm's reason is read](#where-an-alarms-reason-is-read) says.
 
-1. **Check the shipper reads the bucket.** In the report that [Before the shipper's drills](#before-the-shippers-drills) reads, expect `lag 0%`, and `0 batches there unsent, 0 objects of another name` at its end. Where the report ends with a refusal of a list, paper's role or bucket lacks the grant, so do not start.
+1. **Check the shipper reads the bucket.** In the report that [Before the shipper's drills](#before-the-shippers-drills) reads, expect `lag 0%`, and `0 batches there unsent, 0 objects that are no batch` at its end. Where the report ends with a refusal of a list, paper's role or bucket lacks the grant, so do not start.
 2. **Plant the batch**, on the laptop. Keep the name the first line prints, because the last step deletes it by that name.
 
    ```bash
@@ -5199,14 +5199,13 @@ The shipper pages once a line has waited an hour for the log store. While the st
    sudo journalctl -u ithildin-shipper.service --since -5min -o cat | grep 'were not sent'
    ```
 
-3. **Start the timer, then stop the address**, on the VM, and write one line from a unit the shipper ships. Expect `Running timer as unit: drill-shipper-behind.timer`.
+3. **Start the timer, then stop the address**, on the VM, and write one line from a unit the shipper ships. Expect `Running timer as unit: drill-shipper-behind.timer`, and note the time, which the drill's line holds.
 
    ```bash
-   sudo systemd-run --on-calendar="$(date -u -d '+10 minutes' '+%F %T UTC')" --unit drill-shipper-behind /usr/bin/sed -i /drill-shipper-behind/d /etc/hosts && echo '127.0.0.1 logs.us-east-1.amazonaws.com # drill-shipper-behind' | sudo tee -a /etc/hosts
-   sudo systemd-run --unit=ithildin-drill-saved.service echo 'a line written while the log store did not answer'
+   sudo systemd-run --on-calendar="$(date -u -d '+10 minutes' '+%F %T UTC')" --unit drill-shipper-behind /usr/bin/sed -i /drill-shipper-behind/d /etc/hosts && echo '127.0.0.1 logs.us-east-1.amazonaws.com # drill-shipper-behind' | sudo tee -a /etc/hosts && sudo systemd-run --unit=ithildin-drill-saved.service echo "a line written at $(date -u +%T) while the log store did not answer"
    ```
 
-   Where `systemd-run` says the timer's unit is already loaded, an earlier run on this boot left it, and the first line changed nothing. Clear it, and run this step again.
+   Where `systemd-run` says the timer's unit is already loaded, an earlier run on this boot left it, and the command changed nothing. Clear it, and run this step again.
 
    ```bash
    sudo sed -i /drill-shipper-behind/d /etc/hosts
@@ -5222,14 +5221,14 @@ The shipper pages once a line has waited an hour for the log store. While the st
 
    Where neither comes, bring the address back with the first line of step 3's clearing commands, and find out why it still worked. Where the refusal comes and no save does, the drill has failed.
 
-5. **Expect the shipper to send what it saved**, within 3 minutes of the timer. Expect the first command to print 0, a line `sent <count> lines of <name>, and kept 0` for each batch step 4 named, and a newest report whose end reads `1 batches there unsent`, which is the planted one.
+5. **Expect the shipper to send what it saved**, within 3 minutes of the timer. Expect the first command to print 0, a line `sent <count> lines of <name>, and kept 0` for each batch step 4 named, and a newest report whose end reads `1 batches there unsent`, which is the planted one. Where the first command prints 1, the timer is gone, so run the first command of step 3's second block.
 
    ```bash
    grep -c drill-shipper-behind /etc/hosts
    sudo journalctl -u ithildin-shipper.service --since -5min -o cat | grep -E ': sent |: fill '
    ```
 
-   Then, on the laptop, expect every batch step 4 named to have a size of 0, the planted one alone to have more, and the drill's line to be in the log store.
+   Then, on the laptop, expect every batch step 4 named to have a size of 0, the planted one alone to have more, and the drill's line, with the time of step 3, to be in the log store.
 
    ```bash
    aws s3 ls s3://ithildin-runtime-paper/heartbeats/paper/shipper/ --profile ithildin-paper --region us-east-1

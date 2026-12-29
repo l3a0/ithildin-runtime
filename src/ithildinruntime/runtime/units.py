@@ -244,12 +244,15 @@ JOURNAL_SETTINGS: Mapping[str, str] = {
 # It says so after writing, after saving in the bucket, after sending what was saved, and
 # after its report. The longest stretch is the first: five seconds of reading, 30 of writing,
 # and the call under way then, which for a stream made again is four calls, each tried three
-# times with its pauses, 200 seconds.
+# times with its pauses, 200 seconds. Both counts take one address a try. Python waits out the
+# time limit at each address a name gives, and AWS gives eight, so a store whose packets are
+# dropped takes longer: 260 seconds a call, after which the pass writes no more.
 SHIPPER_WATCHDOG = 300
 # How long its stop may take before systemd kills it: that stretch and the report's read of
 # the journal's newest line, 10 seconds, since a shipper told to stop starts no save and no
 # send, then 20 seconds of draining, one write bounded as a pass's is, 230, and one save, 30
-# and a call under way of 50. That is 575 seconds.
+# and a call under way of 50. That is 575 seconds. Where packets to both stores are dropped, the
+# stop is killed first, which loses no line that either store would have taken.
 SHIPPER_STOP = 600
 # How long the reader of ended VMs may go without telling systemd it is alive: past its 20-second
 # wait and one pass's longest, four reads of the metadata service and one call to AWS tried three

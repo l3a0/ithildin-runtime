@@ -10,6 +10,7 @@ botocore's own signer, and the files it writes to what runtime/settings.py reads
 from __future__ import annotations
 
 import datetime as dt
+import http.client
 import importlib.util
 import json
 import os
@@ -418,9 +419,10 @@ def test_a_write_names_the_object_it_may_replace_and_a_checksum() -> None:
 
     made = provision.Aws("us-east-1", OWN, opener=opener, pause=lambda _: None)
     answers = [(200, b""), (412, b""), (200, b"")]
-    assert made.put_object("b", "k", b"body", over=None)
-    assert not made.put_object("b", "k", b"body", over=None)
-    assert made.put_object("b", "k", b"", over='"tag"')
+    # A 412 is a key left as it was, which no caller treats as a failure.
+    made.put_object("b", "k", b"body", over=None)
+    made.put_object("b", "k", b"body", over=None)
+    made.put_object("b", "k", b"", over='"tag"')
     new, _, over = ({k.lower(): v for k, v in r.header_items()} for r in sent)
     assert new["if-none-match"] == "*" and "if-match" not in new
     assert over["if-match"] == '"tag"' and "if-none-match" not in over
@@ -429,6 +431,15 @@ def test_a_write_names_the_object_it_may_replace_and_a_checksum() -> None:
     # Each is signed, so S3 refuses a request whose condition or body changed on the way.
     for name in ("if-none-match", "x-amz-checksum-sha256"):
         assert name in new["authorization"].split("SignedHeaders=")[1]
+
+
+def test_an_answer_cut_short_partway_is_no_answer() -> None:
+    def opener(request, timeout):
+        raise http.client.IncompleteRead(b"half")
+
+    made = provision.Aws("us-east-1", OWN, opener=opener, pause=lambda _: None)
+    with pytest.raises(provision.NoAnswer):
+        made.get_object("b", "k")
 
 
 @pytest.mark.parametrize(("tries", "calls"), [(3, 3), (1, 1)])
