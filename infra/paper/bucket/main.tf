@@ -43,8 +43,13 @@ locals {
   runtime_roles = [for c in ["supervisor", "data", "alpha", "cost", "risk", "portfolio", "execution", "monitoring"] :
     "${local.role}/ithildin-paper-${c}"
   ]
-  vm_role    = "${local.role}/ithildin-paper-vm"
-  apply_role = "${local.role}/ithildin-paper-apply"
+  # The log shipper is to save the log lines its log store refuses under its own prefix, as
+  # #972 builds. It is no runtime principal below, whose writes must carry If-None-Match,
+  # because it writes an empty object over a batch it has sent. Its own grant reaches that
+  # prefix alone, and no delete.
+  shipper_role = "${local.role}/ithildin-paper-shipper"
+  vm_role      = "${local.role}/ithildin-paper-vm"
+  apply_role   = "${local.role}/ithildin-paper-apply"
   # infra/paper/bootstrap creates the VM change role and the promotion role.
   vm_change_role = "${local.role}/ithildin-paper-vm-change"
   promotion_role = "${local.role}/ithildin-paper-promotion"
@@ -56,12 +61,15 @@ module "bucket" {
   # The bucket runtime/deployment.py's row for paper names once paper runs.
   name = "ithildin-runtime-paper"
 
-  # Environment rule 5: that environment's own runtime, VM change, promotion and apply roles,
-  # and the owner's. Paper has no deploy role, since only the promotion job writes its pin.
-  # The apply and VM change roles hold no grant on the bucket.
+  # Environment rule 5: that environment's own runtime, log shipper, VM change, promotion and
+  # apply roles, and the owner's. Paper has no deploy role, since only the promotion job writes
+  # its pin. The apply and VM change roles hold no grant on the bucket.
   allowed_principal_arns = concat(
     local.runtime_roles,
-    [local.vm_role, local.apply_role, local.vm_change_role, local.promotion_role, local.owner_role],
+    [
+      local.shipper_role, local.vm_role, local.apply_role, local.vm_change_role,
+      local.promotion_role, local.owner_role,
+    ],
   )
   runtime_principal_arns      = local.runtime_roles
   settings_principal_arns     = [local.owner_role]
@@ -78,7 +86,8 @@ module "bucket" {
 
   # A runtime bucket's lifecycle may do only these three, as design.md's "Rule 1: Object
   # Lock and the lifecycle rules" says: expire heartbeats, expire the noncurrent versions
-  # of leases, and abort an unfinished upload.
+  # of leases, and abort an unfinished upload. The 7 days also hold the log lines the shipper
+  # saves under heartbeats/, so they never drop below the days the host's journal keeps a line.
   lifecycle_rules = [
     {
       id                     = "expire-heartbeats"
