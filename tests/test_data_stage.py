@@ -1324,11 +1324,16 @@ def test_the_handler_reads_a_bundle_s_added_rows_and_halts_each_decision_on_a_ba
         measured=False,
         added=added,
     )
-    result = handler(Item(close(LAST), "data"), Reports())
     if bad:
-        assert result.halt is not None and SECRET not in result.halt.reason
-        assert "the bundle's reference/splits.csv is refused at line 2" in result.halt.reason
+        # Every decision, and not the first alone, since the handler is built once.
+        for _ in range(2):
+            with pytest.raises(Halt) as halted:
+                handler(Item(close(LAST), "data"), Reports())
+            reason = halted.value.reason
+            assert "the bundle's reference/splits.csv is refused at line 2" in reason
+            assert SECRET not in reason
         return
+    result = handler(Item(close(LAST), "data"), Reports())
     stored = decode_output((tmp_path / "store" / result.outputs[0].key).read_bytes(), Snapshot)
     (snapshot,) = stored.entries
     assert snapshot.splits.sha256 == load_reference(added, load_sessions()).splits.sha256
