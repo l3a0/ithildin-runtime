@@ -1247,7 +1247,9 @@ resource "aws_iam_role_policy" "vm" {
       local.list_the_bucket,
       {
         # The pin check: the pin, the records that admit a digest, the block records that
-        # refuse one, and the day's plan, whose release a VM that boots mid-session runs.
+        # refuse one, the strategies' pin and the bundles it can name, and the day's plan, whose
+        # release and strategies a VM that boots mid-session runs. No worker's role reads a
+        # bundle, since the host hands each worker the bytes.
         Sid    = "ReadThePinItsRecordsAndEachRunsPlan"
         Effect = "Allow"
         Action = ["s3:GetObject"]
@@ -1256,6 +1258,8 @@ resource "aws_iam_role_policy" "vm" {
           "${local.bucket}/release/deploys/*",
           "${local.bucket}/release/promotions/*",
           "${local.bucket}/release/blocked/*",
+          "${local.bucket}/release/bundle.json",
+          "${local.bucket}/release/bundles/*",
           "${local.runs}/*/plan.json",
         ]
       },

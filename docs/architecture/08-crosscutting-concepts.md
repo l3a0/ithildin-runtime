@@ -517,7 +517,7 @@ A body that cannot be stored halts, and is held as a capture under [Rule 1: a wr
 2. The heartbeat check's cron expression.
 3. The session-ready check's due time, which EventBridge Scheduler reads.
 
-A rule written in UTC would move by an hour against the close each time the clocks change. So each is written as the exchange's local time, and one calendar function in `core` turns it into a UTC instant for each session. Each of the three also reads its own time zone data, so `tests/test_schedules.py` holds each to that function across a clock change and a half day. `runtime/deployment.py` pins all three.
+A rule written in UTC would move by an hour against the close each time the clocks change. So each is written as the exchange's local time, and one calendar function in `core` turns it into a UTC instant for each session. Each of the three also reads its own time zone data, so `tests/test_schedules.py` holds each to that function across a clock change and a half day. `runtime/deployment.py` pins all three, and takes each strategy's decision times from `IMAGE_SCHEDULES` in `core/accounts.py`.
 
 **The calendar function takes the trading sessions as data.** `core` imports no calendar library, because the usual one, `exchange_calendars` 4.13.2, would pull pandas and numpy into every worker. The table of sessions and their closes is a committed data file, checked by its SHA-256, which a script regenerates from `exchange_calendars` at a pinned version. An early close is the case that matters: on 2026-11-27 the close is 18:00 UTC, three hours before a normal day's, so close−20 falls at 17:40 UTC that day and at 20:40 UTC on 2026-11-30.
 
@@ -972,6 +972,7 @@ A create-only write that S3 refuses, whose stored SHA-256 differs from the write
 | A heartbeat | `heartbeats/<deployment>/<writer>/<UTC time>.json` |
 | A restart record | `restarts/<deployment>/<run>/<worker>/<boot>/<count>.json`, with the count padded to six digits |
 | The release pin, deploy records, block records, promotion records and pin changes | `release/pin.json`, `release/deploys/<digest>.json`, `release/blocked/<digest>.json`, `release/promotions/<digest>.json`, `release/changes/<UTC time>.json`. A block names the `digest` blocked, the one that `replaced_by` it, and `at`, `by` and `why`. A pin change is written before the pin and names the `digest` a person asked the pin to move to, the one it `replaced`, the same three, and in `replay_owed` each registered sample that was open, which the digest owes a replay |
+| The strategies' pin and the strategy bundles | `release/bundle.json` holds one field, `strategies`, which is `image` or a bundle's SHA-256. `release/bundles/<sha256>` is a bundle, written once. A change of this pin is recorded under `release/changes/` too, as the `digest` running then, the new `strategies`, the `replaced_strategies`, and `at`, `by` and `why`. `ithildin bundle set` writes all three, and nothing reads the pin until [#954](https://github.com/l3a0/ithildin-runtime/issues/954)'s second pull request |
 | A registered sample's two records | `accounts/<account>/samples/<registration>/opened.json`, `accounts/<account>/samples/<registration>/ended.json` |
 | A drill's record, which `ithildin drill record` writes create-only, one for each run of a drill | `drills/<drill>/<UTC time>.json` |
 

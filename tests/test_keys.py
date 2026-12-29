@@ -181,6 +181,8 @@ ROWS = [
         "restarts/paper/2026-11-02/data/boot7/000012.json",
     ),
     (core.release_pin_key(), "release/pin.json"),
+    (core.bundle_pin_key(), "release/bundle.json"),
+    (core.bundle_key(SHA), f"release/bundles/{SHA}"),
     (core.deploy_record_key(f"sha256:{SHA}"), f"release/deploys/sha256:{SHA}.json"),
     (core.blocked_record_key(f"sha256:{SHA}"), f"release/blocked/sha256:{SHA}.json"),
     (core.promotion_record_key(f"sha256:{SHA}"), f"release/promotions/sha256:{SHA}.json"),

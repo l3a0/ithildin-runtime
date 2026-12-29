@@ -1128,6 +1128,7 @@ FORMATS = {
     "portfolio/stage.py _FORMAT": 1,
     "risk/stage.py _FORMAT": 1,
     "runtime/held_out_load.py FORMAT": 1,
+    "runtime/ithildin/bundles.py CHANGE_FORMAT": 1,
     "runtime/ithildin/pauses.py PAUSE_FORMAT": 1,
     "runtime/ithildin/pins.py BLOCK_FORMAT": 1,
     "runtime/ithildin/pins.py CHANGE_FORMAT": 1,

@@ -279,6 +279,8 @@ The hard caps blob can be written or deleted only by the owner's credential. An 
 | The person who opens a sample, on paper | `accounts/<account>/samples/<registration>/opened.json` | Create once, by `ithildin sample open`. No component's role writes it. The same person creates `<registration>/ended.json` once, by `ithildin sample withdraw`, for an opening the journal never held |
 | The supervisor, on paper | `accounts/<account>/samples/` | Read each sample's two records, and create `<registration>/ended.json` once. The promotion role reads the same records and writes neither. The supervisor also ends a sample where monitoring's role stored a record that a release changes its orders, so whoever holds that role can end a sample |
 | The owner's role, on shadow and paper | `release/pin.json`, `release/blocked/` and `release/changes/` | Rewrite the pin only with `If-Match`, create a block and a change record with `If-None-Match`, and delete a block on the tag it read, which `ithildin pin set` and `ithildin pin unblock` do. No other role deletes a block. [#647](https://github.com/l3a0/ithildin-runtime/issues/647) gives the operator the same writes without the delete |
+| The VM's role | `release/bundle.json` and `release/bundles/` | Read. No release uses it until [#954](https://github.com/l3a0/ithildin-runtime/issues/954)'s second pull request, when the host hands each container the bytes. No worker's role reads either |
+| The owner's role alone, on shadow and paper | `release/bundle.json`, the strategies' pin, and `release/bundles/` | Create the pin, or rewrite it only with `If-Match`, and create a bundle only with `If-None-Match`, which `ithildin bundle set` does |
 | The owner's role alone, in test, shadow and paper | The pause on promotion, `release/promotion-pause.json` | Write and delete, which `ithildin promotion pause` and `ithildin promotion resume` do. Only paper's promotion job reads it, by listing its one key |
 | The owner's role alone, on every account | The owner's records, under `accounts/<account>/releases/` | Create, and a plain delete, which halts the account where an `outside_fill` names the record. No principal deletes a version |
 | The owner's role alone among people, in each environment | A page's sent record, `sent.json` beside a claim under `flags/<deployment>/`, `load/` or `runs/<deployment>/<run>/monitoring/pages/`, which frees a claim monitoring cannot read once a person has paged what it held | Create, only with `If-None-Match`. The reads before it, a list of `runs/<deployment>/`, `flags/<deployment>/` and `load/` and a read of each claim, are the reads of the log and state stores a person's credential already holds. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the exact grant and the `ithildin` command that carries and journals this write in place of the hand step. No grant gives any role a delete of one. Until that command carries the write, nothing records it. What the bucket refuses on these three prefixes, and how the write is recorded, are [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s to build, as that issue lists |
@@ -315,7 +317,7 @@ On the test bucket the test environment's apply credential may change them too, 
 
 #### What the bucket's policy refuses, and to whom
 
-The bucket's policy makes the eleven refusals in this table.
+The bucket's policy makes the thirteen refusals in this table.
 
 **Table:** What the bucket's policy refuses, by the principal it refuses
 
@@ -330,6 +332,8 @@ The bucket's policy makes the eleven refusals in this table.
 | Every principal but those who may clear the switch | Any delete of an account's switch, `accounts/<account>/switch.json`. On the shadow and paper buckets that leaves the owner and the operator. On the live bucket it leaves the owner, and the approved drill role for a delete that carries `If-Match` and names no version. The policy cannot test which tag the header names, so the drill job's code holds it to the role's own create's tag |
 | Every principal but those who may delete a fired loss stop or a strategy's off switch | Any delete of an account's fired loss stop, `accounts/<account>/stop.json`, and of a strategy's off switch, `accounts/<account>/strategies/<strategy>/off.json`. On the live bucket that leaves the owner alone, never the approved drill role. On the shadow and paper buckets it leaves the owner and the operator for both |
 | All but the owner | Any write or delete of an account's hard caps, `accounts/<account>/caps.json`, and of its releases under `accounts/<account>/releases/`, a copy of an older version back included, as [Rule 4](#rule-4-the-kill-switch-and-the-hard-caps-are-blobs) says |
+| All but the owner | Any write or delete of the strategies' pin, `release/bundle.json`, and of the bundles under `release/bundles/`, because a bundle holds code and nothing but the pin says which code runs |
+| Every principal, the owner's included | Any write under `release/bundles/` that lacks the refuse-if-it-exists condition, so a bundle is never written over |
 | Every principal, the owner's included | Any version delete of a release blob under `accounts/<account>/releases/`, because a journaled clear or `outside_fill` reads it again at every view. The owner revokes a release with a plain delete, and copies the old version back to undo that |
 | All but the owner | Changes to the policy itself |
 
@@ -339,7 +343,7 @@ The table's refusals are written once, in the OpenTofu module `infra/modules/buc
 
 1. The module also refuses changes to the bucket's encryption, replication, ownership and public access block to all but those who may change its settings, because it sets those itself.
 2. It refuses a multipart upload on those create-only prefixes at its start rather than at its completion, because a multipart upload's first requests cannot carry `If-None-Match`.
-3. It names who may write the hard caps and the releases as an input, the owner's role on test, shadow and paper, so the test bucket runs that refusal too. It does not yet carry live's limit on the approved drill role's delete of the switch, which the module gains, with whom it names as an input, before live's bucket stores anything. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds that grant.
+3. It names who may write the hard caps, the releases, the strategies' pin and the bundles as one input, the owner's role on test, shadow and paper, so the test bucket runs those refusals too. It does not yet carry live's limit on the approved drill role's delete of the switch, which the module gains, with whom it names as an input, before live's bucket stores anything. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds that grant.
 4. It accepts only the lifecycle rules a runtime bucket may carry: an expiry under `heartbeats/`, an expiry of noncurrent versions under `leases/`, and the abort of an unfinished upload. A bucket policy cannot stop a lifecycle rule, so the module refuses every other rule. Only a bucket whose every blob is regenerable, such as test's, lifts that check, and it must also cap retention at a day so its lifecycle can empty it.
 
 #### How the release uploads each blob
@@ -403,6 +407,33 @@ Three choices decide what a failure leaves.
 1. **The record comes first**, as an order is journaled before it is sent. Written last, a crash after the pin would lose who moved it and why. The price is that a record can name a move that did not land. The bucket keeps each version of the pin, which shows whether it did.
 2. **The block comes before the pin**, because the other order fails the wrong way. A crash after a pin written first would leave the old digest free, and a re-run of its deploy would put it back with nothing to say so. The price is that a crash between the two stops the next session, which pages, until a person runs the command again.
 3. **The command never deletes a block.** Two people can answer one fault at once, and the second run rests on the block the first one wrote. A first run that lost the pin and then deleted its block would leave the bad digest free.
+
+#### How the strategies' pin is checked and written
+
+An environment has a second pin, `release/bundle.json`, which says whose strategies it runs. It holds `{"strategies": "image"}` or `{"strategies": "<the bundle's SHA-256>"}`, and [`ithildin bundle set`](../what-a-person-runs.md#ithildin-bundle-set---environment-e---image--bundle-sha256--folder-path---reason-why) writes it. Nothing reads it yet. [#954](https://github.com/l3a0/ithildin-runtime/issues/954)'s second pull request makes the host read it, and from then a missing pin halts the environment.
+
+**Why it is a key of its own.** The deploy job and paper's promotion job write `release/pin.json`. A bundle holds code that no attestation covers, so a role that could write its name could choose what runs. A key of its own lets the bucket refuse both jobs. The price is that a session's release and its strategies are two reads, which can move apart.
+
+**Why the checkout must match the release.** The command judges a bundle with the rules in its own checkout, and works out the image's strategies from the files there. A checkout of another commit could accept what the environment's release refuses. So the command compares `core`, the strategies, the registrations, the reference rows and the list of the image's models with those at the pinned release's commit. It reads them as data and runs none of that release's code. The price is that the owner sometimes checks out an older commit first.
+
+**Why a change can wait for the close.** The command refuses a choice that leaves a position with nothing to close it. A decision after that check could still open one. So a change of strategy or instruments waits while a session with a stored plan is open. A corrected model for the same strategies passes, because a fault in the model is when a change is most urgent.
+
+The figure below is a C4 dynamic diagram of the writes, and of what a crash or a failed write leaves.
+
+```mermaid
+flowchart TB
+    checks["ithildin bundle set checks the choice,<br/>and the person types the environment's name"] -- "a check fails" --> none["Nothing is written"]
+    checks -- "every check passes" --> change["It writes the change record:<br/>the old choice, the new one, who, when and why"]
+    change -- "the record is stored" --> bundle["It stores the bundle,<br/>or finds the same bytes there"]
+    bundle -- "the bundle is stored" --> pin["It writes the pin, only where<br/>the pin is still the one it read"]
+    pin -- "the write lands" --> moved["The pin names the new choice,<br/>and the next session runs it"]
+    pin -- "another writer moved the pin first" --> other["It moves nothing"]
+    change -. "it dies, or the store gives no answer" .-> stuck["The pin still names the old choice,<br/>which the next session runs"]
+    bundle -. "it dies, or the store gives no answer" .-> stuck
+    stuck -- "a person runs the command again" --> checks
+```
+
+The bundle comes before the pin, so the pin never names a bundle the bucket does not hold. A stopped move leaves the old choice running and stops no session, unlike a stopped move of the image's pin.
 
 ### Rule 7: systemd keeps every process running, up to a limit
 

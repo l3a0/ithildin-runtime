@@ -31,6 +31,8 @@
     uv run --locked --extra ithildin ithildin pin set --environment <e> --digest <d> \
         --reason <why>
     uv run --locked --extra ithildin ithildin pin unblock --environment <e> --digest <d>
+    uv run --locked --extra ithildin ithildin bundle set --environment <e> \
+        --image|--bundle <sha256>|--folder <path> --reason <why>
     uv run --locked --extra ithildin ithildin sample open --registration <n> [--check]
     uv run --locked --extra ithildin ithildin sample withdraw --registration <n> --reason <why>
 
@@ -44,7 +46,8 @@ group in `alarms.py`, the page `ithildin dashboard` serves in `dashboard.py` fro
 the account's role under its own `restarts.policy`, the opening of a shadow or paper
 account in `accounts.py`, a drill's
 record in `drills.py`, the pause on promotion to paper in `pauses.py`, the move of
-an environment's pin and the lift of a block in `pins.py`, and the opening of a
+an environment's pin and the lift of a block in `pins.py`, the choice of the
+image's strategies or a bundle's in `bundles.py`, and the opening of a
 registered sample on paper in `samples.py`. The commands #356 adds
 join it here. The two stops in
 `switches.py` write their blob before anything else but the opening of the
@@ -106,6 +109,7 @@ import json
 import sys
 from collections.abc import Callable, Sequence
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import Any, NoReturn, TextIO
 
 from ithildinruntime.adapters import (
@@ -128,6 +132,7 @@ from .accounts import account_open
 from .alarms import Lines, alarm_explain, since_of, unread
 from .alarms import group as _alarm_group
 from .alarms import policy as _logs_policy
+from .bundles import bundle_set
 from .clears import Tools, halt_clear, stop_clear
 from .dashboard import Board, Unservable, serve
 from .drills import drill_record
@@ -251,6 +256,14 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--environment", required=True, choices=tuple(WORKFLOWS))
         command.add_argument("--digest", required=True)
     _reason(moved, True)
+    bundled = groups.add_parser("bundle").add_subparsers(dest="command", required=True)
+    chosen = bundled.add_parser("set", allow_abbrev=False)
+    chosen.add_argument("--environment", required=True, choices=tuple(WORKFLOWS))
+    one = chosen.add_mutually_exclusive_group(required=True)
+    one.add_argument("--image", action="store_true")
+    one.add_argument("--bundle")
+    one.add_argument("--folder", type=Path)
+    _reason(chosen, True)
     samples = groups.add_parser("sample").add_subparsers(dest="command", required=True)
     begun = samples.add_parser("open", allow_abbrev=False)
     begun.add_argument("--registration", required=True)
@@ -563,6 +576,13 @@ def main(
             if not why:
                 raise _Usage("--reason gives no reason")
             pin_set(made, given.environment, given.digest, why, ask, say)
+            return DONE
+        if given.group == "bundle":
+            why = given.reason.strip()
+            if not why:
+                raise _Usage("--reason gives no reason")
+            made = tools(next(a for a in ACCOUNTS.values() if a.environment == given.environment))
+            bundle_set(made, given.environment, given.folder, given.bundle, why, ask, say)
             return DONE
         if given.group == "sample":
             # A sample opens on paper alone, whose account the command takes from the table. The

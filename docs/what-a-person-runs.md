@@ -135,6 +135,7 @@ Two credentials keep duties apart only if a different principal holds each. So a
 | Change the infrastructure | Follows the owner's merge at once, with one exception. The owner applies a bootstrap, which holds the roles, or a bucket by hand | The owner, behind live's reviewer |
 | Roll back by the release's pin | The owner or the operator | The owner |
 | Remove a block record with `ithildin pin unblock` | The owner | The owner |
+| Say whose strategies an environment runs, the image's or a bundle's, with `ithildin bundle set` | The owner | Not built |
 | Pull the kill switch | The owner or the operator | The owner or the operator. A rollback of a VM image on live also pulls it by itself |
 | Switch a strategy off | Any person's credential | Any person's credential |
 | Switch a strategy back on | The owner or the operator | The owner |
@@ -268,7 +269,7 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
 
 Writing commands take more friction the more they can resume trading, so they are grouped by what they do to trading.
 
-**Table:** The nineteen writing commands, grouped by what they do to trading
+**Table:** The twenty writing commands, grouped by what they do to trading
 
 | # | Group | Command | What it does |
 | --- | --- | --- | --- |
@@ -283,14 +284,15 @@ Writing commands take more friction the more they can resume trading, so they ar
 | 9 | Recover from a dead host | `ithildin lease clear` | Rewrites a lease another VM holds to clear its holder |
 | 10 | Change the release | `ithildin pin set` | Moves an environment's pin to an earlier or a later digest, and blocks the one it replaces |
 | 11 | Change the release | `ithildin pin unblock` | Removes a block record |
-| 12 | Open an account | `ithildin account open` | Writes an account's opening: shadow's in its journal and its simulated broker, paper's in its journal alone |
-| 13 | Record a drill's run | `ithildin drill record` | Writes one run of a drill's record, create-only |
-| 14 | Hold promotion to paper | `ithildin promotion pause` | Writes the pause on promotion, which refuses every promotion to paper while it stands |
-| 15 | Hold promotion to paper | `ithildin promotion resume` | Deletes the pause on promotion |
-| 16 | Hold a container's restarts | `ithildin restart off` | Turns one component's restart switch off, so a crash of it takes no restart |
-| 17 | Hold a container's restarts | `ithildin restart on` | Turns one component's restart switch back on, which restarts nothing |
-| 18 | Open a sample | `ithildin sample open` | Opens a registered sample on paper, or with `--check` says whether it could and writes nothing |
-| 19 | Open a sample | `ithildin sample withdraw` | Closes an opening the journal never held and can hold no more |
+| 12 | Change the release | `ithildin bundle set` | Says whether an environment runs the image's strategies or one bundle's, and stores that bundle |
+| 13 | Open an account | `ithildin account open` | Writes an account's opening: shadow's in its journal and its simulated broker, paper's in its journal alone |
+| 14 | Record a drill's run | `ithildin drill record` | Writes one run of a drill's record, create-only |
+| 15 | Hold promotion to paper | `ithildin promotion pause` | Writes the pause on promotion, which refuses every promotion to paper while it stands |
+| 16 | Hold promotion to paper | `ithildin promotion resume` | Deletes the pause on promotion |
+| 17 | Hold a container's restarts | `ithildin restart off` | Turns one component's restart switch off, so a crash of it takes no restart |
+| 18 | Hold a container's restarts | `ithildin restart on` | Turns one component's restart switch back on, which restarts nothing |
+| 19 | Open a sample | `ithildin sample open` | Opens a registered sample on paper, or with `--check` says whether it could and writes nothing |
+| 20 | Open a sample | `ithildin sample withdraw` | Closes an opening the journal never held and can hold no more |
 
 ##### Stop trading
 
@@ -532,7 +534,7 @@ This doc proposes, for [#10](https://github.com/l3a0/ithildin-runtime/issues/10)
 
 ##### Change the release
 
-These roll an environment back and free a blocked build.
+These roll an environment back, free a blocked build, and say whose strategies an environment runs.
 
 ###### `ithildin pin set --environment <e> --digest <d> --reason <why>`
 
@@ -575,6 +577,39 @@ The owner rolls back, or on shadow and paper the operator, in six steps. Steps 2
 ###### `ithildin pin unblock --environment <e> --digest <d>`
 
 This deletes a block record, so the digest can be deployed, promoted or pinned again. Run it for a digest blocked by mistake, before a pin goes back to a digest an earlier move replaced, and to give up a move that stopped part way, with the pin read before and after, as the first ending under [`ithildin pin set`](#ithildin-pin-set---environment-e---digest-d---reason-why) says. It prints who set the block, when and why, moves no pin, and asks nothing. A block that stands keeps its first words, so a fault found later is not in it. So before any lift, except to give up a move that stopped part way, read the block with `aws s3 cp s3://ithildin-runtime-<e>/release/blocked/<digest>.json - --profile ithildin-<e>`, every move by hand since the digest was left, the issues that name it and the owner's own notes. Case 3 of [When a release changes an order of an open sample](#when-a-release-changes-an-order-of-an-open-sample) gives the commands for the moves and the issues, for paper. With the same exception, lift no block while any of these cannot be read, or names a fault that still stands in the digest or a fix it was left to take. Where it says the digest is not blocked, check the digest. Only the owner runs it, because no other role may delete a block. Until a stray block is lifted, paper stays on its current digest, which keeps trading, and promotion stalls. Record the lift as a dated line on the issue of the fault, or where no fault set the block, on the issue that needs the digest back, or in the owner's own notes, naming the digest. The bucket keeps the deleted record as an earlier version.
+
+###### `ithildin bundle set --environment <e> --image|--bundle <sha256>|--folder <path> --reason <why>`
+
+This says which strategies shadow or paper runs from its next session: the ones the image holds, or the ones in a strategy bundle, one file kept out of the public image. [Where a strategy comes from](design.md#where-a-strategy-comes-from) says what a bundle holds. The answer is the strategies' pin, `release/bundle.json`, and it always names one or the other.
+
+Give one of three choices.
+
+- `--image` is the image's own strategies.
+- `--folder <path>` builds the bundle of the files in that folder, stores it and names it.
+- `--bundle <sha256>` names a bundle the environment's bucket already holds, which is how an earlier one comes back.
+
+**Today it takes `--image` alone.** No release reads the strategies' pin yet, so a bundle it named would not run. [#954](https://github.com/l3a0/ithildin-runtime/issues/954)'s second pull request makes each release read it.
+
+It checks these things first, and writes nothing where one fails.
+
+1. The checkout it runs from holds the same rules and strategy files as the release the environment's image pin names, byte for byte. Where one differs, the line names the commit to run from. Where the release is from before this command, wait until the environment takes one that has it.
+2. This release accepts the bundle. A refusal names the file and the rule, and quotes none of the bundle's text.
+3. Each account's hard caps fit each strategy, its stress record above all. Otherwise every decision would halt. The line names the fields of the caps to move.
+4. No account holds a position or a live order that the choice would leave with nothing to close it, because the choice does not run the strategy or drops the instrument. The line names the strategy alone. Move to a choice that still runs it until it holds nothing.
+5. The choice holds the registration of each sample the account's journal opened, with the bytes it opened on.
+6. No session is using the strategies the choice would change. From the time a session's plan is stored until its close, a change of strategy or instruments waits. So does one between 09:00 and 09:30 New York time while no plan is stored, because the run may have read the old choice already. A new model or setting for the same strategies and instruments passes at any hour.
+
+Then it asks for up to two answers.
+
+1. **Where the decision times change**, it prints the dead-man check's old and new expressions. Set the new one on healthchecks.io as [Set the dead-man check's schedule](#set-the-dead-man-checks-schedule) says, then type `moved`.
+2. **The environment's name.** It then checks the caps, the journals, the hours and the image pin again, since each can have changed meanwhile.
+
+It writes the change record under `release/changes/`, then the bundle, then the pin. The last line says which session takes the choice. Two endings ask for a step.
+
+1. **Exit code 3**, or a Ctrl-C part way. Run the same command again. It finishes the move, or says there is nothing to do.
+2. **Exit code 1 with "the pin moved, and the plan of `<day>` was stored while this command ran".** That session may run the old choice. After its close, read what each account holds with `ithildin status`. Where it is under a strategy the new choice does not run, move the pin back to the old choice.
+
+Only the owner runs it, on shadow and paper, because a bundle holds code and only its pin says which code runs. Give a reason that says nothing of a private strategy beyond its neutral id, such as `s01`, since a person may quote the record.
 
 ##### Hold promotion to paper
 
@@ -766,10 +801,10 @@ Before any of them, sign in with `aws login --profile ithildin-owner`, and read 
 2. **Paper has run a decision on this release, or on an earlier one that changed an order.** The supervisor ends the sample at its next start, and no rollback brings it back. Follow the row `A strategy's registered sample ended` in [Alarms on strategy samples](halts-and-drills.md#alarms-on-strategy-samples).
 3. **Paper has run no decision on it yet.** The owner decides before 09:00 New York time, when the next session starts on the release paper's pin names.
    - **To keep the sample open**, where the owner knows of no fault in the release the reason says to roll back to, the owner pauses promotion with [`ithildin promotion pause`](#ithildin-promotion-pause---reason-why), then runs `ithildin pin set --environment paper --digest <that release> --reason "<why>"`, by route 2 of [Roll paper back](#roll-paper-back). Pick no other release for the sample, and do not go on to [Bring a fix to a stopped paper account](#bring-a-fix-to-a-stopped-paper-account), because paper is not stopped. Where the reason adds "unless that release differs too", that release's own replay has not finished, and the sample still ends if it finds a changed order. For a private strategy, route 2's dated line says nothing of a sample.
-   - **Where `pin set` says that release is blocked**, the owner reads why before anything else. `pin set` blocks the digest it replaces on a move forward too, and a block keeps its first words whatever happens later. So read every move made by hand. This command prints them, oldest first, each with its time, the release paper left, the one it went to and the reason. It leaves no file on the laptop.
+   - **Where `pin set` says that release is blocked**, the owner reads why before anything else. `pin set` blocks the digest it replaces on a move forward too, and a block keeps its first words whatever happens later. So read every move made by hand. This command prints them, oldest first, each with its time, the release paper left, the one it went to and the reason. It leaves no file on the laptop, and skips the records `ithildin bundle set` writes, which move no release.
 
      ```bash
-     for name in $(aws s3 ls s3://ithildin-runtime-paper/release/changes/ --profile ithildin-paper | awk '{print $4}'); do aws s3 cp "s3://ithildin-runtime-paper/release/changes/$name" - --profile ithildin-paper; done | jq -c '[.at, .replaced, .digest, .why]'
+     for name in $(aws s3 ls s3://ithildin-runtime-paper/release/changes/ --profile ithildin-paper | awk '{print $4}'); do aws s3 cp "s3://ithildin-runtime-paper/release/changes/$name" - --profile ithildin-paper; done | jq -c 'select(.replaced) | [.at, .replaced, .digest, .why]'
      ```
 
      Take the first move that left the blocked release and every move after it. For each, read the `commit` of both releases with `aws s3 cp s3://ithildin-runtime-paper/release/promotions/<digest>.json - --profile ithildin-paper`. Then `gh api repos/l3a0/ithildin-runtime/compare/<the commit paper left>...<the commit it went to> --jq .status` prints `ahead` for a move forward and `behind` for a rollback.
@@ -951,6 +986,8 @@ To move the address to another topic, run `printf '%s' "$address" | aws events u
 #### Set the dead-man check's schedule
 
 Each deployment's check on healthchecks.io runs by cron expression in the `America/New_York` zone, and `runtime/deployment.py` pins the expression beside the deployment, such as `0,20,40 10,11,12,13,14,15 * * 1-5` for shadow, every 20 minutes from 10:00 to 15:40 on weekdays. The owner sets the check's schedule to that expression by hand when creating the check, and its grace to 16 minutes, which is `HEARTBEAT_GRACE` in `runtime/supervisor/deadline.py`. healthchecks.io's default is an hour, and monitoring withholds its pings for an hour after a refused push so the check goes down, which works only while the grace is shorter. A release that moves `HEARTBEAT_GRACE` changes this sentence, and once it reaches an environment the owner sets that environment's check to the new grace, as with the schedule. A pull request that moves the pin cannot merge without the change to the pin, since `tests/test_schedules.py` fails a release whose schedules give another one. Once that release reaches an environment, which a merge does on shadow first and on paper at the next promotion, the owner sets that environment's check to the new expression. The price is the window between the release's first run and the hand step, in which the check expects pings at the old times and may page once.
+
+A move between the image's strategies and a bundle's can change the expression with no release. [`ithildin bundle set`](#ithildin-bundle-set---environment-e---image--bundle-sha256--folder-path---reason-why) then prints the old and the new, and waits until the owner has set the check.
 
 A rollback moves the schedule too. A release from before the drill strategy decided every 20 minutes pins `40 15 * * 1-5` and a grace of 45 minutes, and pings at 15:40 each session. Under the 20-minute schedule its check goes down at 10:16 each session and stays down until that release's next ping, 15:40 on a full day, and while it is down a dead VM sends no new page. So where a rollback pins a digest whose `runtime/deployment.py` and `runtime/supervisor/deadline.py` give another expression or grace, set the environment's check back to those, after the last session on the newer digest ends and before the first decision of the first session on the older one. `git show <its commit>:src/ithildinruntime/runtime/deployment.py | grep -n CHECK_CRON` shows the expression and `git show <its commit>:src/ithildinruntime/runtime/supervisor/deadline.py | grep -n HEARTBEAT_GRACE` the grace, and the deploy or promotion record names the commit.
 
@@ -1966,6 +2003,25 @@ Run these steps once, after that merge and before shadow's next session.
 3. After shadow's next session, expect no page that a decision is not compared because the replay could not read the caps blob or a release blob.
 
 Paper's comparison needs the same reads, and so does its daily report, because the report works out the book, which halts on an `outside_fill` whose owner's record it cannot read. [PR #876](https://github.com/l3a0/ithildin-runtime/pull/876) gives paper the grant. So apply paper's bootstrap once, after that pull request merges and before the first `ithildin fill confirm` on paper, as [Change a role's grant or the bucket's settings on paper](#change-a-roles-grant-or-the-buckets-settings-on-paper) says. Expect the plan to change only monitoring's policy on paper, by that one statement. Until the apply, the report on a day whose journal holds an unmatched entry or a fill in dispute a `clear` released, or an `outside_fill`, gives no account value, worst loss, fall, position past its window or closed result, cannot say what a broker's own trade left to close while that close is open, and pages for each missing figure. Each decision the comparison replays reads as not compared too. Trading does not change.
+
+#### Give each environment its strategies' pin
+
+The strategies' pin says whether an environment runs the image's strategies or a bundle's. Its bucket has to refuse everyone but the owner a write to it, its VM has to be able to read it, and the pin has to be stored before a release reads it. A release that reads a missing pin halts every decision.
+
+Take these steps once, after the merge of the pull request that adds this section, shadow first, while no drill runs on the environment. The drift check compares `main` with each account every 15 minutes, so expect it to page once on shadow and once on paper between the merge and the applies. No release reads the pin or uses the grant yet, so nothing else changes meanwhile.
+
+1. **Apply shadow's bucket.** In a checkout of `main`, in a tab holding shadow's keys, take steps 1 to 5 of [Check a plan before an apply](#check-a-plan-before-an-apply) on `infra/shadow/bucket`, with `-var-file=$HOME/.config/ithildin-runtime/shadow-bucket.tfvars` on the plan. Without that file it removes all of paper's promotion reads. Expect the bucket's policy alone to change.
+   - It gains `RefuseStrategyPinAndBundleWrites`, which refuses all but the owner a write or a delete of the pin and the bundles.
+   - `RefuseCreateOnlyWritesWithoutIfNoneMatch` gains `release/bundles/*`, so nobody writes over a bundle.
+   - The store check refuses this change and names it, as it names every change to the bucket's policy. It only adds refusals. So ask the owner in chat, naming both statements, and give the check its `--override` only on the owner's yes.
+2. **Apply shadow's bootstrap** the same way, on `infra/shadow/bootstrap`. Expect one change, the VM role's policy, whose statement `ReadThePinItsRecordsAndEachRunsPlan` gains `release/bundle.json` and `release/bundles/*`. Check that the alarm topic still has its subscription, as [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it-1) says.
+3. **Take steps 1 and 2 on paper**, in a tab holding paper's keys, with the commands [Change a role's grant or the bucket's settings on paper](#change-a-roles-grant-or-the-buckets-settings-on-paper) gives. Paper's bucket takes no `-var-file`.
+4. **Store shadow's pin**, once shadow's release holds the command, which the merge's own deploy brings. Run `uv run --locked --extra ithildin ithildin bundle set --environment shadow --image --reason "the image's strategies, before a release reads the pin"` from a checkout of the commit shadow runs, and type `shadow`.
+5. **Store paper's pin** the same way with `--environment paper`, once a promotion has put that release on paper.
+6. **Read each pin back** with `aws s3 cp s3://ithildin-runtime-<e>/release/bundle.json - --profile ithildin-<e>`. Expect `{"strategies": "image"}`. Record both reads as a dated line on [#954](https://github.com/l3a0/ithildin-runtime/issues/954), because its second pull request may not merge before them.
+7. **Run the drift check** with `gh workflow run drift.yml --repo l3a0/ithildin-runtime`, and expect `pass: compared` for shadow and for paper.
+
+Where another merge's change waits for the same apply, the plan shows that change too. Name each one before applying, and stop on any that no merged pull request means.
 
 #### Clear a lock a failed apply leaves on shadow
 

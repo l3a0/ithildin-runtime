@@ -386,6 +386,30 @@ run "an_empty_list_of_caps_writers_refuses_everyone" {
   }
 }
 
+run "only_the_listed_writers_may_write_or_delete_the_strategies_pin_and_the_bundles" {
+  command = plan
+
+  variables {
+    lifecycle_rules = []
+  }
+
+  # The pin that names the image is not here: the deploy and promotion jobs write it.
+  assert {
+    condition = [for s in jsondecode(aws_s3_bucket_policy.this.policy).Statement : s if s.Sid == "RefuseStrategyPinAndBundleWrites"] == [{
+      Sid       = "RefuseStrategyPinAndBundleWrites"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = ["s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion"]
+      Resource = [
+        "arn:aws:s3:::example-runtime/release/bundle.json",
+        "arn:aws:s3:::example-runtime/release/bundles/*",
+      ]
+      Condition = { StringNotLike = { "aws:PrincipalArn" = ["arn:aws:iam::000000000000:role/owner"] } }
+    }]
+    error_message = "The policy does not refuse every principal but the listed writers a write or delete of the strategies' pin and the bundles."
+  }
+}
+
 run "the_create_only_prefixes_are_runs_journal_sim_deploy_records_halts_samples_and_drills" {
   command = plan
 
@@ -404,8 +428,9 @@ run "the_create_only_prefixes_are_runs_journal_sim_deploy_records_halts_samples_
       "arn:aws:s3:::example-runtime/accounts/*/halts/*",
       "arn:aws:s3:::example-runtime/accounts/*/samples/*",
       "arn:aws:s3:::example-runtime/drills/*",
+      "arn:aws:s3:::example-runtime/release/bundles/*",
     ]
-    error_message = "The create-only write refusal does not cover exactly runs/, journal/, sim/, release/deploys/, every halts folder, every samples folder and drills/."
+    error_message = "The create-only write refusal does not cover exactly runs/, journal/, sim/, release/deploys/, every halts folder, every samples folder, drills/ and release/bundles/."
   }
 
   # Every principal is refused any delete on every create-only prefix but runs/.

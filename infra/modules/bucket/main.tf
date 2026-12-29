@@ -7,7 +7,8 @@
 #
 # Rule 4's refusal of every principal but the owner on accounts/<account>/caps.json and
 # accounts/<account>/releases/ is here, with who it exempts as caps_writer_arns, so the
-# test bucket runs it too. One refusal the docs promise is not carried here yet: live's
+# test bucket runs it too. The same principals alone may write the strategies' pin and the
+# bundles it names. One refusal the docs promise is not carried here yet: live's
 # limit on the approved drill role, which may delete the switch only with If-Match and
 # never a version. switch_clearer_arns exempts a principal from both. This module gains
 # it, with who it names as an input, before live's bucket stores anything.
@@ -55,6 +56,10 @@ locals {
       "runs", "journal", "sim", "release/deploys", "accounts/*/halts", "accounts/*/samples", "drills",
     ] : "${local.bucket_arn}/${prefix}/*"
   ]
+
+  # A strategy bundle, which its own SHA-256 names, so nobody writes over one either. It is not
+  # in the list above, whose deletes are refused to everyone, because the owner may delete one.
+  bundles = "${local.bucket_arn}/release/bundles/*"
 
   # One exception to the refused delete: the owner may make a plain delete under runs/,
   # so a record that a compromised VM wrote ahead for a later session can be kept from
@@ -123,7 +128,7 @@ locals {
         Effect    = "Deny"
         Principal = "*"
         Action    = "s3:PutObject"
-        Resource  = local.create_only
+        Resource  = concat(local.create_only, [local.bundles])
         Condition = { Null = { "s3:if-none-match" = "true" } }
       },
       {
@@ -253,6 +258,16 @@ locals {
           "${local.bucket_arn}/accounts/*/caps.json",
           "${local.bucket_arn}/accounts/*/releases/*",
         ]
+      }, local.all_but_condition.caps),
+      merge({
+        # A bundle's strategies are code an environment runs, and no attestation covers one, so
+        # the pin alone says which runs. No role writes either key. The pin that names the
+        # image, release/pin.json, is the deploy and promotion roles' and is not here.
+        Sid       = "RefuseStrategyPinAndBundleWrites"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion"]
+        Resource  = ["${local.bucket_arn}/release/bundle.json", local.bundles]
       }, local.all_but_condition.caps),
       merge({
         # A pause on promotion refuses every promotion while it stands, so whoever may
