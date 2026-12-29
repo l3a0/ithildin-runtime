@@ -12,11 +12,14 @@ so no figure here says anything of an edge.
 
 Starting the workers before the supervisor and in reverse order must store the
 same results, because each stage waits for its inputs' results and never for
-another process, as 06-runtime.md says of the reboot that liquidated a book.
+another process, as 06-runtime.md says of the reboot that liquidated a book. The daily
+report reads the account's journal too, so a slow one must stop where its own
+session ends.
 """
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from collections.abc import Callable
@@ -28,6 +31,7 @@ import pytest
 
 from ithildinruntime.adapters import FolderBucket, FolderStore, HistoryClock, PipeQueue, SystemTimer
 from ithildinruntime.core import (
+    CLOSE_STAGE,
     STRATEGIES,
     BeforeClose,
     DecisionResult,
@@ -45,6 +49,7 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.data.reference import QUOTE_SOURCE, QuoteKindRow, QuoteKinds
 from ithildinruntime.journal import FillEntry, Journal, record_of
+from ithildinruntime.monitoring import ReportStage
 from ithildinruntime.runtime import entry
 from ithildinruntime.runtime.data_worker import DataBuckets
 from ithildinruntime.runtime.deployment import WORKERS, stage_table
@@ -281,6 +286,39 @@ def _ran(run: Run, order: tuple[str, ...]) -> None:
     assert run.ended == dict.fromkeys(order, EXIT_STOPPED)
 
 
+_LEFT_OUT = "<left out>"
+
+
+def _first_difference(one: object, other: object, path: str = "") -> str | None:
+    """The first field two parsed files differ on, with both values, or `None`."""
+    if isinstance(one, dict) and isinstance(other, dict):
+        for name in sorted({*one, *other}):
+            pair = one.get(name, _LEFT_OUT), other.get(name, _LEFT_OUT)
+            if found := _first_difference(*pair, f"{path}.{name}" if path else name):
+                return found
+        return None
+    if isinstance(one, list) and isinstance(other, list) and len(one) == len(other):
+        for n, pair in enumerate(zip(one, other, strict=True)):
+            if found := _first_difference(*pair, f"{path}[{n}]"):
+                return found
+        return None
+    return None if one == other else f"{path}: {one!r} against {other!r}"
+
+
+def _same_blobs(expected: Run, run: Run) -> None:
+    """Fail where the two runs stored other bytes, naming the first field of each file."""
+    wanted, found = expected.blobs(), run.blobs()
+    assert found.keys() == wanted.keys()
+    differ = [
+        f"{key} differs at "
+        + (_first_difference(json.loads(wanted[key]), json.loads(data)) or "its bytes alone")
+        for key, data in found.items()
+        if wanted[key] != data
+    ]
+    if differ:
+        pytest.fail("\n".join(differ))
+
+
 @pytest.fixture(scope="module")
 def in_order(lake: Path, tmp_path_factory: pytest.TempPathFactory) -> Run:
     run = Run(tmp_path_factory.mktemp("in-order"), lake)
@@ -318,10 +356,56 @@ def test_the_workers_started_before_the_supervisor_and_in_reverse_store_the_same
                     f"{stage} at {at:%Y-%m-%dT%H:%M}Z halted: {result.halt.reason}\n"
                     + "\n".join(reverse.alarms.reasons)
                 )
-    assert reverse.blobs().keys() == in_order.blobs().keys()
     assert len(in_order.blobs()) > 3 * len(in_order.table.stages)
-    differ = [k for k, v in reverse.blobs().items() if in_order.blobs()[k] != v]
-    assert differ == []
+    _same_blobs(in_order, reverse)
+
+
+def test_a_slow_report_stores_the_same_results(
+    in_order: Run, lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#969: the first session's report reads late, and stores later still.
+
+    It reads the journal only once the second session's close has a result, so
+    that session's entries are all there. Then it stores only once the second
+    report has looked for it, or a second has passed, since a report that keeps
+    the plan's order never looks before it is stored.
+    """
+    run = Run(tmp_path / "slow", lake)
+    closed = run.root / "store" / result_key(DEPLOYMENT, RUN, AT[1], CLOSE_STAGE)
+    looked = threading.Event()
+    waited: list[bool] = []
+    report, previous = ReportStage._report, ReportStage._previous
+
+    def late(self, decision, sessions, day, at, read):  # noqa: ANN001, ANN202
+        if at != AT[0]:
+            return report(self, decision, sessions, day, at, read)
+        end = time.monotonic() + 60
+        while not closed.exists() and time.monotonic() < end:
+            time.sleep(0.01)
+        waited.append(closed.exists())
+        made = report(self, decision, sessions, day, at, read)
+        looked.wait(1)
+        return made
+
+    def looks(self, decision, sessions, day):  # noqa: ANN001, ANN202
+        found = previous(self, decision, sessions, day)
+        if day == DAYS[1]:
+            looked.set()
+        return found
+
+    monkeypatch.setattr(ReportStage, "_report", late)
+    monkeypatch.setattr(ReportStage, "_previous", looks)
+    _ran(run, ("supervisor", *START_ORDER))
+    assert waited == [True]
+    _same_blobs(in_order, run)
+
+
+def test_two_files_that_differ_are_named_by_their_first_field() -> None:
+    one = {"a": [{"n": 13, "z": 1}], "b": 1}
+    assert _first_difference(one, json.loads(json.dumps(one))) is None
+    assert _first_difference(one, {"a": [{"n": 26, "z": 2}], "b": 2}) == "a[0].n: 13 against 26"
+    assert _first_difference(one, {"a": [], "b": 1}) == "a: [{'n': 13, 'z': 1}] against []"
+    assert _first_difference({"a": None}, {}) == "a: None against '<left out>'"
 
 
 def test_every_worker_has_an_entry_point_and_a_command() -> None:
