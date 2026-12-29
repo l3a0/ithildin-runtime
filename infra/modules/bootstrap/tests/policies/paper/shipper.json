@@ -13,6 +13,48 @@
     },
     {
       "Action": [
+        "s3:PutObject",
+        "s3:GetObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-paper/heartbeats/paper/shipper/*.jsonl"
+      ],
+      "Sid": "SaveTheLinesTheLogGroupRefuses"
+    },
+    {
+      "Action": [
+        "s3:PutObject"
+      ],
+      "Condition": {
+        "Null": {
+          "s3:if-match": "true",
+          "s3:if-none-match": "true"
+        }
+      },
+      "Effect": "Deny",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-paper/heartbeats/paper/shipper/*"
+      ],
+      "Sid": "RefuseSavedLinesWithNeitherCondition"
+    },
+    {
+      "Action": [
+        "s3:ListBucket"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "s3:prefix": "heartbeats/paper/shipper/"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-paper"
+      ],
+      "Sid": "ListTheSavedLines"
+    },
+    {
+      "Action": [
         "iam:PassRole"
       ],
       "Effect": "Deny",

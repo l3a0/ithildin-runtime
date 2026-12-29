@@ -1,8 +1,8 @@
 """The log store's shipper, `ship` in host/ithildin_provision.py, as #644's rules ask.
 
 1. Each line is filed under the unit journald recorded for it, never a name the line gives.
-2. The shipper's role, and every other role, cannot read, change or delete a line, or a
-   retention, which tests/test_shadow_bootstrap.py's rows and the policy test here hold.
+2. The shipper's role, and every other role, cannot read, change or delete a line in the log
+   group, or a retention, which tests/test_shadow_bootstrap.py's rows and the policy test here hold.
 3. The journal is the buffer, with a written bound in size and in time. Its fill and the
    shipping lag page at 75% of the bound and not one step below, a reading that fails reads
    as full, both kinds of drop are counted and paged, and a shipper that stops ends in a page.

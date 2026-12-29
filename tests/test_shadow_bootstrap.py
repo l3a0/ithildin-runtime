@@ -61,6 +61,8 @@ RUN = keys.run_part(Mode.SHADOW, date(2026, 12, 2), date(2026, 12, 2))
 AT = datetime(2026, 12, 2, 20, 40, tzinfo=UTC)
 SHA = "a" * 64
 INSTANCE = f"arn:aws:ec2:{REGION_ACCOUNT}:instance/i-1"
+# Where the log shipper saves the lines its log group refuses.
+SAVED = keys.heartbeats_prefix(DEPLOYMENT, "shipper")
 
 
 # The managed policy each role holds beside its inline one, by its file's name, in each
@@ -603,8 +605,30 @@ ROWS = [
     ("image", "logs:CreateLogStream", stream("/aws/imagebuilder/ithildin-shadow-vm"), True),
     ("image", "logs:PutLogEvents", stream("/aws/imagebuilder/ithildin-shadow-vm-0a"), False),
     ("image", "logs:CreateLogGroup", log_group("/aws/imagebuilder/ithildin-shadow-vm-0a"), False),
-    # The log shipper writes the host's lines into the host's group, and nothing more: it
-    # reads no line, removes none and changes no retention, and makes no group.
+    # The log shipper writes the host's lines into the host's group: it reads no line there,
+    # removes none and changes no retention, and makes no group. In the bucket it writes and
+    # reads the lines that group refused, under its own prefix alone, and deletes nothing.
+    ("shipper", "s3:PutObject", obj(f"{SAVED}20261102T204001123456Z-0a1b2c3d.jsonl"), True),
+    ("shipper", "s3:GetObject", obj(f"{SAVED}20261102T204001123456Z-0a1b2c3d.jsonl"), True),
+    *[
+        ("shipper", action, obj(key), False)
+        for action, key in (
+            ("s3:DeleteObject", f"{SAVED}a.jsonl"),
+            ("s3:DeleteObjectVersion", f"{SAVED}a.jsonl"),
+            ("s3:GetObjectVersion", f"{SAVED}a.jsonl"),
+            # A key an event rule matches would put a message on that component's queue.
+            ("s3:PutObject", f"{SAVED}x/switch.json"),
+            ("s3:PutObject", f"{SAVED}x/stop.json"),
+            ("s3:PutObject", f"{SAVED}x/result.json"),
+            ("s3:PutObject", keys.heartbeat_key(DEPLOYMENT, "monitoring", AT)),
+            ("s3:PutObject", keys.heartbeat_key(DEPLOYMENT, "supervisor", AT)),
+            ("s3:GetObject", keys.heartbeat_key(DEPLOYMENT, "supervisor", AT)),
+            ("s3:PutObject", f"journal/{ACCOUNT}/000000000002.json"),
+            ("s3:GetObject", f"journal/{ACCOUNT}/000000000002.json"),
+            # A folder whose name only starts as the shipper's does.
+            ("s3:PutObject", f"{SAVED.removesuffix('/')}-other/a.jsonl"),
+        )
+    ],
     ("shipper", "logs:CreateLogStream", stream("/ithildin/shadow/host"), True),
     ("shipper", "logs:PutLogEvents", stream("/ithildin/shadow/host"), True),
     ("shipper", "logs:PutLogEvents", stream("/ithildin/shadow/drift"), False),
@@ -620,7 +644,6 @@ ROWS = [
             ("logs:PutRetentionPolicy", log_group("/ithildin/shadow/host")),
             ("logs:CreateLogGroup", log_group("/ithildin/shadow/other")),
             ("s3:GetObject", obj(keys.release_pin_key())),
-            ("s3:ListBucket", BUCKET),
             ("sqs:ReceiveMessage", queue("data")),
         )
     ],
@@ -1221,12 +1244,105 @@ def test_the_bootstrap_names_what_the_release_names() -> None:
     assert sorted(_list(roles, "components")) == sorted(PROCESSES)
 
 
+@pytest.mark.parametrize(
+    ("environment", "folder"), [("shadow", POLICIES), ("paper", PAPER_POLICIES)]
+)
+def test_the_shipper_lists_its_own_prefix_and_no_other(environment, folder) -> None:
+    # `allowed` reads no condition's value, so the one conditional grant is held whole here.
+    bucket = f"arn:aws:s3:::ithildin-runtime-{environment}"
+    listing = [
+        s
+        for s in _policy("shipper", folder)
+        if s["Effect"] == "Allow"
+        and any(_covers(s, call, bucket) for call in ("s3:ListBucket", "s3:ListBucketVersions"))
+    ]
+    assert listing == [
+        {
+            "Sid": "ListTheSavedLines",
+            "Effect": "Allow",
+            "Action": ["s3:ListBucket"],
+            "Resource": [f"arn:aws:s3:::ithildin-runtime-{environment}"],
+            "Condition": {"StringEquals": {"s3:prefix": f"heartbeats/{environment}/shipper/"}},
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("environment", "folder"), [("shadow", POLICIES), ("paper", PAPER_POLICIES)]
+)
+def test_no_key_the_shipper_may_write_matches_an_event_rule(environment, folder) -> None:
+    (saves,) = [s for s in _policy("shipper", folder) if s["Sid"].startswith("SaveTheLines")]
+    (resource,) = saves["Resource"]
+    assert resource.endswith(f"/heartbeats/{environment}/shipper/*.jsonl")
+    routes = json.loads((ROOT / "infra" / environment / "routes.json").read_text())
+    endings = re.findall(r'"suffix": "([^"]+)"', json.dumps(routes))
+    assert endings and not [e for e in endings if e.endswith(".jsonl") or ".jsonl".endswith(e)]
+
+
+@pytest.mark.parametrize(
+    ("environment", "folder"), [("shadow", POLICIES), ("paper", PAPER_POLICIES)]
+)
+def test_the_shipper_writes_a_batch_only_under_a_condition(environment, folder) -> None:
+    # Every refusal that reaches a call the shipper makes, so no other one can stop a list, a
+    # read, or the write over a sent batch.
+    bucket = f"arn:aws:s3:::ithildin-runtime-{environment}"
+    saved = f"{bucket}/heartbeats/{environment}/shipper/20261102T204001123456Z-0a1b2c3d.jsonl"
+    held = [
+        s
+        for s in _policy("shipper", folder)
+        if s["Effect"] == "Deny"
+        and (
+            _covers(s, "s3:PutObject", saved)
+            or _covers(s, "s3:GetObject", saved)
+            or _covers(s, "s3:ListBucket", bucket)
+        )
+    ]
+    assert held == [
+        {
+            "Sid": "RefuseSavedLinesWithNeitherCondition",
+            "Effect": "Deny",
+            "Action": ["s3:PutObject"],
+            "Resource": [
+                f"arn:aws:s3:::ithildin-runtime-{environment}/heartbeats/{environment}/shipper/*"
+            ],
+            "Condition": {"Null": {"s3:if-none-match": "true", "s3:if-match": "true"}},
+        }
+    ]
+
+
+@pytest.mark.parametrize("environment", ["shadow", "paper"])
+def test_the_bucket_admits_the_shipper_and_lets_it_write_over_a_sent_batch(environment) -> None:
+    folder = ROOT / "infra" / environment / "bucket" / "tests"
+    policy = json.loads((folder / f"{environment}-bucket-policy.json").read_text())["Statement"]
+    role = f"arn:aws:iam::000000000000:role/ithildin-{environment}-shipper"
+    (unlisted,) = [s for s in policy if s["Sid"] == "RefuseUnlistedPrincipals"]
+    assert role in unlisted["Condition"]["StringNotLike"]["aws:PrincipalArn"]
+    # Named by no other statement, so no refusal of a write without If-None-Match covers it.
+    assert [s["Sid"] for s in policy if role in json.dumps(s)] == ["RefuseUnlistedPrincipals"]
+    bucket = f"arn:aws:s3:::ithildin-runtime-{environment}"
+    saved = f"{bucket}/heartbeats/{environment}/shipper/20261102T204001123456Z-0a1b2c3d.jsonl"
+    # A refusal that spares the roles it names binds the shipper, which it does not name, so
+    # only one that binds the roles it names, the shipper not among them, is left out.
+    binding = [
+        s
+        for s in policy
+        if s["Effect"] == "Deny"
+        and s["Sid"] != "RefuseUnlistedPrincipals"
+        and (
+            "aws:PrincipalArn" not in (bound := s.get("Condition", {}).get("ArnLike", {}))
+            or _matches(_listed(bound["aws:PrincipalArn"]), role)
+        )
+    ]
+    calls = [("s3:PutObject", saved), ("s3:GetObject", saved), ("s3:ListBucket", bucket)]
+    assert [s["Sid"] for s in binding for call in calls if _covers(s, *call)] == []
+
+
 def test_the_bucket_names_what_the_release_names() -> None:
     main = INFRA / "bucket" / "main.tf"
     assert _local(main, "name") == SHADOW.bucket
     found = re.findall(r"for c in \[([^\]]*)\]", main.read_text())
     assert len(found) == 1
-    # The log shipper writes log lines alone, so the bucket admits it to nothing.
+    # The log shipper is admitted apart from these, because it writes over its own batches.
     assert sorted(re.findall(r'"([^"]+)"', found[0])) == sorted(
         p for p in PROCESSES if p != "shipper"
     )
