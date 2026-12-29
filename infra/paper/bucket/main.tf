@@ -43,10 +43,10 @@ locals {
   runtime_roles = [for c in ["supervisor", "data", "alpha", "cost", "risk", "portfolio", "execution", "monitoring"] :
     "${local.role}/ithildin-paper-${c}"
   ]
-  # The log shipper is to save the log lines its log store refuses under its own prefix, as
-  # #972 builds. It is no runtime principal below, whose writes must carry If-None-Match,
-  # because it writes an empty object over a batch it has sent. Its own grant reaches that
-  # prefix alone, and no delete.
+  # The log shipper saves the log lines its log store refuses under its own prefix. It is no
+  # runtime principal below, whose writes must carry If-None-Match, because it writes an
+  # empty object over a batch it has sent. Its own grant reaches that prefix alone, and no
+  # delete.
   shipper_role = "${local.role}/ithildin-paper-shipper"
   vm_role      = "${local.role}/ithildin-paper-vm"
   apply_role   = "${local.role}/ithildin-paper-apply"

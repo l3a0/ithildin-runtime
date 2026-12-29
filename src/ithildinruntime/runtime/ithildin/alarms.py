@@ -32,11 +32,12 @@ there without a sign-in to the VM.
    and names the `--since` past it.
 6. **What it cannot see.** A line reaches the group at the shipper's next pass,
    so a line a minute old may not be there yet, and the group keeps 30 days.
-   The shipper's own alarms are about the shipper, so they may never arrive.
-   So each account's listing ends with `CLOSING`, whether it printed lines or
-   none. It says to read further back for a page that arrived late, and names
-   the VM's own journal, as docs/what-a-person-runs.md's `#### Where an alarm's
-   reason is read` says.
+   A line the group refused waits in the environment's bucket until the group
+   takes it, so the shipper's own alarm of a refusal arrives late. So each
+   account's listing ends with `CLOSING`, whether it printed lines or none. It
+   says to read further back for a page that arrived late, and names the VM's
+   own journal, as docs/what-a-person-runs.md's `#### Where an alarm's reason
+   is read` says, and the lines that wait in the bucket.
 """
 
 from __future__ import annotations
@@ -95,7 +96,8 @@ CLOSING = (
     'missing, run it again with --since "<YYYY-MM-DD of the weekday before the page in UTC, '
     'Friday for a Monday> 00:00", or earlier '
     "where the forwarder was down longer. Lines not copied yet, the shipper's own alarms and "
-    f"withheld runs are read in the VM's journal, as {FALLBACK} says"
+    f"withheld runs are read in the VM's journal, as {FALLBACK} says. Lines the group refused "
+    "wait in the environment's bucket and are listed once it takes them"
 )
 # How far past now a `--since` may fall: a cut's `--since` is up to `MARGIN` and a second on.
 LATEST = MARGIN + timedelta(minutes=1)
