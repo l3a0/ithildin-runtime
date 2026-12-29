@@ -692,8 +692,8 @@ def _residuals(
                 f"{pair.earlier.isoformat()} at {_shown(residual)} times the stored close, outside "
                 f"{LOW} to {HIGH}, as a split or a distribution with no row would. A split row "
                 f"for {pair.later.isoformat()}, a correction or a withdrawn row in {_FILE}, "
-                f"or in the bundle's own {ADDED} where a bundle names the instrument, releases "
-                f"it, {released}"
+                f"or in the bundle's own {ADDED} where only a bundle names the instrument, "
+                f"releases it, {released}"
             )
 
 

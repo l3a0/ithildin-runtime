@@ -29,7 +29,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from datetime import datetime
-from decimal import localcontext
+from decimal import Context, localcontext
 from typing import Protocol
 
 from ithildinruntime.core import (
@@ -104,9 +104,9 @@ class AlphaStage:
 
     def _made(self, snapshot: Snapshot) -> ForecastSet:
         # The model is built at each decision, so it keeps nothing from the one
-        # before, and a section it refuses halts this strategy's stage alone. It runs in a
-        # decimal context of its own, so one it leaves changed rounds nothing after it.
-        with localcontext():
+        # before, and a section it refuses halts this strategy's stage alone. It starts in a
+        # new decimal context, so one an earlier model left changed rounds nothing in it.
+        with localcontext(Context()):
             made = build_model(self._strategy).forecast(snapshot)
         for forecast in made.forecasts:
             if forecast.strategy != self._strategy.name:

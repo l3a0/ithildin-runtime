@@ -55,11 +55,11 @@ STRATEGIES_UNKNOWN = Kind(
     "No answer on what an account runs, or a strategy bundle that is refused",
     # `runtime.entry.STRATEGIES_UNKNOWN_ENTRY` names the entry, which a test holds equal.
     step=(
-        f"{READ_REASON}. Where it says workers run on with no supervisor, pull the kill switch "
-        f"at once with {pull_step('<account>', 'strategies-unknown')}. Otherwise, or where "
-        "nothing served the pull, check the account's orders and positions on the broker's own "
-        "site, and cancel there any order that should not fill, because a process that starts on "
-        f"this sends no order, measures no loss stop and serves no kill switch. {ON_SHADOW}"
+        f"{READ_REASON}, then pull the kill switch at once with "
+        f"{pull_step('<account>', 'strategies-unknown')}, because a process that started earlier "
+        "may still send orders. The pull's output says whether anything served it. Where nothing "
+        "did, check the account's orders and positions on the broker's own site, and cancel "
+        f"there each order still open. {ON_SHADOW}"
     ),
 )
 

@@ -156,7 +156,7 @@ def _is_row(node: ast.AST, rows: set[str]) -> bool:
     if isinstance(node, ast.Subscript | ast.Call):
         of = node.value if isinstance(node, ast.Subscript) else node.func
         named = getattr(of, "id", getattr(of, "attr", None))
-        return named in ("ACCOUNTS", "account", "deployment_of")
+        return named in ("ACCOUNTS", "account")
     if isinstance(node, ast.Attribute):
         return node.attr in ("deployment", "account")
     return isinstance(node, ast.Name) and node.id in rows
@@ -221,6 +221,8 @@ def test_no_caller_reads_the_image_s_strategies_past_the_value() -> None:
         "StrategySource().strategies(names)",
         "d = place.deployment\nx = d.schedules",
         "d: Deployment = place.deployment\nx = d.schedules",
+        "if (d := place.deployment).name:\n    x = d.schedules",
+        "x = place.deployment.check_cron",
         "x = ACCOUNTS[name].strategies",
         "x = core.ACCOUNTS[name].strategies",
         "x = account(name).strategies",
@@ -282,6 +284,18 @@ def test_the_holiday_holds_no_session() -> None:
     assert date(2026, 12, 25) not in days and date(2026, 12, 9) in days
 
 
+def pulls_first(reason: str, ends: str) -> None:
+    """The pull, what ends it, its clear and the broker's step stand in `reason` in this order."""
+    parts = [
+        "`ithildin switch pull --account shadow1 --name strategies-unknown`",
+        f"it ends once a start of this unit {ends}",
+        clear_step("shadow1", entry.STRATEGIES_UNKNOWN_ENTRY),
+        "Where nothing did, " + NO_SITE,
+    ]
+    at = [reason.index(part) for part in parts]
+    assert at == sorted(at)
+
+
 @BOTH_DAYS
 @EACH_FAULT
 @pytest.mark.parametrize("component", sorted({*WORKERS, "monitoring"}))
@@ -306,7 +320,7 @@ def test_every_worker_halts_and_builds_no_adapter(
     (alarm,) = alarms.alarms
     assert alarm.cause == f"{STRATEGIES_UNKNOWN.cause}:{component}@shadow"
     assert "or serves a cancel or the kill switch" in alarm.reason
-    assert NO_SITE in alarm.reason
+    pulls_first(alarm.reason, "raises this alarm no more")
     # The answer ships in the release, so a start in this session changes nothing.
     assert "a start of this unit alone reads the same release again" in alarm.reason
     again = "The unit starts execution again on its own"
@@ -329,11 +343,9 @@ def test_the_supervisor_writes_no_plan_and_pages(
     (alarm,) = sent
     assert alarm.cause == f"{STRATEGIES_UNKNOWN.cause}:supervisor@shadow"
     assert "writes no plan and no local release file" in alarm.reason
-    assert "`ithildin switch pull --account shadow1 --name strategies-unknown`" in alarm.reason
-    assert clear_step("shadow1", entry.STRATEGIES_UNKNOWN_ENTRY) in alarm.reason
+    pulls_first(alarm.reason, "writes the local release file again")
     assert "workers this machine released earlier" in alarm.reason.lower()
     assert "a start of this unit alone reads the same release again" in alarm.reason
-    assert NO_SITE in alarm.reason
 
 
 def test_the_page_pulls_before_it_sends_a_person_to_the_broker() -> None:
@@ -341,6 +353,8 @@ def test_the_page_pulls_before_it_sends_a_person_to_the_broker() -> None:
     step = STRATEGIES_UNKNOWN.step
     assert step.index("Read its reason now") < step.index("pull the kill switch")
     assert step.index("pull the kill switch") < step.index("on the broker's own site")
+    # No case sends a person to the broker without the pull.
+    assert "Otherwise" not in step and "Where it says" not in step
 
 
 def test_on_paper_the_page_gives_the_step_at_the_broker(tmp_path, boot, monkeypatch) -> None:
@@ -352,7 +366,7 @@ def test_on_paper_the_page_gives_the_step_at_the_broker(tmp_path, boot, monkeypa
     assert len(sent) == 2
     for alarm in sent:
         assert "check the account's orders and positions on the broker's own site" in alarm.reason
-        assert "cancel there any order that should not fill" in alarm.reason
+        assert "cancel there each order still open" in alarm.reason
 
 
 @EACH_FAULT

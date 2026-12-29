@@ -2138,7 +2138,7 @@ The stage never reads the owner's caps blob, which the owner can rewrite between
 
 ##### Where a strategy's own limits come from
 
-A strategy's own limits are the `[risk]` section of its tracked file. It holds each field of `Constraints` but the strategy's name, with the two share limits as tables keyed by instrument. `risk/model.py` holds the form. A limit there is what the strategy was tested under, and a hard cap is what the owner allows, so a limit in a tracked file only tightens. A test asserts that no tracked strategy file holds a field only the hard caps have, such as `share` or `stress_move`, a key named `holds` or `account`, or the text `accounts/`.
+A strategy's own limits are the `[risk]` section of its tracked file, or of its settings in a [strategy bundle](../design.md#where-a-strategy-comes-from), which holds every section this page puts in a tracked strategy file. The `[risk]` section holds each field of `Constraints` but the strategy's name, with the two share limits as tables keyed by instrument. `risk/model.py` holds the form. A limit there is what the strategy was tested under, and a hard cap is what the owner allows, so a limit in a tracked file only tightens. A test asserts that no tracked strategy file holds a field only the hard caps have, such as `share` or `stress_move`, a key named `holds` or `account`, or the text `accounts/`.
 
 ##### What halts the risk stage
 

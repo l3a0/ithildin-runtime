@@ -277,6 +277,13 @@ def test_a_file_at_the_written_size_reads(tmp_path: Path) -> None:
     read(changed(tmp_path, _file("models/more.py", text)))
 
 
+def test_a_model_s_name_takes_64_characters_and_no_more(tmp_path: Path) -> None:
+    read(changed(tmp_path, _file(f"models/{'m' * 64}.py", "")))
+    assert "a path in none of the places" in refused(
+        changed(tmp_path, _file(f"models/{'m' * 65}.py", ""))
+    )
+
+
 # The registrations
 
 

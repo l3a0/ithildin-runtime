@@ -22,8 +22,8 @@ gives another number in another process. It names nothing with two leading and t
 underscores but `_DUNDERS`, because the others lead from any function to its globals. It takes
 `localcontext` from `decimal` and none of the names that read or set the context of the thread,
 because a thread outlives a decision and the next one would then round another way. Two
-generators that each hold a `localcontext` open can still leave it changed, so `alpha/stage.py`
-runs each model in a context of its own.
+generators that each hold a `localcontext` open can still leave it changed, even after the
+decision ends, so `alpha/stage.py` starts each model in a new context.
 
 One mistake passes here, and whoever reviews a bundle looks for it. The order of a set of
 strings differs from one process to the next, so a model that loops over one, or makes a list

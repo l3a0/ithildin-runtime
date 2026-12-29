@@ -49,8 +49,8 @@ bundle is refused, `deployment.what_runs` halts before any adapter is built. Eve
 execution included, and the supervisor then alarm under `STRATEGIES_UNKNOWN` and end with 6.
 Execution serves no kill switch there, unlike on a strategy file of the image's, because the
 switch's own blobs and closes name the strategies the account runs, and nothing says what those
-are. So the alarm gives the step at the broker, and says nothing that starts measures a loss
-stop.
+are. So the alarm says to pull the kill switch, which a process that started earlier serves,
+and gives the step at the broker where none does.
 
 Each command ends with one of these codes, which #202's units read.
 
@@ -303,7 +303,7 @@ PLAN_EVERY = 5.0
 RETRY = Retry(timedelta(seconds=20), 0.5, 4.0)
 OWNER_STEP = "check the account's orders and positions on the broker's own site"
 # The same where nothing on the machine cancels an order or serves the kill switch.
-_CHECK_AND_CANCEL = f"{OWNER_STEP}, and cancel there any order that should not fill"
+_CHECK_AND_CANCEL = f"{OWNER_STEP}, and cancel there each order still open"
 # What ends an alarm on what a deployment runs, since the release's own table gives the answer.
 _NEXT_RELEASE = (
     "A release whose answer and bundle are good ends this, and a start of this unit alone reads "
@@ -1502,6 +1502,17 @@ def serve(
     return cores[component](worker)
 
 
+def _pulled_first(place: Environment, ends: str) -> str:
+    """The pull and its clear, once a start of this unit `ends` the cause, then the broker."""
+    account = place.deployment.account
+    return (
+        f"{pull_step(account, STRATEGIES_UNKNOWN_ENTRY)} and a reason saying it ends once a start "
+        f"of this unit {ends}, and clear it then with "
+        f"{clear_step(account, STRATEGIES_UNKNOWN_ENTRY)}. The pull's output says whether "
+        f"anything served it. Where nothing did, {site_step(place.mode, _CHECK_AND_CANCEL)}"
+    )
+
+
 def _unknown(place: Environment, component: str, alerts: Alerts, halt: Halt) -> int:
     """Alarm that nothing says what `place` runs, or its bundle is refused, and return 6."""
     scope = f"{component}@{place.deployment.name}"
@@ -1514,7 +1525,8 @@ def _unknown(place: Environment, component: str, alerts: Alerts, halt: Halt) -> 
         STRATEGIES_UNKNOWN(
             f"{scope}: {halt.reason}, so {component} runs nothing. No process that starts on this "
             "sends an order, measures a loss stop or serves a cancel or the kill switch. "
-            f"Meanwhile, {site_step(place.mode, _CHECK_AND_CANCEL)}. "
+            "A process that started earlier may still send orders, so pull the kill switch at "
+            f"once with {_pulled_first(place, 'raises this alarm no more')}. "
             f"{_NEXT_RELEASE}. {again}",
             scope=scope,
         )
@@ -1590,12 +1602,8 @@ def supervise(
                 "file. No process that starts on this sends an order, measures a loss stop or "
                 "serves the kill switch. Workers this machine released earlier in the session run "
                 "on with no supervisor and may send orders, so pull the kill switch at once with "
-                f"{pull_step(account, STRATEGIES_UNKNOWN_ENTRY)} and a reason saying it ends once "
-                "a start of the supervisor's unit writes the local release file again, and clear "
-                f"it then with {clear_step(account, STRATEGIES_UNKNOWN_ENTRY)}. The pull's output "
-                "says whether anything served it. Where nothing did, "
-                f"{site_step(place.mode, _CHECK_AND_CANCEL)}. {_NEXT_RELEASE}. The unit does "
-                "not restart on its own",
+                f"{_pulled_first(place, 'writes the local release file again')}. "
+                f"{_NEXT_RELEASE}. The unit does not restart on its own",
                 scope=scope,
             )
         )

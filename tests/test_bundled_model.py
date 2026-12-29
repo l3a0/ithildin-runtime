@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import gc
 import re
 import subprocess
 import sys
@@ -21,7 +22,7 @@ from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
-from ithildinruntime.alpha import build_model
+from ithildinruntime.alpha import AlphaStage, build_model
 from ithildinruntime.core import (
     STRATEGIES,
     ExchangeTime,
@@ -211,10 +212,22 @@ def test_a_model_s_own_halt_on_its_settings_keeps_its_words() -> None:
         build_model(strategy_with(a=text))
 
 
-def test_a_model_that_leaves_its_decimal_context_changed_changes_no_later_sum(monkeypatch) -> None:
-    """Two generators that close out of order leave the inner one's precision behind."""
-    from ithildinruntime.alpha import AlphaStage
+LEAKS = {
+    "as it is built": ("sum(a * b for a, b in zip(some(4, 3), some(4, 5)))", "pass"),
+    "as it forecasts": ("pass", "sum(a * b for a, b in zip(some(4, 3), some(4, 5)))"),
+    # Closed by the garbage collector, after the decision has ended.
+    "after it ends": (
+        "self.me, self.a, self.b = self, some(4, 3), some(4, 5); next(self.a); next(self.b)",
+        "pass",
+    ),
+}
 
+
+@pytest.mark.parametrize(("built", "forecasts"), list(LEAKS.values()), ids=list(LEAKS))
+def test_a_model_that_leaves_a_decimal_context_changed_changes_no_later_decision(
+    built: str, forecasts: str
+) -> None:
+    """Two generators that close out of order leave the inner one's precision behind."""
     text = (
         "from decimal import Decimal, localcontext\n"
         "def some(n, digits):\n"
@@ -223,22 +236,28 @@ def test_a_model_that_leaves_its_decimal_context_changed_changes_no_later_sum(mo
         "        for i in range(n):\n"
         "            yield Decimal(i) / 7\n"
         "class Made:\n"
-        "    def __init__(self, s) -> None: pass\n"
+        "    def __init__(self, s) -> None:\n"
+        f"        {built}\n"
         "    def forecast(self, snapshot):\n"
-        "        sum(a * b for a, b in zip(some(4, 3), some(4, 5)))\n"
+        "        snapshot.seen.append(Decimal(1) / 7)\n"
+        f"        {forecasts}\n"
         "        return snapshot\n"
     )
     assert why_refused(text, set()) is None
-    strategy = strategy_with(a=text)
-    held = SimpleNamespace(forecasts=())
-    before = getcontext().prec
-    with localcontext():
-        build_model(strategy).forecast(held)
-        assert getcontext().prec != before, "the model does leave it changed"
     stage = AlphaStage.__new__(AlphaStage)
-    stage._strategy = strategy
-    assert stage._made(held) is held  # type: ignore[arg-type]
-    assert getcontext().prec == before
+    stage._strategy = strategy_with(a=text)
+    leaky = SimpleNamespace(forecasts=(), seen=[])
+    with localcontext():
+        build_model(stage._strategy).forecast(leaky)
+        gc.collect()
+        assert getcontext().prec != 28, "the model does leave it changed"
+    with localcontext():
+        stage._made(leaky)
+        gc.collect()
+        after = SimpleNamespace(forecasts=(), seen=[])
+        stage._strategy = strategy_with(a=text.replace(built, "pass"))
+        stage._made(after)
+    assert after.seen == [Decimal("0.1428571428571428571428571429")]
 
 
 # 3. What a load leaves
@@ -280,7 +299,7 @@ table = runs.table()
 assert [s.name for s in table.strategies] == ["s00"]
 read_records(runs.source.stress_moves)
 if sys.argv[2] == "alpha":
-    from ithildinruntime.alpha import build_model
+    from ithildinruntime.alpha import AlphaStage, build_model
     build_model(table.strategies[0])
 print(sorted({name for name in compiled if "models/" in name}))
 print(sorted(m for m in sys.modules if "every_other" in m or m.startswith("models")))
