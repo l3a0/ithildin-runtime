@@ -1169,7 +1169,7 @@ It is the folder a [strategy bundle](design.md#where-a-strategy-comes-from) is b
 | `reference/security_master.csv`, `reference/price_kinds.csv` | A row for each instrument and price source this repository's files lack | Where one is lacking |
 | `reference/splits.csv`, `reference/split_answers.csv` | A row for each split and covered span of such an instrument, and each answer it cites | Where a stress move reads bars of one that no source adjusted for splits |
 | `reference/stress_moves.toml` | The strategy's stress records | Once one is measured |
-| `registrations/<name>.toml` | A sample's registration | Never for a measure, only before a sample opens |
+| `registrations/<name>.toml` | A sample's registration | Never for a measure, but from before a sample opens |
 
 Each CSV file starts with the header line of the file of its name in `src/ithildinruntime/data/`. `table.toml` takes this form, whose id is a drill's and whose times and model are made up.
 
@@ -1228,7 +1228,7 @@ uv run python -m ithildinruntime.runtime.stress_move --lake <folder> --strategy 
 The record of a strategy measured with `--bundle` goes in its folder's `reference/stress_moves.toml`. Every step below holds for it, apart from three things.
 
 1. **At step 1 the folder's file stands in for the tracked one**, and nobody needs asking where it goes. A record there is never changed or removed either, apart from withdrawing one.
-2. **At step 3 the check is made once, before the record is saved.** Where the folder holds a `reference/splits.csv`, the record's `splits` is the SHA-256 of the text `<tracked file's SHA-256> <folder's SHA-256>`, both in hex with one space between. Where either file changed since the run, measure again and save that record instead. A saved record stands when either file changes later, because a second record of the same bars refuses the bundle. Where a change adds a split inside the sessions of the captured bars a saved record was measured from, that record's m may be too high or too low, and the command refuses to measure those bars again. So take it to the owner at once.
+2. **At step 3 the check is made once, before the record is saved.** Where the folder holds a `reference/splits.csv`, the record's `splits` is the SHA-256 of the text `<tracked file's SHA-256> <folder's SHA-256>`, both in hex with one space between. Where either file changed since the run, measure again and save that record instead. A saved record stands when either file changes later, because a second record of the same bars refuses the bundle. Where a change adds a split of one of a saved record's instruments, dated after the first session of the captured bars it was measured from and up to the last, that record's m may be too high or too low, and the command refuses to measure those bars again. So take it to the owner at once.
 3. **At step 6 nothing is pinned**, because `tests/test_stress.py` is public. That test is what catches a record changed or removed, or a leg measured from later than its first session, and either can lower m and so raise the net cap. So keep a copy of the file beside the folder. Each time the folder changes, check by hand against the copy that every record saved before still stands as it was, apart from a `withdrawn` added, that its instruments are the strategy's, and that each leg's first `series` date is its date under `[data.first_sessions]`. Once that holds, and any new record is what the command printed apart from each `what`, replace the copy.
 
 The steps are these.
