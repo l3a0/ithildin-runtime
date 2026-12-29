@@ -38,8 +38,9 @@ class Stage:
     """One stage: its name and kind, the stages it reads and follows, its order and strategy.
 
     `keeps_order` marks a stage that reads a book the decision before changed,
-    such as execution's stages and monitoring's reconcile. Its decision N
-    starts only once its own result for decision N−1 is stored.
+    such as execution's stages and monitoring's reconcile, or its own report on
+    the session before, as the daily report does. Its decision N starts only
+    once its own result for decision N−1 is stored.
 
     `follows` names the other stages whose result for decision N−1 must be
     stored, a halt included, before this stage starts decision N, such as
