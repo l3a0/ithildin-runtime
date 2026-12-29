@@ -14,8 +14,7 @@
 8. A line reaches the store at least once, and carries its cursor.
 9. The shipper's credential is its own role's, which `credentials` writes.
 10. Lines the store refuses are saved in the bucket, and the shipper on any VM sends them once
-   the store takes lines again, as #972 asks. A line is never lost while one of the two takes
-   it, and its wait pages wherever it waits.
+   the store takes lines again, as #972 asks. A line's wait pages wherever it waits.
 """
 
 from __future__ import annotations
@@ -1119,7 +1118,7 @@ def test_the_store_makes_a_new_stream_once_and_reads_what_it_refused() -> None:
             if action == "CreateLogStream" and calls.count("CreateLogStream") == 2:
                 return 400, b'{"__type":"ResourceAlreadyExistsException"}'
             if action == "PutLogEvents":
-                return 200, b'{"rejectedLogEventsInfo":{"tooOldLogEventEndIndex":0}}'
+                return 200, b'{"rejectedLogEventsInfo":{"tooOldLogEventEndIndex":1}}'
             return 200, b"{}"
 
     logs = provision.Logs(Answers(), "/ithildin/shadow/host")  # type: ignore[arg-type]
@@ -1128,10 +1127,15 @@ def test_the_store_makes_a_new_stream_once_and_reads_what_it_refused() -> None:
     assert calls == ["CreateLogStream", "PutLogEvents", "CreateLogStream", "PutLogEvents"]
     assert logs.put("s", [event]) == 1
     assert calls[-1] == "PutLogEvents" and calls.count("CreateLogStream") == 2
-    assert (
-        provision.refused_events(b'{"rejectedLogEventsInfo":{"tooNewLogEventStartIndex":1}}', 3)
-        == 2
-    )
+    for info, count in (
+        ('{"tooNewLogEventStartIndex":1}', 2),
+        ('{"tooOldLogEventEndIndex":2}', 2),
+        ('{"expiredLogEventEndIndex":0}', 1),
+        ("[1]", 0),
+        ("null", 0),
+    ):
+        answer = f'{{"rejectedLogEventsInfo":{info}}}'.encode()
+        assert provision.refused_events(answer, 3) == count, info
 
 
 # -- a reader that stalls, a store that answers slowly, and what a page says ----------------
@@ -1848,11 +1852,62 @@ def test_batches_that_cannot_be_sent_hold_back_the_ones_after_them_for_good(
         return store.write(stream, events)
 
     monkeypatch.setattr(made, "_resend", slow)
-    # A minute's sends reach one batch or two, and the next minute's go on from there.
+    # A minute's sends reach a batch or two, and the next ones start past the last bad one.
     for _ in range(4 if silent else 2):
         made.step(feed([]))
         clock.seconds += provision.RESEND_EVERY
     assert store.texts() == ["good"] and bucket.objects[names[-1]] == b""
+
+
+def test_a_batch_the_budget_cut_short_is_the_next_one_sent(tmp_path: Path, monkeypatch) -> None:
+    store, bucket, clock = Store(), Bucket(), Clock()
+    names = [PREFIX + f"20261215T1459{n:02}000000Z-0a1b2c3d.jsonl" for n in range(3)]
+    for n, name in enumerate(names):
+        lines = [line(n * 2 + k, f"{n}{k}", f"ithildin-{k}.service") for k in (0, 1)]
+        bucket.put(name, provision.saved_body(filed(lines)))
+    made, _, _ = vm(tmp_path / "a", store, bucket, clock)
+
+    sent: list[str] = []
+
+    def slow(stream, events):
+        clock.seconds += provision.RESEND_BUDGET / 3
+        sent.extend(json.loads(event["message"])["message"] for event in events)
+        return store.write(stream, events)
+
+    monkeypatch.setattr(made, "_resend", slow)
+    made.step(feed([]))
+    # Three calls fill the time, so the second batch keeps a line, which nothing goes ahead of.
+    assert sent == ["00", "01", "10"]
+    clock.seconds = provision.RESEND_EVERY
+    made.step(feed([]))
+    assert sent == ["00", "01", "10", "11", "20", "21"] and bucket.unsent() == []
+
+
+def test_a_full_hold_is_saved_though_the_store_takes_another_streams_lines(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(provision, "BATCH_EVENTS", 3)
+    store, bucket, clock = Store(), Bucket(), Clock()
+    bad = "ithildin-bad.service"
+    store.refused = {f"{bad}/{BOOT}"}
+    made, _, _ = vm(tmp_path / "a", store, bucket, clock)
+    made.step(feed([line(1, unit=bad)]))
+    assert len(rows(bucket)) == 1
+    made.step(feed([line(2, unit=bad), line(3, unit=bad), line(4)]))
+    # The store took line 4, and the two refused ones no longer fill the next pass.
+    assert len(rows(bucket)) == 3 and made.pending == [] and made.cursor() == cursor(4)
+
+
+def test_a_refused_list_is_an_answer_the_silence_after_it_counts_from(tmp_path: Path) -> None:
+    store, bucket, clock = Store(), Bucket(), Clock()
+    bucket.failing = {"LIST": 403}
+    made, told, _ = vm(tmp_path / "a", store, bucket, clock)
+    for _ in range(3):
+        made.step(feed([]))
+        clock.seconds += 3600
+    bucket.failing, clock.seconds = {"LIST": 0}, 7260
+    made.step(feed([]))
+    assert alarms(told) == [] and "lag 2%" in told[-1]
 
 
 def test_lines_past_what_a_pass_holds_are_saved_without_waiting_a_minute(
@@ -1872,6 +1927,14 @@ def test_lines_past_what_a_pass_holds_are_saved_without_waiting_a_minute(
     for _ in range(3):
         made.step(feed([line(8)]) if made.room() else feed([]))
     assert [kind for kind, _ in bucket.calls].count("PUT") == 1
+
+
+def test_a_line_the_store_drops_for_its_age_is_not_counted_as_shipped(tmp_path: Path) -> None:
+    made, told, _ = shipper(tmp_path, Store())
+    made._write = lambda stream, events: 1
+    made.step(feed([line(1), line(2)]))
+    assert "the log store dropped 1 lines as too old or too new" in told
+    assert "1 lines shipped" in told[-1] and "1 refused by the store" in told[-1]
 
 
 @pytest.mark.parametrize("dropped", [2, 3])
@@ -1933,6 +1996,30 @@ def test_an_alarm_names_each_stores_refusal_only_while_it_lasts(tmp_path: Path) 
     store.refusing, clock.seconds = False, 7200
     made.step(feed([line(3)]))
     assert told[-1].startswith("ALARM ") and "last refusal" not in told[-1]
+    # Both refuse again and the log store recovers first, so no save says the bucket has.
+    store.refusing, bucket.failing, clock.seconds = True, {"PUT": 403}, 10800
+    made.step(feed([line(4)]))
+    assert "The bucket's last refusal of a save" in told[-1]
+    store.refusing, clock.seconds = False, 14400
+    made.step(feed([]))
+    assert told[-1].startswith("ALARM ") and "last refusal" not in told[-1]
+
+
+def test_a_refusal_names_its_unit_and_no_other_text_a_batch_holds(tmp_path: Path) -> None:
+    store, bucket, clock = Store(), Bucket(), Clock()
+    refused = line(1, unit="ithildin-risk@1.service")
+    store.refused = {provision.stream_of(refused), "AKIAPLANTED\nALARM x"}
+    made, told, _ = vm(tmp_path / "a", store, bucket, clock)
+    made.step(feed([refused, line(2)]))
+    said = "logs refused PutLogEvents with 400 ThrottlingException, for "
+    assert any(row.endswith(f"streams: {said}ithildin-risk@1.service") for row in told)
+    bucket.objects.clear()
+    planted = [("AKIAPLANTED\nALARM x", provision.ship_event(refused))]
+    bucket.put(PREFIX + provision.saved_name(NOW), provision.saved_body(planted))
+    clock.seconds = provision.RESEND_EVERY
+    made.step(feed([]))
+    assert any(row.endswith(f"sent: {said}no unit of the platform") for row in told)
+    assert not any("PLANTED" in row for row in told)
 
 
 def test_a_save_ends_at_a_refused_batch_even_where_the_next_would_be_taken(
@@ -1979,7 +2066,10 @@ def test_an_object_larger_than_any_batch_is_counted_and_never_read(tmp_path: Pat
         ("GET", "was not read: s3 refused a read of {key} with 403 AccessDenied. "),
         ("PUT", "was sent and still reads as unsent: s3 refused a write"),
         ("", "is no batch the shipper wrote"),
-        ("LIST", "The bucket has given no list of its saved batches since 2026-12-15T15:00:00Z"),
+        (
+            "LIST",
+            "The bucket has not answered a list of its saved batches since 2026-12-15T15:00:00Z",
+        ),
     ],
 )
 def test_the_alarm_names_the_oldest_batchs_fault_until_a_pass_without_one(
@@ -2012,7 +2102,7 @@ def test_the_alarm_names_the_oldest_batchs_fault_until_a_pass_without_one(
     made._usage = lambda: provision.JOURNAL_MAX_USE
     made.step(feed([]))
     assert told[-1].startswith("ALARM ") and "The last fault" not in told[-1]
-    assert "has given no list" not in told[-1]
+    assert "has not answered a list" not in told[-1]
 
 
 def test_a_batch_gone_between_the_list_and_the_read_holds_nothing_back(tmp_path: Path) -> None:
@@ -2235,7 +2325,8 @@ def test_a_call_that_comes_again_is_tried_once(status: int, calls: int, raised) 
 
 def test_a_list_that_is_not_one_reads_as_no_answer() -> None:
     aws = provision.Aws("us-east-1", provision.Credential("K", "s", "t", NOW), tries=1)
-    for body in (b"", b"<html>", b"<ListBucketResult/>"):
+    odd = b'<?xml version="1.0" encoding="no-such"?><ListBucketResult/>'
+    for body in (b"", b"<html>", b"<ListBucketResult/>", odd):
         aws.opener = lambda request, timeout, body=body: (200, body)
         with pytest.raises(provision.NoAnswer):
             aws.list_page("ithildin-runtime-paper", PREFIX)
@@ -2629,7 +2720,7 @@ def test_the_lag_drill_reads_the_lines_the_shipper_saves_and_sends(tmp_path: Pat
         assert f"ithildin-provision: {wanted}" in said, wanted
     # Each read of the shipper's lines but the planted batch's and the alarm's finds one here.
     for found in _greps(drill):
-        if found.pattern not in ("were not sent", "ALARM shipper"):
+        if found.pattern != "were not sent" and "ALARM" not in found.pattern:
             assert all(
                 any(re.search(part, row) for row in said) for part in found.pattern.split("|")
             )
@@ -2640,8 +2731,11 @@ def test_the_lag_drill_reads_the_lines_the_shipper_saves_and_sends(tmp_path: Pat
     ]
 
 
-def test_the_leaked_lines_search_reads_a_saved_batch_by_its_cursor() -> None:
-    # The owner's search for a saved copy of a leaked line greps the batch for the cursor.
+def test_the_leaked_lines_search_finds_a_saved_batch_by_its_unit() -> None:
+    # The owner's search for saved copies of a unit's lines greps the batch for its stream.
     text = (ROOT / "docs" / "what-a-person-runs.md").read_text()
-    assert "grep -qF '<cursor>'" in text
-    assert cursor(1).encode() in provision.saved_body(filed([line(1)]))
+    (sought,) = re.findall(r"""grep -qF '("stream": "<unit>/)'""", text)
+    leaked, other = line(1, unit="ithildin-risk@1.service"), line(2)
+    wanted = sought.replace("<unit>", "ithildin-risk@1.service").encode()
+    assert wanted in provision.saved_body(filed([other, leaked]))
+    assert wanted not in provision.saved_body(filed([other]))
