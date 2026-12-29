@@ -1942,7 +1942,9 @@ describes, and [#237](https://github.com/l3a0/ithildin-runtime/issues/237) build
 4. **Stages that read the journal keep the plan's order.** Execution's
    stages and monitoring's reconcile read a book the decision before
    changed, so a handler starts decision N of one of them only once the same
-   stage's result for decision N−1 is stored, a halt included. Recover also
+   stage's result for decision N−1 is stored, a halt included. Monitoring's
+   daily report keeps the order too, because it reads the report before it.
+   Recover also
    follows the send stage and the read after the close, so it starts only once
    both of theirs are stored. Every other
    stage reads only blobs keyed by its own decision, so its handlers may run

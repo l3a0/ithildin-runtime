@@ -171,6 +171,8 @@ def world(tmp_path: Path) -> World:
 
 def test_the_report_row_reads_the_close_after_it_and_monitoring_does_not() -> None:
     assert REPORT_ROW.inputs == (CLOSE_STAGE,) and REPORT_ROW.component == "monitoring"
+    # A report reads the one before it, so it starts only once that one is stored.
+    assert REPORT_ROW.keeps_order
     assert TABLE.stage(REPORT_STAGE) == REPORT_ROW
     names = [s.name for s in TABLE.stages]
     assert names.index(REPORT_STAGE) == names.index(CLOSE_STAGE) + 1

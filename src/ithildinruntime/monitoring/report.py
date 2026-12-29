@@ -13,7 +13,11 @@ handler works in this order.
 2. At the session's last decision it reads the close's result, a halt
    included, and the `after_close.json` that result lists.
 3. It reads the account's journal, with no writer, and the session's last
-   decision's stored inputs, and works out the five figures below.
+   decision's stored inputs, and works out the five figures below. The
+   journal is read as far as the entry before the first broker read of a later
+   session of the plan. A backtest's next session starts once the close has
+   its result, so its entries may already be there when this report reads.
+   Without that end, how fast each worker ran would decide the figures.
 4. It writes the report, created once, so a redelivered event or a second
    attempt finds the first one's and writes nothing new.
 5. It pages each figure the stored report shows as missing and paging, which is
@@ -75,7 +79,7 @@ leaves each figure that needs the book missing, which pages.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
@@ -105,6 +109,7 @@ from ithildinruntime.core import (
     Halt,
     HardCaps,
     InstrumentId,
+    JournalEntry,
     Mode,
     Money,
     Plan,
@@ -679,6 +684,16 @@ def _unread(account: str, error: Halt | StoreError) -> str:
     return f"journal {account} could not be read: {code_of(error)}"
 
 
+def _up_to(
+    through: int, entries: Iterable[tuple[JournalEntry, str]]
+) -> Iterator[tuple[JournalEntry, str]]:
+    """`entries` through number `through`, asking for none after it."""
+    for one in entries:
+        yield one
+        if one[0].seq >= through:
+            return
+
+
 class _Figures:
     """The five figures one report reads from the journal, and the ones it shows missing."""
 
@@ -715,7 +730,7 @@ class _Figures:
             return
         try:
             journal = Journal(stage._store, account)  # noqa: SLF001
-            view = journal.view()
+            view = self._through_session(journal)
         except (Halt, StoreError) as error:
             for figure in _JOURNAL_FIGURES:
                 self._gap(figure, _unread(account, error), by_construction=False)
@@ -736,6 +751,18 @@ class _Figures:
         self._worst_losses(book, marks, value)
         self._fall(view, value, previous)
         self._positions(journal, view, through, previous)
+
+    def _through_session(self, journal: Journal) -> View:
+        """The journal through the session's last entry, none of a later session's counted.
+
+        Each decision's recover journals the broker read it starts from. So the
+        first read of a later session of the plan is where that session begins.
+        """
+        view = journal.view()
+        decisions = self._stage._decisions  # noqa: SLF001
+        later = {d for d in decisions if self._sessions.opened_by(d).day > self._day}
+        past = [seq for seq, one in view.reads.items() if one.decision_at in later]
+        return journal.view(through=min(past) - 1) if past else view
 
     def _lone_legs(self, view: View) -> None:
         try:
@@ -864,16 +891,15 @@ class _Figures:
         """The positions past the window and the closed results, from one read of the positions."""
         assert self._comparison is not None
         try:
-            # The one full read a day, which the comparison of the checkpoints shares.
-            read = positions(journal, self._comparison.entries)
-            found = [p for p in read if p.opened <= through]
+            # The one full read a day, which the comparison of the checkpoints shares and finishes.
+            found = positions(journal, _up_to(through, self._comparison.entries))
         except (Halt, StoreError) as error:
             why = _unread(view.account, error)
             self._gap(PAST_WINDOW, why, by_construction=False)
             self._gap(CLOSED, why, by_construction=False)
             return
-        is_open = [p for p in found if p.closed is None or p.closed > through]
-        closed = [p for p in found if p.closed is not None and p.closed <= through]
+        is_open = [p for p in found if p.closed is None]
+        closed = [p for p in found if p.closed is not None]
         try:
             self.fields["past_window"] = tuple(
                 one for p in is_open if (one := self._past(view, p)) is not None

@@ -77,6 +77,7 @@ from tests.support.journals import (
     opening,
     planned,
     read,
+    unmatched_fill,
     verdict,
 )
 from tests.test_daily_report import TABLE, Day
@@ -378,7 +379,7 @@ def test_a_lone_leg_shows_though_an_unmatched_fill_leaves_the_journal_no_book(
     world: World, paired: bool, close: str
 ) -> None:
     from ithildinruntime.journal import StrategyOffEntry
-    from tests.support.journals import BY, bring_in, unmatched_fill
+    from tests.support.journals import BY
 
     account, closing = Account.in_world(world), close == "open"
     account.traded(MON, 3, "200")
@@ -1009,3 +1010,45 @@ def test_a_closure_on_the_first_entry_after_the_previous_report_is_listed(world:
     assert closing == tuesday.read_through + 1  # type: ignore[operator]
     (closed,) = Session(world, WED).stored().report().closed_results or ()
     assert closed.closed == closing
+
+
+# A later session's entries (#969)
+
+
+@pytest.mark.parametrize("unmatched", [False, True])
+def test_a_later_sessions_entries_move_nothing_in_the_report(
+    tmp_path: Path, unmatched: bool
+) -> None:
+    """A backtest's next session can trade before this one's report reads the journal."""
+
+    def monday(root: Path, traded: bool) -> DailyReport:
+        world = World(root)
+        account = Account.in_world(world)
+        account.traded(MON, 10, "200")
+        session = Session(world, MON, Mode.BACKTEST).stored()
+        if traded:
+            # Tuesday loses 500 on a risk of 400, and Wednesday opens a new position.
+            account.traded(TUE, -10, "150")
+            account.traded(WED, 5, "150")
+            if unmatched:
+                # A fill nobody sent, which leaves the newest view no book.
+                account.put(unmatched_fill(fill("x::1", "x-1", 1, "200"), 2), decided(WED))
+        stage = session.stage()
+        stage._decisions = tuple(map(decided, (MON, TUE, WED)))  # noqa: SLF001
+        session.runs.report(session.at, stage)
+        assert world.channel.alarms == []
+        return session.runs.written(session.at)
+
+    alone = monday(tmp_path / "alone", False)
+    assert alone.worst_losses and alone.closed_results == () and alone.missing == ()
+    assert monday(tmp_path / "traded", True) == alone
+
+
+def test_an_entry_no_later_session_of_the_plan_read_is_counted(world: World) -> None:
+    """A run of one session, as on shadow and paper, reads its journal to the end."""
+    account = Account.in_world(world)
+    account.traded(MON, 10, "200")
+    # Shadow's evening step reads at its own time, which no plan names.
+    evening = gates.TABLE.session(MON).close + timedelta(hours=3)
+    last = account.put(read(evening), evening)
+    assert Session(world, MON).stored().report().read_through == last
