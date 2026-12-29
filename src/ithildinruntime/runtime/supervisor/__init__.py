@@ -125,6 +125,7 @@ from ithildinruntime.core import (
     OrderRecord,
     OrderState,
     Plan,
+    RegistrationFiles,
     ReleaseTest,
     RunHalt,
     RunStop,
@@ -308,7 +309,7 @@ class Supervisor:
         switches: Callable[[], Mapping[str, str]] | None = None,
         switches_every: float = SWITCHES_EVERY,
         costs: Callable[[str], CostSchedule] = _no_costs,
-        registrations: Path = REGISTRATIONS,
+        registrations: Path | RegistrationFiles = REGISTRATIONS,
     ) -> None:
         self._mode = Mode(mode)
         if (self._mode is Mode.BACKTEST) != (span is not None):

@@ -118,6 +118,7 @@ from ithildinruntime.core import (
     MatchRecord,
     Mode,
     OrderState,
+    RegistrationFiles,
     SessionTable,
     Storage,
     StoredBlob,
@@ -379,7 +380,7 @@ class Match:
         alarm: Callable[[Kind, str, str], None],
         strategies: Sequence[StrategyConfig],
         costs: Callable[[str], CostSchedule],
-        registrations: Path = REGISTRATIONS,
+        registrations: Path | RegistrationFiles = REGISTRATIONS,
     ) -> None:
         self._store = store
         self._storage = storage

@@ -22,6 +22,7 @@ from ithildinruntime.core import (
     StageKind,
     Storage,
     StrategyConfig,
+    StressRecords,
     read_records,
 )
 from ithildinruntime.portfolio import PortfolioStage
@@ -52,7 +53,7 @@ def portfolio_handler(
     run: str,
     release: str,
     table: Table,
-    stress_moves: Path,
+    stress_moves: Path | StressRecords,
 ) -> PortfolioStage:
     """The portfolio worker's handler for the receive loop.
 

@@ -12,6 +12,8 @@ from .ahead import AT_ONCE, read_ahead
 from .alarms import *  # noqa: F403
 from .alarms import __all__ as _alarms
 from .broker import SHADOW_NO_BROKER, BrokerUnavailable, error_name
+from .bundle import *  # noqa: F403
+from .bundle import __all__ as _bundle
 from .clock import *  # noqa: F403
 from .clock import __all__ as _clock
 from .codec import (
@@ -39,6 +41,7 @@ from .keys import *  # noqa: F403
 from .keys import __all__ as _keys
 from .limits import *  # noqa: F403
 from .limits import __all__ as _limits
+from .model_code import STANDARD, WITHHELD_BUILTINS, run_time_import, why_refused
 from .names import (
     ACCOUNT_OUTPUT,
     AFTER_CLOSE_OUTPUT,
@@ -137,11 +140,13 @@ from .storage import __all__ as _storage
 from .strategy import (
     NO_BYTES,
     STRATEGIES,
+    ModelCode,
     StrategyConfig,
     file_hashes,
     load_strategies,
     parse_strategy,
 )
+from .strategy_source import StrategySource
 from .stress import *  # noqa: F403
 from .stress import __all__ as _stress
 from .switch import (
@@ -217,16 +222,20 @@ __all__ = [
     "Places",
     "ScheduleTime",
     "Session",
+    "STANDARD",
     "STRATEGIES",
     "NO_BYTES",
+    "ModelCode",
     "SessionTable",
     "StageDecision",
     "StageRun",
     "Stopped",
     "StrategyConfig",
+    "StrategySource",
     "TARGET_OUTPUT",
     "UNSTATED",
     "VALUATION_OUTPUT",
+    "WITHHELD_BUILTINS",
     "SwitchUnreadable",
     "SWITCH_ENTRIES",
     "SWITCH_FORMAT",
@@ -269,12 +278,15 @@ __all__ = [
     "clear_step",
     "read_kill_switch",
     "require_utc",
+    "run_time_import",
     "shows_instrument",
     "stand_by",
     "to_decimal",
     "to_utc",
+    "why_refused",
     *_accounts,
     *_alarms,
+    *_bundle,
     *_clock,
     *_decision_path,
     *_drills,

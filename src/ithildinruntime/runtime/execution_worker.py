@@ -106,6 +106,7 @@ from ithildinruntime.core import (
     Retry,
     StageKind,
     Storage,
+    StressRecords,
     clear_step,
     drill_faults_key,
     encode,
@@ -251,7 +252,7 @@ class ExecutionWorker:
         run: str,
         release: str,
         table: Table,
-        stress_moves: Path,
+        stress_moves: Path | StressRecords,
         measured: bool,
         wait: Callable[[], object],
         faults: Faults | None = None,
@@ -812,7 +813,7 @@ class SwitchWorker:
        and the session table give the run, which `runtime.entry` builds and
        stores nowhere, since the supervisor stores none either.
     2. `hashes` are what each blob of the pass names, as
-       `runtime.deployment.strategy_hashes` gives them: each file's own
+       `runtime.deployment.Runs.hashes` gives them: each file's own
        SHA-256, or the SHA-256 of no bytes where it cannot be read.
 
     The send stage's claim, its sync thread and its lookups belong to a send
@@ -854,7 +855,7 @@ class SwitchWorker:
         run: str,
         release: str,
         hashes: Mapping[str, str],
-        stress_moves: Path,
+        stress_moves: Path | StressRecords,
         measured: bool,
         decisions: tuple[datetime, ...],
         closed: bool,
@@ -1014,7 +1015,7 @@ def _account(
     storage: Storage,
     account: str,
     writer: str,
-    stress_moves: Path,
+    stress_moves: Path | StressRecords,
     clock: Clock,
     alerts: Alerts,
     retry: Retry,

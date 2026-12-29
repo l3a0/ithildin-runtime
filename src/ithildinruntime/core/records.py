@@ -397,11 +397,12 @@ class ClockReading(_Record):
 
 @dataclass(frozen=True)
 class SplitRow(_Record):
-    """One row of data/splits.csv, as a decision read it.
+    """One row of data/splits.csv, or of a strategy bundle's own rows, as a decision read it.
 
     `kind` is `split`, `covered` or `withdrawn`. `new_shares`, `old_shares` and
     `known_at` are set on a split row alone, and `last_session` on a covered row
-    alone. `line` is the row's line in the file, counting from 1.
+    alone. `line` is the row's line in its file, counting from 1, and a
+    bundle's row names its file at the start of `read_from`.
     """
 
     added: date
@@ -448,7 +449,8 @@ class PairCover(_Record):
 class SplitsRead(_Record):
     """What a decision read of data/splits.csv, and what covered each pair it checked.
 
-    - `sha256` is of the file's bytes as read.
+    - `sha256` is of the file's bytes as read, or where a strategy bundle adds rows, over
+      that hash and the hash of the bundle's own file.
     - `rows` maps each instrument the decision reads to every split row known
       by the decision, after withdrawals and corrections, by first session.
     - `covered_from` maps an instrument to the first session of its earliest

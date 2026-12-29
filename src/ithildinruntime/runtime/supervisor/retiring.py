@@ -97,6 +97,7 @@ from ithildinruntime.core import (
     Outage,
     Plan,
     Registration,
+    RegistrationFiles,
     ReleaseTest,
     SampleEnded,
     SampleState,
@@ -298,7 +299,7 @@ class Retiring:
         alarm: Callable[[Kind, str, str], None],
         strategies: Iterable[StrategyConfig],
         costs: Callable[[str], CostSchedule],
-        folder: Path = REGISTRATIONS,
+        folder: Path | RegistrationFiles = REGISTRATIONS,
     ) -> None:
         self._store = store
         self._storage = storage

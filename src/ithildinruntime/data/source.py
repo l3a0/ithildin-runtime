@@ -963,7 +963,8 @@ def _unstated(instrument: InstrumentId, bars: Sequence[Bar]) -> list[str]:
             source = bar.source or CAPTURE_SOURCE
             return [
                 f"{instrument}'s bar for {bar.session.isoformat()} has unstated "
-                f"{', '.join(silent)}, from {source}, which data/price_kinds.csv states nothing for"
+                f"{', '.join(silent)}, from {source}, which data/price_kinds.csv, "
+                "or a bundle's own reference/price_kinds.csv, states nothing for"
             ]
     return []
 

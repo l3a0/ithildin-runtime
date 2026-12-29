@@ -1557,6 +1557,7 @@ def test_16_a_bar_of_unstated_kind_halts_after_the_snapshot(lake: Path, tmp_path
     reading = make(lake, tmp_path, kinds=PriceKinds(())).read(close(LAST))
     assert reading.snapshot.bars[GLD]["1d"][-1].price_kind == "unstated"
     assert any("GLD's bar" in r and "unstated price kind" in r for r in reading.halts)
+    assert any("a bundle's own reference/price_kinds.csv" in r for r in reading.halts)
 
 
 def test_16_the_tracked_contract_states_yahoos_kind_for_both_chan_vintages(

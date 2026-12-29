@@ -23,7 +23,8 @@ arrows alone would miss.
    are refused with the rest of `importlib`, so package data is read through
    `Path(__file__)`, as `core/sessions.py` reads its table. A route that needs
    none of these, such as code built from a string some other way, is out of
-   its reach.
+   its reach. `core.run_time_import` holds the rule, which `core` also applies to a
+   strategy bundle's models. `LOADER` alone is exempt, because it runs those models.
 3. An import of a package the diagram does not name, so a new `common`
    package cannot become a route between workers.
 4. An import in a package's `__init__.py` that a box beneath it may not
@@ -54,6 +55,8 @@ import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+
+from ithildinruntime.core import run_time_import
 
 PACKAGE = "ithildinruntime"
 
@@ -153,12 +156,8 @@ LAKE_SUBMODULES = frozenset(
 # `core` imports nothing outside the standard library but these.
 CORE_LIBRARIES = frozenset({"rfc8785"})
 
-# Modules that import by a string, refused anywhere in the package.
-IMPORTERS = frozenset({"importlib", "pkgutil", "runpy", "builtins"})
-# Names that import by a string. `exec` and `eval` count only as the bare
-# builtins, so a model's own `.eval()` passes.
-DYNAMIC = frozenset({"import_module", "__import__", "__builtins__"})
-BUILTINS = frozenset({"exec", "eval"})
+# The one module that may run code as text, which is a strategy bundle's model.
+LOADER = f"{PACKAGE}.alpha.bundled"
 RUN_TIME = "imports at run time, which the import test cannot follow"
 
 
@@ -234,21 +233,11 @@ class _Checker:
         importers = self._importers(module)
         where = module.path.relative_to(self.root.parent).as_posix()
         for stmt in ast.walk(module.tree):
-            if isinstance(stmt, ast.Name | ast.Attribute):
-                if _imports_by_a_string(stmt):
-                    yield Violation(where, stmt.lineno, ast.unparse(stmt), RUN_TIME)
-                continue
+            if module.name != LOADER and run_time_import(stmt):
+                yield Violation(where, stmt.lineno, ast.unparse(stmt), RUN_TIME)
             if not isinstance(stmt, ast.Import | ast.ImportFrom):
                 continue
             text = ast.unparse(stmt)
-            if isinstance(stmt, ast.ImportFrom):
-                named = [stmt.module or ""] if not stmt.level else []
-                if any(alias.name in DYNAMIC | BUILTINS for alias in stmt.names):
-                    yield Violation(where, stmt.lineno, text, RUN_TIME)
-            else:
-                named = [alias.name for alias in stmt.names]
-            if any(name.split(".")[0] in IMPORTERS for name in named):
-                yield Violation(where, stmt.lineno, text, RUN_TIME)
             try:
                 internal, outside = self._targets(module, stmt)
             except _Unresolved as error:
@@ -427,14 +416,6 @@ class _Checker:
                     else:
                         bindings[bound] = ("name", origin, alias.name)
         return bindings
-
-
-def _imports_by_a_string(node: ast.Name | ast.Attribute) -> bool:
-    if isinstance(node, ast.Name):
-        return node.id in DYNAMIC | BUILTINS
-    if node.attr in DYNAMIC:
-        return True
-    return node.attr == "modules" and isinstance(node.value, ast.Name) and node.value.id == "sys"
 
 
 class _Unresolved(Exception):

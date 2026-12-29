@@ -67,26 +67,29 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
-from pathlib import Path
 from types import MappingProxyType
 
 from ithildinruntime.adapters.time_servers import TimeServer
 from ithildinruntime.core import (
     ACCOUNTS,
+    BUNDLE_STRATEGIES,
     DRILL_STRATEGIES,
+    NO_BYTES,
     STRATEGIES,
     BeforeClose,
     EventKind,
     ExchangeTime,
+    Halt,
     Mode,
     Plan,
+    Route,
     ScheduleTime,
     Session,
     SessionTable,
     StrategyConfig,
-    file_hashes,
+    StrategySource,
     load_sessions,
-    load_strategies,
+    read_bundle,
 )
 from ithildinruntime.monitoring import NEAR, LoadFinding
 
@@ -94,7 +97,7 @@ from .alpha_worker import alpha_rows
 from .cost_worker import cost_rows
 from .data_worker import DATA_ROW
 from .execution_worker import CLOSE_ROW, RECOVER_ROW, SEND_ROW
-from .loop import Hears, Table
+from .loop import Hears, Table, routes
 from .monitoring_worker import REPLAY_ROW, REPORT_ROW, monitoring_row
 from .portfolio_worker import portfolio_row
 from .risk_worker import RISK_ROW
@@ -120,20 +123,23 @@ __all__ = [
     "STOP_ROUTE",
     "SWITCH_ROUTE",
     "WORKERS",
+    "FROM_IMAGE",
     "Deployment",
     "Environment",
+    "FromBundle",
     "OnOneMachine",
+    "Runs",
     "broker_path",
-    "deployment_table",
+    "listed_routes",
     "environment",
     "key_name",
     "ready_schedule",
     "release_load",
     "stage_table",
     "stop_calendar",
-    "strategy_hashes",
     "switch_table",
     "timer_calendar",
+    "what_runs",
 ]
 
 # The end of the run's stop's key, which every worker hears. An account's loss stop
@@ -222,6 +228,18 @@ class Deployment:
         return tuple(sorted(self.schedules))
 
 
+# The answer that says a deployment runs the strategies the release's own image holds.
+FROM_IMAGE = "image"
+
+
+@dataclass(frozen=True)
+class FromBundle:
+    """The answer that says a deployment runs one bundle: its SHA-256, and the bytes read."""
+
+    sha256: str
+    data: bytes = field(repr=False)
+
+
 @dataclass(frozen=True)
 class OnOneMachine:
     """An environment that runs on one machine with no AWS, which only CI's units check does.
@@ -256,10 +274,14 @@ class Environment:
     # installs every host file, as before #726. `runtime/units.py` writes the VM's layer alone
     # where it is on, and every file where it is off.
     layered: bool = False
+    # Where the deployment's strategies come from, `FROM_IMAGE` or a `FromBundle`. A row that
+    # says neither halts every process, since nothing else says which was meant.
+    strategies_from: str | FromBundle | None = None
 
     def __post_init__(self) -> None:
-        # A live run takes its strategies from here, and a row needs no account, so the
-        # account table's refusal of a drill strategy on live is checked here as well.
+        # A live run takes the image's strategies from here, and a row needs no account, so the
+        # account table's refusal of a drill strategy on live is checked here as well, before a
+        # release ships it. `what_runs` checks what a process is about to run, whatever its source.
         drills = sorted(DRILL_STRATEGIES & set(self.deployment.strategies))
         if self.mode == Mode.LIVE and drills:
             raise ValueError(
@@ -313,6 +335,7 @@ ENVIRONMENTS: Mapping[str, Environment] = MappingProxyType(
                 dict(_SHADOWS_SCHEDULES),
                 check_cron=_SHADOWS_CHECK_CRON,
             ),
+            strategies_from=FROM_IMAGE,
         ),
         # Paper's schedules and dead-man cron are shadow's, above. Its queue prefix is the
         # one infra/modules/bootstrap/main.tf grants paper's roles, `ithildin-paper-*`.
@@ -331,6 +354,7 @@ ENVIRONMENTS: Mapping[str, Environment] = MappingProxyType(
             # Paper takes the release's layer from the image, and before shadow does, as
             # docs/design.md's decisions of 2026-12-14 allow while no registered sample is open.
             layered=True,
+            strategies_from=FROM_IMAGE,
         ),
         # CI's units check: the real unit files over a folder, named pipes and a lake folder,
         # with stand-in time servers on two documentation addresses the check gives the runner.
@@ -353,6 +377,7 @@ ENVIRONMENTS: Mapping[str, Environment] = MappingProxyType(
             # CI's units check installs the release's layer from the image CI built, through
             # the VM layer's own reader and install, so the refusals it runs are a VM's.
             layered=True,
+            strategies_from=FROM_IMAGE,
         ),
     }
 )
@@ -432,6 +457,20 @@ def stage_table(strategies: Iterable[StrategyConfig]) -> Table:
     return Table(stages=rows, hears=_hears(WORKERS), strategies=strategies)
 
 
+def listed_routes(deployment: str) -> tuple[Route, ...]:
+    """The rules a strategy of a bundle needs, for every id one may take, 4 to an id.
+
+    A rule names a strategy only in its stages' names, so the ids alone give them.
+    """
+    listed = [StrategyConfig(name, NO_BYTES, (), {}, "") for name in BUNDLE_STRATEGIES]
+    named = {f"/{part}/{name}/" for part in ("alpha", "cost") for name in BUNDLE_STRATEGIES}
+    return tuple(
+        route
+        for route in routes(stage_table(listed), deployment)
+        if any(part in route.key for part in named)
+    )
+
+
 def _hears(components: Iterable[str]) -> tuple[Hears, ...]:
     """The run's stop for each of `components`, and the account's kill switch for execution."""
     components = tuple(components)
@@ -449,27 +488,62 @@ def switch_table() -> Table:
     `stage_table` gives execution, so the loop that keeps the switch's pass
     hears both and runs nothing else. It declares no strategy, so nothing it
     runs names a stage's hashes, and the switch's own blobs name
-    `strategy_hashes` instead.
+    `Runs.hashes` instead.
     """
     return Table(stages=(), hears=_hears(("execution",)))
 
 
-def deployment_table(deployment: Deployment, folder: Path | None = None) -> Table:
-    """The stage table of `deployment`, over the strategy files in `folder`.
+@dataclass(frozen=True)
+class Runs:
+    """What one deployment runs, whole, from the image or from one bundle.
 
-    `folder` defaults to `core.STRATEGIES`, read when this is called, as
-    `strategy_hashes` reads it, so both read one folder.
+    `source` gives its strategies, their models' code, their registrations, their stress
+    records and the reference rows beside the image's. `schedules` maps each strategy to its
+    decision times.
     """
-    return stage_table(load_strategies(folder or STRATEGIES, list(deployment.strategies)))
+
+    source: StrategySource
+    schedules: Mapping[str, tuple[ScheduleTime, ...]]
+
+    def table(self) -> Table:
+        """The stage table, or a halt naming a strategy file of the image's that does not load."""
+        return stage_table(self.source.strategies(self.schedules))
+
+    def hashes(self) -> dict[str, str]:
+        """Each strategy file's SHA-256, which the kill switch's blobs name where no table builds.
+
+        A file of the image's that cannot be read gets the hash of no bytes, as
+        `core.file_hashes` says.
+        """
+        return self.source.hashes(sorted(self.schedules))
 
 
-def strategy_hashes(deployment: Deployment, folder: Path | None = None) -> dict[str, str]:
-    """The SHA-256 of each file `deployment` names, as `core.file_hashes` gives it.
+def what_runs(place: Environment) -> Runs:
+    """What `place`'s deployment runs, which each process works out once and whole.
 
-    It is what the kill switch's blobs name when `deployment_table` refuses the
-    files: a file's own hash, or the hash of no bytes where it cannot be read.
+    Every caller takes its strategies, schedules, settings, registrations and models from the
+    value this gives, and `tests/test_what_runs.py` fails one that reads the image's past it,
+    because on an account that runs a bundle that would trade the image's strategies.
+
+    It halts where `place` says neither the image nor a bundle, where the bundle is refused or
+    lists nothing for the account, and where a live account would run a drill strategy. A
+    strategy file of the image's that does not load halts later, at `Runs.table`, since
+    execution still serves the kill switch from the schedules then.
     """
-    return file_hashes(folder or STRATEGIES, deployment.strategies)
+    deployment, chosen = place.deployment, place.strategies_from
+    if chosen == FROM_IMAGE:
+        # `STRATEGIES` is read when this is called, so a test can name another folder.
+        runs = Runs(StrategySource(folder=STRATEGIES), deployment.schedules)
+    elif isinstance(chosen, FromBundle):
+        bundle = read_bundle(chosen.data, chosen.sha256)
+        runs = Runs(StrategySource(bundle), bundle.schedules(deployment.account))
+    else:
+        raise Halt(
+            f"nothing says whether {deployment.name} runs the image's strategies or a bundle's"
+        )
+    if place.mode == Mode.LIVE and (drills := sorted(DRILL_STRATEGIES & set(runs.schedules))):
+        raise Halt(f"{deployment.name} is live and would run the drill strategy {drills[0]}")
+    return runs
 
 
 def release_load(

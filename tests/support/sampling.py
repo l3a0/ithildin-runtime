@@ -23,6 +23,7 @@ from ithildinruntime.core import (
     Plan,
     PlanDecision,
     StrategyConfig,
+    StrategySource,
     encode,
     plan_key,
     sha256_of,
@@ -30,6 +31,7 @@ from ithildinruntime.core import (
 from ithildinruntime.journal import Journal, SampleEndedEntry, SampleOpenedEntry
 from ithildinruntime.monitoring import ReleaseReplay, ReplayResult
 from ithildinruntime.runtime import release_replay
+from ithildinruntime.runtime.deployment import FROM_IMAGE
 from ithildinruntime.runtime.loop import Table
 from tests.support import replaying, trading
 from tests.support.journals import BY, WRITER, add
@@ -168,15 +170,17 @@ class Sampled:
                 release=lambda: release,
                 environment=SimpleNamespace(
                     mode=Mode.PAPER,
-                    deployment=SimpleNamespace(name=trading.DEPLOYMENT, account=trading.ACCOUNT),
+                    deployment=SimpleNamespace(
+                        name=trading.DEPLOYMENT, account=trading.ACCOUNT, schedules={}
+                    ),
+                    strategies_from=FROM_IMAGE,
                 ),
             ),
         )
 
         def make(**named: object) -> release_replay.Settings:
             return release_replay.Settings(
-                **named,  # type: ignore[arg-type]
-                folder=self.strategies,
+                **(named | {"source": StrategySource(folder=self.strategies)}),  # type: ignore[arg-type]
                 stress_moves=self.records,
                 table=self.table,  # type: ignore[arg-type]
             )

@@ -61,6 +61,8 @@ __all__ = [
     "load_master",
     "load_price_kinds",
     "load_quote_kinds",
+    "parse_master",
+    "parse_price_kinds",
 ]
 
 MASTER = Path(__file__).with_name("security_master.csv")
@@ -200,20 +202,19 @@ def _latest[R: (MasterRow, KindRow, QuoteKindRow)](rows: list[R]) -> list[R]:
     return [r for r in rows if r.added == newest]
 
 
-def _rows(path: Path, header: Sequence[str]) -> list[dict[str, str]]:
-    text = path.read_text(encoding="utf-8")
+def _rows(text: str, name: str, header: Sequence[str]) -> list[dict[str, str]]:
     lines = [line for line in text.splitlines() if not line.startswith("#")]
     reader = csv.DictReader(io.StringIO("\n".join(lines)))
     if reader.fieldnames != list(header):
-        raise Halt(f"{path.name} has the header {reader.fieldnames}, not {list(header)}")
+        raise Halt(f"{name} has the header {reader.fieldnames}, not {list(header)}")
     rows = list(reader)
     for n, row in enumerate(rows, 1):
         # `csv` files the fields past the header under the key `None`, which no reader asks
         # for, and gives a field a row stops short of the value `None`.
         if None in row:
-            raise Halt(f"{path.name} row {n} holds more fields than its header names")
+            raise Halt(f"{name} row {n} holds more fields than its header names")
         if None in row.values():
-            raise Halt(f"{path.name} row {n} holds fewer fields than its header names")
+            raise Halt(f"{name} row {n} holds fewer fields than its header names")
     return rows
 
 
@@ -225,10 +226,15 @@ def _day(text: str, where: str) -> date:
 
 
 def load_master(path: Path = MASTER) -> SecurityMaster:
+    return parse_master(path.read_text(encoding="utf-8"), path.name)
+
+
+def parse_master(text: str, name: str) -> SecurityMaster:
+    """The security master in `text`, whose halts call the file `name`."""
     rows = []
     header = ("added", "id", "ticker", "first_session", "last_session")
-    for n, raw in enumerate(_rows(path, header), 1):
-        where = f"{path.name} row {n}"
+    for n, raw in enumerate(_rows(text, name, header), 1):
+        where = f"{name} row {n}"
         last = raw["last_session"]
         row = MasterRow(
             added=_day(raw["added"], where),
@@ -255,31 +261,38 @@ def _overlap(a: MasterRow, b: MasterRow) -> bool:
 
 
 def load_price_kinds(path: Path = PRICE_KINDS) -> PriceKinds:
-    return PriceKinds(tuple(_kinds(path, KindRow, Kind)))
+    return parse_price_kinds(path.read_text(encoding="utf-8"), path.name)
+
+
+def parse_price_kinds(text: str, name: str) -> PriceKinds:
+    """The price-kind contract in `text`, whose halts call the file `name`."""
+    return PriceKinds(tuple(_kinds(text, name, KindRow, Kind)))
 
 
 def load_quote_kinds(path: Path = QUOTE_KINDS) -> QuoteKinds:
-    return QuoteKinds(tuple(_kinds(path, QuoteKindRow, QuoteKind)))
+    return QuoteKinds(
+        tuple(_kinds(path.read_text(encoding="utf-8"), path.name, QuoteKindRow, QuoteKind))
+    )
 
 
 def _kinds[R: (KindRow, QuoteKindRow)](
-    path: Path, row_type: type[R], kind_type: type[Kind] | type[QuoteKind]
+    text: str, name: str, row_type: type[R], kind_type: type[Kind] | type[QuoteKind]
 ) -> list[R]:
     """The rows of one kind contract, whose columns are `kind_type`'s fields between two ends."""
     stated = tuple(f.name for f in dataclasses.fields(kind_type))
     header = ("added", "source", "first_session", "last_session", *stated, "read_from")
     rows: list[R] = []
-    for n, raw in enumerate(_rows(path, header), 1):
-        where = f"{path.name} row {n}"
+    for n, raw in enumerate(_rows(text, name, header), 1):
+        where = f"{name} row {n}"
         row = row_type(
             added=_day(raw["added"], where),
             source=raw["source"],
             first_session=_day(raw["first_session"], where),
             last_session=_day(raw["last_session"], where),
-            kind=kind_type(**{name: raw[name] for name in stated}),
+            kind=kind_type(**{field: raw[field] for field in stated}),
             read_from=raw["read_from"],
         )
-        if not row.source or not all(raw[name] for name in stated):
+        if not row.source or not all(raw[field] for field in stated):
             raise Halt(f"{where} leaves a field empty, where `unstated` says the source is silent")
         if row.last_session < row.first_session:
             raise Halt(f"{where} ends before it starts")

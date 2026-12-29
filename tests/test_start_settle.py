@@ -69,7 +69,7 @@ from ithildinruntime.journal import (
     record_of,
 )
 from ithildinruntime.runtime import execution_worker
-from ithildinruntime.runtime.deployment import Deployment, deployment_table
+from ithildinruntime.runtime.deployment import Deployment
 from ithildinruntime.runtime.execution_worker import ExecutionWorker
 from ithildinruntime.runtime.loop import ReceiveLoop
 from tests.support.journals import (
@@ -88,6 +88,7 @@ from tests.support.journals import (
 )
 from tests.support.order_world import Wired
 from tests.support.queues import Alarms, SystemTimer
+from tests.support.tables import deployment_table
 from tests.test_risk import MOVES
 
 SESSIONS = load_sessions()

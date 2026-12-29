@@ -54,6 +54,7 @@ from ithildinruntime.core import (
     Plan,
     StageKind,
     Storage,
+    StressRecords,
     Timer,
     read_records,
 )
@@ -126,7 +127,7 @@ class MonitoringWorker:
         host: Host | None = None,
         boot: str | None = None,
         account: str | None = None,
-        stress_moves: Path = STRESS_MOVES,
+        stress_moves: Path | StressRecords = STRESS_MOVES,
         replay_root: Path | None = None,
     ) -> None:
         """`account` is the deployment's account, whose journal the daily report and the watch's
