@@ -1283,13 +1283,19 @@ def test_no_key_the_shipper_may_write_matches_an_event_rule(environment, folder)
     ("environment", "folder"), [("shadow", POLICIES), ("paper", PAPER_POLICIES)]
 )
 def test_the_shipper_writes_a_batch_only_under_a_condition(environment, folder) -> None:
-    # Every refusal that reaches a saved batch, so no other one can stop the write over it.
+    # Every refusal that reaches a call the shipper makes, so no other one can stop a list, a
+    # read, or the write over a sent batch.
     bucket = f"arn:aws:s3:::ithildin-runtime-{environment}"
     saved = f"{bucket}/heartbeats/{environment}/shipper/20261102T204001123456Z-0a1b2c3d.jsonl"
     held = [
         s
         for s in _policy("shipper", folder)
-        if s["Effect"] == "Deny" and _covers(s, "s3:PutObject", saved)
+        if s["Effect"] == "Deny"
+        and (
+            _covers(s, "s3:PutObject", saved)
+            or _covers(s, "s3:GetObject", saved)
+            or _covers(s, "s3:ListBucket", bucket)
+        )
     ]
     assert held == [
         {
