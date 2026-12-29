@@ -224,8 +224,9 @@ def bundle_set(
     if choice.bundle is not None:
         say(_UNJUDGED)
         # The image's strategies share no name with a bundle's, so a move to them strands whatever
-        # one held, and only a move to a bundle has two choices to compare.
-        say(_AT_ITS_PRICES)
+        # one held. A bundle stored again is one choice, so neither has two to compare.
+        if held.name != choice.name:
+            say(_AT_ITS_PRICES)
     # Until a release reads the pin, a run that has started runs the image's whatever it holds.
     unread = BUNDLE_READER is None
     was = _said_of(held.name) if held.name else "what this command cannot read"
