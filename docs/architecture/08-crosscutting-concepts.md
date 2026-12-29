@@ -418,7 +418,7 @@ Outside every run, account controls, the account's own blobs, hold `LEASE`, `OVE
 
 `PLAN` sits under the run's prefix. `HEARTBEAT` and `RESTART_RECORD` sit under prefixes of their own, keyed by writer and time and by worker and restart count.
 
-The bucket's lifecycle expires every key under `heartbeats/`, where the log shipper is to save refused log lines too, as [#972](https://github.com/l3a0/ithildin-runtime/issues/972) builds, and the noncurrent versions a lease's rewrites leave under `leases/`, and nothing else. A snapshot a decision read sits under its run's prefix with data's other outputs and is recorded data, so no lifecycle rule may match it, as design.md's `### Data has a cost, except the data that cannot be recaptured` says. This holds for the buckets of shadow, paper and live. The test bucket's lifecycle expires everything, because its blobs are regenerable.
+The bucket's lifecycle expires every key under `heartbeats/`, where on shadow and paper the log shipper is to save refused log lines too, as [#972](https://github.com/l3a0/ithildin-runtime/issues/972) builds, and the noncurrent versions a lease's rewrites leave under `leases/`, and nothing else. A snapshot a decision read sits under its run's prefix with data's other outputs and is recorded data, so no lifecycle rule may match it, as design.md's `### Data has a cost, except the data that cannot be recaptured` says. This holds for the buckets of shadow, paper and live. The test bucket's lifecycle expires everything, because its blobs are regenerable.
 
 #### Split records and saved broker statements
 

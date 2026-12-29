@@ -1253,7 +1253,8 @@ def test_the_shipper_lists_its_own_prefix_and_no_other(environment, folder) -> N
     listing = [
         s
         for s in _policy("shipper", folder)
-        if s["Effect"] == "Allow" and _covers(s, "s3:ListBucket", bucket)
+        if s["Effect"] == "Allow"
+        and any(_covers(s, call, bucket) for call in ("s3:ListBucket", "s3:ListBucketVersions"))
     ]
     assert listing == [
         {
@@ -1282,7 +1283,14 @@ def test_no_key_the_shipper_may_write_matches_an_event_rule(environment, folder)
     ("environment", "folder"), [("shadow", POLICIES), ("paper", PAPER_POLICIES)]
 )
 def test_the_shipper_writes_a_batch_only_under_a_condition(environment, folder) -> None:
-    held = [s for s in _policy("shipper", folder) if s["Sid"].startswith("RefuseSavedLines")]
+    # Every refusal that reaches a saved batch, so no other one can stop the write over it.
+    bucket = f"arn:aws:s3:::ithildin-runtime-{environment}"
+    saved = f"{bucket}/heartbeats/{environment}/shipper/20261102T204001123456Z-0a1b2c3d.jsonl"
+    held = [
+        s
+        for s in _policy("shipper", folder)
+        if s["Effect"] == "Deny" and _covers(s, "s3:PutObject", saved)
+    ]
     assert held == [
         {
             "Sid": "RefuseSavedLinesWithNeitherCondition",
@@ -1308,13 +1316,16 @@ def test_the_bucket_admits_the_shipper_and_lets_it_write_over_a_sent_batch(envir
     bucket = f"arn:aws:s3:::ithildin-runtime-{environment}"
     saved = f"{bucket}/heartbeats/{environment}/shipper/20261102T204001123456Z-0a1b2c3d.jsonl"
     # A refusal that spares the roles it names binds the shipper, which it does not name, so
-    # only one that binds the roles it names is left out.
+    # only one that binds the roles it names, the shipper not among them, is left out.
     binding = [
         s
         for s in policy
         if s["Effect"] == "Deny"
         and s["Sid"] != "RefuseUnlistedPrincipals"
-        and "aws:PrincipalArn" not in s.get("Condition", {}).get("ArnLike", {})
+        and (
+            "aws:PrincipalArn" not in (bound := s.get("Condition", {}).get("ArnLike", {}))
+            or _matches(_listed(bound["aws:PrincipalArn"]), role)
+        )
     ]
     calls = [("s3:PutObject", saved), ("s3:GetObject", saved), ("s3:ListBucket", bucket)]
     assert [s["Sid"] for s in binding for call in calls if _covers(s, *call)] == []

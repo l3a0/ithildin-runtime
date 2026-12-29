@@ -374,8 +374,9 @@ locals {
         Resource = ["${local.bucket}/${local.saved_log_lines}*.jsonl"]
       },
       {
-        # It creates a batch only where the key holds none, and writes over one only while it
-        # is still the one it read, so no write replaces lines nobody has sent.
+        # A write creates a batch only where the key holds none, or lands over one only while
+        # it still has the tag the shipper names, so no write lands on a batch blindly. That a
+        # batch was sent before the shipper empties it rests on the shipper's own code.
         Sid       = "RefuseSavedLinesWithNeitherCondition"
         Effect    = "Deny"
         Action    = ["s3:PutObject"]
