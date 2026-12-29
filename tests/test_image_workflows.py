@@ -480,11 +480,12 @@ def test_the_image_is_built_and_checked_for_arm64_on_the_exact_python() -> None:
     }
 
 
-def test_the_replication_runs_on_the_vms_architecture_and_restores_only_its_own() -> None:
+def test_the_suite_runs_on_the_vms_architecture_and_restores_only_its_own_run() -> None:
+    jobs = _load("ci.yml")["jobs"]
+    for name in ("test", "replication", "slow-data"):
+        assert jobs[name]["runs-on"] == f"ubuntu-{_release()}-arm", name
     # The cached run's own key holds the machine, so a copy from the other architecture is
     # never used, and one restored in place of this one's own builds the run again.
-    jobs = _load("ci.yml")["jobs"]
-    assert jobs["replication"]["runs-on"] == f"ubuntu-{_release()}-arm"
     for name in ("test", "replication"):
         caches = [s for s in jobs[name]["steps"] if "actions/cache@" in s.get("uses", "")]
         (cache,) = [s for s in caches if s["with"]["path"] == ".pytest_cache/d/replication"]

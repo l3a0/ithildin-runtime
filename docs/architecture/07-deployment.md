@@ -1180,9 +1180,8 @@ digest that fails.
   release `.python-version` pins, the release the runner jobs in `ci.yml` run the
   suite on. uv installs it and checks it against the SHA-256 its own release
   carries. The build is the one the Dockerfile's uv picks for arm64. The
-  `replication` job runs on arm64 too, so it runs that same build, from the
-  checkout rather than inside the image. The `test` and `slow-data` jobs run the
-  x86_64 build the same uv picks. Three checks run inside the image: the `aws`
+  `test`, `replication` and `slow-data` jobs run on arm64 too, so they run that
+  same build, from the checkout rather than inside the image. Three checks run inside the image: the `aws`
   suite, the image check and the `units` check. A patch release moves only by a
   pull request that changes that file, which a person opens when a rescan names
   CPython or a 3.12 security release is announced. It moves the `Dockerfile`'s uv
