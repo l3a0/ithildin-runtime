@@ -14,9 +14,10 @@ handler works in this order.
    included, and the `after_close.json` that result lists.
 3. It reads the account's journal, with no writer, and the session's last
    decision's stored inputs, and works out the five figures below. The
-   journal is read as far as the entry before the first broker read of a later
-   session of the plan. A backtest's next session starts once the close has
-   its result, so its entries may already be there when this report reads.
+   journal is read as far as the entry before the first one built at or after
+   the first decision of a later session of the plan. A backtest's next session
+   starts once the close has its result, so its entries may already be there
+   when this report reads.
    Without that end, how fast each worker ran would decide the figures.
 4. It writes the report, created once, so a redelivered event or a second
    attempt finds the first one's and writes nothing new.
@@ -755,14 +756,23 @@ class _Figures:
     def _through_session(self, journal: Journal) -> View:
         """The journal through the session's last entry, none of a later session's counted.
 
-        Each decision's recover journals the broker read it starts from. So the
-        first read of a later session of the plan is where that session begins.
+        A later session of the plan begins at the first entry built at or after
+        its first decision, whatever that entry is, since recover can journal a
+        hold or an abandoned order before it reads the broker, or halt and never
+        read it. The search starts after the last broker read of this session or
+        an earlier one, so it reads about a session's entries and no more.
         """
         view = journal.view()
         decisions = self._stage._decisions  # noqa: SLF001
-        later = {d for d in decisions if self._sessions.opened_by(d).day > self._day}
-        past = [seq for seq, one in view.reads.items() if one.decision_at in later]
-        return journal.view(through=min(past) - 1) if past else view
+        later = [d for d in decisions if self._sessions.opened_by(d).day > self._day]
+        if not later:
+            return view
+        begins = min(later)
+        own = [seq for seq, one in view.reads.items() if one.decision_at < begins]
+        for entry in journal.read(after=max(own, default=0)):
+            if entry.built_at >= begins:
+                return journal.view(through=entry.seq - 1)
+        return view
 
     def _lone_legs(self, view: View) -> None:
         try:

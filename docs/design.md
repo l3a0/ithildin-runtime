@@ -638,8 +638,8 @@ contract in `core` alone applies what follows, so no module branches on
 its kind. Most stages are deterministic: the same input blobs, release and
 configuration give the same bytes. That holds for alpha, risk, cost,
 portfolio construction, and monitoring's reconcile and report stages, the
-report naming the last journal entry it read as an input so a rerun reads
-the same journal. When S3 refuses one of their writes because the key
+report reading no journal entry of a later session of its plan, and recording
+the last one it counted. When S3 refuses one of their writes because the key
 exists, the contract compares the stored blob's SHA-256 with the stage's
 own. Equal means an earlier attempt already did this work. Different means
 the stage is not deterministic, which is a bug, so it halts. Three stages
@@ -1944,9 +1944,8 @@ describes, and [#237](https://github.com/l3a0/ithildin-runtime/issues/237) build
    changed, so a handler starts decision N of one of them only once the same
    stage's result for decision N−1 is stored, a halt included. Monitoring's
    daily report keeps the order too, because it reads the report before it.
-   Recover also
-   follows the send stage and the read after the close, so it starts only once
-   both of theirs are stored. Every other
+   Recover also follows the send stage and the read after the close, so it
+   starts only once both of theirs are stored. Every other
    stage reads only blobs keyed by its own decision, so its handlers may run
    decisions side by side.
 5. **A handler's failure stays in its item.** A handler that raises an error
