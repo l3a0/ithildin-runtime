@@ -18,15 +18,18 @@ bundle just built, to one already stored, or to the image's strategies. docs/des
    run would never be closed, because every later decision halts on it. An instrument the new
    choice drops does the same, and so does a `max_order_qty` below what is held, since one order
    closes a position and the gate refuses one that large. What a live order could add counts as
-   held. A new model under the same id and instruments is allowed, since it is the one way out
-   when the model itself is what fails.
+   held. Three more limits can refuse an order that closes, so none may be tighter than the old
+   choice's while anything is held: `max_net`, `max_open_orders` and `moc_cutoff`. A new model
+   under the same id and instruments is allowed, since it is the one way out when the model
+   itself is what fails.
 4. **A session keeps the strategies it started with.** From a quarter of an hour before a
    session's run starts until its close, a change of strategy, instruments or decision times is
-   refused, and so is a smaller `max_order_qty`. A decision after the check could open the
-   position the check looks for, and the dead-man check would watch times the session does not
-   keep. The quarter of an hour leaves the writes time to land before a run reads the pin. A
-   corrected model for the same ones is not refused, and neither is a repair, before a plan is
-   stored, of a pin whose choice nothing can read, since a run almost always halts on that.
+   refused, and so is a tighter limit of the four in rule 3. A decision after the check could
+   open the position the check looks for, and the dead-man check would watch times the session
+   does not keep. The hours are read once more just before the pin is written, so that write has
+   the quarter of an hour to land in before a run reads the pin. A corrected model for the same
+   ones is not refused, and neither is a repair, before a plan is stored, of a pin whose choice
+   nothing can read, since a run almost always halts on that.
 5. **It writes in one order: the change record, the bundle, the pin.** A run that stopped part way
    leaves a pin that names what it named before or a stored bundle, and a second run finishes it.
    A stored bundle is never written over. The pin is written on the tag it was read with, or
@@ -207,13 +210,12 @@ def bundle_set(
         )
     by = _caller(tools)
     digest = _release(tools, environment)
-    same = held.name == choice.name
-    if same:
+    if held.name == choice.name:
         # One name is one choice, even where the store lost the bundle that has it.
         held = replace(held, choice=choice)
     changes = any(_changes(held.choice, choice, place) for place in places)
     crons = [_crons(held.choice, choice, place) for place in places]
-    _checked(tools, places, choice, same)
+    _checked(tools, places, held, choice)
     takes = _taken_by(tools, places, held, changes)
     if choice.bundle is not None:
         say(_UNJUDGED)
@@ -233,13 +235,8 @@ def bundle_set(
         with _set_back(moved, was):
             for place, old, new in moved:
                 _check_moved(place, old, new, ask, say)
-            _checked(tools, places, choice, same)
-            shown, takes = takes, _taken_by(tools, places, held, changes)
-            if changes and takes.day != shown.day:
-                raise Refused(
-                    f"the session of {shown.day} no longer takes it, because this command waited "
-                    "too long, so nothing was written. Run it again"
-                )
+            _checked(tools, places, held, choice)
+            takes = _still(tools, places, held, changes, takes)
             if _pin(tools)[0] != digest:
                 raise Refused(
                     f"{environment}'s release moved while this command waited, so nothing was "
@@ -256,6 +253,7 @@ def bundle_set(
             }
             _record(tools, record)
             _publish(tools, choice)
+            takes = _still(tools, places, held, changes, takes)
             now = _move(tools, held, choice)
         if now == choice.name:
             now = _held_name(tools)
@@ -264,18 +262,16 @@ def bundle_set(
     if now != choice.name:
         raise Refused(
             f"another writer moved the pin to {_said_of(now) if now else 'what names nothing'}. "
-            "Its record under release/changes/ says who. Agree which choice stands, and run this "
-            "command for that one, which gives the times its dead-man check needs"
+            "Its record under release/changes/ says who. Run this command for the choice the pin "
+            "names now, which gives the times its dead-man check needs. Then agree which stands"
         )
     done = f"{environment}'s pin names {_said_of(choice.name)}. "
     if unread or tools.now() < to_utc(takes.day, _RUN_STARTS, load_sessions()):
         say(f"{done}The session of {takes.day} takes it")
         return
-    accounts = " and ".join(place.name for place in places)
     say(
         f"{done}The run of {takes.day} may have started already, so it takes this choice only if "
         "its start runs again"
-        + (f". After its close, read what {accounts} holds" if changes else "")
     )
 
 
@@ -408,11 +404,37 @@ def _rules(*roots: Path) -> list[str]:
     )
 
 
+def _still(
+    tools: Tools, places: Sequence[Account], held: _Held, changes: bool, takes: _Takes
+) -> _Takes:
+    """The session that takes the pin now, where a change still goes to the one it was read for."""
+    now = _taken_by(tools, places, held, changes)
+    if changes and now.day != takes.day:
+        raise Refused(
+            f"the session of {takes.day} no longer takes it, because this command waited too "
+            "long, so the pin was not moved. Run it again"
+        )
+    return now
+
+
+def _tighter(old: Constraints, new: Constraints) -> str | None:
+    """A limit the new choice sets tighter, of those the gate holds a closing order to.
+
+    `max_order_qty` is left out, because the size held says whether it closes.
+    """
+    if new.max_net < old.max_net:
+        return "max_net"
+    if new.max_open_orders < old.max_open_orders:
+        return "max_open_orders"
+    # The minutes before the close from which no market-on-close order goes out.
+    return "moc_cutoff" if new.moc_cutoff > old.moc_cutoff else None
+
+
 def _changes(old: _Choice | None, new: _Choice, place: Account) -> bool:
     """Whether a session on the old choice could do what the new one must not be moved under.
 
-    It could where the strategies, their instruments or their times change, or where a
-    `max_order_qty` falls, since the old one could still open more than the new could close.
+    It could where the strategies, their instruments or their times change, or where a limit on
+    a closing order tightens, since the old one could still open more than the new could close.
     """
     if old is None:
         return True
@@ -420,9 +442,11 @@ def _changes(old: _Choice | None, new: _Choice, place: Account) -> bool:
         runs, limits = new.runs(place), new.limits(place)
     try:
         return old.runs(place) != runs or any(
-            most > limits[name].max_order_qty[leg]
+            _tighter(one, limits[name])
+            or any(
+                most > limits[name].max_order_qty[leg] for leg, most in one.max_order_qty.items()
+            )
             for name, one in old.limits(place).items()
-            for leg, most in one.max_order_qty.items()
         )
     except Halt:
         return True
@@ -480,15 +504,15 @@ def _set_back(moved: Sequence[tuple[Account, str | None, str]], was: str) -> Ite
         ) from None
 
 
-def _checked(tools: Tools, places: Sequence[Account], choice: _Choice, same: bool) -> None:
+def _checked(tools: Tools, places: Sequence[Account], held: _Held, choice: _Choice) -> None:
     """Refuse a choice an account's journal or caps cannot take.
 
     The journals come first, since the owner would move the caps for a choice they still refuse.
     A choice that changes nothing strands nothing it did not already, so only its caps are read.
     """
     for place in places:
-        if not same:
-            _journal(tools, place, choice)
+        if held.name != choice.name:
+            _journal(tools, place, choice, held.choice)
     for place in places:
         _caps(tools, place, choice)
 
@@ -523,7 +547,7 @@ def _caps(tools: Tools, place: Account, choice: _Choice) -> None:
             ) from None
 
 
-def _journal(tools: Tools, place: Account, choice: _Choice) -> None:
+def _journal(tools: Tools, place: Account, choice: _Choice, old: _Choice | None) -> None:
     """Refuse a choice that strands a position or an order, or lacks a sample's registration."""
     view = _view(tools.journal(place))
     # The least and the most each leg may come to hold, as its live orders fill or do not.
@@ -548,6 +572,11 @@ def _journal(tools: Tools, place: Account, choice: _Choice) -> None:
         legs[strategy][leg] = max(abs(least[strategy, leg]), abs(most[strategy, leg]))
     with _halted("the choice"):
         trades = choice.limits(place)
+    # The journal holds no prices, so these limits are read against the old ones, not the book.
+    try:
+        before = {} if old is None else old.limits(place)
+    except Halt:
+        before = {}
     for strategy, sizes in sorted(legs.items()):
         allowed = trades[strategy].max_order_qty if strategy in trades else {}
         if strategy not in trades:
@@ -556,12 +585,14 @@ def _journal(tools: Tools, place: Account, choice: _Choice) -> None:
             lacks = f"drops an instrument of {strategy}"
         elif any(size > allowed[leg] for leg, size in sizes.items()):
             lacks = f"sets a max_order_qty of {strategy} below it"
+        elif strategy in before and (one := _tighter(before[strategy], trades[strategy])):
+            lacks = f"sets a tighter {one} of {strategy} than the old one"
         else:
             continue
         raise Refused(
             f"{place.name} holds a position or a live order of {strategy}, and the choice {lacks}, "
-            "so nothing would close it. Move to a choice that still runs it with those "
-            "instruments and sizes until it holds nothing"
+            "so nothing may be able to close it. Move to a choice that still runs it with those "
+            "instruments, sizes and limits until it holds nothing"
         )
     ended = {end.opened for end in view.sample_ends.values()}
     files = choice.source.registrations
@@ -606,8 +637,8 @@ def _taken_by(tools: Tools, places: Sequence[Account], held: _Held, changes: boo
         if changes and (planned or near):
             raise Refused(
                 f"the run of {today.day} has started or is about to, so a change of strategy, "
-                "instruments or decision times, or a smaller max_order_qty, waits until the close "
-                f"at {today.close:%H:%M} UTC"
+                "instruments or decision times, or a tighter limit on a closing order, waits until "
+                f"the close at {today.close:%H:%M} UTC"
             )
         if not planned:
             return _Takes(today.day, now < starts)
@@ -673,7 +704,8 @@ def _move(tools: Tools, held: _Held, choice: _Choice) -> str:
             f"the pin may not have moved ({failed}), and reading it back failed too "
             f"({unread.answer}). {_AGAIN}"
         ) from None
-    if now is not None and now != held.name:
+    # The first pin names what a missing one reads as, so the choice itself counts as moved.
+    if now is not None and (now == choice.name or now != held.name):
         return now
     if failed.startswith("403"):
         raise Refused(f"the pin did not move: the store refused this login ({failed}). {_BOTH}")

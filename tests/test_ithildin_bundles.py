@@ -250,6 +250,14 @@ def test_the_first_pin_promises_the_day_whose_run_has_started() -> None:
     assert "start runs again" not in out
 
 
+def test_a_first_pin_that_landed_unanswered_is_the_move(drill: bytes) -> None:
+    store = stocked(Faulty())
+    store.key, store.error, store.lands = PIN, StoreUnavailable(PIN, "no answer"), True
+    code, out, err = run(store, "--image")
+    assert (code, err, names(store)) == (ithildin.DONE, "", "image")
+    assert "shadow's pin names the image's strategies. The session of 2026-12-30 takes it" in out
+
+
 def test_a_rerun_says_the_times_the_bundle_the_pin_names_needs(reads: None, bands: bytes) -> None:
     out = run(running(bands), "--bundle", sha256_of(bands), typed=never)[1]
     assert "shadow1's dead-man check has to be set to `40 15 * * 1-5`, in New York time" in out
@@ -556,10 +564,31 @@ def test_a_smaller_max_order_waits_for_the_close(reads: None, tmp_path: Path) ->
     store = running(sized(tmp_path / "old", 5))
     put(store, plan_key("shadow", NEXT.isoformat()), b"{}")
     sized(tmp_path / "less", 2)
-    said = "or a smaller max_order_qty, waits until the close"
+    said = "or a tighter limit on a closing order, waits until the close"
     refused(store, said, "--folder", str(tmp_path / "less"), now=OPEN, typed=never)
     sized(tmp_path / "more", 6)
     assert run(store, "--folder", str(tmp_path / "more"), now=OPEN)[0] == ithildin.DONE
+
+
+@pytest.mark.parametrize(
+    ("limit", "tighter", "looser"),
+    [("max_net = 2000", 1999, 2001), ("max_open_orders = 2", 1, 3), ("moc_cutoff = 0", 1, 0)],
+)
+def test_a_tighter_limit_on_a_closing_order_waits_and_never_moves_under_a_position(
+    reads: None, drill: bytes, tmp_path: Path, limit: str, tighter: int, looser: int
+) -> None:
+    # Each can refuse an order that closes: closing one leg of a pair can widen the account's net.
+    name = limit.split()[0]
+    drilled(tmp_path / "less", **settings(limit, f"{name} = {tighter}"))
+    drilled(tmp_path / "more", **settings(limit, f"{name} = {looser}"))
+    less, more = (("--folder", str(tmp_path / one)) for one in ("less", "more"))
+    store = running(drill)
+    put(store, plan_key("shadow", NEXT.isoformat()), b"{}")
+    refused(store, "a tighter limit on a closing order, waits", *less, now=OPEN, typed=never)
+    assert run(Memory(dict(store.blobs)), *less, now=CLOSE)[0] == ithildin.DONE
+    holding(store, "s00")
+    refused(store, f"sets a tighter {name} of s00 than", *less, now=CLOSE, typed=never)
+    assert run(store, *more, now=OPEN)[0] == ithildin.DONE
 
 
 @pytest.mark.parametrize("most", [4, 5])
@@ -578,10 +607,10 @@ def test_a_buy_and_a_sell_that_may_each_fill_alone_are_not_netted(
     choice, store = bundles._judged(data, sha256_of(data)), stocked()
     tools = SimpleNamespace(journal=lambda place: journal(store))
     if most == 5:
-        bundles._journal(tools, ACCOUNTS["shadow1"], choice)
+        bundles._journal(tools, ACCOUNTS["shadow1"], choice, None)
     else:
         with pytest.raises(bundles.Refused, match="sets a max_order_qty of s00 below it"):
-            bundles._journal(tools, ACCOUNTS["shadow1"], choice)
+            bundles._journal(tools, ACCOUNTS["shadow1"], choice, None)
 
 
 @pytest.mark.parametrize(
@@ -875,6 +904,9 @@ def test_an_old_choice_whose_limits_cannot_be_read_counts_as_a_change(
     data = bundles.build_bundle(tmp_path)
     old, new = (bundles._judged(one, sha256_of(one)) for one in (data, drill))
     assert bundles._changes(old, new, ACCOUNTS["shadow1"])
+    # It must not stop the choice that replaces it, whatever the account holds.
+    tools = SimpleNamespace(journal=lambda place: journal(holding(stocked(), "s00")))
+    bundles._journal(tools, ACCOUNTS["shadow1"], new, old)
 
 
 def test_a_corrected_choice_of_the_same_strategies_goes_through_during_a_session(
@@ -893,7 +925,7 @@ def test_new_decision_times_wait_for_the_close(reads: None, drill: bytes, tmp_pa
     put(store, plan_key("shadow", NEXT.isoformat()), b"{}")
     table = files_of(DRILL)["table.toml"].replace(", 'close-20'", "").replace("10:20", "10:40")
     made(tmp_path, **{"table.toml": table})
-    said = "decision times, or a smaller max_order_qty, waits until the close"
+    said = "decision times, or a tighter limit on a closing order, waits until the close"
     refused(store, said, "--folder", str(tmp_path), now=OPEN, typed=never)
 
 
@@ -915,7 +947,7 @@ def test_a_pin_a_run_halts_on_is_repaired_while_the_run_starts(
     # What it ran is not known, so the check's old times are not either.
     assert "a time that could not be read" in out
     assert "from the session of 2026-12-30, if its start runs again, because" in out
-    assert "After its close, read what shadow1 holds" in out
+    assert out.endswith("so it takes this choice only if its start runs again\n")
     named = sha if fault in ("refused", "not stored") else None
     change = pin_change_key(STARTS + timedelta(minutes=1))
     assert json.loads(store.blobs[change])["replaced_strategies"] == named
@@ -954,7 +986,7 @@ def test_a_plan_stored_while_the_person_types_is_refused(reads: None, drill: byt
     code, _, err = run(store, "--bundle", sha, typed=typed, now=lambda: clock[0])
     assert (
         code == ithildin.REFUSED
-        and "decision times, or a smaller max_order_qty, waits until the close" in err
+        and "decision times, or a tighter limit on a closing order, waits until the close" in err
     )
     assert names(store) == "image"
 
@@ -978,24 +1010,45 @@ def test_the_hour_a_run_starts_at_is_the_hosts_own() -> None:
     assert SESSION_TIMER == bundles._RUN_STARTS
 
 
-@pytest.mark.parametrize("late", [False, True])
-def test_writes_that_end_after_a_run_started_are_said(
+@pytest.mark.parametrize("late", [True, False])
+def test_the_hours_are_read_again_just_before_the_pin_moves(
     reads: None, drill: bytes, late: bool
 ) -> None:
+    # A slow write, or a laptop that slept through one, must not move the pin under a run.
     store, sha = stocked(), sha256_of(drill)
     put(store, bundle_key(sha), drill)
-    clock, replaces = [WAITS - timedelta(seconds=1)], store.replace_if_match
+    clock, creates = [WAITS - timedelta(minutes=1)], store.create
 
     def slow(*a: object) -> str:
-        clock[0] = STARTS if late else STARTS - timedelta(seconds=1)
+        clock[0] = WAITS - timedelta(seconds=0 if late else 1)
+        return creates(*a)
+
+    store.create = slow
+    code, out, err = run(store, "--bundle", sha, now=lambda: clock[0])
+    if late:
+        assert code == ithildin.REFUSED and "has started or is about to" in err
+    else:
+        assert (code, err) == (ithildin.DONE, "") and "The session of 2026-12-30 takes it\n" in out
+    assert (names(store) == sha) is not late
+
+
+@pytest.mark.parametrize("late", [True, False])
+def test_a_corrected_choice_whose_write_ends_after_the_run_started_is_said(
+    reads: None, drill: bytes, tmp_path: Path, late: bool
+) -> None:
+    store = running(drill)
+    drilled(tmp_path, **corrected())
+    clock, replaces = [WAITS], store.replace_if_match
+
+    def slow(*a: object) -> str:
+        clock[0] = STARTS - timedelta(seconds=0 if late else 1)
         return replaces(*a)
 
     store.replace_if_match = slow
-    code, out, err = run(store, "--bundle", sha, now=lambda: clock[0])
-    assert (code, err, names(store)) == (ithildin.DONE, "", sha)
+    code, out, err = run(store, "--folder", str(tmp_path), now=lambda: clock[0])
+    assert (code, err) == (ithildin.DONE, "")
     assert ("The session of 2026-12-30 takes it\n" in out) is not late
-    said = "takes this choice only if its start runs again. After its close, read what shadow1"
-    assert (said in out) is late
+    assert ("takes this choice only if its start runs again\n" in out) is late
 
 
 def test_a_command_left_waiting_past_the_close_reads_everything_again(
@@ -1150,7 +1203,7 @@ def test_another_writer_after_a_check_was_moved_says_to_set_it_again(
     store.replace_if_match = moves
     code, _, err = run(store, "--bundle", sha)
     assert code == ithildin.REFUSED and "another writer moved the pin to the image's" in err
-    assert "Its record under release/changes/ says who" in err
+    assert "Run this command for the choice the pin names now" in err
     code, out, _ = run(store, "--image", now=NOW + timedelta(minutes=1))
     old = ENVIRONMENTS["shadow"].deployment.check_cron
     assert code == ithildin.DONE and f"dead-man check has to be set to `{old}`" in out

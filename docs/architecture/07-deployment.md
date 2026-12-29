@@ -416,7 +416,7 @@ An environment has a second pin, `release/bundle.json`, which says whose strateg
 
 **Why the checkout must match the release.** The command judges a bundle with the rules in its own checkout, and works out the image's strategies from the files there. A checkout of another commit could accept what the environment's release refuses. So the command compares `core`, the journal's code, its own file, the strategies, the registrations, the reference rows and the list of the image's models with those at the pinned release's commit. It reads them as data and runs none of that release's code. The price is that the owner sometimes checks out an older commit first, and that a corrected command waits for a release that holds it.
 
-**Why a change can wait for the close.** The command refuses a choice that leaves a position with nothing to close it. A decision after that check could still open one. So a change of strategy or instruments waits from 08:45 New York time until the close, and so does a smaller `max_order_qty`, because one order closes a position. The day's run starts at 09:00, and the quarter of an hour lets the command's writes land before that run reads the pin. A change of decision times waits too, because the dead-man check would then watch times the session does not keep. A corrected model for the same strategies and times passes, because a fault in the model is when a change is most urgent. So does a repair, before the day's plan is stored, of a pin whose choice nothing can read, because a run almost always halts on one. The price is that a day whose run failed for another reason cannot switch strategies before its close.
+**Why a change can wait for the close.** The command refuses a choice that leaves a position with nothing to close it. A decision after that check could still open one. So a change of strategy or instruments waits from 08:45 New York time until the close. So does a tighter limit that the gate holds a closing order to: `max_order_qty`, `max_net`, `max_open_orders` or `moc_cutoff`. The day's run starts at 09:00. The command reads the hours once more just before it writes the pin, so that one write has the quarter of an hour to land in before the run reads the pin. A change of decision times waits too, because the dead-man check would then watch times the session does not keep. A corrected model for the same strategies and times passes, because a fault in the model is when a change is most urgent. So does a repair, before the day's plan is stored, of a pin whose choice nothing can read, because a run almost always halts on one. The price is that a day whose run failed for another reason cannot switch strategies before its close.
 
 The figure below is a C4 dynamic diagram of the writes, and of what a crash or a failed write leaves.
 
@@ -430,6 +430,7 @@ flowchart TB
     pin -- "another writer moved the pin first" --> other["It moves nothing"]
     change -. "it dies, or the store gives no answer" .-> stuck["The pin still names the old choice,<br/>which the next session runs"]
     bundle -. "it dies, or the store gives no answer" .-> stuck
+    bundle -- "the choice now has to wait for the close" --> stuck
     stuck -- "a person runs the command again" --> checks
 ```
 
