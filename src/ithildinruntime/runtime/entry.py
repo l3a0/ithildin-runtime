@@ -304,6 +304,11 @@ RETRY = Retry(timedelta(seconds=20), 0.5, 4.0)
 OWNER_STEP = "check the account's orders and positions on the broker's own site"
 # The same where nothing on the machine cancels an order or serves the kill switch.
 _CHECK_AND_CANCEL = f"{OWNER_STEP}, and cancel there any order that should not fill"
+# What ends an alarm on what a deployment runs, since the release's own table gives the answer.
+_NEXT_RELEASE = (
+    "A release whose answer and bundle are good ends this, and a start of this unit alone reads "
+    "the same release again"
+)
 
 
 def owner_step(mode: Mode | str | None) -> str:
@@ -1500,12 +1505,17 @@ def serve(
 def _unknown(place: Environment, component: str, alerts: Alerts, halt: Halt) -> int:
     """Alarm that nothing says what `place` runs, or its bundle is refused, and return 6."""
     scope = f"{component}@{place.deployment.name}"
+    again = (
+        "The unit starts execution again on its own, and this repeats until then"
+        if component == "execution"
+        else "The unit does not start again on its own in this session"
+    )
     alerts.alarm(
         STRATEGIES_UNKNOWN(
             f"{scope}: {halt.reason}, so {component} runs nothing. No process that starts on this "
             "sends an order, measures a loss stop or serves a cancel or the kill switch. "
             f"Meanwhile, {site_step(place.mode, _CHECK_AND_CANCEL)}. "
-            "A start of the unit once the answer and the bundle are right ends this",
+            f"{_NEXT_RELEASE}. {again}",
             scope=scope,
         )
     )
@@ -1584,8 +1594,8 @@ def supervise(
                 "a start of the supervisor's unit writes the local release file again, and clear "
                 f"it then with {clear_step(account, STRATEGIES_UNKNOWN_ENTRY)}. The pull's output "
                 "says whether anything served it. Where nothing did, "
-                f"{site_step(place.mode, _CHECK_AND_CANCEL)}. The unit does not restart "
-                "on its own, so start it once the answer and the bundle are right",
+                f"{site_step(place.mode, _CHECK_AND_CANCEL)}. {_NEXT_RELEASE}. The unit does "
+                "not restart on its own",
                 scope=scope,
             )
         )

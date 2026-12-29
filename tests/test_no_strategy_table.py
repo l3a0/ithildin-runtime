@@ -212,7 +212,7 @@ def test_a_malformed_strategy_file_halts_new_orders_and_its_switch_still_cancels
     from ithildinruntime.journal import SwitchDoneEntry, record_of
 
     with pytest.raises(Halt) as refused:
-        deployment.deployment_table(ENVIRONMENTS["shadow"].deployment)
+        deployment.what_runs(ENVIRONMENTS["shadow"]).table()
     # The refusal names the strategy and its file, which every alarm below carries.
     assert f"strategy {DRILL}'s configuration strategies/{DRILL}.toml is not TOML" in str(
         refused.value

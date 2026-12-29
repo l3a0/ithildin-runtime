@@ -31,7 +31,9 @@ three things.
    is refused too, because no worker reads that list, so one here would hold nothing back.
 
 **`read_bundle` refuses a bundle whole**, as a `Halt` of one line that names the file and the
-rule and quotes none of the bundle's text, because the line goes to a push topic and to logs.
+rule and quotes none of the bundle's text, because the line goes to logs, and one of `data`'s
+to a stored halt. It does name a file by its path once the path is in one of the four places,
+so a model's file and a registration take names that say nothing of the strategy.
 A loader's own refusal can quote the text, so `refused_by` keeps only the line number and
 the name of what judged it. Running that loader on the file alone gives its whole words.
 
@@ -51,7 +53,7 @@ import json
 import re
 import tomllib
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import time
 from pathlib import Path
 from types import MappingProxyType
@@ -64,7 +66,14 @@ from .halt import Halt
 from .model_code import why_refused
 from .names import is_name, is_registration_name, is_sha256
 from .plan import decision_on
-from .registration import REGISTRATIONS, RegistrationFiles, load_registrations, registration_names
+from .registration import (
+    REGISTRATIONS,
+    RegistrationFiles,
+    load_end,
+    load_registration,
+    load_registrations,
+    registration_names,
+)
 from .sessions import BeforeClose, ExchangeTime, ScheduleTime, load_sessions
 from .strategy import ModelCode, StrategyConfig, parse_strategy
 from .stress import StressRecord, parse_records
@@ -98,7 +107,7 @@ REFERENCE = (
 )
 # The file of a bundle's folder that holds its table, which `build_bundle` reads.
 _TABLE = "table.toml"
-_MODEL = re.compile(r"models/([a-z][a-z0-9_]*)\.py")
+_MODEL = re.compile(r"models/([a-z][a-z0-9_]{0,63})\.py")
 _CLOCK = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
 _CLOSE = re.compile(r"close-(0|[1-9][0-9]{0,2})")
 # Where a loader's refusal says the fault sits, which is the one part of its words kept.
@@ -115,14 +124,16 @@ class Bundle:
     - `registrations` maps the file name of each registration and end to its bytes.
     - `records` are the stress records it adds.
     - `reference` maps each CSV file it adds rows to, by its path, to its text.
+
+    Its text is private, so its `repr` shows the hash and what each account runs alone.
     """
 
     sha256: str
     accounts: Mapping[str, Mapping[str, tuple[ScheduleTime, ...]]]
-    strategies: tuple[StrategyConfig, ...]
-    registrations: Mapping[str, bytes]
-    records: tuple[StressRecord, ...]
-    reference: Mapping[str, str]
+    strategies: tuple[StrategyConfig, ...] = field(repr=False)
+    registrations: Mapping[str, bytes] = field(repr=False)
+    records: tuple[StressRecord, ...] = field(repr=False)
+    reference: Mapping[str, str] = field(repr=False)
 
     def schedules(self, account: str) -> Mapping[str, tuple[ScheduleTime, ...]]:
         """What `account` runs and when, halting where the table lists no such account."""
@@ -348,7 +359,7 @@ def _model(n: int, means: object, models: Mapping[str, str]) -> ModelCode:
     classes = {
         node.name for node in ast.parse(models[match[1]]).body if isinstance(node, ast.ClassDef)
     }
-    if name not in classes:
+    if not isinstance(name, str) or name not in classes:
         raise Halt(f"the bundle's {path} holds no class of the name the table gives model {n}")
     files = MappingProxyType({f"models/{one}.py": models[one] for one in sorted(models)})
     return ModelCode(file=path, name=name, files=files)
@@ -376,14 +387,15 @@ def _judge_registrations(files: Mapping[str, bytes]) -> None:
     if both := sorted(ours & set(alone)):
         raise Halt(f"the bundle's registrations/{both[0]}.toml has the name of one of the image's")
     for name in alone:
-        one = RegistrationFiles(
-            None, {f: b for f, b in files.items() if f in (f"{name}.toml", f"{name}.end.toml")}
-        )
-        path = f"registrations/{name}.toml"
+        path, held = f"registrations/{name}.toml", RegistrationFiles(None, files)
         try:
-            (found,) = load_registrations(one)
+            found = load_registration(held, name)
         except (Halt, ValueError, ArithmeticError, RecursionError) as error:
-            raise refused_by(path, error, "core.load_registrations") from None
+            raise refused_by(path, error, "core.load_registration") from None
+        try:
+            load_end(held, found)
+        except (Halt, ValueError, ArithmeticError, RecursionError) as error:
+            raise refused_by(f"registrations/{name}.end.toml", error, "core.load_end") from None
         if found.strategy not in BUNDLE_STRATEGIES:
             raise Halt(f"the bundle's {path} registers a strategy no listed id names")
     try:

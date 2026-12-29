@@ -67,7 +67,6 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
-from pathlib import Path
 from types import MappingProxyType
 
 from ithildinruntime.adapters.time_servers import TimeServer
@@ -90,7 +89,6 @@ from ithildinruntime.core import (
     StrategyConfig,
     StrategySource,
     load_sessions,
-    load_strategies,
     read_bundle,
 )
 from ithildinruntime.monitoring import NEAR, LoadFinding
@@ -132,7 +130,6 @@ __all__ = [
     "OnOneMachine",
     "Runs",
     "broker_path",
-    "deployment_table",
     "listed_routes",
     "environment",
     "key_name",
@@ -535,7 +532,7 @@ def what_runs(place: Environment) -> Runs:
     """
     deployment, chosen = place.deployment, place.strategies_from
     if chosen == FROM_IMAGE:
-        # `STRATEGIES` is read when this is called, as `deployment_table` reads it.
+        # `STRATEGIES` is read when this is called, so a test can name another folder.
         runs = Runs(StrategySource(folder=STRATEGIES), deployment.schedules)
     elif isinstance(chosen, FromBundle):
         bundle = read_bundle(chosen.data, chosen.sha256)
@@ -544,20 +541,9 @@ def what_runs(place: Environment) -> Runs:
         raise Halt(
             f"nothing says whether {deployment.name} runs the image's strategies or a bundle's"
         )
-    if place.mode is Mode.LIVE and (drills := sorted(DRILL_STRATEGIES & set(runs.schedules))):
+    if place.mode == Mode.LIVE and (drills := sorted(DRILL_STRATEGIES & set(runs.schedules))):
         raise Halt(f"{deployment.name} is live and would run the drill strategy {drills[0]}")
     return runs
-
-
-def deployment_table(deployment: Deployment, folder: Path | None = None) -> Table:
-    """The stage table of `deployment`'s own schedules, over the image's strategy files.
-
-    It reads a deployment's row and never a bundle, so a process of an environment takes
-    `what_runs` instead. The files are `folder`'s.
-
-    `folder` defaults to `core.STRATEGIES`, read when this is called.
-    """
-    return stage_table(load_strategies(folder or STRATEGIES, list(deployment.strategies)))
 
 
 def release_load(

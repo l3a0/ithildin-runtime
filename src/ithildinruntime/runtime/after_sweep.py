@@ -343,7 +343,8 @@ def run(
     try:
         runs = what_runs(place)
     except Halt as halt:
-        # The session's own processes page this. The step reads nothing, and its unit fails.
+        # The session's own processes alarm on this. The step reads nothing, and the host pages
+        # its failed unit.
         _say(component, f"{halt.reason}, so nothing runs")
         return entry.EXIT_PLAN
     if component == "supervisor":

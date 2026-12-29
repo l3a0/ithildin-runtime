@@ -315,10 +315,9 @@ CHILD = textwrap.dedent(
     import sys, threading, time
     from pathlib import Path
     from ithildinruntime.adapters import FolderStore, PipeQueue, SystemTimer
-    from ithildinruntime.core import Mode, Retry, Storage
+    from ithildinruntime.core import STRATEGIES, Mode, Retry, Storage, load_strategies
     from ithildinruntime.runtime import entry
-    from ithildinruntime.runtime.deployment import Deployment, deployment_table
-    from ithildinruntime.core import BeforeClose
+    from ithildinruntime.runtime.deployment import stage_table
     from datetime import timedelta
 
     root = Path(sys.argv[1])
@@ -342,7 +341,7 @@ CHILD = textwrap.dedent(
         mode=Mode.SHADOW, deployment="ci", account="acct1", run="2026-11-30", store=store,
         storage=storage, queue=PipeQueue(root / "pipes", "alpha", wait_seconds=0.2),
         bucket="folder",
-        table=deployment_table(Deployment("ci", "acct1", {"chan_bollinger": (BeforeClose(20),)})),
+        table=stage_table(load_strategies(STRATEGIES, ["chan_bollinger"])),
         timer=SystemTimer(), alerts=Alarms(), beat=beat, stop=stop, plan_every=0.05)
     code = entry.run_alpha(worker)
     print("ended", code, len(beats) > 1, flush=True)
@@ -515,8 +514,8 @@ def _idle_worker(root: Path, mode: Mode) -> entry.Worker:
     from datetime import timedelta
 
     from ithildinruntime.adapters import FolderStore, PipeQueue, SystemTimer
-    from ithildinruntime.core import Retry, Storage
-    from ithildinruntime.runtime.deployment import Deployment, deployment_table
+    from ithildinruntime.core import STRATEGIES, Retry, Storage, load_strategies
+    from ithildinruntime.runtime.deployment import stage_table
 
     class Alarms:
         def __init__(self) -> None:
@@ -548,7 +547,7 @@ def _idle_worker(root: Path, mode: Mode) -> entry.Worker:
         storage=storage,
         queue=PipeQueue(root / "pipes", "alpha", wait_seconds=0.2),
         bucket="folder",
-        table=deployment_table(Deployment("ci", "acct1", {"chan_bollinger": (BeforeClose(20),)})),
+        table=stage_table(load_strategies(STRATEGIES, ["chan_bollinger"])),
         timer=SystemTimer(),
         alerts=alarms,
         beat=lambda: None,

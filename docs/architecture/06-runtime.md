@@ -990,6 +990,8 @@ Besides the reasons the steps above give, these seven cases end a try having rea
 6. An order on the close that is no longer working, as at every try after the one that filled it.
 7. A deployment that is not shadow. Paper's and live's brokers fill at the close themselves, so their VMs install no timer, and the step refuses to run where it is started by hand. A shadow on one machine, as in CI, installs no timer either, so there the next session's first recover fills the order.
 
+One more case reads nothing and does page. Where nothing says what the deployment runs, or its [strategy bundle](../design.md#where-a-strategy-comes-from) is refused, the step ends with 6, so its unit fails and the host pages it.
+
 The step leaves the rule on [When a request leaves flight](#when-a-request-leaves-flight) as it is, in every mode: an order on the close the broker still holds working stays in flight to thirty minutes after the next session's close. On shadow the evening fill ends it the same evening.
 
 The step has four prices.

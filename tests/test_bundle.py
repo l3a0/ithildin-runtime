@@ -29,15 +29,17 @@ from ithildinruntime.core import (
     StrategySource,
     build_bundle,
     decision_path_version,
+    load_end,
     load_records,
     load_registrations,
     load_strategies,
     read_bundle,
     read_records,
 )
+from ithildinruntime.core.decision_path import decision_path_files
 from tests.support import bundles
 from tests.support.bundles import EXAMPLES, changed, files_of, folder_of, made, read
-from tests.test_registration import COMPLETE, toml
+from tests.test_registration import COMPLETE, NEVER_OPENED, _end, toml
 
 # Text no refusal may repeat, which cases put where a loader would quote it.
 SECRET = "zebra_7731"
@@ -204,6 +206,9 @@ STRESS = files_of("drill_rest")["reference/stress_moves.toml"]
         (_model(more=1), "gives model 1 other keys than file and class"),
         (_model(file=f"models/{SECRET}.py"), "gives model 1 a file the bundle does not hold"),
         (_model(**{"class": SECRET}), "holds no class of the name the table gives model 1"),
+        (_model(**{"class": [SECRET]}), "holds no class of the name the table gives model 1"),
+        (_model(**{"class": {SECRET: 1}}), "holds no class of the name the table gives model 1"),
+        (_file(f"models/{'a' * 65}.py", ""), "a path in none of the places"),
         (_file("models/more.py", f"import {SECRET}"), "models/more.py imports a whole module"),
         # The settings
         (_file("strategies/s00.toml", f"{SECRET} ="), "strategies/s00.toml is refused"),
@@ -255,6 +260,18 @@ def test_bytes_that_are_no_bundle_are_refused(data: bytes, said: str) -> None:
     assert said in refused(data)
 
 
+def test_a_bundle_at_the_written_size_is_read() -> None:
+    assert "is not JSON" in refused(b"[" * MOST_BUNDLE_BYTES)
+
+
+def test_a_bundle_s_repr_shows_none_of_its_files(tmp_path: Path) -> None:
+    """An assertion or a traceback prints a value's `repr`, and either can reach a log."""
+    shown = repr(read(_registered(tmp_path, mine=toml(MINE))))
+    assert "s00" in shown and len(shown) < 1000
+    for text in ("GLD", "class Alternate", "every", "mine", "vintage"):
+        assert text not in shown
+
+
 def test_a_file_at_the_written_size_reads(tmp_path: Path) -> None:
     text = "#" * MOST_FILE_BYTES
     read(changed(tmp_path, _file("models/more.py", text)))
@@ -283,7 +300,12 @@ def test_a_registration_and_its_end_read_beside_the_image_s(tmp_path: Path) -> N
     source = StrategySource(read(_registered(tmp_path, mine=toml(MINE))))
     found = load_registrations(source.registrations)
     assert len(found) == len(OURS) + 1
-    assert {r.strategy for r in found} >= {"s00"}
+    (mine,) = (r for r in found if r.strategy == "s00")
+    assert load_end(source.registrations, mine) is None
+    files = {"mine": toml(MINE), "mine.end": _end(mine)}
+    ended = StrategySource(read(_registered(tmp_path, **files)))
+    end = load_end(ended.registrations, mine)
+    assert end is not None and end.cause == NEVER_OPENED
 
 
 @pytest.mark.parametrize(
@@ -292,6 +314,7 @@ def test_a_registration_and_its_end_read_beside_the_image_s(tmp_path: Path) -> N
         ({"mine": f"{SECRET} =".encode()}, "registrations/mine.toml is refused"),
         ({"mine": toml(MINE | {"strategy": "chan_bollinger"})}, "a strategy no listed id names"),
         ({"mine.end": b""}, "the end of a registration it does not hold"),
+        ({"mine": toml(MINE), "mine.end": f"{SECRET} =".encode()}, "mine.end.toml is refused"),
         (
             {
                 "mine": toml(MINE | {"batch": {"control": SECRET, "rate": BATCH["batch"]["rate"]}}),
@@ -300,7 +323,7 @@ def test_a_registration_and_its_end_read_beside_the_image_s(tmp_path: Path) -> N
             "declare another batch than the image's or one another",
         ),
     ],
-    ids=["bad", "the-image's-strategy", "end-alone", "two-batches"],
+    ids=["bad", "the-image's-strategy", "end-alone", "bad-end", "two-batches"],
 )
 def test_a_registration_s_fault_refuses_the_bundle(tmp_path: Path, files: dict, said: str) -> None:
     assert said in refused(_registered(tmp_path, **files))
@@ -326,6 +349,19 @@ def test_a_bundle_s_stress_records_follow_the_image_s_and_change_none(tmp_path: 
     assert source.stress_moves[: len(ours)] == tuple(ours)
     assert [r.strategy for r in source.stress_moves[len(ours) :]] == ["s00"]
     assert read_records(source.stress_moves) == source.stress_moves
+
+
+def test_an_unreadable_stress_file_of_the_image_s_halts_beside_a_bundle(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ithildinruntime.core import strategy_source
+
+    broken = tmp_path / "stress_moves.toml"
+    broken.write_bytes(b"=")
+    monkeypatch.setattr(strategy_source, "STRESS_MOVES", broken)
+    # A stage halts on the value, as it does on the image's file with no bundle.
+    found = StrategySource(read(made(tmp_path / "bundle"))).stress_moves
+    assert isinstance(found, Halt) and isinstance(read_records(found), Halt)
 
 
 def test_with_no_bundle_a_source_gives_the_image_s_own_files() -> None:
@@ -369,6 +405,14 @@ def test_the_image_s_strategies_keep_the_versions_they_had_before_bundles(
     """
     (strategy,) = load_strategies(STRATEGIES, [public])
     assert decision_path_version(strategy) == version
+
+
+def test_a_bundle_s_version_reads_the_image_s_cost_model_and_result(tmp_path: Path) -> None:
+    (strategy,) = read(made(tmp_path)).strategies
+    name, files = decision_path_files(strategy)
+    assert name == "Alternate"
+    assert {"models/alternate.py", "models/bollinger.py"} < set(files)
+    assert {"cost/model.py", "core/results.py"} < set(files)
 
 
 def test_a_bundle_s_version_covers_its_settings_and_each_model_file_its_model_imports(

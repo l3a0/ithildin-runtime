@@ -88,6 +88,8 @@ def test_a_row_may_cite_an_answer_the_image_s_listing_holds() -> None:
 
 
 HELD = load_answers().entries[0]
+# One whose name in the image's listing holds a capital, which a bundle's may write without.
+CAPITAL = next(e for e in load_answers().entries if e.name != e.name.lower())
 THEIRS = load_splits(master=load_master(), sessions=SESSIONS).rows[0].instrument
 
 
@@ -109,6 +111,13 @@ THEIRS = load_splits(master=load_master(), sessions=SESSIONS).rows[0].instrument
             "reference/split_answers.csv",
             ANSWER.replace("2026-12-01", HELD.date.isoformat()).replace(
                 "zed.json", HELD.name.upper()
+            ),
+            "has its entry 1 on a date and name the image's own file holds",
+        ),
+        (
+            "reference/split_answers.csv",
+            ANSWER.replace("2026-12-01", CAPITAL.date.isoformat()).replace(
+                "zed.json", CAPITAL.name.lower()
             ),
             "has its entry 1 on a date and name the image's own file holds",
         ),

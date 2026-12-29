@@ -19,7 +19,15 @@ then differ. `random` is in no list above, and `_CLOCKS` holds the methods of `d
 read the machine's clock. It uses none of `WITHHELD_BUILTINS`, which open a file, build code, or
 reach a value by a name worked out as the code runs. `id` and `hash` are there because each
 gives another number in another process. It names nothing with two leading and trailing
-underscores but `_DUNDERS`, because the others lead from any function to its globals.
+underscores but `_DUNDERS`, because the others lead from any function to its globals. It takes
+`localcontext` from `decimal` and none of the names that read or set the context of the thread,
+because a thread outlives a decision and the next one would then round another way. Two
+generators that each hold a `localcontext` open can still leave it changed, so `alpha/stage.py`
+runs each model in a context of its own.
+
+One mistake passes here, and whoever reviews a bundle looks for it. The order of a set of
+strings differs from one process to the next, so a model that loops over one, or makes a list
+of one, may decide otherwise in a replay. `sorted` gives one order.
 
 **This holds an honest mistake, not an attack.** Whoever writes a bundle's model can move the
 account's orders with it, so the owner's approval of the bundle is what guards the code. A
@@ -53,12 +61,14 @@ _DYNAMIC = frozenset({"import_module", "__import__", "__builtins__"})
 _BY_TEXT = frozenset({"exec", "eval"})
 
 # Each standard module a bundle's model may import, with the names it may take from it.
-# `decimal` states no `__all__`, and `typing`'s two left out evaluate a string as code.
+# `decimal` states no `__all__`, and its five left out read or change the thread's own context.
+# `typing`'s two left out evaluate a string as code.
 STANDARD: dict[str, frozenset[str]] = {
     "__future__": frozenset(__future__.all_feature_names),
     "collections.abc": frozenset(collections.abc.__all__),
     "datetime": frozenset(datetime.__all__),
-    "decimal": frozenset(name for name in dir(decimal) if not name.startswith("_")),
+    "decimal": frozenset(name for name in dir(decimal) if not name.startswith("_"))
+    - {"BasicContext", "DefaultContext", "ExtendedContext", "getcontext", "setcontext"},
     "typing": frozenset(typing.__all__) - {"ForwardRef", "get_type_hints"},
 }
 # The names of `core` that read a file or name a folder, other than the exchange calendar's.

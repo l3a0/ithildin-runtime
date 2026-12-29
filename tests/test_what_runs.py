@@ -17,7 +17,16 @@ from pathlib import Path
 
 import pytest
 
-from ithildinruntime.core import STRESS_MOVES, ExchangeTime, Halt, Mode, load_sessions
+from ithildinruntime.core import (
+    STRESS_MOVES,
+    ExchangeTime,
+    Halt,
+    Mode,
+    load_registrations,
+    load_sessions,
+)
+from ithildinruntime.core.broker_step import NO_SITE
+from ithildinruntime.core.switch import clear_step
 from ithildinruntime.runtime import after_sweep, entry, release_replay, suite
 from ithildinruntime.runtime import settings as read_module
 from ithildinruntime.runtime.alarms import STRATEGIES_UNKNOWN
@@ -28,12 +37,15 @@ from ithildinruntime.runtime.deployment import (
     Deployment,
     Environment,
     FromBundle,
-    deployment_table,
     what_runs,
 )
 from tests.support.bundles import answer, made
 from tests.support.queues import Alarms
+from tests.support.tables import deployment_table
+from tests.test_bundle import MINE
 from tests.test_commands import FixedTimer, StandInClients, _settings_in
+from tests.test_monitoring import Channel
+from tests.test_registration import toml
 
 RUNTIME = Path(entry.__file__).parent
 SESSION = FixedTimer(datetime(2026, 12, 9, 17, 0, tzinfo=UTC))
@@ -88,6 +100,9 @@ def test_a_drill_strategy_is_refused_on_a_live_account_from_a_bundle_too(tmp_pat
     live = Environment("live", Mode.LIVE, "us-east-1", "b", "q", deployment)
     with pytest.raises(Halt, match="live is live and would run the drill strategy s00"):
         what_runs(replace(live, strategies_from=answer(data)))
+    # The mode's own text is live too.
+    with pytest.raises(Halt, match="live is live and would run the drill strategy s00"):
+        what_runs(replace(live, mode="live", strategies_from=answer(data)))  # type: ignore[arg-type]
     what_runs(replace(live, mode=Mode.PAPER, strategies_from=answer(data)))
     assert what_runs(replace(live, strategies_from=FROM_IMAGE)).schedules
 
@@ -107,7 +122,10 @@ PAST = {
     "load_price_kinds",
     "load_splits",
     "load_answers",
-    "deployment_table",
+    "load_registration",
+    "load_registrations",
+    "load_end",
+    "registration_names",
 }
 # Each module that reads the image's own on purpose, and why.
 ALLOWED = {
@@ -117,7 +135,6 @@ ALLOWED = {
     "quote_refusals.py": "a research command, which #959 moves",
     "held_out.py": "a research command over a checkout",
     "held_out_load.py": "a research command over a checkout",
-    "save_answer.py": "it writes the image's own listing",
     "sealed_rows.py": "marketlake's rows by the image's master, which #954 moves",
     "ithildin/": "the tool, which #955 moves",
 }
@@ -128,22 +145,54 @@ DEFAULTS = {
     ("supervisor/__init__.py", "REGISTRATIONS"),
     ("supervisor/match.py", "REGISTRATIONS"),
     ("supervisor/retiring.py", "REGISTRATIONS"),
+    # The retiring check reads the folder its caller hands it.
+    ("supervisor/retiring.py", "load_registration"),
+    ("supervisor/retiring.py", "load_end"),
 }
 
 
+def _is_row(node: ast.AST, rows: set[str]) -> bool:
+    """Whether `node` gives a deployment's row or an account's, by its name or by a lookup."""
+    if isinstance(node, ast.Subscript | ast.Call):
+        of = node.value if isinstance(node, ast.Subscript) else node.func
+        named = getattr(of, "id", getattr(of, "attr", None))
+        return named in ("ACCOUNTS", "account", "deployment_of")
+    if isinstance(node, ast.Attribute):
+        return node.attr in ("deployment", "account")
+    return isinstance(node, ast.Name) and node.id in rows
+
+
 def past_the_value(text: str) -> set[str]:
-    """Each name in a module's code that reads the image's strategies or a row's own."""
+    """Each name in a module's code that reads the image's strategies or a row's own.
+
+    It follows a name bound to a row, and a `StrategySource` a caller builds for itself. It is a
+    check on a slip and not a proof: a row that comes through a function's argument, a loop or an
+    unpacked tuple, and a `StrategySource` under another name, are among what it does not see.
+    """
     found = set()
-    for node in ast.walk(ast.parse(text)):
+    tree = ast.parse(text)
+    rows = {"deployment", "account"}
+    for node in ast.walk(tree):
+        # `d = place.deployment` makes `d` a row too.
+        if isinstance(node, ast.Assign | ast.AnnAssign | ast.NamedExpr) and node.value:
+            if _is_row(node.value, rows):
+                bound = node.targets if isinstance(node, ast.Assign) else [node.target]
+                rows |= {one.id for one in bound if isinstance(one, ast.Name)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            called = getattr(node.func, "id", getattr(node.func, "attr", None))
+            if called == "StrategySource":
+                found.add(called)
+            named = node.args[1] if called == "getattr" and len(node.args) > 1 else None
+            if isinstance(named, ast.Constant) and named.value in ("schedules", "strategies"):
+                found.add(f"getattr {named.value}")
         if isinstance(node, ast.Name) and node.id in PAST:
             found.add(node.id)
         elif isinstance(node, ast.Attribute):
             if node.attr in PAST:
                 found.add(node.attr)
-            of = node.value
-            row = of.attr if isinstance(of, ast.Attribute) else getattr(of, "id", None)
-            if node.attr in ("schedules", "strategies") and row in ("deployment", "account"):
-                found.add(f"{row}.{node.attr}")
+            if node.attr in ("schedules", "strategies", "check_cron") and _is_row(node.value, rows):
+                found.add(f"{ast.unparse(node.value)}.{node.attr}")
         elif isinstance(node, ast.alias) and node.asname and node.name in PAST:
             found.add(node.name)
     return found
@@ -169,7 +218,14 @@ def test_no_caller_reads_the_image_s_strategies_past_the_value() -> None:
         "x = load_strategies(folder, names)",
         "x = core.STRATEGIES",
         "from ithildinruntime.core import STRESS_MOVES as moves",
-        "table = deployment_table(place.deployment)",
+        "StrategySource().strategies(names)",
+        "d = place.deployment\nx = d.schedules",
+        "d: Deployment = place.deployment\nx = d.schedules",
+        "x = ACCOUNTS[name].strategies",
+        "x = core.ACCOUNTS[name].strategies",
+        "x = account(name).strategies",
+        "x = getattr(place.deployment, 'schedules')",
+        "found = load_registrations(folder)",
     ],
 )
 def test_the_scan_finds_each_way_past_the_value(text: str) -> None:
@@ -185,6 +241,9 @@ def test_the_scan_finds_each_way_past_the_value(text: str) -> None:
         ("after_sweep.py", "Match", "registrations"),
         ("supervisor/__init__.py", "Match", "registrations"),
         ("supervisor/match.py", "Retiring", "folder"),
+        ("entry.py", "run_data", "added"),
+        ("entry.py", "data_handler", "added"),
+        ("after_sweep.py", "data_handler", "added"),
     ],
 )
 def test_every_call_that_has_the_image_s_as_a_default_names_the_value(file, call, keyword) -> None:
@@ -192,7 +251,8 @@ def test_every_call_that_has_the_image_s_as_a_default_names_the_value(file, call
     calls = [
         node
         for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == call
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "id", getattr(node.func, "attr", None)) == call
     ]
     assert calls, f"{file} calls {call}"
     for node in calls:
@@ -246,6 +306,11 @@ def test_every_worker_halts_and_builds_no_adapter(
     (alarm,) = alarms.alarms
     assert alarm.cause == f"{STRATEGIES_UNKNOWN.cause}:{component}@shadow"
     assert "or serves a cancel or the kill switch" in alarm.reason
+    assert NO_SITE in alarm.reason
+    # The answer ships in the release, so a start in this session changes nothing.
+    assert "a start of this unit alone reads the same release again" in alarm.reason
+    again = "The unit starts execution again on its own"
+    assert (again in alarm.reason) is (component == "execution")
     assert clients.asked == []
 
 
@@ -265,6 +330,17 @@ def test_the_supervisor_writes_no_plan_and_pages(
     assert alarm.cause == f"{STRATEGIES_UNKNOWN.cause}:supervisor@shadow"
     assert "writes no plan and no local release file" in alarm.reason
     assert "`ithildin switch pull --account shadow1 --name strategies-unknown`" in alarm.reason
+    assert clear_step("shadow1", entry.STRATEGIES_UNKNOWN_ENTRY) in alarm.reason
+    assert "workers this machine released earlier" in alarm.reason.lower()
+    assert "a start of this unit alone reads the same release again" in alarm.reason
+    assert NO_SITE in alarm.reason
+
+
+def test_the_page_pulls_before_it_sends_a_person_to_the_broker() -> None:
+    """A worker still sending could replace an order a person cancels by hand first."""
+    step = STRATEGIES_UNKNOWN.step
+    assert step.index("Read its reason now") < step.index("pull the kill switch")
+    assert step.index("pull the kill switch") < step.index("on the broker's own site")
 
 
 def test_on_paper_the_page_gives_the_step_at_the_broker(tmp_path, boot, monkeypatch) -> None:
@@ -335,10 +411,135 @@ def test_every_worker_takes_its_strategies_and_records_from_the_bundle(
     assert dict(parts.added) == expected
 
 
+MASTER = {"reference/security_master.csv": "added,id,ticker,first_session,last_session\n"}
+
+
+def registered(root: Path) -> bytes:
+    """The drill's bundle with a registration of its own and one reference file."""
+    mine = toml(MINE).decode("utf-8")
+    return made(root, **MASTER, **{"registrations/mine.toml": mine})
+
+
+def names_of(registrations) -> set[str]:
+    return {one.name for one in load_registrations(registrations)}
+
+
+def test_data_s_worker_is_handed_the_bundle_s_reference_rows(tmp_path, boot, monkeypatch) -> None:
+    handed: dict[str, object] = {}
+    monkeypatch.setattr(entry, "run_data", lambda worker, **parts: handed.update(parts) or 17)
+    settings = settings_with(tmp_path, boot, answer(registered(tmp_path / "bundle")))
+    code = entry.serve(settings, "data", threading.Event(), StandInClients(), SESSION)
+    assert code == 17 and dict(handed["added"]) == MASTER  # type: ignore[call-overload]
+
+
+def test_data_s_worker_hands_the_rows_to_its_handler(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    handed: dict[str, object] = {}
+    monkeypatch.setattr(entry, "data_handler", lambda **parts: handed.update(parts))
+    plan = SimpleNamespace(run="2026-12-09", release="r1")
+    monkeypatch.setattr(entry, "_serve", lambda worker, name, handlers: handlers(plan) and 17)
+    worker = SimpleNamespace(mode=Mode.SHADOW, storage=0, timer=0, deployment="shadow", table=0)
+    lake = SimpleNamespace(lake=0, live=0)
+    parts = {"clock": 0, "measured": True, "lake": lake, "mirror": Path(), "servers": None}
+    assert entry.run_data(worker, **parts, added=MASTER) == 17  # type: ignore[arg-type]
+    assert handed["added"] == MASTER
+
+
+def test_no_worker_loads_a_bundle_s_model_as_it_starts(tmp_path, boot, monkeypatch) -> None:
+    """Execution holds the broker key, and only a decision's alpha stage may build a model."""
+    from ithildinruntime.alpha import models
+
+    monkeypatch.setattr(models, "load_bundled", lambda s: pytest.fail("no start builds a model"))
+    settings = settings_with(tmp_path, boot, answer(registered(tmp_path / "bundle")))
+    for component in WORKERS:
+        entry.parts_for(settings, component, threading.Event(), StandInClients(), SESSION)
+
+
+@pytest.fixture
+def evening(tmp_path, monkeypatch):
+    """The evening step on one machine, whose environment runs a bundle with a registration."""
+    from tests.test_after_sweep import FIRST, _machine, _run, _stored_close
+
+    settings, store = _machine(tmp_path)
+    chosen = answer(registered(tmp_path / "bundle"))
+    settings = replace(settings, environment=replace(settings.environment, strategies_from=chosen))
+
+    def ran(component: str, at=FIRST, stored: bool = False) -> int:
+        if stored:
+            _stored_close(store, FIRST, halted=False)
+        return _run(settings, component, at)
+
+    return ran
+
+
+class Built(Exception):
+    pass
+
+
+def test_the_evening_s_data_step_hands_the_bundle_s_rows_and_table(evening, monkeypatch) -> None:
+    handed: dict = {}
+
+    def handler(**parts):
+        handed.update(parts)
+        raise Built
+
+    monkeypatch.setattr(entry, "data_handler", handler)
+    with pytest.raises(Built):
+        evening("data")
+    assert dict(handed["added"]) == MASTER
+    assert [s.name for s in handed["table"].strategies] == ["s00"]
+
+
+def test_the_evening_s_match_reads_the_bundle_s_registrations(evening, monkeypatch) -> None:
+    from tests.test_after_sweep import EVERY, FIRST
+
+    handed: dict = {}
+
+    def match(**parts):
+        handed.update(parts)
+        raise Built
+
+    monkeypatch.setattr(after_sweep, "Match", match)
+    with pytest.raises(Built):
+        evening("supervisor", FIRST + EVERY, stored=True)
+    assert "mine" in names_of(handed["registrations"])
+    assert [s.name for s in handed["strategies"]] == ["s00"]
+
+
+def test_the_overnight_replay_builds_from_the_bundle(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    data = registered(tmp_path / "bundle")
+    handed: dict = {}
+
+    def make(**parts):
+        handed.update(parts)
+        raise Built
+
+    place = replace(ENVIRONMENTS["paper"], strategies_from=answer(data))
+    worker = SimpleNamespace(environment=place, release=lambda: "sha256:r")
+    timer = FixedTimer(datetime(2026, 12, 10, 1, 0, tzinfo=UTC))
+    with pytest.raises(Built):
+        release_replay.run(
+            SimpleNamespace(worker=worker, state=tmp_path),  # type: ignore[arg-type]
+            threading.Event(),
+            timer=timer,  # type: ignore[arg-type]
+            alerts=Channel(),
+            store=SimpleNamespace(),  # type: ignore[arg-type]
+            make=make,
+        )
+    source = handed["source"]
+    assert source.bundle.sha256 == answer(data).sha256
+    made_of = release_replay.Settings(**handed)
+    assert [r.strategy for r in made_of._stress_moves][-1] == "s00"
+
+
 def test_the_supervisor_takes_its_schedule_and_registrations_from_the_bundle(
     tmp_path, boot
 ) -> None:
-    settings = settings_with(tmp_path, boot, answer(made(tmp_path / "bundle")))
+    settings = settings_with(tmp_path, boot, answer(registered(tmp_path / "bundle")))
     found = entry.supervisor_for(settings, threading.Event(), StandInClients(), SESSION)
     assert set(found._schedules) == {"s00"}
     assert [s.name for s in found._table.strategies] == ["s00"]
+    assert "mine" in names_of(found._registrations)

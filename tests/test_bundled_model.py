@@ -15,9 +15,9 @@ import sys
 import textwrap
 from dataclasses import replace
 from datetime import date, time
-from decimal import Decimal
+from decimal import Decimal, getcontext, localcontext
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
@@ -35,6 +35,7 @@ from ithildinruntime.core import (
     load_strategies,
     read_records,
     to_utc,
+    why_refused,
 )
 from ithildinruntime.execution.orders import order_type, plan_orders
 from ithildinruntime.portfolio.sizing import size
@@ -154,6 +155,18 @@ def test_a_model_loads_with_the_file_beside_it() -> None:
     assert build_model(strategy_with()).forecast(None) == "zebra"
 
 
+def test_a_model_may_write_and_read_a_date_by_a_pattern() -> None:
+    """`datetime` imports `time` and `_strptime` for itself, under the model's own builtins."""
+    text = (
+        "from datetime import date, datetime\n"
+        "class Made:\n    def __init__(self, s) -> None: pass\n"
+        "    def forecast(self, snapshot):\n"
+        "        read = datetime.strptime('2026-12-29', '%Y-%m-%d')\n"
+        "        return date(2026, 12, 29).strftime('%Y%m%d'), f'{read:%d}'\n"
+    )
+    assert build_model(strategy_with(a=text)).forecast(None) == ("20261229", "29")
+
+
 @pytest.mark.parametrize(
     ("files", "said"),
     [
@@ -174,6 +187,10 @@ def test_a_model_loads_with_the_file_beside_it() -> None:
             {"a": "class Made:\n    def __init__(self, s):\n        raise ValueError('zebra')"},
             "did not build: ValueError",
         ),
+        (
+            {"a": "class Made:\n    def __init__(self, s):\n        raise SystemExit"},
+            "did not build: SystemExit",
+        ),
         ({"a": "class Made:\n    def __init__(self, s): pass"}, "did not build: TypeError"),
         ({"a": "Made = 3"}, "did not build: TypeError"),
     ],
@@ -192,6 +209,36 @@ def test_a_model_s_own_halt_on_its_settings_keeps_its_words() -> None:
     )
     with pytest.raises(Halt, match="^no such band$"):
         build_model(strategy_with(a=text))
+
+
+def test_a_model_that_leaves_its_decimal_context_changed_changes_no_later_sum(monkeypatch) -> None:
+    """Two generators that close out of order leave the inner one's precision behind."""
+    from ithildinruntime.alpha import AlphaStage
+
+    text = (
+        "from decimal import Decimal, localcontext\n"
+        "def some(n, digits):\n"
+        "    with localcontext() as c:\n"
+        "        c.prec = digits\n"
+        "        for i in range(n):\n"
+        "            yield Decimal(i) / 7\n"
+        "class Made:\n"
+        "    def __init__(self, s) -> None: pass\n"
+        "    def forecast(self, snapshot):\n"
+        "        sum(a * b for a, b in zip(some(4, 3), some(4, 5)))\n"
+        "        return snapshot\n"
+    )
+    assert why_refused(text, set()) is None
+    strategy = strategy_with(a=text)
+    held = SimpleNamespace(forecasts=())
+    before = getcontext().prec
+    with localcontext():
+        build_model(strategy).forecast(held)
+        assert getcontext().prec != before, "the model does leave it changed"
+    stage = AlphaStage.__new__(AlphaStage)
+    stage._strategy = strategy
+    assert stage._made(held) is held  # type: ignore[arg-type]
+    assert getcontext().prec == before
 
 
 # 3. What a load leaves

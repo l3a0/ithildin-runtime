@@ -11,7 +11,8 @@ the broker credential. `build_model` calls this module as it builds the model in
 
 **A file's module is never in `sys.modules`**, so no other module can import it by name, and
 two bundles in one process never share one. Its builtins leave out the ones `core` refuses,
-and its imports reach only what `core` admits, so a name the syntax tree hid still fails here.
+and its imports reach only what `core` admits and the two modules `datetime` imports for itself,
+so a name the syntax tree hid still fails here.
 
 **Any error halts the strategy's stage**, naming the file and the error's type. Its message
 stays out, because it can quote the code. A `Halt` the model raises as it is built, such as
@@ -37,6 +38,9 @@ from ithildinruntime.core import (
 __all__ = ["load_bundled"]
 
 _CORE = "ithildinruntime.core"
+# What `datetime` imports for itself as it writes or reads a date by a pattern. A model that
+# writes either import is refused before it reaches this module.
+_FOR_DATES = frozenset({"_strptime", "time"})
 
 
 def load_bundled(strategy: StrategyConfig) -> AlphaModel:
@@ -96,6 +100,6 @@ class _Loading:
     ) -> ModuleType:
         if level:
             return self.module(f"models/{name}.py")
-        if name != _CORE and name not in STANDARD:
+        if name != _CORE and name not in STANDARD and name not in _FOR_DATES:
             raise ImportError
         return __import__(name, None, None, fromlist or ("",))

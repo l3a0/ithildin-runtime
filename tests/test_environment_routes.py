@@ -22,12 +22,12 @@ from ithildinruntime.core import (
 from ithildinruntime.runtime.deployment import (
     ENVIRONMENTS,
     WORKERS,
-    deployment_table,
     listed_routes,
     stage_table,
 )
 from ithildinruntime.runtime.loop import QueueSettings, routes, routes_file
 from tests.support import environment_routes_file as generator
+from tests.support.tables import deployment_table
 
 INFRA = Path(__file__).parents[1] / "infra"
 EACH = pytest.mark.parametrize("name", generator.ROUTED)

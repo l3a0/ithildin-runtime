@@ -19,7 +19,8 @@ this order.
 
 A page with no record that it went leaves its claim, so the try ends with 1 and writes no `done`.
 The unit then fails, the host's own alarm pages, and a later try pushes the claim again. Any
-other error ends the try with 1 too.
+other error ends the try with 1 too. A try ends with 6, and its unit fails the same way, where
+nothing says what the deployment runs or its strategy bundle is refused.
 
 The table of a session's replay is built from the strategies `deployment.what_runs` gives, for the
 ones that session ran, and names each by the hash the session's own files carry, since a stage halts
@@ -193,7 +194,8 @@ def _give_up() -> None:
 def main() -> None:
     """`ithildin-release-replay`: one try of the night the clock falls in.
 
-    It ends with 0 where it replayed, or had nothing to, and names which on standard error.
+    It ends with 0 where it replayed, or had nothing to, and names which on standard error. The
+    module's docstring says when it ends with 1 or 6.
     """
     try:
         settings = read_monitoring_settings()

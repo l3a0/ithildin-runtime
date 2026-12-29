@@ -43,6 +43,14 @@ def test_each_public_model_passes(name: str) -> None:
         ("from ithildinruntime.core import load_strategies", "a name of core that reads a file"),
         ("from ithildinruntime.core import STRATEGIES", "a name of core that reads a file"),
         ("from typing import get_type_hints", "a name of a standard module that no list"),
+        ("from decimal import getcontext", "a name of a standard module that no list"),
+        ("from decimal import setcontext", "a name of a standard module that no list"),
+        ("from decimal import DefaultContext", "a name of a standard module that no list"),
+        ("from decimal import BasicContext", "a name of a standard module that no list"),
+        ("from decimal import ExtendedContext", "a name of a standard module that no list"),
+        # The parser gives up on these with an error of its own kind each.
+        ("x = " + "-" * 100_000 + "1", "is not Python this release parses"),
+        ("x" + ".a" * 50_000, "is not Python this release parses"),
         ("from datetime import sys", "a name of a standard module that no list"),
         ("from .other import x", "imports from no model file"),
         ("from . import beside", "imports from no model file"),
@@ -74,7 +82,7 @@ def test_a_model_may_import_core_another_file_of_its_bundle_and_the_listed_names
     text = (
         "from __future__ import annotations\n"
         "from collections.abc import Mapping\n"
-        "from decimal import Decimal\n"
+        "from decimal import Context, Decimal, localcontext\n"
         "from ithildinruntime.core import Snapshot, load_sessions\n"
         "from .beside import x\n"
         "class A:\n"
