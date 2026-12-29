@@ -608,8 +608,8 @@ ROWS = [
     # The log shipper writes the host's lines into the host's group: it reads no line there,
     # removes none and changes no retention, and makes no group. In the bucket it writes and
     # reads the lines that group refused, under its own prefix alone, and deletes nothing.
-    ("shipper", "s3:PutObject", obj(f"{SAVED}20261102T204001.123456Z-0a1b2c3d.jsonl"), True),
-    ("shipper", "s3:GetObject", obj(f"{SAVED}20261102T204001.123456Z-0a1b2c3d.jsonl"), True),
+    ("shipper", "s3:PutObject", obj(f"{SAVED}20261102T204001123456Z-0a1b2c3d.jsonl"), True),
+    ("shipper", "s3:GetObject", obj(f"{SAVED}20261102T204001123456Z-0a1b2c3d.jsonl"), True),
     *[
         ("shipper", action, obj(key), False)
         for action, key in (
@@ -625,8 +625,8 @@ ROWS = [
             ("s3:GetObject", keys.heartbeat_key(DEPLOYMENT, "supervisor", AT)),
             ("s3:PutObject", f"journal/{ACCOUNT}/000000000002.json"),
             ("s3:GetObject", f"journal/{ACCOUNT}/000000000002.json"),
-            ("s3:PutObject", f"accounts/{ACCOUNT}/switch.json"),
-            ("s3:PutObject", keys.release_pin_key()),
+            # A folder whose name only starts as the shipper's does.
+            ("s3:PutObject", f"{SAVED.removesuffix('/')}-other/a.jsonl"),
         )
     ],
     ("shipper", "logs:CreateLogStream", stream("/ithildin/shadow/host"), True),
@@ -1249,7 +1249,12 @@ def test_the_bootstrap_names_what_the_release_names() -> None:
 )
 def test_the_shipper_lists_its_own_prefix_and_no_other(environment, folder) -> None:
     # `allowed` reads no condition's value, so the one conditional grant is held whole here.
-    listing = [s for s in _policy("shipper", folder) if "s3:ListBucket" in s.get("Action", [])]
+    bucket = f"arn:aws:s3:::ithildin-runtime-{environment}"
+    listing = [
+        s
+        for s in _policy("shipper", folder)
+        if s["Effect"] == "Allow" and _covers(s, "s3:ListBucket", bucket)
+    ]
     assert listing == [
         {
             "Sid": "ListTheSavedLines",
@@ -1300,15 +1305,19 @@ def test_the_bucket_admits_the_shipper_and_lets_it_write_over_a_sent_batch(envir
     assert role in unlisted["Condition"]["StringNotLike"]["aws:PrincipalArn"]
     # Named by no other statement, so no refusal of a write without If-None-Match covers it.
     assert [s["Sid"] for s in policy if role in json.dumps(s)] == ["RefuseUnlistedPrincipals"]
-    saved = f"arn:aws:s3:::ithildin-runtime-{environment}/heartbeats/{environment}/shipper/a"
-    everyone = [
-        s["Sid"]
+    bucket = f"arn:aws:s3:::ithildin-runtime-{environment}"
+    saved = f"{bucket}/heartbeats/{environment}/shipper/20261102T204001123456Z-0a1b2c3d.jsonl"
+    # A refusal that spares the roles it names binds the shipper, which it does not name, so
+    # only one that binds the roles it names is left out.
+    binding = [
+        s
         for s in policy
         if s["Effect"] == "Deny"
-        and "aws:PrincipalArn" not in json.dumps(s)
-        and _covers(s, "s3:PutObject", saved)
+        and s["Sid"] != "RefuseUnlistedPrincipals"
+        and "aws:PrincipalArn" not in s.get("Condition", {}).get("ArnLike", {})
     ]
-    assert everyone == []
+    calls = [("s3:PutObject", saved), ("s3:GetObject", saved), ("s3:ListBucket", bucket)]
+    assert [s["Sid"] for s in binding for call in calls if _covers(s, *call)] == []
 
 
 def test_the_bucket_names_what_the_release_names() -> None:
