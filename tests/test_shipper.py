@@ -829,10 +829,10 @@ def test_a_line_ended_early_with_nothing_to_follow_keeps_its_words(
     assert store.texts() == ["ALARM data {}", "run ithildin status"]
 
 
-@pytest.mark.parametrize("said", ["9" * 300_000, "66", "x", None])
+@pytest.mark.parametrize("said", ["9" * 300_000, "66", "8", "x", None])
 def test_a_priority_journald_does_not_use_is_left_out(said) -> None:
     assert provision.journal_line(record(MESSAGE="x", PRIORITY=said)).priority == ""
-    assert provision.journal_line(record(MESSAGE="x", PRIORITY="6")).priority == "6"
+    assert provision.journal_line(record(MESSAGE="x", PRIORITY="7")).priority == "7"
 
 
 @pytest.mark.parametrize("text", ["\x01" * LINE_MAX, "é " * 200_000, "a \\" * 100_000])
