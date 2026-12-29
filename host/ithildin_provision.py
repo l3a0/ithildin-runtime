@@ -2004,9 +2004,10 @@ def stream_of(line: JournalLine) -> str:
 
 def unit_of(stream: str) -> str:
     """The unit a stream is named for. A batch the shipper did not write may name any stream,
-    so any other text is left out."""
+    so any other text is left out, and so is a name longer than the 255 characters systemd
+    allows, which could make an alarm too long a line for the forwarder to read."""
     unit = stream.partition("/")[0]
-    if SHIPPED_UNIT.fullmatch(unit) or unit == JOURNALD_UNIT:
+    if len(unit) <= 255 and (SHIPPED_UNIT.fullmatch(unit) or unit == JOURNALD_UNIT):
         return unit
     return "no unit of the platform"
 
@@ -2680,6 +2681,8 @@ class Shipper:
             lost = f", and the log store dropped {aged} as too old or too new" if aged else ""
             self._tell(f"sent {taken - aged} lines of {name}, and kept {len(kept)}{lost}")
             return self._write_over(name, saved_body(kept), tag) and going
+        # Nothing of it went, so one whose read takes all the time is not the next one tried.
+        self._failed_on = name
         return going
 
     def lag(self, now: dt.datetime) -> dt.timedelta:

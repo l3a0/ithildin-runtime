@@ -1835,7 +1835,7 @@ def test_a_stream_refused_for_good_holds_back_no_other_line_and_no_batch(tmp_pat
 
 
 @pytest.mark.parametrize("silent", [False, True])
-def test_batches_that_cannot_be_sent_hold_back_the_ones_after_them_for_good(
+def test_batches_that_cannot_be_sent_do_not_hold_back_the_ones_after_them(
     tmp_path: Path, monkeypatch, silent: bool
 ) -> None:
     store, bucket, clock = Store(), Bucket(), Clock()
@@ -1857,6 +1857,31 @@ def test_batches_that_cannot_be_sent_hold_back_the_ones_after_them_for_good(
         made.step(feed([]))
         clock.seconds += provision.RESEND_EVERY
     assert store.texts() == ["good"] and bucket.objects[names[-1]] == b""
+
+
+@pytest.mark.parametrize("answers", [False, True])
+def test_a_batch_whose_read_takes_all_the_time_holds_back_no_other(
+    tmp_path: Path, answers: bool
+) -> None:
+    store, bucket, clock = Store(), Bucket(), Clock()
+    names = [f"20261215T1459{n:02}000000Z-0a1b2c3d.jsonl" for n in range(2)]
+    for n, name in enumerate(names):
+        bucket.put(PREFIX + name, provision.saved_body(filed([line(n, f"{n}")])))
+    made, _, _ = vm(tmp_path / "a", store, bucket, clock)
+    read = made._bucket.read
+
+    def slow(name):
+        if name == names[0]:
+            clock.seconds += provision.RESEND_BUDGET + 1
+            if not answers:
+                raise provision.NoAnswer("s3 did not answer after 1 try, the last with 0")
+        return read(name)
+
+    made._bucket.read = slow
+    for _ in range(2):
+        made.step(feed([]))
+        clock.seconds += provision.RESEND_EVERY
+    assert store.texts() == ["1"]
 
 
 def test_a_batch_the_budget_cut_short_is_the_next_one_sent(tmp_path: Path, monkeypatch) -> None:
@@ -2005,6 +2030,13 @@ def test_an_alarm_names_each_stores_refusal_only_while_it_lasts(tmp_path: Path) 
     assert told[-1].startswith("ALARM ") and "last refusal" not in told[-1]
 
 
+@pytest.mark.parametrize(("length", "named"), [(254, True), (255, True), (256, False)])
+def test_a_unit_longer_than_systemd_allows_is_not_named(length: int, named: bool) -> None:
+    unit = "ithildin-" + "a" * (length - 17) + ".service"
+    assert len(unit) == length
+    assert (provision.unit_of(f"{unit}/{BOOT}") == unit) == named
+
+
 def test_a_refusal_names_its_unit_and_no_other_text_a_batch_holds(tmp_path: Path) -> None:
     store, bucket, clock = Store(), Bucket(), Clock()
     refused = line(1, unit="ithildin-risk@1.service")
@@ -2127,7 +2159,7 @@ def test_an_object_larger_than_any_batch_is_counted_and_never_read(
         ),
     ],
 )
-def test_the_alarm_names_the_oldest_batchs_fault_until_a_pass_without_one(
+def test_the_alarm_names_a_pass_first_batch_fault_until_a_pass_without_one(
     tmp_path: Path, kind: str, said: str
 ) -> None:
     store, bucket, clock = Store(), Bucket(), Clock()
@@ -2790,6 +2822,8 @@ def test_the_leaked_lines_search_finds_a_saved_batch_by_its_unit() -> None:
     # The owner's search for saved copies of a unit's lines greps the batch for its stream.
     text = (ROOT / "docs" / "what-a-person-runs.md").read_text()
     (sought,) = re.findall(r"""grep -qF '("stream": "<unit>/)'""", text)
+    # Where no version is there, a query on `Versions` alone prints `None`, which reads as a key.
+    assert "'(Versions||`[]`)[?Size>`0`].[Key,VersionId]'" in text
     leaked, other = line(1, unit="ithildin-risk@1.service"), line(2)
     wanted = sought.replace("<unit>", "ithildin-risk@1.service").encode()
     assert wanted in provision.saved_body(filed([other, leaked]))

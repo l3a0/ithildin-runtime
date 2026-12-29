@@ -1013,7 +1013,7 @@ To stop the shipper at once, as when a line carries a credential the withholding
 4. The owner deletes each batch saved in the environment's bucket that holds any line of that unit, whether or not it was sent, because a line nobody found may carry the credential too. The bucket keeps an earlier version of a sent batch for a day or two, so the first command reads every version. It prints the name and version of each batch that holds a line of the unit, and never a line. The second command deletes one. Only the owner's role may do either.
 
    ```bash
-   aws s3api list-object-versions --bucket ithildin-runtime-<e> --prefix heartbeats/<e>/shipper/ --query 'Versions[?Size>`0`].[Key,VersionId]' --output text --profile ithildin-<e> | while read -r key version; do aws s3api get-object --bucket ithildin-runtime-<e> --key "$key" --version-id "$version" --profile ithildin-<e> /dev/stdout </dev/null | grep -qF '"stream": "<unit>/' && echo "$key $version"; done
+   aws s3api list-object-versions --bucket ithildin-runtime-<e> --prefix heartbeats/<e>/shipper/ --query '(Versions||`[]`)[?Size>`0`].[Key,VersionId]' --output text --profile ithildin-<e> | while read -r key version; do aws s3api get-object --bucket ithildin-runtime-<e> --key "$key" --version-id "$version" --profile ithildin-<e> /dev/stdout </dev/null | grep -qF '"stream": "<unit>/' && echo "$key $version"; done
    aws s3api delete-object --bucket ithildin-runtime-<e> --key <key> --version-id <version> --profile ithildin-<e>
    ```
 
