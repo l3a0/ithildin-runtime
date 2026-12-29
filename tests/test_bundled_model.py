@@ -15,13 +15,13 @@ import sys
 import textwrap
 from dataclasses import replace
 from datetime import date, time
-from decimal import Decimal
+from decimal import Context, Decimal, Inexact, getcontext, localcontext
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
-from ithildinruntime.alpha import build_model
+from ithildinruntime.alpha import AlphaStage, build_model
 from ithildinruntime.core import (
     STRATEGIES,
     ExchangeTime,
@@ -35,6 +35,7 @@ from ithildinruntime.core import (
     load_strategies,
     read_records,
     to_utc,
+    why_refused,
 )
 from ithildinruntime.execution.orders import order_type, plan_orders
 from ithildinruntime.portfolio.sizing import size
@@ -208,6 +209,46 @@ def test_a_model_s_own_halt_on_its_settings_keeps_its_words() -> None:
     )
     with pytest.raises(Halt, match="^no such band$"):
         build_model(strategy_with(a=text))
+
+
+# What a model may leave changed in its thread's decimal context: a precision, and a flag.
+LEAVES = (
+    "with localcontext(prec=4):\n            wide = localcontext(prec=50)\n"
+    "        with wide:\n            Decimal(1) / 7\n"
+)
+
+
+@pytest.mark.parametrize("where", ["as it is built", "as it forecasts"])
+def test_a_model_that_leaves_a_decimal_context_changed_changes_no_later_decision(
+    where: str,
+) -> None:
+    built, forecasts = (LEAVES, "") if where == "as it is built" else ("", LEAVES)
+    text = (
+        "from decimal import Decimal, Inexact, localcontext\n"
+        "class Made:\n"
+        "    def __init__(self, s) -> None:\n"
+        f"        pass\n        {built}\n"
+        "    def forecast(self, snapshot):\n"
+        "        with localcontext() as c:\n"
+        "            snapshot.seen.append((c.prec, c.flags[Inexact]))\n"
+        f"        {forecasts}\n"
+        "        return snapshot\n"
+    )
+    assert why_refused(text, set()) is None
+    stage = AlphaStage.__new__(AlphaStage)
+    stage._strategy = strategy_with(a=text)
+    decision = SimpleNamespace(forecasts=(), seen=[])
+    with localcontext(Context()):
+        build_model(stage._strategy).forecast(decision)
+        assert getcontext().prec == 4, "the model does leave it changed"
+    # A thread whose context something else changed gives the model a new one too.
+    with localcontext(Context(prec=9)):
+        stage._made(decision)
+        stage._made(decision)
+        assert (getcontext().prec, getcontext().flags[Inexact]) == (9, False)
+    # The first run and the two decisions, each of which starts as the first did.
+    if where == "as it forecasts":
+        assert decision.seen == [(28, False)] * 3
 
 
 # 3. What a load leaves

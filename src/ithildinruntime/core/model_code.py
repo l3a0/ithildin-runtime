@@ -21,9 +21,10 @@ reach a value by a name worked out as the code runs. `id` and `hash` are there b
 gives another number in another process. It names nothing with two leading and trailing
 underscores but `_DUNDERS`, because the others lead from any function to its globals. It takes
 `localcontext` from `decimal` and none of the names that read or set the context of the thread,
-because a thread outlives a decision and the next one would then round another way. It yields
-nothing inside a `with`, because a generator that holds a `localcontext` open can close after
-another has, and leave the thread's context changed.
+because a thread outlives a decision and the next one would then round another way.
+`alpha/stage.py` runs each model in a new context for the same reason. Python can also run a
+model's code after its decision has ended, as it frees what the model left, and no context
+holds that. So a model yields nothing inside a `with` and defines no `__del__`.
 
 One mistake passes here, and whoever reviews a bundle looks for it. The order of a set of
 strings differs from one process to the next, so a model that loops over one, or makes a list
@@ -221,4 +222,6 @@ def _attributes(node: ast.AST) -> Iterator[str]:
 def _names(node: ast.AST) -> Iterator[str]:
     if isinstance(node, ast.Name):
         yield node.id
+    elif isinstance(node, ast.FunctionDef):
+        yield node.name
     yield from _attributes(node)
