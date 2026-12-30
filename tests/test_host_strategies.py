@@ -270,6 +270,23 @@ def test_a_choice_the_host_cannot_read_leaves_no_answer_and_no_name(
     assert PLANTED not in out
 
 
+@pytest.mark.parametrize("bad", ["refused", "too large"])
+def test_a_plan_the_host_cannot_read_never_falls_back_to_the_pin(
+    root: Path, bundle: bytes, bad: str
+) -> None:
+    fake = holding(bundle)
+    if bad == "refused":
+        fake.objects[PLAN] = (403, b"<Error><Code>AccessDenied</Code></Error>")
+    else:
+        store(fake, PLAN, plan(sha(bundle)) + b" " * provision.MOST_PLAN_BYTES)
+    # The release is read from the plan first, so the pin step itself stops there.
+    with pytest.raises(provision.Unread, match="the day's plan: "):
+        start(root, fake)
+    assert "strategies" not in left(root)
+    with pytest.raises(provision.Failed, match="403|holds more than"):
+        provision.session_strategies(MACHINE, aws(fake))
+
+
 def test_a_release_the_step_refuses_leaves_no_earlier_answer(root: Path, bundle: bytes) -> None:
     fake = holding(bundle)
     start(root, fake)
