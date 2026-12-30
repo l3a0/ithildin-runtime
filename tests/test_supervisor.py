@@ -63,6 +63,7 @@ from ithildinruntime.core import (
     TargetPortfolio,
     TimeInForce,
     caps_key,
+    checkpoint_key,
     day_start,
     decode,
     encode,
@@ -79,6 +80,7 @@ from ithildinruntime.core import (
     read_heartbeat,
     read_plan,
     read_start,
+    release_key,
     result_key,
     run_halt_key,
     run_stop_key,
@@ -1722,6 +1724,118 @@ def test_a_dropped_list_of_the_start_records_keeps_an_earlier_orders_bound(world
     world.most_ticks = 1
     outcome = world.supervisor().run(TODAY)
     assert dropped and outcome.code == EXIT_ASKED, outcome.line
+
+
+def test_a_deadline_that_passes_while_the_journal_is_read_halts_on_that_tick(
+    world: World,
+) -> None:
+    """A read tried again takes up to the retries' deadline, so the clock is read after it."""
+    world.opened()
+    world.ran()
+    held = _doubtful(world, DECIDED[TODAY])
+    deadline = _deadline(DECIDED[TODAY])
+    journal = journal_entry_key(ACCOUNT, 1).rpartition("/")[0] + "/"
+
+    def refused(call: str, key: str) -> bool:
+        # The release file is written just before the watch, whose first list this is.
+        if (call, key) == ("list", journal) and (world.root / "local" / "release").exists():
+            world.timer.at = deadline + timedelta(seconds=1)
+        return False
+
+    _refusing(world, refused)
+    world.timer.at = deadline
+    world.most_ticks = 1
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_HALTED and held in outcome.line, outcome.line
+
+
+def test_each_tick_tries_a_dropped_read_again_whatever_an_earlier_tick_met(world: World) -> None:
+    """The deadline of one tick's reads does not run on into the next tick's."""
+    world.opened()
+    world.ran()
+    journal = journal_entry_key(ACCOUNT, 1).rpartition("/")[0] + "/"
+    dropped: set[int] = set()
+
+    def refused(call: str, key: str) -> bool:
+        watching = (world.root / "local" / "release").exists()
+        if (call, key) != ("list", journal) or not watching or world.ticks in dropped:
+            return False
+        dropped.add(world.ticks)
+        return True
+
+    world.store = Refusing(world.root, refused)
+    # The test's clock moves on a tick alone, so a tick outlasts the deadline and a try takes none.
+    assert TICK > 1
+    world.storage = Storage(
+        world.store,
+        timer=world.timer,
+        pause=lambda seconds: None,
+        retry=Retry(timedelta(seconds=1), 0.01, 0.01),
+        alerts=world.alerts,
+        owner_step="nothing to do: a test",
+    )
+    world.timer.at = OPEN
+    world.most_ticks = 3
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_ASKED, outcome.line
+    assert dropped == {0, 1, 2}
+
+
+def test_a_dropped_read_pages_no_halt_as_unread(world: World) -> None:
+    """#984: the page that names each standing halt reads the halts and the journal's clears."""
+    world.opened()
+    world.ran()
+    world.results()
+    world.put(strategy_halt_key(ACCOUNT, CHAN, "supervisor", "retired", DECIDED[TODAY], 1), b"{}")
+    journal = journal_entry_key(ACCOUNT, 1).rpartition("/")[0] + "/"
+    watched = {strategy_halts_prefix(ACCOUNT, CHAN), journal, journal_entry_key(ACCOUNT, 1)}
+    reads, drop = 0, 0
+
+    def refused(call: str, key: str) -> bool:
+        nonlocal reads
+        if key not in watched:
+            return False
+        reads += 1
+        return reads == drop
+
+    _refusing(world, refused)
+    while True:
+        reads, drop = 0, drop + 1
+        world.lines.truncate(0)
+        world.lines.seek(0)
+        world.ticks, world.most_ticks = 0, 1
+        world.supervisor().run(TODAY)
+        (page,) = [one for one in world.alarms() if "is still held by a halt" in one]
+        assert "could not be read" not in page, (drop, page)
+        if reads < drop:
+            break
+    assert drop > 3
+
+
+def test_the_watchs_journal_waits_on_its_entries_and_lists_alone(world: World, capsys) -> None:
+    """A blob the journal is read without, such as an owner's release, delays no check."""
+    calls: list[str] = []
+
+    def refused(call: str, key: str) -> bool:
+        calls.append(key)
+        return True
+
+    _refusing(world, refused)
+    made = world.supervisor()
+    entry = journal_entry_key(ACCOUNT, 1)
+    for key, once in (
+        (release_key(ACCOUNT, "0" * 64), True),
+        (caps_key(ACCOUNT), True),
+        (checkpoint_key(ACCOUNT, 1000), True),
+        (entry, False),
+    ):
+        calls.clear()
+        with pytest.raises(StoreUnavailable):
+            made._journal_reads().get(key)
+        assert (len(calls) == 1) is once, key
+    # A slow look names its first refused read, so a stale heartbeat has its cause in the journal.
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line.startswith("ithildin-supervisor: ") and entry in line
 
 
 # The hold after an unclean stop
@@ -3479,21 +3593,18 @@ def test_halts_that_cannot_be_listed_are_named_and_halt_the_run(world: World) ->
 def test_a_stall_after_halts_that_could_not_be_read_says_they_stay_while_a_halt_is_there(
     world: World,
 ) -> None:
-    """The start's read of a strategy's halts fails once, and the watch's reads answer, so the
-    run stalls rather than halts, and the stall alarm makes no promise for that strategy."""
+    """The start's read of a strategy's halts fails past its tries, and the watch's reads answer,
+    so the run stalls rather than halts, and the stall alarm makes no promise for that strategy."""
     world.opened()
     world.ran()
     world.results(stages=BUT_SEND)
     world.timer.at = CLOSE
     folder = strategy_halts_prefix(ACCOUNT, CHAN)
-    lists = 0
 
     def refused(call: str, key: str) -> bool:
-        nonlocal lists
-        if call == "list" and key == folder:
-            lists += 1
-            return lists == 1
-        return False
+        # The release file is written once the start's reads are over, just before the watch.
+        started = (world.root / "local" / "release").exists()
+        return (call, key) == ("list", folder) and not started
 
     _refusing(world, refused)
     outcome = world.supervisor().run(TODAY)

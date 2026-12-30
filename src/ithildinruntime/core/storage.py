@@ -41,6 +41,7 @@ __all__ = [
     "Conflict",
     "KeyExists",
     "OutputFile",
+    "Patient",
     "Retry",
     "StageKind",
     "StaleTag",
@@ -257,21 +258,51 @@ class _Deadline(Exception):
         self.answer = answer
 
 
-class _Patient:
+class Patient:
     """A store whose reads are tried again, as `Storage.patient` says."""
 
-    def __init__(self, store: BlobStore, storage: Storage) -> None:
+    def __init__(
+        self,
+        store: BlobStore,
+        storage: Storage,
+        folder: str | None,
+        tell: Callable[[str], None] | None,
+    ) -> None:
         self._store = store
         self._storage = storage
+        self._folder = folder
+        self._tell = tell
+        self._lock = threading.Lock()
+        # When this look's first refused read was asked, or `None` while none was refused.
+        self._since: float | None = None
+
+    def renew(self) -> None:
+        """Start a new look, whose reads have the whole deadline again."""
+        with self._lock:
+            self._since = None
+
+    def _refused(self, key: str, asked: float, answer: str) -> float:
+        """When the look's tries began, for a read of `key` asked at `asked` and refused."""
+        with self._lock:
+            if self._since is not None:
+                return self._since
+            self._since = asked
+        if self._tell is not None:
+            self._tell(f"S3 did not answer a read of {key}, so it is tried again: {answer}")
+        return asked
 
     def get(self, key: str) -> bytes:
-        return self._storage._patiently(key, lambda: self._store.get(key))
+        if self._folder is not None and key.rpartition("/")[0] + "/" != self._folder:
+            return self._store.get(key)
+        return self._storage._patiently(key, lambda: self._store.get(key), self._refused)
 
     def head(self, key: str) -> StoredBlob:
-        return self._storage._patiently(key, lambda: self._store.head(key))
+        return self._storage._patiently(key, lambda: self._store.head(key), self._refused)
 
     def list(self, prefix: str, after: str | None) -> Sequence[str]:
-        return self._storage._patiently(prefix, lambda: self._store.list(prefix, after))
+        return self._storage._patiently(
+            prefix, lambda: self._store.list(prefix, after), self._refused
+        )
 
     def create(self, key: str, data: bytes, sha256: str) -> str:
         return self._store.create(key, data, sha256)
@@ -352,21 +383,32 @@ class Storage:
         """The step an outage gives the owner, the broker's interface."""
         return self._owner_step
 
-    def patient(self) -> BlobStore:
+    def patient(
+        self, folder: str | None = None, tell: Callable[[str], None] | None = None
+    ) -> Patient:
         """The same store, whose reads are tried again as this one's own are.
 
         It is for a reader that takes a store rather than a `Storage`, such as
         a `Journal`, and that acts on a failure no later read can undo. A `get`,
         a `head` or a `list` that S3 does not answer is tried again until the
-        deadline, counted for each call from its first try, and S3's last
-        refusal is then raised as it came. No breaker counts it. A missing blob
-        is an answer, and every write goes to the store once, unchanged.
-        """
-        return _Patient(self._store, self)
+        deadline, and S3's last refusal is then raised as it came. No breaker
+        counts it. A missing blob is an answer, and every write goes to the
+        store once, unchanged.
 
-    def _patiently[R](self, key: str, call: Callable[[], R]) -> R:
+        The deadline is one for all the reads of a look, counted from when the
+        first refused one was asked, so a store that drops many reads and
+        answers each in time still ends the look. `renew` starts the next look.
+        `tell` is handed one line at a look's first refusal, so a slow look says
+        why. With `folder`, a `get` of a blob that is not directly in it is
+        sent once, for a reader that carries on without that blob.
+        """
+        return Patient(self._store, self, folder, tell)
+
+    def _patiently[R](
+        self, key: str, call: Callable[[], R], refused: Callable[[str, float, str], float]
+    ) -> R:
         try:
-            return self._retrying(key, call, once=False, quiet=True)
+            return self._retrying(key, call, once=False, quiet=True, refused=refused)
         except _Deadline as late:
             refusal = late.__cause__
         assert refusal is not None
@@ -830,7 +872,14 @@ class Storage:
                 raise StoreUnavailable(late.key, late.answer) from None
             raise self._outage(f"S3 did not answer a read of {late.key}", late) from None
 
-    def _retrying[R](self, key: str, call: Callable[[], R], once: bool, quiet: bool = False) -> R:
+    def _retrying[R](
+        self,
+        key: str,
+        call: Callable[[], R],
+        once: bool,
+        quiet: bool = False,
+        refused: Callable[[str, float, str], float] | None = None,
+    ) -> R:
         # Elapsed time is read on the monotonic clock, so a wall clock stepped
         # back never stretches the deadline.
         start = self._timer.monotonic()
@@ -843,6 +892,8 @@ class Storage:
             except (StoreUnavailable, ChecksumMismatch) as error:
                 answer = f"{type(error).__name__}: {error.answer}"
                 last: BaseException = error
+                if refused is not None:
+                    start = refused(key, start, answer)
             else:
                 if count is not None:
                     count(None)
