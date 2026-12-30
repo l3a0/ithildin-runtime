@@ -132,7 +132,6 @@ from ithildinruntime.core import (
     CLOCK_FORMAT,
     CLOCK_READ_FAILED,
     CLOCK_READ_UNSTORED,
-    HALTED_RESULT,
     PORTFOLIO_STAGE,
     RECOVER_SETTINGS_FORMAT,
     RECOVER_STAGE,
@@ -1090,11 +1089,6 @@ def _explaining(
         _Explaining(f"the loss stop fired at entry {seq}", lambda d: stopped(d) and not d.close)
         for seq in fired.values()
     ]
-    # The supervisor's halt of the whole run stops shadow's send and not the replay's. A run whose
-    # halt `ithildin run unhalt` lifted ends with a comparison, which reaches such a decision.
-    if ours is not None and theirs is None and ours.startswith(HALTED_RESULT):
-        said = "the run's halt, which shadow's supervisor stored"
-        found.append(_Explaining(said, lambda d: d.side is _Side.SHADOW and d.stage == send_stage))
     if ours is not None and AGED_WORDS in ours:
         said = "the quote's age that halted shadow's send stage"
         found.append(_Explaining(said, lambda d: d.side is _Side.SHADOW and d.stage == send_stage))

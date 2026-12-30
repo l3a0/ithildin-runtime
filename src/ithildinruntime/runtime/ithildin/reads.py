@@ -1053,10 +1053,12 @@ def _run_unhalts(read: _Reader, account: Account, run: str, keys: list[str], now
             read.failed(what, error)
             continue
         ended = f"{key.removesuffix('.json')}.done.json" in keys
+        stopped = run_stop_key(account.deployment, run) in keys
         unended = (
             ""
-            if ended or key != begun[-1]
-            else ". It did not end, so `ithildin run unhalt` has to run again"
+            if ended or stopped or key != begun[-1]
+            else ". No record says the lifting ended. Run `ithildin run unhalt` again, unless its "
+            "last line said it needs no rerun"
         )
         read.say(
             f"run {run} halt lifted: by {_who(record.by)}, begun {_when(record.began_at, now)}, "

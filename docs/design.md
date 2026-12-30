@@ -1037,10 +1037,10 @@ A run's halt lasts its session, because the supervisor writes a halt as the resu
 Six rules bound what it does.
 
 1. **It never changes a decision that has come.** It removes a halted result only for a decision at least eight minutes ahead, which no stage can have run. A result a stage wrote for itself is never removed.
-2. **It removes a result only where the result's reason is the run halt's own.** The supervisor writes that reason into each one, so the command needs no guess about what the halt caused. A worker that read such a result first stores its reason again under its own stage, naming what it read, and that one goes too. So does what monitoring stored for the same decisions, because it was judged from those results.
+2. **It removes a result only where a halt of the run wrote it.** The supervisor starts the reason of each one with the same words, so the command needs no guess about what a halt caused. Where the supervisor halted the run again for another reason, the command says that reason. A worker that read such a result first stores its reason again under its own stage, naming what it read, and that one goes too. So does what monitoring stored for the same decisions, because it was judged from those results.
 3. **A halt with a live cause stays.** The command refuses while an order is in doubt, a cancel is not settled, the kill switch is pulled, a restart cap was reached, or any of these cannot be read.
-4. **It undoes no other stop.** A restart by hand clears a unit's count of restarts and starts one whose restart switch is off. So the command refuses where a switch is not on, a worker is down or an execution instance is past its restart limit.
-5. **No order goes out unwatched.** The run's halt goes only once the supervisor has started and stored two heartbeats, and the workers restart only once it stores another. The host stores no halt for a restart cap while one stands, so the command looks for a cap right after, and halts the run again where it finds one.
+4. **It undoes no other stop.** A restart by hand clears a unit's count of restarts and starts one whose restart switch is off. So the command refuses where a switch is not on, a worker is down, or an execution instance is past its restart limit or came up halted. It looks at the start, again before the halt goes, and at each unit just before its restart.
+5. **No order goes out unwatched.** The run's halt goes only once the supervisor has started and stored two heartbeats, and the workers restart only once it stores another. A halt that stands is never replaced, so a restart cap or a supervisor that halts the run meanwhile stores none. The command looks for both right after, and halts the run again where it finds one or cannot look.
 6. **It is recorded first.** A `clear` in the journal names the run's halt, who lifted it and why, before anything is removed. A record under the run then names each key that goes, with its hash, and `ithildin status` shows it.
 
 Starting a unit takes a shell on the VM. So the command opens one session that may run a script on its environment's own VM, and the script is fixed text in the command. The price is that this one session can reach root on that VM, since AWS cannot limit what a script says. Root on paper's VM can act as execution, so it can read the broker key and send orders, as [What guards the key inside each environment's account](architecture/07-deployment.md#what-guards-the-key-inside-each-environments-account) says.
@@ -2069,10 +2069,10 @@ deadlines again from storage, once, as it starts. Two exceptions hold for slice 
    worker's input event was ever received, so a lost event reads differently
    from a hung worker.
 2. **Monitoring's deadlines.** Monitoring starts a deadline on each of the
-   supervisor's heartbeat events, on each pull of the kill switch its watch reads from the journal, for the switch's cancels, 2 minutes or the cancel cutoff where that comes first, and on each sort's event or its own read of a sort's cause, for its `sort_done` entry, and alarms when one expires first. The switch's deadline is not paused by the run's halt. It cancels the
-   supervisor-heartbeat deadline when it hears the run's halt or stop, so a
-   failed run, whose supervisors exit cleanly, raises one alarm rather than
-   a second for the heartbeats that stopped after it.
+   supervisor's heartbeat events, on each pull of the kill switch its watch reads from the journal, for the switch's cancels, 2 minutes or the cancel cutoff where that comes first, and on each sort's event or its own read of a sort's cause, for its `sort_done` entry, and alarms when one expires first. The switch's deadline is not paused by the run's halt. The run's
+   stop ends the supervisor-heartbeat deadline, and the run's halt pauses it for
+   as long as the halt stands, so a failed run, whose supervisors exit cleanly,
+   raises one alarm rather than a second for the heartbeats that stopped after it.
 3. **The host's watchdog.** Each worker also touches a heartbeat file in its
    own memory-backed directory on the VM. The watchdog watches those files
    with the kernel's own file change events and kills a container whose

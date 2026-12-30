@@ -2095,7 +2095,9 @@ def test_no_supervisor_heartbeat_pages_once_and_none_after_the_runs_stop(
     assert len(world.channel.alarms) == 1
 
 
-def test_a_halt_a_person_lifted_leaves_the_supervisor_watched(world: World) -> None:
+def test_a_halt_a_person_lifted_leaves_the_supervisor_watched(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """`ithildin run unhalt` removes `halt.json`, and a watch that saw it goes on watching."""
     halt = run_halt_key(DEPLOYMENT, RUN)
     world.store.create(halt, b"{}", sha256_of(b"{}"))
@@ -2103,6 +2105,17 @@ def test_a_halt_a_person_lifted_leaves_the_supervisor_watched(world: World) -> N
     made.tick()
     world.timer.move(120)
     assert made.tick() == []
+    # One dropped read of a halt that stands says nothing of it, so it pages nothing.
+    real = world.store.head
+    with monkeypatch.context() as patch:
+
+        def head(key: str):
+            if key == halt:
+                raise StoreUnavailable(key, "no answer")
+            return real(key)
+
+        patch.setattr(world.store, "head", head)
+        assert made.tick() == []
     world.store.delete_if_match(halt, world.store.head(halt).etag)
     assert made.tick() == [Paged.SENT]
 

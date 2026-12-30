@@ -115,7 +115,7 @@ Then it checks, in order, and stops at the first that fails.
 16. The three scripts `ithildin run unhalt` sends the VM, as the image holds them. The first
     names every unit with its restart switch, its state and its count of restarts. The second
     leaves a running supervisor alone, and the third gives every worker a new start and ends
-    with 0 once each one's heartbeat file is written.
+    with 0 once each one has touched its heartbeat file since.
 
 Usage: sudo python3 scripts/units_check.py
 """
@@ -1533,6 +1533,8 @@ def the_unhalt_scripts_bring_every_worker_back() -> None:
     if any(row[:2] != ["on", "active"] or not row[2].isdigit() for row in rows.values()):
         raise CheckFailed(f"the state script read a unit otherwise: {rows}")
     before = {u: state_of(u, "InvocationID") for u in rows}
+    # Earlier steps crashed some of them, and the restart leaves execution alone past its limit.
+    sh("systemctl", "reset-failed", *workers)
     sh("sh", "-c", start)
     began = time.monotonic()
     done = sh("sh", "-c", restart, check=False)

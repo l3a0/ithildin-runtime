@@ -17,9 +17,9 @@ seconds from its start through the session, and each tick does eight things.
    `supervisor`, and judges the time the blob holds. One older than
    `SUPERVISOR_LIMIT` pages once for that newest beat, and once more when no
    beat is left in the `_WINDOW` it lists, so a supervisor that stays gone pages
-   twice. The watch stops judging once the run's stop or halt is stored, so a
-   run that ended raises no second alarm for the supervisors that exited after
-   it.
+   twice. The run's stop ends the judging, and a halt pauses it for as long as
+   it stands, so a run that ended raises no second alarm for the supervisors
+   that exited after it, and one whose halt a person lifted is watched again.
 3. **It pages the load the release fixes**, once, at its first tick: the
    findings `runtime/deployment.py`'s `release_load` computes from the plan and
    the release's table, as `monitoring/load.py` says. A finding at the rewrite's
@@ -285,6 +285,7 @@ class Watch:
         self._last_tick_at: datetime | None = None
         self._last_sweep = float("-inf")
         self._ended = False
+        self._halted = False
         self._account = account
         self._journal = None if account is None else Journal(store, account)
         # When the store stored the run's plan, read once, since a plan is stored once.
@@ -408,18 +409,23 @@ class Watch:
     def _watch_supervisor(self, now: datetime) -> list[Paged]:
         if self._ended:
             return []
-        stop, halt = (
-            run_stop_key(self._deployment, self._run),
-            run_halt_key(self._deployment, self._run),
-        )
-        for key in (stop, halt):
-            try:
-                self._store.head(key)
-            except StoreError:
-                continue
-            # `ithildin run unhalt` can lift a halt, and the run then needs its supervisor again,
-            # so only its stop ends this watch.
-            self._ended = key == stop
+        try:
+            self._store.head(run_stop_key(self._deployment, self._run))
+        except StoreError:
+            pass
+        else:
+            self._ended = True
+            return []
+        # `ithildin run unhalt` can lift a halt, and the run then needs its supervisor again. Only
+        # an answer that the halt is gone says so, since a halted run has no heartbeat to judge.
+        try:
+            self._store.head(run_halt_key(self._deployment, self._run))
+            self._halted = True
+        except BlobMissing:
+            self._halted = False
+        except StoreError:
+            pass
+        if self._halted:
             return []
         started = self._started or now
         if now - started < self._supervisor_limit:

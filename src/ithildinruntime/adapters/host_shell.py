@@ -22,6 +22,9 @@ __all__ = ["HostShell", "HostUnreached"]
 _DOCUMENT = "AWS-RunShellScript"
 # How often an answer is asked for, in seconds, and how long past a script's own limit.
 _EVERY, _PAST = 2, 30
+# How long a script waits for a VM whose agent does not answer, in seconds. It is the least AWS
+# takes, where AWS's own is an hour, since one that starts late would run with nobody watching.
+_KEPT = 30
 _WAITING = frozenset({"Pending", "InProgress", "Delayed", "Cancelling", "InvocationDoesNotExist"})
 
 
@@ -45,6 +48,7 @@ class HostShell:
             self._ssm.send_command,
             InstanceIds=[vm],
             DocumentName=_DOCUMENT,
+            TimeoutSeconds=_KEPT,
             Parameters={"commands": [script], "executionTimeout": [str(limit)]},
         )
         command = sent["Command"]["CommandId"]

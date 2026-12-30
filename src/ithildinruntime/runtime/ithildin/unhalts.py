@@ -11,21 +11,22 @@ come, which the workers then skip. So lifting it means removing both.
    cancel not settled, where a strategy's halt stands in for the run's, and
    where no decision is at least `LEAD` ahead. On the VM it refuses where a
    component's restart switch is not on, a worker is down, or an execution
-   instance is past its restart limit, because its restart would undo each.
+   instance is past its restart limit or came up halted, because its restart
+   would undo each. It looks again before the halt goes and before each restart.
 2. **It journals a `clear` that names the run's halt**, who lifted it and why,
    then stores a `RunUnhalt` record of what it removes.
-3. **It removes only what the halt caused**, and only for decisions at least
-   `LEAD` ahead: a stage's result whose reason is the run halt's own, or is
+3. **It removes only what a halt of the run caused**, and only for decisions at
+   least `LEAD` ahead: a stage's result the supervisor halted, or one that is
    another such result's passed on, what monitoring stored of such a decision,
    and the claims on its pages. Any other record there refuses the command.
 4. **It starts the supervisor and waits for `BEATS` heartbeats while
    `halt.json` still stands**, so no order goes out unwatched. A run stopped
    part way before this is still halted, and a rerun goes on.
-5. **`halt.json` goes last of what is removed.** A restart cap reached
-   meanwhile found that halt in its place and stored none of its own, so the
-   command looks for one right after and stores the halt again.
+5. **`halt.json` goes last of what is removed.** A restart cap or a supervisor
+   that halted the run meanwhile found that halt in its place and stored none of
+   its own, so the command looks for each right after and stores the halt again.
 6. **It restarts the workers**, which remember a stored result in memory, and
-   waits for each one's own heartbeat file. A `RunUnhaltDone` follows. A rerun
+   waits for a beat of each one's own heartbeat file. A `RunUnhaltDone` follows. A rerun
    that finds the halt gone and no such record goes on from the supervisor.
 
 It lifts no kill switch, loss stop, strategy halt or account halt, and names
@@ -37,8 +38,9 @@ which take nothing from a person or from storage.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Protocol
@@ -52,6 +54,7 @@ from ithildinruntime.core import (
     BlobRef,
     CodecError,
     DecisionResult,
+    ExecutionStart,
     HaltRecord,
     KeyExists,
     OrderState,
@@ -66,6 +69,7 @@ from ithildinruntime.core import (
     decision_part,
     decode,
     encode,
+    execution_instance_prefix,
     find_in,
     heartbeat_key,
     heartbeats_prefix,
@@ -94,15 +98,15 @@ from .release_check import Refused, Unreachable, check
 __all__ = ["LEAD", "RESTART", "START", "STATE", "Host", "group", "policy", "run_unhalt"]
 
 # How far ahead a decision must be for its halted results to go. The whole command took about two
-# minutes by hand on 2026-12-30 and can take seven, and a worker not yet restarted skips a decision
-# it remembers.
+# minutes by hand on 2026-12-30, and a worker not yet restarted skips a decision it remembers. At
+# the limits below it takes fifteen, so `_finish` names each decision that came due meanwhile.
 LEAD = timedelta(minutes=8)
 # What is left of `LEAD` when the first record goes, once the checks have run.
 _LEFT = timedelta(minutes=7)
 # How many heartbeats show the supervisor up before the halt goes, and how long to wait for them.
-# It stores one every 10 seconds.
+# It stores one every 10 seconds, and the runbook gives a start 2 minutes to store its first.
 BEATS = 2
-_WAIT, _EVERY = 90, 5
+_WAIT, _EVERY = 150, 5
 # Times each store call that is safe to repeat is made, since one dropped connection is common.
 _TRIES = 3
 _AT_ONCE = 8
@@ -143,19 +147,41 @@ START = """\
 systemctl reset-failed ithildin-supervisor.service
 systemctl start ithildin-supervisor.service
 """
-# One instance of each worker stays up while the other restarts. A unit's start empties its
-# heartbeat file and its worker writes it again once it serves, so the file says it came up.
+# One instance of each worker stays up while the other restarts. A unit's start makes its heartbeat
+# file anew and its worker touches it, always empty, every few seconds once it serves. So a file
+# newer than a marker made after the restart says its worker came up. A restart undoes a stop the
+# VM holds, so each unit is judged once more just before its own.
 RESTART = f"""\
+marker=$(mktemp) || exit 1
+trap 'rm -f "$marker"' EXIT
+ready() {{
+  s=$(timeout 10 python3 /usr/lib/ithildin/ithildin_host.py restart-switch "$1" 2>/dev/null)
+  a=$(systemctl show --property=ActiveState --value "$1")
+  c=$(systemctl show --property=NRestarts --value "$1")
+  [ "$s" = on ] && [ "$a" = active ] || return 1
+  case "$1" in ithildin-execution@*) [ "$c" -le {_HALTED_PAST} ] 2>/dev/null || return 1;; esac
+}}
 for n in {" ".join(str(n) for n in _INSTANCES)}; do
   units=''
   for c in {" ".join(_WORKERS)}; do
     units="$units ithildin-$c@$n.service"
   done
+  for u in $units; do
+    if ! ready "$u"; then
+      echo "$u was left alone: switch ${{s:-unread}}, ${{a:-unread}}, ${{c:-unread}} restarts"
+      exit 1
+    fi
+  done
   systemctl reset-failed $units
-  timeout 100 systemctl restart $units
+  if ! timeout 100 systemctl restart $units; then
+    echo "the restart of instance $n of each worker failed"
+    exit 1
+  fi
+  touch "$marker"
   i=0
   for u in $units; do
-    until [ -s "/run/ithildin/beat/${{u%.service}}/heartbeat" ] && systemctl is-active --quiet "$u"
+    until [ "/run/ithildin/beat/${{u%.service}}/heartbeat" -nt "$marker" ] &&
+      systemctl is-active --quiet "$u"
     do
       i=$((i+1))
       if [ "$i" -gt 60 ]; then
@@ -167,7 +193,7 @@ for n in {" ".join(str(n) for n in _INSTANCES)}; do
   done
 done
 """
-_STATE_LIMIT, _START_LIMIT, _RESTART_LIMIT = 60, 120, 360
+_STATE_LIMIT, _START_LIMIT, _RESTART_LIMIT = 60, 120, 420
 
 
 class Host(Protocol):
@@ -217,23 +243,29 @@ def run_unhalt(
     keys = _tried(lambda: tools.store.list(prefix, None), prefix)
     halt_key = run_halt_key(deployment, run)
     if halt_key not in keys:
-        began = _unfinished(tools, deployment, run, keys)
-        if began is None or run_stop_key(deployment, run) in keys:
+        if run_stop_key(deployment, run) in keys or not (begun := _begun(deployment, run, keys)):
             say(f"nothing to do: run {run} of {deployment} holds no halt")
             return
-        say(
-            f"run {run} holds no halt, but its lifting begun at {began:%H:%M}Z did not end, so a "
-            "worker may still skip its decisions"
-        )
-        shell = host()
-        _vm_ready(tools, shell, deployment, None)
-        if only_check:
-            say("without --check this starts the supervisor and restarts the workers")
-            return
-        by = _caller(tools)
-        _halt_for_a_cap(tools, account, run)
-        _watched(tools, shell, deployment, BEATS, f"The run holds no halt. {_pull(account)}")
-        _finish(tools, shell, account, run, began, by, say)
+        with _leaving(_no_halt(account)):
+            lifting = _unhalt(tools, begun)
+            say(
+                f"run {run} holds no halt, but its lifting begun at {lifting.began_at:%H:%M}Z did "
+                "not end, so a worker may still skip its decisions"
+            )
+            shell = host()
+            _vm_ready(tools, shell, deployment, run, None)
+            holding = _standing(tools, account, run)
+            if only_check:
+                for one in holding:
+                    say(f"would still hold: {one}")
+                say("without --check this starts the supervisor and restarts the workers")
+                return
+            by = _caller(tools)
+            _halt_where_due(tools, account, run, lifting)
+            _watched(tools, shell, deployment)
+            _finish(tools, shell, account, run, lifting, by, say)
+        for one in holding:
+            say(f"still holds: {one}")
         return
 
     halt, halt_blob = _run_halt(tools, halt_key)
@@ -242,10 +274,12 @@ def run_unhalt(
     ahead = _ahead(tools, deployment, run, now)
     view = _settled(tools, account)
     holding = _holding(tools, account, run, view)
-    owed = _owed(tools, prefix, keys, ahead, halt)
+    owed, newer = _owed(tools, prefix, keys, ahead, halt)
+    for reason in newer:
+        say(f"the run was halted again since, for another reason: {reason}")
     owed += _claims(tools, deployment, run, keys)
     shell = host()
-    _vm_ready(tools, shell, deployment, halt.halted_at)
+    _vm_ready(tools, shell, deployment, run, halt.halted_at)
     check(tools.store, account, ["clear"], tools.github, tools.now())
     say(
         f"{len(owed)} records the halt caused go, of the {len(ahead)} decisions from "
@@ -265,50 +299,80 @@ def run_unhalt(
             "command again"
         )
     _journal(tools, account, run_halt_firing(halt.halted_at), reason, by, say)
-    record = encode(
-        RunUnhalt(
-            RUN_RECORD_FORMAT,
-            deployment,
-            run,
-            halt,
-            reason,
-            by,
-            began_at,
-            tuple(BlobRef(b.ref.key, b.ref.sha256) for b in [*owed, halt_blob]),
-        )
+    lifting = RunUnhalt(
+        RUN_RECORD_FORMAT,
+        deployment,
+        run,
+        halt,
+        reason,
+        by,
+        began_at,
+        tuple(BlobRef(b.ref.key, b.ref.sha256) for b in [*owed, halt_blob]),
     )
-    _create(tools, unhalt_key(deployment, run, began_at), record)
+    _create(tools, unhalt_key(deployment, run, began_at), encode(lifting))
     with ThreadPoolExecutor(_AT_ONCE) as pool:
         list(pool.map(lambda blob: _remove(tools, blob), owed))
     say(f"removed the {len(owed)} records")
-    still = "The run is still halted. Run the command again"
-    _watched(tools, shell, deployment, BEATS, still)
+    with _leaving(
+        "The run is still halted. Run the command again. Where it ends the same way, follow `Bring "
+        "back a supervisor whose heartbeat stopped` in docs/what-a-person-runs.md"
+    ):
+        _watched(tools, shell, deployment)
+        # A unit can have reached its limit, or had its switch turned off, since the first look.
+        _vm_ready(tools, shell, deployment, run, halt.halted_at)
     say("started the supervisor, and it beats")
     left = set(_tried(lambda: tools.store.list(prefix, None), prefix))
     if back := sorted(blob.ref.key for blob in owed if blob.ref.key in left):
         raise Refused(
             f"{len(back)} of the removed records are back, such as {back[0]}, so the supervisor "
-            f"found cause to halt the run again. `ithildin status` shows it. {still}, once that "
-            "cause has ended"
+            "found cause to halt the run again, and the run is still halted. Read that cause with "
+            "--check, and run the command again once it has ended"
         )
     _remove(tools, halt_blob)
     say(f"removed the run's halt at {halt_key}")
-    _halt_for_a_cap(tools, account, run)
-    _finish(tools, shell, account, run, began_at, by, say)
+    with _leaving(_no_halt(account)):
+        _halt_where_due(tools, account, run, lifting)
+        _finish(tools, shell, account, run, lifting, by, say)
     for one in holding:
         say(f"still holds: {one}")
 
 
-def _unfinished(tools: Tools, deployment: str, run: str, keys: Sequence[str]) -> datetime | None:
-    """When the newest lifting of the run's halt began, where no record says it ended."""
+class _HaltedAgain(Refused):
+    """The run holds a halt again, so nothing of it is left half lifted."""
+
+
+@contextmanager
+def _leaving(state: str) -> Iterator[None]:
+    """Say what stands, and what to run next, in whatever stops the command here."""
+    try:
+        yield
+    except _HaltedAgain:
+        raise
+    except (Refused, Unreachable) as error:
+        raise type(error)(f"{error}. {state}") from None
+
+
+def _no_halt(account: Account) -> str:
+    return (
+        "The run holds no halt, and a worker may still skip its decisions. Run the command again "
+        "now. Where that fails too, whatever it says, pull the kill switch with `ithildin switch "
+        f"pull --account {account.name}`"
+    )
+
+
+def _begun(deployment: str, run: str, keys: Sequence[str]) -> str | None:
+    """The record of the newest lifting of the run's halt, where none says it ended."""
     prefix = unhalts_prefix(deployment, run)
     names = sorted(key.removeprefix(prefix) for key in keys if key.startswith(prefix))
     begun = [name.removesuffix(".json") for name in names if not name.endswith(".done.json")]
     if not begun or f"{begun[-1]}.done.json" in names:
         return None
-    key = f"{prefix}{begun[-1]}.json"
+    return f"{prefix}{begun[-1]}.json"
+
+
+def _unhalt(tools: Tools, key: str) -> RunUnhalt:
     try:
-        return decode(_tried(lambda: tools.store.get(key), key), RunUnhalt).began_at
+        return decode(_tried(lambda: tools.store.get(key), key), RunUnhalt)
     except CodecError as error:
         raise Refused(f"{key} is no record this checkout reads ({error})") from None
 
@@ -352,17 +416,27 @@ def _ahead(tools: Tools, deployment: str, run: str, now: datetime) -> list[datet
 
 def _settled(tools: Tools, account: Account):
     """The journal's view, once no order is in doubt, no cancel unsettled and no switch pulled."""
+    if pulled := _pulled(tools, account):
+        raise Refused(pulled[0])
+    view = _view(tools.journal(account))
+    if doubts := _doubts(view):
+        raise Refused(f"{doubts[0]}. The halt is right while one stands")
+    return view
+
+
+def _pulled(tools: Tools, account: Account) -> list[str]:
     switch = kill_switch_key(account.name)
     try:
         _tried(lambda: tools.store.head(switch), switch, missing=True)
     except BlobMissing:
-        pass
-    else:
-        raise Refused(
-            f"the kill switch of {account.name} is pulled. End its cause and clear it first, with "
-            "`ithildin switch clear`"
-        )
-    view = _view(tools.journal(account))
+        return []
+    return [
+        f"the kill switch of {account.name} is pulled. End its cause and clear it first, with "
+        "`ithildin switch clear`"
+    ]
+
+
+def _doubts(view) -> list[str]:
     doubts = [
         f"{order.intent.strategy} {order.intent.client_order_id} ({order.state.value})"
         for order in view.live.values()
@@ -372,12 +446,31 @@ def _settled(tools: Tools, account: Account):
         f"the broker's {row.entry.broker_order_id}, cancelled by its id"
         for row in view.pending_rows
     ]
-    if doubts:
-        raise Refused(
-            f"the journal holds an order or a cancel with no settled answer: {'; '.join(doubts)}. "
-            "The halt is right while one stands. Settle each at the broker first"
-        )
-    return view
+    if not doubts:
+        return []
+    return [
+        f"the journal holds an order or a cancel with no settled answer: {'; '.join(doubts)}. "
+        "Settle each at the broker first"
+    ]
+
+
+def _standing(tools: Tools, account: Account, run: str) -> list[str]:
+    """What stops an order, or has no settled answer, on a run that holds no halt.
+
+    It refuses nothing, because the halt is gone and each worker still has to
+    come back. A look that fails is named instead.
+    """
+    found: list[str] = []
+    for look in (
+        lambda: _pulled(tools, account),
+        lambda: _doubts(_view(tools.journal(account))),
+        lambda: _holding(tools, account, run, _view(tools.journal(account))),
+    ):
+        try:
+            found += look()
+        except (Refused, Unreachable) as error:
+            found.append(str(error))
+    return found
 
 
 def _holding(tools: Tools, account: Account, run: str, view) -> list[str]:
@@ -418,13 +511,16 @@ def _holding(tools: Tools, account: Account, run: str, view) -> list[str]:
     return [*held, f"the loss stop at {stop}, until `ithildin stop clear`"]
 
 
-def _vm_ready(tools: Tools, host: Host, deployment: str, halted_at: datetime | None) -> None:
+def _vm_ready(
+    tools: Tools, host: Host, deployment: str, run: str, halted_at: datetime | None
+) -> None:
     """Refuse where a restart would undo a stop the VM holds, or the supervisor still halts.
 
     A restart by hand clears a unit's count of restarts and starts one whose switch is
     off. So each switch must read on, each worker be up, and each execution
-    instance be within its limit. An active supervisor passes where the run
-    holds no halt, or where it stored a heartbeat since the halt.
+    instance be within its limit and on a start that did not come up halted. An
+    active supervisor passes where the run holds no halt, or where it stored a
+    heartbeat since the halt.
     """
     ended, said = _on(host, STATE, _STATE_LIMIT)
     rows = [line.split() for line in said.splitlines()]
@@ -451,6 +547,8 @@ def _vm_ready(tools: Tools, host: Host, deployment: str, halted_at: datetime | N
                 f"{unit} counts {count} restarts, past its limit of {_HALTED_PAST}, so it "
                 "came up halted, and a restart would let it trade. Follow its page first"
             )
+    for n in _INSTANCES:
+        _execution_trades(tools, deployment, run, f"ithildin-execution-{n}")
     _, state, _ = read[_WATCHER]
     if state in ("inactive", "failed"):
         return
@@ -459,9 +557,29 @@ def _vm_ready(tools: Tools, host: Host, deployment: str, halted_at: datetime | N
     if state == "active" and halted_at is not None and _beats(tools, deployment, halted_at):
         return
     raise Refused(
-        f"the supervisor's unit on the VM is {state}, and it stops once it has halted a run. Wait "
-        "until it has, and run the command again"
+        f"the supervisor's unit on the VM is {state} with no heartbeat since the halt, so it is "
+        "still stopping, still starting, or hung. Give it 2 minutes, and run the command again. "
+        "Where it says this again, follow `Bring back a supervisor whose heartbeat stopped` in "
+        "docs/what-a-person-runs.md"
     )
+
+
+def _execution_trades(tools: Tools, deployment: str, run: str, instance: str) -> None:
+    """Refuse where the instance's newest start came up halted, whatever its unit reads now."""
+    prefix = f"{execution_instance_prefix(deployment, run, instance)}starts/"
+    starts = _tried(lambda: tools.store.list(prefix, None), prefix)
+    if not starts:
+        return
+    key = max(starts)
+    try:
+        start = decode(_tried(lambda: tools.store.get(key), key), ExecutionStart)
+    except CodecError as error:
+        raise Refused(f"{key} is no start this checkout reads ({error})") from None
+    if start.halted is not None:
+        raise Refused(
+            f"{instance} came up halted, because {start.halted}. This command would let it trade, "
+            "so follow its page first"
+        )
 
 
 @dataclass(frozen=True)
@@ -474,26 +592,32 @@ class _Found:
 
 def _owed(
     tools: Tools, prefix: str, keys: Sequence[str], ahead: Sequence[datetime], halt: RunHalt
-) -> list[StoredBlob]:
-    """Each blob the halt caused under a decision ahead, or a refusal naming one it did not."""
+) -> tuple[list[StoredBlob], list[str]]:
+    """Each blob a halt of the run caused under a decision ahead, and each newer reason.
+
+    Refuses naming one no halt of the run caused. A supervisor that halts the run
+    while `halt.json` stands leaves that blob as it is and writes its own reason
+    into the results, so each result the supervisor wrote counts, whatever its reason.
+    """
     parts = {decision_part(at) for at in ahead}
     under = [key for key in keys if key.removeprefix(prefix).partition("/")[0] in parts]
     with ThreadPoolExecutor(_AT_ONCE) as pool:
         read = pool.map(lambda key: _read(tools, key), under)
         found = dict(zip(under, read, strict=True))
-    own = f"{HALTED_RESULT}{halt.reason}"
     strays = [
         key
         for key in under
         if not key.removeprefix(prefix).partition("/")[2].startswith("monitoring/")
-        and not _caused(key, found, own)
+        and not _caused(key, found)
     ]
     if strays:
         raise Refused(
             f"{len(strays)} records of decisions still ahead are not the halt's: "
             f"{', '.join(strays[:5])}. Nothing was removed. Tell the owner"
         )
-    return [one.blob for one in found.values()]
+    reasons = {one.halt.reason for one in found.values() if one.halt is not None}
+    own = {r.removeprefix(HALTED_RESULT) for r in reasons if r.startswith(HALTED_RESULT)}
+    return [one.blob for one in found.values()], sorted(own - {halt.reason})
 
 
 def _read(tools: Tools, key: str) -> _Found:
@@ -507,8 +631,8 @@ def _read(tools: Tools, key: str) -> _Found:
     return _Found(blob, result.halt)
 
 
-def _caused(key: str, found: Mapping[str, _Found], own: str) -> bool:
-    """Whether the result at `key` is the run's halt, or passes on one of its decision that is.
+def _caused(key: str, found: Mapping[str, _Found]) -> bool:
+    """Whether the result at `key` is a halt of the run, or passes on one of its decision that is.
 
     A worker that read a halted result before the supervisor reached its own
     stage stored that halt itself, naming the result it read. That result is
@@ -517,7 +641,7 @@ def _caused(key: str, found: Mapping[str, _Found], own: str) -> bool:
     one = found[key].halt
     if one is None:
         return False
-    if one.reason == own:
+    if one.reason.startswith(HALTED_RESULT):
         return True
     cause = one.cause
     if cause is None or (read := found.get(cause.key)) is None or read.halt is None:
@@ -606,13 +730,6 @@ def _remove(tools: Tools, blob: StoredBlob) -> None:
             tools.sleep(1)
 
 
-def _pull(account: Account) -> str:
-    return (
-        "Run the command again now. Where it cannot end, pull the kill switch with `ithildin "
-        f"switch pull --account {account.name}`"
-    )
-
-
 def _beats(tools: Tools, deployment: str, since: datetime) -> int:
     """How many heartbeats the supervisor stored after `since`."""
     prefix = heartbeats_prefix(deployment, _SUPERVISOR)
@@ -620,43 +737,40 @@ def _beats(tools: Tools, deployment: str, since: datetime) -> int:
     return len(_tried(lambda: tools.store.list(prefix, after), prefix))
 
 
-def _watched(tools: Tools, host: Host, deployment: str, beats: int, state: str) -> None:
+def _watched(tools: Tools, host: Host, deployment: str) -> None:
     """Start the supervisor, which does nothing where it is up, and wait for its heartbeats."""
     since = tools.now()
-    try:
-        ended, said = _on(host, START, _START_LIMIT)
-    except Unreachable as error:
-        raise Unreachable(f"{error}. {state}") from None
+    ended, said = _on(host, START, _START_LIMIT)
     if not ended:
-        raise Unreachable(f"the supervisor did not start: {said.strip()}. {state}")
-    _wait_for(tools, deployment, since, beats, state)
+        raise Unreachable(f"the supervisor did not start: {said.strip()}")
+    _wait_for(tools, deployment, since, BEATS)
 
 
-def _wait_for(tools: Tools, deployment: str, since: datetime, beats: int, state: str) -> None:
+def _wait_for(tools: Tools, deployment: str, since: datetime, beats: int) -> None:
     for _ in range(_WAIT // _EVERY):
         if _beats(tools, deployment, since) >= beats:
             return
         tools.sleep(_EVERY)
-    raise Unreachable(f"the supervisor stored no {beats} heartbeats in {_WAIT} s. {state}")
+    raise Unreachable(f"the supervisor stored no {beats} heartbeats in {_WAIT} s")
 
 
-def _halt_for_a_cap(tools: Tools, account: Account, run: str) -> None:
-    """Halt the run again where a restart cap was reached while it was being lifted.
+def _halt_where_due(tools: Tools, account: Account, run: str, lifting: RunUnhalt) -> None:
+    """Halt the run again where something halted it while its first halt still stood.
 
-    The host stores a cap's record and then the run's halt, and leaves one that
-    stands. So a cap that came before the halt went stored none, and one that
-    comes after this look stores its own.
+    A halt that stands is never replaced, so a restart cap or a supervisor that
+    halted the run meanwhile stored none of its own. One that comes after this look
+    does. Where the look itself fails, the run is halted, since nobody can say.
     """
-    prefix = run_caps_prefix(account.deployment, run)
-    caps = _tried(lambda: tools.store.list(prefix, None), prefix)
-    if not caps:
+    try:
+        why = _due(tools, account.deployment, run, lifting)
+    except (Refused, Unreachable) as error:
+        why = f"whether the run was halted meanwhile could not be read ({error})"
+    if why is None:
         return
-    names = ", ".join(key.removeprefix(prefix).removesuffix(".json") for key in caps)
-    why = f"{names} reached its restart cap while the run's halt was being lifted"
     record = RunHalt(RUN_RECORD_FORMAT, account.deployment, run, why, tools.now())
     key = run_halt_key(account.deployment, run)
+    data = encode(record)
     for left in reversed(range(_TRIES)):
-        data = encode(record)
         try:
             tools.store.create(key, data, sha256_of(data))
         except KeyExists:
@@ -665,42 +779,66 @@ def _halt_for_a_cap(tools: Tools, account: Account, run: str) -> None:
             if left:
                 tools.sleep(1)
                 continue
-            raise _unanswered(
-                error, f"{why}, and its halt was not stored. {_pull(account)}"
-            ) from None
-        raise Refused(f"{why}, so the run is halted again, at {key}. Follow that cap's page")
+            raise _unanswered(error, f"{why}, and its halt was not stored") from None
+        raise _HaltedAgain(f"{why}, so the run is halted again, at {key}. End that cause first")
+
+
+def _due(tools: Tools, deployment: str, run: str, lifting: RunUnhalt) -> str | None:
+    """Why the run should hold a halt: a restart cap, or a halted result back where one went."""
+    prefix = f"runs/{deployment}/{run}/"
+    keys = set(_tried(lambda: tools.store.list(prefix, None), prefix))
+    caps = run_caps_prefix(deployment, run)
+    if reached := sorted(key for key in keys if key.startswith(caps)):
+        names = ", ".join(key.removeprefix(caps).removesuffix(".json") for key in reached)
+        return f"{names} reached its restart cap while the run's halt was being lifted"
+    for ref in lifting.removed:
+        if ref.key not in keys or read_result_key(ref.key) is None:
+            continue
+        halt = _read(tools, ref.key).halt
+        if halt is not None and halt.reason.startswith(HALTED_RESULT):
+            return halt.reason.removeprefix(HALTED_RESULT)
+    return None
 
 
 def _finish(
-    tools: Tools, host: Host, account: Account, run: str, began_at: datetime, by: str, say: Say
+    tools: Tools, host: Host, account: Account, run: str, lifting: RunUnhalt, by: str, say: Say
 ) -> None:
     """With the halt gone, see the supervisor beat, restart the workers and record the end."""
     deployment = account.deployment
     halt_key = run_halt_key(deployment, run)
-    state = f"The run holds no halt, and a worker may still skip its decisions. {_pull(account)}"
-    _wait_for(tools, deployment, tools.now(), 1, state)
+    _wait_for(tools, deployment, tools.now(), 1)
     _not_halted_again(tools, halt_key)
-    try:
-        ended, said = _on(host, RESTART, _RESTART_LIMIT)
-    except Unreachable as error:
-        raise Unreachable(f"{error}. {state}") from None
+    ended, said = _on(host, RESTART, _RESTART_LIMIT)
     if not ended:
-        raise Unreachable(f"the restart on the VM stopped: {said.strip()}. {state}")
+        raise Unreachable(f"the restart on the VM stopped: {said.strip()}")
     say(f"restarted the {len(_UNITS) - 1} workers, and each one serves")
     _not_halted_again(tools, halt_key)
     say(f"the halt of run {run} is lifted, and its supervisor watches it")
-    done = RunUnhaltDone(RUN_RECORD_FORMAT, deployment, run, began_at, by, tools.now())
+    ended_at = tools.now()
+    if late := _came_due(lifting, ended_at):
+        say(
+            f"came due before every worker was back: {', '.join(late)}. "
+            "Read what each stage did with `ithildin status`"
+        )
+    done = RunUnhaltDone(RUN_RECORD_FORMAT, deployment, run, lifting.began_at, by, ended_at)
     try:
-        _create(tools, unhalt_key(deployment, run, began_at, done=True), encode(done))
+        _create(tools, unhalt_key(deployment, run, lifting.began_at, done=True), encode(done))
     except (Refused, Unreachable) as error:
         # Every step is done, so a rerun would only restart the workers once more.
         say(f"only the record that the lifting ended is missing, and it needs no rerun: {error}")
 
 
+def _came_due(lifting: RunUnhalt, by: datetime) -> list[str]:
+    """The time of each decision whose halted results the lifting removed that is not after `by`."""
+    freed = {read[0] for ref in lifting.removed if (read := read_result_key(ref.key)) is not None}
+    last = by.strftime("%Y%m%dT%H%M%SZ")
+    return [f"{at[9:11]}:{at[11:13]}Z" for at in sorted(freed) if at <= last]
+
+
 def _not_halted_again(tools: Tools, key: str) -> None:
     if _halted_again(tools, key):
         halt, _ = _run_halt(tools, key)
-        raise Refused(f"the run is halted again: {halt.reason}")
+        raise _HaltedAgain(f"the run is halted again: {halt.reason}")
 
 
 def _halted_again(tools: Tools, key: str) -> bool:
