@@ -2343,7 +2343,7 @@ A sample judges a strategy only if its plan was fixed before it opened, and the 
 
 **No line names that repository.** A person may paste what a command prints into a public issue, so a refusal says "the approving repository". It refuses a linked comment in any third repository, and says so without naming that one either.
 
-`runtime/ithildin/approving.py` reads the setting and builds the bundle. The price is that whoever can write that file on the laptop chooses whose merge counts, and so does whoever can push to that `main`. Both hold a login of the owner's already.
+`runtime/ithildin/approving.py` reads the setting and builds the bundle. The price is that whoever can write that file on the laptop chooses whose merge counts, and so does whoever can push to that `main`.
 
 #### What a strategy file that does not load stops
 

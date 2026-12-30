@@ -28,7 +28,6 @@ command's own checks are what stand between a merged file and a counted run.
    caps are read again just before the entry, since a promotion that listed the samples before
    the first write owes no replay. That leaves the moment between the job's listing and its
    write of the pin, and the one between `bundle set`'s last read of the journal and its write.
-   `sample verify` finds what either lets through.
 5. **An opening is journaled before its session's run starts, or never.** A command that stopped
    between the two writes and was not run again in time leaves `opened.json` alone, which
    holds nothing back and has each release owe a replay of a sample that never opened.
@@ -45,7 +44,7 @@ from __future__ import annotations
 
 import ast
 import tempfile
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
@@ -125,7 +124,8 @@ _PACKAGE = "src/ithildinruntime"
 _HERE = Path(__file__).parents[2]
 # The files this command's answers rest on, which the release has to hold as this checkout does.
 # What reads a bundle is among them, and so are the image's models, whose names a bundle's may not
-# take. `core/accounts.py` is not, since the table is read from the release itself.
+# take. `_strategies` holds `_BESIDE_A_BUNDLE` and every registration to the release too, where
+# paper runs a bundle. The image's own table is read from the release, so it needs neither.
 _RULES = (
     "alpha/models.py",
     "core/bundle.py",
@@ -145,6 +145,7 @@ _RULES = (
     "runtime/ithildin/approving.py",
     "runtime/ithildin/samples.py",
 )
+_BESIDE_A_BUNDLE = "core/accounts.py"
 _PLACEHOLDER = "placeholder"
 _ASSUMED = "assumed"
 _TOPIC = "push-topic"
@@ -274,7 +275,9 @@ def sample_open(
         files = _Files(tools.github, Path(folder))
         found = answers.ask("the release paper takes next", lambda: _release(tools.store, files))
         release = None if found is None else found.root
-        chosen = answers.ask("the strategies paper takes next", lambda: _strategies(tools.store))
+        chosen = answers.ask(
+            "the strategies paper takes next", lambda: _strategies(tools.store, found)
+        )
         pair = None if found is None or chosen is None else _Pair(found, *chosen)
         bundle = None if chosen is None else chosen[1]
         ours = [one for one in view.samples.values() if one.strategy in BUNDLE_STRATEGIES]
@@ -400,12 +403,9 @@ def sample_verify(tools: Tools, account: Account, say: Say) -> None:
     entry = view.samples[seq]
     name, strategy = entry.registration, entry.strategy
     with tempfile.TemporaryDirectory() as folder:
-        pair = _Pair(
-            _release(tools.store, _Files(tools.github, Path(folder))), *_strategies(tools.store)
-        )
+        release = _release(tools.store, _Files(tools.github, Path(folder)))
         try:
-            # As the session does, which halts where two registrations name different batches.
-            load_registrations(pair.registrations)
+            pair = _Pair(release, *_strategies(tools.store, release))
             held = load_registration(pair.registrations, name)
             if held.sha256 != entry.registration_sha256:
                 raise Refused(
@@ -631,17 +631,28 @@ def _release(store: BlobStore, files: _Files) -> _Release:
     digest = _pin(store)
     commit = commit_of(store, digest, "paper's pin")
     root = files.at(commit)
-    other = [one for one in _RULES if not _same(_HERE / one, root / _PACKAGE / one)]
+    release = _Release(digest, commit, root)
+    _hold(release, _RULES)
+    return release
+
+
+def _hold(release: _Release, files: Iterable[str]) -> None:
+    """Refuse where one of `files` is not the same in this checkout and in the release."""
+    theirs = release.root / _PACKAGE
+    other = [one for one in files if not _same(_HERE / one, theirs / one)]
     if other:
         raise Refused(
             f"this checkout's {', '.join(other)} is not the release's, so its answers could be "
-            f"another release's. Run the command from a checkout of commit {commit}"
+            f"another release's. Run the command from a checkout of commit {release.commit}"
         )
-    return _Release(digest, commit, root)
 
 
-def _strategies(store: BlobStore) -> tuple[str, Bundle | None]:
-    """The choice the strategies' pin names, and the bundle where it names one."""
+def _strategies(store: BlobStore, release: _Release | None) -> tuple[str, Bundle | None]:
+    """The choice the strategies' pin names, and the bundle where it names one.
+
+    `read_bundle` judges a bundle by this checkout's ids and registrations, so both have to be
+    the release's. A release that was not read has refused already.
+    """
     key = bundle_pin_key()
     data = _read(store, key)
     if data is None:
@@ -654,10 +665,11 @@ def _strategies(store: BlobStore) -> tuple[str, Bundle | None]:
     held = _read(store, bundle_key(name))
     if held is None:
         raise Refused(f"no bundle is stored at {bundle_key(name)}")
-    try:
-        return name, read_bundle(held, name)
-    except Halt as halt:
-        raise Refused(f"this checkout refuses the bundle: {halt.reason}") from None
+    if release is not None:
+        packages = (_HERE, release.root / _PACKAGE)
+        merged = {one.name for each in packages for one in (each / "registrations").glob("*.toml")}
+        _hold(release, [_BESIDE_A_BUNDLE, *(f"registrations/{one}" for one in sorted(merged))])
+    return name, read_bundle(held, name)
 
 
 def _unmoved(store: BlobStore, pair: _Pair) -> None:
@@ -1042,7 +1054,7 @@ def _gaps(answers: _Answers, registration: Registration, approved: _Approved | N
     other, or in the approving one, since each names a repository that may be private.
     """
     private = None if approved is None else approved.repository.lower()
-    accepted = {}
+    accepted, elsewhere = {}, set()
     for one in registration.accepted_gaps:
         repository = comment_repository(one.accepted)
         if repository == REPOSITORY:
@@ -1050,7 +1062,7 @@ def _gaps(answers: _Answers, registration: Registration, approved: _Approved | N
         elif repository == private:
             accepted[one.gap] = "a comment in the approving repository"
         else:
-            accepted[one.gap] = "a comment that does not count"
+            elsewhere.add(one.gap)
             answers.refuses(
                 f"the comment linked for the gap {one.gap!r} is in neither this repository nor "
                 "the approving one"
@@ -1058,7 +1070,7 @@ def _gaps(answers: _Answers, registration: Registration, approved: _Approved | N
     for gap, why in PAPER_GAPS.items():
         if gap in accepted:
             answers.holds(f"the registration links {accepted[gap]} for the gap {gap!r}")
-        else:
+        elif gap not in elsewhere:
             answers.refuses(f"the registration links no acceptance of the gap {gap!r}, that {why}")
     for gap in sorted(set(accepted) - set(PAPER_GAPS) - set(LIVE_GAPS)):
         answers.note(

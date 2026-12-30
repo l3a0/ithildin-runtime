@@ -273,7 +273,7 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
 
 5. **`ithildin sample verify`** says whether paper's pins still give the open sample's strategy the decision path it opened on. A sample ends for good once its strategy's decision path changes, meaning its settings, its model's code, the cost model or the arithmetic of a cost and a daily result. A merge here can change the shared part for a strategy this repository does not hold, and no public check can name the sample it would end. So this compares the path that the release and the strategies paper's pins name give with the one the sample opened on. It takes no arguments and writes nothing.
 
-   It exits with 0 where the path is unchanged, where no sample is open, or where what the pins name declares that sample's end. It exits with 1 where the path moved, the strategy or its registration is gone, a file cannot be judged, or this checkout's rules are not the release's, and with 3 where a store or GitHub did not answer. [Check that paper's pins keep an open sample](#check-that-papers-pins-keep-an-open-sample) says when to run it and what to do.
+   It exits with 0 where the path is unchanged, where no sample is open, or where what the pins name declares that sample's end. It exits with 1 where paper's next session would end the sample or halt, and says so. It also exits with 1 where it could not judge, such as from a checkout whose rules are not the release's, and with 3 where a store or GitHub did not answer. [Check that paper's pins keep an open sample](#check-that-papers-pins-keep-an-open-sample) says when to run it and what to do.
 
 #### The commands that write
 
@@ -848,7 +848,7 @@ Before any of them, sign in with `aws login --profile ithildin-owner`, and read 
 
 1. **The sample has ended already.** Roll nothing back for it. Its verdict waits until a later release gives every recorded order.
 2. **Paper has run a decision on this release, or on an earlier one that changed an order.** The supervisor ends the sample at its next start, and no rollback brings it back. Follow the row `A strategy's registered sample ended` in [Alarms on strategy samples](halts-and-drills.md#alarms-on-strategy-samples).
-3. **Paper has run no decision on it yet.** The owner decides before 09:00 New York time, when the next session starts on the release paper's pin names.
+3. **Paper has run no decision on it yet.** The owner decides before 09:00 New York time, when the next session starts on the release paper's pin names, or before 08:45 where the strategies have to go back too.
    - **To keep the sample open**, where the owner knows of no fault in the release the reason says to roll back to, the owner pauses promotion with [`ithildin promotion pause`](#ithildin-promotion-pause---reason-why), then runs `ithildin pin set --environment paper --digest <that release> --reason "<why>"`, by route 2 of [Roll paper back](#roll-paper-back). Then run the next item's command, which says whether the strategies have to go back too. Pick no other release for the sample, and do not go on to [Bring a fix to a stopped paper account](#bring-a-fix-to-a-stopped-paper-account), because paper is not stopped. Where the reason adds "unless that release differs too", that release's own replay has not finished, and the sample still ends if it finds a changed order. For a private strategy, route 2's dated line says nothing of a sample.
    - **Put the strategies back too, where they moved.** The reason names a release alone where it ran the image's strategies, and adds `with bundle` and 12 characters where it ran a [strategy bundle](design.md#where-a-strategy-comes-from). This command prints the strategies of paper's last session, as `image` or the bundle's whole name.
 
@@ -901,19 +901,18 @@ In every case, **read what differs** with `aws s3 cp s3://ithildin-runtime-paper
 
 #### Check that paper's pins keep an open sample
 
-The owner runs this after each night's promotion while paper has a sample open, and after moving either of paper's pins by hand. The promotion job can run at any time from 23:00 to 12:45 UTC, and more than once. Its last start leaves 15 minutes in summer, and 75 in winter, before paper's next session at 09:00 New York time. An answer holds only for the release it names, so run this again whenever `ithildin status` shows that paper's pin names another.
+The owner runs this after each night's promotion while paper has a sample open, and after moving either of paper's pins by hand. The promotion job can move paper's pin until 09:00 New York time, when paper's next session starts, because GitHub starts some runs late. An answer holds only for the release it names, so run this again whenever `ithildin status` shows that paper's pin names another.
 
 ```bash
 uv run --locked --extra ithildin ithildin sample verify
 ```
 
 - **It says the path is unchanged**, that no sample is open, or that the end is declared. No step follows.
-- **It names a commit to run from.** This checkout's rules are not the release's, so nothing is known of the sample. Check out that commit and run it again.
-- **It refuses for any other reason.** Paper's next session would end the sample for good, or halt its strategy. Where the change was meant, let it run, and declare the end beside the registration. To keep the sample, put back the pin that moved, the strategies' before 08:45 or the release's before 09:00. From 08:45 `bundle set` can refuse until the close.
+- **It says paper's next session would end the sample, or halt.** Where the change was meant, let it run, and declare the end beside the registration. To keep the sample, put back the pin that moved, the strategies' before 08:45 or the release's before 09:00. From 08:45 `bundle set` can refuse until the close.
    1. Where the release moved, pause promotion and run `ithildin pin set` for the release of paper's last session, as [To keep the sample open](#when-a-release-changes-an-order-of-an-open-sample) says in case 3 there.
    2. Where the strategies moved, run [`ithildin bundle set`](#ithildin-bundle-set---environment-e---image--bundle-sha256--folder-path---reason-why) for the choice paper's last session ran.
    3. Run `ithildin sample verify` again, which now says the path is unchanged.
-- **It exits with 3.** A store or GitHub did not answer, so nothing is known. Run it again before 09:00.
+- **It says anything else.** Nothing is known of the sample yet, so move no pin. Take the step its line gives, such as checking out the commit it names, and run it again before 08:45.
 
 A sample of a strategy this repository holds has a public check too, because a pull request that moves its path fails until it declares the end. For a private strategy nothing public says a sample is open, so quote nothing this prints, as [Keep a private strategy's sample out of public pages](#keep-a-private-strategys-sample-out-of-public-pages) says.
 
@@ -5658,7 +5657,7 @@ Two things no command checks. Each is done once, and its result goes as a dated 
    ```
 
    Each `refuses:` line names what is left. The one on the strategy's switch stands until the next step. A line that a route changed names the drills that show it, and one passing run on shadow is enough.
-5. **Switch the strategy on and open it** after the session before has closed and before 09:00 New York time on the day it names, when the host's timer starts that session's run. The promotion job gives paper a new release between 23:00 and 12:45 UTC. An opening made before that night's promotion was checked against the release it replaces, so open after it where the morning allows:
+5. **Switch the strategy on and open it** after the session before has closed and before 09:00 New York time on the day it names, when the host's timer starts that session's run. The promotion job can give paper a new release overnight, until 09:00 New York time. An opening made before that night's promotion was checked against the release it replaces, so open after it where the morning allows:
 
    ```bash
    uv run --locked --extra ithildin ithildin strategy on --account paper1 --strategy <strategy> --reason "its sample opens now"
@@ -5709,7 +5708,7 @@ No tracked file here names that repository, and no line these commands print doe
 1. **Before the first evening**, the owner merges the registration into that folder on the approving `main`. Its comments accepting each gap go in that repository, since one here would show that a sample is planned. It names the session after the second evening. Merge nothing else into the folder until the sample is open, because the opening asks for the exact bundle that `main` makes.
 2. **On the first evening**, build the bundle from an up to date checkout of that `main` and give it to shadow, with `ithildin bundle set --environment shadow --folder <path> --reason "<why>"`. It prints the bundle's name.
 3. **On the second evening**, once shadow's session has run the bundle and stopped, give the same bundle to paper with `ithildin bundle set --environment paper --bundle <sha256> --reason "<why>"`.
-4. **Check and open it** with `ithildin sample open`, as the steps above say. `--check` can judge the registration only from here on, because paper's pin has to name the bundle that carries it. Run no `bundle set` or `pin set` for paper until the sample is open.
+4. **Check and open it** with `ithildin sample open`, as the steps above say. `--check` can judge the registration only from here on, because paper's pin has to name the bundle that carries it. Run no `bundle set` or `pin set` for paper beside it. After each night's promotion from then on, [check that paper's pins keep the sample](#check-that-papers-pins-keep-an-open-sample).
 
 An opening that was missed needs a new registration, so a new bundle, and the two evenings again. The registration's end is declared the same way, by a file in the folder that a new bundle carries to shadow and then to paper.
 

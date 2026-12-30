@@ -678,7 +678,7 @@ def test_1_a_checkout_that_is_not_the_releases_names_the_commit_to_run_from(
 
 
 def test_1_what_reads_a_bundle_is_among_the_files_held_to_the_releases() -> None:
-    """All but the account table, which `_runs` reads from the release, and the halt's class."""
+    """All but the halt's class. The account table is held where paper runs a bundle."""
     held = set()
     for name in ("bundle", "strategy_source"):
         tree = ast.parse((ROOT / PACKAGE / f"core/{name}.py").read_bytes())
@@ -687,7 +687,7 @@ def test_1_what_reads_a_bundle_is_among_the_files_held_to_the_releases() -> None
             for one in tree.body
             if isinstance(one, ast.ImportFrom) and one.level
         }
-    assert held - set(samples._RULES) == {"core/accounts.py", "core/halt.py"}
+    assert held - {*samples._RULES, samples._BESIDE_A_BUNDLE} == {"core/halt.py"}
 
 
 def test_1_every_refusal_is_said_in_one_run(world: World) -> None:

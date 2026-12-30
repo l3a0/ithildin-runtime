@@ -11,7 +11,6 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import date
-from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -147,6 +146,8 @@ def pair(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pair:  
         (tmp_path / name).mkdir()
     # GitHub names an archive's top folder after the owner and the repository.
     kept = Kept(tmp_path / KEPT.replace("/", "-"))
+    # The checkout is the release's, whose table and registrations the tests' release edits.
+    monkeypatch.setattr(samples, "_HERE", base / PACKAGE)
     world = World(tmp_path / "copies", Hub(base))
     world.approver = lambda: Approving(KEPT, FOLDER, kept)
     made = Pair(world, kept, files_of(CHAN))
@@ -188,15 +189,15 @@ def test_a_gap_accepted_in_this_repository_is_linked_in_full(pair: Pair) -> None
 
 
 def test_a_gap_accepted_in_neither_repository_refuses_and_names_none(pair: Pair) -> None:
-    held = pair.files[FILE].replace(THEIRS, THEIRS.replace("Elsewhere.kept", "elsewhere.other"), 1)
+    held = pair.files[FILE].replace(THEIRS, THEIRS.replace("Elsewhere.kept", "elsewhere.other"))
     pair.pin(pair.merge(**{FILE: held}))
     code, out, _ = pair.open()
     assert code == ithildin.REFUSED and OPENED_KEY not in pair.world.paper.blobs
-    (line,) = refusals(out)
-    assert "is in neither this repository nor the approving one" in line
-    assert sum("a comment in the approving repository" in one for one in out.splitlines()) == (
-        len({*PAPER_GAPS}) - 1
-    )
+    refused = refusals(out)
+    assert len(refused) == len({*PAPER_GAPS, *LIVE_GAPS})
+    assert all("is in neither this repository nor the approving one" in one for one in refused)
+    assert "for the gap" not in "".join(one for one in out.splitlines() if one not in refused)
+    assert "a comment is linked for every gap" not in out
 
 
 def _another_path(pair: Pair) -> dict[str, str]:
@@ -532,35 +533,45 @@ def test_a_release_that_moves_the_path_is_caught_before_the_session(pair: Pair) 
     assert "would end that sample for good, or halt" in err and "the release's before 09:00" in err
 
 
-def test_a_stored_bundle_this_checkout_refuses_is_told_in_plain_words(pair: Pair) -> None:
+def test_a_stored_bundle_the_session_would_refuse_is_caught(pair: Pair) -> None:
     opened(pair)
     put(pair.world.paper, bundle_key(sha256_of(pair.merge())), b"{}")
     code, _, err = pair.verify()
-    assert code == ithildin.REFUSED and "this checkout refuses the bundle" in err
+    assert code == ithildin.REFUSED and "cannot be judged" in err and "or halt" in err
 
 
-def test_a_release_whose_registration_names_another_batch_is_caught(pair: Pair) -> None:
-    """The session reads the image's registrations with the bundle's, and halts on the two."""
-    opened(pair)
-    files = pair.world.copy(RELEASE) / FILES
-    looser = {**COMPLETE["batch"], "rate": Decimal("0.5")}
-    other = toml(document("a" * 64, COMMENT, batch=looser)).decode()
-    (files / "other.toml").write_text(other)
-    code, _, err = pair.verify()
-    assert code == ithildin.REFUSED and "different batches" in err and "or halt" in err
+RULES = ["alpha/models.py", "core/accounts.py", "core/drills.py", f"registrations/{CHAN}.toml"]
 
 
-@pytest.mark.parametrize("file", ["alpha/models.py", "core/drills.py"])
+@pytest.mark.parametrize("file", RULES)
+def test_no_sample_opens_on_a_bundle_the_release_could_judge_otherwise(
+    file: str, pair: Pair
+) -> None:
+    rules = pair.world.copy(RELEASE) / PACKAGE / file
+    rules.write_bytes((rules.read_bytes() if rules.is_file() else b"") + b"# more\n")
+    code, out, _ = pair.open()
+    assert code == ithildin.REFUSED and OPENED_KEY not in pair.world.paper.blobs
+    assert any(f"this checkout's {file} is not the release's" in one for one in refusals(out))
+
+
+@pytest.mark.parametrize("file", RULES)
 def test_a_release_with_other_rules_is_told_apart_from_one_that_ends_the_sample(
     file: str, pair: Pair
 ) -> None:
     opened(pair)
     rules = pair.world.copy(RELEASE) / PACKAGE / file
-    rules.write_bytes(rules.read_bytes() + b"# more\n")
+    rules.write_bytes((rules.read_bytes() if rules.is_file() else b"") + b"# more\n")
     code, _, err = pair.verify()
     assert code == ithildin.REFUSED and f"this checkout's {file} is not the release's" in err
     assert f"Run the command from a checkout of commit {RELEASE}" in err
     assert "end that sample" not in err
+
+
+def test_a_registration_the_release_lacks_names_the_commit_to_run_from(pair: Pair) -> None:
+    opened(pair)
+    (pair.world.copy(RELEASE) / FILES / "chan-1.toml").unlink()
+    code, _, err = pair.verify()
+    assert code == ithildin.REFUSED and "chan-1.toml is not the release's" in err
 
 
 def test_a_bundle_that_moves_the_path_is_caught_before_the_session(pair: Pair) -> None:
