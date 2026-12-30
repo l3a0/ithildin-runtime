@@ -348,6 +348,10 @@ class SimulatedAccount:
             return 0.0
         return self.patient.monotonic() - began
 
+    def refusals(self) -> int:
+        """How many reads of the log the store has refused, by any call of this process."""
+        return 0 if self.patient is None else self.patient.refusals
+
     def catch_up(self, began: float | None = None) -> None:
         """Take in every call stored since the newest one this process knows.
 

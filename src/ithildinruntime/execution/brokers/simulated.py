@@ -44,9 +44,11 @@ answers. Where its create fails, nothing this
 process remembers has changed, and the next call finds whether the blob landed.
 One whose number another call took starts over on what it then reads. A read of
 the log the store does not answer is tried again until 20 seconds after the call
-began. A submit that waited past those 20 seconds, or past the order's last
-moment, stores nothing and is `not_sent`, since its checks were read before the
-wait. No such test stops a cancel or a read.
+began. A submit past those 20 seconds stores nothing and is `not_sent`, and so
+is one past the order's last moment where a read was refused while it waited,
+since its checks were read before the wait. One that is late with no read
+refused is answered as any other, which may reject it. No such test stops a
+cancel or a read.
 
 Where shadow hands it the process's request budget, each call takes one token
 before it does anything, since the simulated account answers each list in one
@@ -61,6 +63,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from functools import partial
 
 from ithildinruntime.core import (
     READ_LIMIT,
@@ -244,7 +247,7 @@ class SimulatedBroker:
                 events, answer = self._enter(entered, events, now, fault)
             return events, lambda: self._answered(intent, fault, answer)
 
-        began = self._log.began()
+        began, refusals = self._log.began(), self._log.refusals()
         if not self._spent("send_order", moves=True):
             return Ack(Outcome.NOT_SENT, None, None, b"", self._clock.now())
         self._counted()
@@ -257,7 +260,7 @@ class SimulatedBroker:
                 f"the prices of account {self.alias} are of {_time(self._prices.decision_at)}"
             )
         try:
-            return self._call(enter, began, placing=True)
+            return self._call(enter, began, too_late=partial(self._too_late, began, refusals))
         except _TooLate:
             return Ack(Outcome.NOT_SENT, None, None, b"", self._clock.now())
 
@@ -422,12 +425,12 @@ class SimulatedBroker:
         work: Callable[[datetime, SimEvents], _Done[R]],
         began: float | None,
         of_orders: bool = False,
-        placing: bool = False,
+        too_late: Callable[[datetime], bool] | None = None,
     ) -> R:
         """Do what is due and then `work`, store both as one call, and answer.
 
         `began` is when the call began, which the log's reads are tried again from.
-        `placing` marks a submit, which stores nothing once it is too late.
+        `too_late` is a submit's, which stores nothing once it says so at the call's time.
 
         `work` gives every event of the call and what reads its answer once they
         are stored. A close or a quote it needs is read with the log let go, so a price that
@@ -438,7 +441,7 @@ class SimulatedBroker:
             try:
                 with self._log.lock:
                     now, due = self._due(of_orders, began)
-                    if placing and self._too_late(now, began):
+                    if too_late is not None and too_late(now):
                         raise _TooLate
                     events, answer = work(now, due)
                     changed = events != SimEvents()
@@ -459,14 +462,16 @@ class SimulatedBroker:
                     raise Halt(f"{unpriced.why}: {halt.reason}") from None
         raise BrokerUnavailable(_CONTENDED, lost[-1])
 
-    def _too_late(self, now: datetime, began: float | None) -> bool:
-        """Whether an order placed at `now` lands past its last moment or past `CALL_TIME`.
+    def _too_late(self, began: float | None, refusals: int, now: datetime) -> bool:
+        """Whether a submit's wait carried it past its order's last moment, or past `CALL_TIME`.
 
         The order path read the switches, the halts and the quote's age before this call,
-        and nothing reads them again.
+        and nothing reads them again. `refusals` were counted as the call began, so one more
+        says the wait was for S3, in this call or in one that held the log ahead of it.
         """
         last = last_moment()
-        return (last is not None and now > last) or self._log.lasted(began) > CALL_TIME
+        waited = self._log.refusals() > refusals
+        return (waited and last is not None and now > last) or self._log.lasted(began) > CALL_TIME
 
     def _close_price(self, instrument: InstrumentId, session: date, why: str) -> Decimal | None:
         """A session's close as this decision's prices give it, read ahead of the log's lock."""

@@ -12,7 +12,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -1682,9 +1682,8 @@ def submitted(made: SimWorld, wanted: OrderIntent, sent: bool) -> None:
     assert len(again(made).orders) == sent
 
 
-@pytest.mark.parametrize(("late", "sent"), [(0.0, True), (0.5, False)])
-def test_a_submit_that_waited_past_its_last_moment_places_no_order(late: float, sent: bool) -> None:
-    """The order path judged the quote's age before the wait, and nothing reads it again."""
+def quoted(seconds: float) -> tuple[SimWorld, OrderIntent, datetime]:
+    """A market order `seconds` before its quote's last moment, with time that moves."""
     made = world()
     at = close_of(FULL) - timedelta(minutes=20)
     wanted = order(1, 4, at=at, kind=OrderType.MARKET, tif=TimeInForce.DAY)
@@ -1698,9 +1697,16 @@ def test_a_submit_that_waited_past_its_last_moment_places_no_order(late: float, 
         owner_step="nothing to do: a test",
     )
     made.log.patient = storage.patient()
-    # Two reads refused wait 1.5 seconds between them.
     last = readable_until(made.snapshot(at).quotes[GLD])
-    made.clock.at, made.clock.moves = last - timedelta(seconds=1.5 - late), True
+    made.clock.at, made.clock.moves = last - timedelta(seconds=seconds), True
+    return made, wanted, last
+
+
+@pytest.mark.parametrize(("late", "sent"), [(0.0, True), (0.5, False)])
+def test_a_submit_that_waited_past_its_last_moment_places_no_order(late: float, sent: bool) -> None:
+    """The order path judged the quote's age before the wait, and nothing reads it again."""
+    # Two reads refused wait 1.5 seconds between them.
+    made, wanted, last = quoted(1.5 - late)
     refused: list[str] = []
 
     def hook(count: int, op: str, key: str) -> None:
@@ -1712,6 +1718,45 @@ def test_a_submit_that_waited_past_its_last_moment_places_no_order(late: float, 
     submitted(made, wanted, sent)
     assert len(refused) == 2 and made.clock.at == last + timedelta(seconds=late)
     assert made.alarms.sent == []
+
+
+class Behind:
+    """The log's lock, which another call held until its own work was done."""
+
+    def __init__(self, work: Callable[[], object]) -> None:
+        self.work: Callable[[], object] | None = work
+
+    def __enter__(self) -> None:
+        if self.work is not None:
+            work, self.work = self.work, None
+            work()
+
+    def __exit__(self, *raised: object) -> None:
+        return None
+
+
+@pytest.mark.parametrize(("refuses", "sent"), [(True, False), (False, True)])
+def test_a_submit_late_behind_another_call_is_held_back_only_by_a_refused_read(
+    refuses: bool, sent: bool
+) -> None:
+    """One late with no read refused is answered as a broker would answer it."""
+    made, wanted, last = quoted(1)
+    refused: list[str] = []
+
+    def hook(count: int, op: str, key: str) -> None:
+        if refuses and op in ("get", "list") and len(refused) < 2:
+            refused.append(key)
+            raise StoreUnavailable(key, "no answer: ConnectionClosedError")
+
+    def ahead() -> None:
+        made.sim.before = hook  # type: ignore[attr-defined]
+        made.log.catch_up()
+        made.clock.wait(1 if refuses else 2.5)
+
+    made.log.lock = Behind(ahead)  # type: ignore[assignment]
+    submitted(made, wanted, sent)
+    assert len(refused) == (2 if refuses else 0)
+    assert made.clock.at == last + timedelta(seconds=1.5)
 
 
 @pytest.mark.parametrize(("seconds", "sent"), [(20, True), (20.5, False)])
