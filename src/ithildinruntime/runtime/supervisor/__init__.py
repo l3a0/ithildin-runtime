@@ -439,7 +439,7 @@ class Supervisor:
                 found = hold_after_unclean_stops(
                     storage=self._storage,
                     # Its reading of the book halts on a confirmation it could not read, so every
-                    # blob is tried again here, and no check of orders in doubt waits behind it.
+                    # blob is tried again here. The first check of orders in doubt waits for it.
                     journal=Journal(self._patient(), self._account, secrets.token_hex(16)),
                     mode=self._mode,
                     deployment=self._deployment,
@@ -776,10 +776,6 @@ class Supervisor:
                 reads.renew()
                 late = self._late(journal, plan, settles_until)
                 if late:
-                    # The clock is read after the view, so an answer journaled while the view was
-                    # read is missing from it. One more look settles that before the halt.
-                    late = self._late(journal, plan, settles_until)
-                if late:
                     return self._halt_run(plan, stages, decisions, late)
                 # After the check of orders in doubt, so a slow or failing beat delays no halt.
                 self._beat(self._timer.now())
@@ -1093,47 +1089,57 @@ class Supervisor:
     def _late(self, journal: Journal, plan: Plan, settles_until: datetime | None) -> list[str]:
         """Each order in doubt or unsettled cancel past its deadline, or why none is ruled out.
 
-        One planned before the run's day, which an earlier session left, is
-        left out while `now` is at or before `settles_until`, the time
-        execution's start has to look it up, and judged by its deadline after.
+        The clock is read after the view, so an answer journaled while the view was
+        read is missing from it. So where the first look finds one late, one more look
+        settles it. A look that cannot read the journal gets no second, and a second
+        that cannot leaves what the first one found, so the halt names its orders.
         """
+        late: list[str] = []
         try:
-            view = journal.view()
-            # After the view, whose reads may have been tried again for a while, so a deadline
-            # that passed meanwhile counts on this tick.
-            now = self._timer.now()
-            # Read inside the check, so a day the session table cannot place halts as a journal
-            # that cannot be read does.
-            waiting = settles_until is not None and now <= settles_until
-            starts = day_start(date.fromisoformat(plan.run), self._sessions) if waiting else None
-
-            def earlier(at: datetime) -> bool:
-                return starts is not None and at < starts
-
-            doubtful = [
-                (order, at)
-                for order in view.live.values()
-                if order.state in DOUBTFUL or order.state is OrderState.CANCEL_SENT
-                if not earlier(at := view.planned_at(order.decision))
-            ]
-            partners = {
-                order.intent.client_order_id: _partners(view, order)
-                for order, _ in doubtful
-                if order.state is OrderState.CANCEL_SENT
-            }
-            site = partial(site_step, self._mode)
-            closing = {name for name, order in view.live.items() if order.decision in view.closes}
-            late = past_deadline(
-                doubtful, now, self._sessions, partners, self._switched, site, closing
-            )
-            rows = [row for row in view.pending_rows if not earlier(row.decision_at)]
-            return late + rows_past_deadline(rows, now, self._sessions, self._switched, site)
+            late = self._overdue(journal, plan, settles_until)
+            return self._overdue(journal, plan, settles_until) if late else []
         except Exception as error:
             # Whatever fails, no order in doubt can be ruled out, so the run halts.
-            return [
+            return late or [
                 "the journal or an order's deadline cannot be read, so no order in doubt can be "
                 f"ruled out: {_said(error)}"
             ]
+
+    def _overdue(self, journal: Journal, plan: Plan, settles_until: datetime | None) -> list[str]:
+        """What one look at the journal finds past its deadline.
+
+        An order planned before the run's day, which an earlier session left, is
+        left out while `now` is at or before `settles_until`, the time
+        execution's start has to look it up, and judged by its deadline after.
+        """
+        view = journal.view()
+        # After the view, whose reads may have been tried again for a while, so a deadline
+        # that passed meanwhile counts on this tick.
+        now = self._timer.now()
+        # Read inside the check, so a day the session table cannot place halts as a journal
+        # that cannot be read does.
+        waiting = settles_until is not None and now <= settles_until
+        starts = day_start(date.fromisoformat(plan.run), self._sessions) if waiting else None
+
+        def earlier(at: datetime) -> bool:
+            return starts is not None and at < starts
+
+        doubtful = [
+            (order, at)
+            for order in view.live.values()
+            if order.state in DOUBTFUL or order.state is OrderState.CANCEL_SENT
+            if not earlier(at := view.planned_at(order.decision))
+        ]
+        partners = {
+            order.intent.client_order_id: _partners(view, order)
+            for order, _ in doubtful
+            if order.state is OrderState.CANCEL_SENT
+        }
+        site = partial(site_step, self._mode)
+        closing = {name for name, order in view.live.items() if order.decision in view.closes}
+        late = past_deadline(doubtful, now, self._sessions, partners, self._switched, site, closing)
+        rows = [row for row in view.pending_rows if not earlier(row.decision_at)]
+        return late + rows_past_deadline(rows, now, self._sessions, self._switched, site)
 
     def _settles_until(self, run: str) -> datetime | None:
         """When an earlier session's unsettled order stops waiting for execution's start.

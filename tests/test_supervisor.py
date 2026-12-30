@@ -1779,6 +1779,46 @@ def test_an_order_answered_while_the_journal_is_read_halts_nothing(
     assert done and outcome.code == EXIT_ASKED, outcome.line
 
 
+@pytest.mark.parametrize("state", ["InDoubt", "CancelSent"])
+def test_a_second_look_that_cannot_read_leaves_the_order_the_first_one_found(
+    world: World, state: str, monkeypatch
+) -> None:
+    """The halt and its page name the order, whatever the store does after it was found."""
+    world.opened()
+    world.ran()
+    held = _doubtful(world, DECIDED[TODAY], state)
+    looks: list[int] = []
+    overdue = Supervisor._overdue
+
+    def noted(self, journal, plan, settles_until):
+        looks.append(1)
+        return overdue(self, journal, plan, settles_until)
+
+    monkeypatch.setattr(Supervisor, "_overdue", noted)
+    folder = journal_entry_key(ACCOUNT, 1).rpartition("/")[0] + "/"
+    _refusing(world, lambda call, key: len(looks) > 1 and call == "list" and key == folder)
+    world.timer.at = _deadline(DECIDED[TODAY]) + timedelta(minutes=30)
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_HALTED and held in outcome.line and len(looks) == 2
+    assert any(held in reason for reason in world.alarms())
+
+
+def test_a_journal_that_cannot_be_read_is_not_looked_at_twice(world: World, monkeypatch) -> None:
+    """A second look would double how long a dead store holds the halt back."""
+    world.opened()
+    world.ran()
+    looks: list[int] = []
+
+    def unread(self, journal, plan, settles_until):
+        looks.append(1)
+        raise StoreUnavailable("journal", "no answer")
+
+    monkeypatch.setattr(Supervisor, "_overdue", unread)
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_HALTED and "cannot be read" in outcome.line
+    assert len(looks) == 1
+
+
 def test_a_dropped_confirmation_does_not_end_the_check_for_an_unclean_stop(world: World) -> None:
     """The hold reads the book, which halts on an `outside_fill` whose confirmation is unread."""
     world.opened()
