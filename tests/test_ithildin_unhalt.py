@@ -720,6 +720,26 @@ def test_a_rerun_sees_a_second_halt_through_what_the_first_run_removed(shadow, w
     assert run_halt_key("shadow", RUN) in store.blobs and unhalts.RESTART not in vm.scripts
 
 
+@pytest.mark.parametrize("when", ["as it starts", "as the halt goes"])
+@pytest.mark.parametrize("near", [False, True], ids=["none", "one too near"])
+def test_a_second_halt_shows_where_the_first_was_cut_short(shadow, when: str, near: bool) -> None:
+    """A supervisor whose store failed stored `halt.json` and no result for a decision ahead."""
+    store, vm = world(shadow)
+    for at in DECISIONS[1 if near else 0 :]:
+        for stage in STAGES:
+            key = result_key("shadow", RUN, at, stage)
+            store.delete_if_match(key, store.head(key).etag)
+    back = result_key("shadow", RUN, DECISIONS[-1], "data")
+    data = result(shadow, DECISIONS[-1], "data", f"{HALTED_RESULT}ORDER X IS IN DOUBT")
+    if when == "as it starts":
+        vm.on_start = lambda: store.put(back, data)
+    else:
+        at_the_halts_removal(store, lambda: store.put(back, data))
+    code, out, err = run(shadow, store, vm, now=NOW + timedelta(minutes=5 if near else 0))
+    assert code == ithildin.REFUSED and "ORDER X IS IN DOUBT" in err and "is lifted" not in out
+    assert run_halt_key("shadow", RUN) in store.blobs and unhalts.RESTART not in vm.scripts
+
+
 def test_a_rerun_names_a_decision_the_first_run_freed_that_came_due(shadow) -> None:
     store, vm = world(shadow)
     for minutes in (0, 1):

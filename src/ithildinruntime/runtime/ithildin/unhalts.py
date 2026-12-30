@@ -819,12 +819,19 @@ def _due(tools: Tools, deployment: str, run: str, lifting: RunUnhalt) -> str | N
 
 
 def _halted_since(tools: Tools, keys: Sequence[str], lifting: RunUnhalt) -> str | None:
-    """Why the supervisor halted the run again, from a halted result back where one went."""
-    standing = set(keys)
-    for ref in lifting.removed:
-        if ref.key not in standing or read_result_key(ref.key) is None:
+    """Why the supervisor halted the run again since the lifting began, or `None`.
+
+    A halted result says so where the lifting removed one, and under any
+    decision the lifting found far enough ahead, since it left none there. The
+    first halt may have been cut short before it stored a result to remove.
+    """
+    removed = {ref.key for ref in lifting.removed}
+    ahead = decision_part(lifting.began_at + LEAD)
+    for key in keys:
+        read = read_result_key(key)
+        if read is None or (key not in removed and read[0] < ahead):
             continue
-        halt = _read(tools, ref.key).halt
+        halt = _read(tools, key).halt
         if halt is not None and halt.reason.startswith(HALTED_RESULT):
             return halt.reason.removeprefix(HALTED_RESULT)
     return None
