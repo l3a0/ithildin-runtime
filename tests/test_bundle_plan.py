@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ast
 import json
 from dataclasses import replace
 from datetime import UTC, date, datetime
+from pathlib import Path
 
 import pytest
 
@@ -27,6 +29,7 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.core.comparison import Compared, DecisionCompared, ReplayResult, matched
 
+PACKAGE = Path(__file__).parents[1] / "src" / "ithildinruntime"
 DAY = date(2026, 12, 30)
 DIGEST, BUNDLE, OTHER = "sha256:" + "a" * 64, "b" * 64, "c" * 64
 
@@ -73,15 +76,34 @@ def test_each_plan_is_read_back_as_it_was_built(bundle: str | None) -> None:
     ],
 )
 def test_a_bundles_plan_that_does_not_hold_together_is_refused(spoiled: dict) -> None:
-    data = json.dumps(json.loads(encode(built(BUNDLE))) | spoiled).encode()
+    def written(fields: dict) -> bytes:
+        plan = json.loads(encode(built(BUNDLE))) | fields
+        return json.dumps(plan, separators=(",", ":"), sort_keys=True).encode()
+
+    # So the refusal below is of what was spoiled, not of how the bytes were written.
+    assert read_plan(written({})) == built(BUNDLE)
     with pytest.raises(CodecError):
-        read_plan(data)
+        read_plan(written(spoiled))
 
 
 @pytest.mark.parametrize("form", [1, 3])
 def test_a_plan_with_no_bundle_is_of_the_images_format_alone(form: int) -> None:
     with pytest.raises(CodecError, match=f"a plan of format {form}"):
         read_plan(encode(replace(built(), format=form)))
+
+
+def test_every_reader_of_a_stored_plan_takes_both_formats() -> None:
+    """A reader that decodes a `Plan` itself halts on the first session that ran a bundle."""
+    itself = [
+        f"{path.relative_to(PACKAGE)}:{node.lineno}"
+        for path in PACKAGE.rglob("*.py")
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Call)
+        and ast.unparse(node.func).rpartition(".")[2] in ("decode", "_decoded")
+        and any(ast.unparse(arg) in ("Plan", "BundlePlan") for arg in node.args)
+        and path.relative_to(PACKAGE).as_posix() != "core/plan.py"
+    ]
+    assert itself == [], "read a stored plan with `read_plan`"
 
 
 def test_a_process_is_held_to_the_strategies_its_plan_names() -> None:
@@ -122,3 +144,4 @@ def test_a_comparison_matches_where_each_decision_of_the_plan_did_and_no_other_i
     assert not matched(plan, compared(*good, (first, Compared.DIFFERS)))
     assert not matched(plan, compared(good[0], (last, Compared.UNCOMPARED)))
     assert not matched(plan, compared(*good, (now, Compared.MATCHED)))
+    assert not matched(replace(plan, decisions=()), compared()), "a session of no decisions"

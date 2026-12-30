@@ -198,13 +198,12 @@ def _readable(tools: Tools, environment: str, digest: str, commit: str, say: Say
     if _strategies(tools) != IMAGE_STRATEGIES:
         needed[BUNDLE_READER] = (
             f"{environment}'s strategies' pin names a bundle, which an earlier release never "
-            "reads, so it would run the image's strategies. Move that pin to the image's first, "
-            "with `ithildin bundle set --image`"
+            "reads, so it would run the image's strategies"
         )
     elif (key := _ran_a_bundle(tools)) is not None:
         needed[BUNDLE_READER] = (
             f"{key} records that {environment}'s strategies' pin has named a bundle or a choice "
-            "nothing can read. An earlier release halts on the plan of a session that ran one"
+            "nothing can read. An earlier release cannot read the plan of a session that ran one"
         )
     for place in (a for a in ACCOUNTS.values() if a.environment == environment):
         count = _journal(tools, place, needed)

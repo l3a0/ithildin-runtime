@@ -51,8 +51,8 @@ that wrote it. A session whose plan names other strategies than the environment
 runs now stays owed too, and exits 1, because a bundle adds rows to the security
 master, so an answer read with another's could replace a good record with a worse
 one. A setting it cannot read, strategies nothing names, a `--date` that is no session, a
-session table or security master it cannot load, or a mirror folder it cannot
-make exits 2.
+session table, security master or other reference file it cannot load, or a
+mirror folder it cannot make exits 2.
 """
 
 from __future__ import annotations

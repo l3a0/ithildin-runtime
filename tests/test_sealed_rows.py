@@ -52,6 +52,7 @@ from ithildinruntime.data.sealed_rows import NotYet, read_sealed_rows
 from ithildinruntime.runtime import sealed_rows as command
 from ithildinruntime.runtime.deployment import ENVIRONMENTS, FROM_IMAGE
 from tests.support import lake as lakes
+from tests.support.bundles import answer, made
 from tests.support.quotes import NONE_READ, quote
 from tests.support.sealed import part_key, partition, row
 from tests.support.segments import AT, DAY, DAYS, MINUTE, SESSION, TABLE
@@ -1167,6 +1168,36 @@ def test_a_security_master_that_cannot_load_exits_2(monkeypatch: pytest.MonkeyPa
     assert command.main([], out=out, err=err) == 2
     assert out.getvalue() == ""
     assert err.getvalue() == "the command cannot start: the security master holds a bad row\n"
+
+
+def test_the_command_reads_by_the_bundle_its_environment_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+
+    text = "added,id,ticker,first_session,last_session\n"
+    runs = answer(made(tmp_path / "bundle", **{"reference/security_master.csv": text}))
+    settings = SimpleNamespace(
+        environment=replace(ON_IMAGE, strategies_from=runs),
+        release=lambda: "r1",
+        store=str(tmp_path / "store"),
+        lake=str(tmp_path / "lake"),
+        mirror=tmp_path / "mirror",
+    )
+    handed: dict = {}
+    whole = command.load_reference
+
+    def loaded(added: object, sessions: SessionTable) -> object:
+        handed["added"] = dict(added)  # type: ignore[call-overload]
+        handed["reference"] = whole(added, sessions)  # type: ignore[arg-type]
+        return handed["reference"]
+
+    monkeypatch.setattr(command, "load_reference", loaded)
+    monkeypatch.setattr(command, "store_sealed_rows", lambda **named: handed.update(named) or 0)
+    assert command.main([], settings=settings) == 0  # type: ignore[arg-type]
+    assert handed["bundle"] == runs.sha256
+    assert handed["added"] == {"reference/security_master.csv": text}
+    assert handed["master"] is handed["reference"].master
 
 
 def test_a_mirror_folder_that_cannot_be_made_exits_2(

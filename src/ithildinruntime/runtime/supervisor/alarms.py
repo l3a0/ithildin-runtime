@@ -133,6 +133,11 @@ LAUNCH_UNREAD = Kind(
     step="Read the alarm's reason for the first step for its cause, and run "
     "`sudo journalctl -u ithildin-settings` on the VM for the step that wrote its launch file.",
 )
+# What starts the whole run on its VM again, so the pin step reads the day's plan, or else the pins.
+RUN_AGAIN = (
+    "run `sudo systemctl start ithildin-stop.service` on the VM and then `sudo systemctl start "
+    "ithildin-start.service`"
+)
 PLAN_UNSTORED = Kind("supervisor.plan-unstored", _SUPERVISOR, "A plan that could not be stored")
 RELEASE_UNWRITTEN = Kind(
     "supervisor.release-unwritten", _SUPERVISOR, "A release file that could not be written"

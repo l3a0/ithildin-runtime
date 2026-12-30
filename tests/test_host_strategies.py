@@ -149,7 +149,7 @@ def test_the_host_and_the_package_read_one_pin_the_same_way(
     fake = Fake()
     store(fake, PIN, data)
     if names is not None:
-        assert provision.pinned_strategies(MACHINE, aws(fake)) == names
+        assert provision.pinned_strategies(MACHINE, aws(fake)) == (names, "the strategies' pin")
         return
     with pytest.raises(provision.StrategiesUnread, match="names neither the image's strategies"):
         provision.pinned_strategies(MACHINE, aws(fake))
@@ -167,7 +167,8 @@ def test_a_session_starts_on_the_bundle_the_pin_names(
     assert left(root) == {"strategies": f"{name}\n".encode(), name: bundle}
     # Every process reads both as its own user, and none may write one.
     assert {p.stat().st_mode & 0o777 for p in (root / "pin").iterdir()} == {0o444}
-    assert f"the strategies are bundle {name[:12]}\n" in capsys.readouterr().out
+    said = f"the strategies are bundle {name[:12]}, which the strategies' pin names\n"
+    assert said in capsys.readouterr().out
     # It asks for no more than one byte past the most a bundle holds.
     (asked,) = [r for r in fake.asked if r.full_url.endswith(name)]
     assert asked.get_header("Range") == f"bytes=0-{core.MOST_BUNDLE_BYTES}"
@@ -240,7 +241,7 @@ def test_a_choice_the_host_cannot_read_leaves_no_answer_and_no_name(
     elif bad == "a pin that names nothing":
         store(fake, PIN, planted)
     elif bad == "a pin too large":
-        store(fake, PIN, planted + b" " * 5000)
+        store(fake, PIN, b'{"strategies": "image"}' + b" " * 5000)
     elif bad == "a pin the bucket refuses":
         fake.objects[PIN] = refused
     elif bad == "no bundle":

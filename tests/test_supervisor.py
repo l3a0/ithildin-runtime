@@ -38,6 +38,7 @@ from ithildinruntime.core import (
     BeforeClose,
     BlobHeader,
     BlobRef,
+    BundlePlan,
     Clears,
     CodecError,
     CostSchedule,
@@ -1062,6 +1063,8 @@ def test_a_run_on_other_strategies_ends_the_start_and_starts_no_worker(
     for name in (ran, holds):
         said = RELEASE if name is None else f"{RELEASE} with bundle {name[:12]}"
         assert f"on release {said}," in outcome.line or f"on {said}, writes none" in outcome.line
+    (alarm,) = [a for a in world.alarms() if "could not store the plan" in a]
+    assert "ithildin-stop.service` on the VM and then" in alarm and "takes the plan's" in alarm
     assert world.blob(key) == first and not released.exists()
 
 
@@ -1906,12 +1909,16 @@ def test_a_stop_that_is_not_the_runs_own_holds(world: World, stop: bytes, why: s
     assert world.held() and why in world.alarms()[0]
 
 
+@pytest.mark.parametrize("bundle", [None, "b" * 64])
 def test_a_previous_run_with_no_journaled_decision_holds_from_its_plans_first(
-    world: World,
+    world: World, bundle: str | None
 ) -> None:
     # On shadow the send stage halts before it journals a decision, so none names the run.
     world.opened(decided=False)
     world.ran(stopped=False)
+    if bundle is not None:
+        ran = BundlePlan(**vars(_plan(YESTERDAY)) | {"format": 3, "bundle": bundle})
+        world.put(plan_key(DEPLOYMENT, YESTERDAY.isoformat()), encode(ran))
     world.results()
     world.supervisor().run(TODAY)
     (pause,) = world.pauses()

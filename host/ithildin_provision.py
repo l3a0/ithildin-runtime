@@ -1032,6 +1032,10 @@ def _digest_in(body: bytes, key: str, field: str) -> str:
     return value
 
 
+# Far past any day's plan, so reading one of any size costs the step no more memory.
+MOST_PLAN_BYTES = 4 * 1024 * 1024
+
+
 def _plan_key(machine: Machine, aws: Aws) -> str:
     return f"runs/{machine.deployment}/{session_date(aws.clock())}/plan.json"
 
@@ -1040,7 +1044,7 @@ def resolve(machine: Machine, aws: Aws) -> tuple[str, str]:
     """The digest the run starts on, and what named it: the day's plan, else the pin."""
     plan = _plan_key(machine, aws)
     try:
-        held = aws.get_object(machine.bucket, plan)
+        held = aws.get_object(machine.bucket, plan, most=MOST_PLAN_BYTES)
     except Failed as error:
         raise Unread(
             f"release pin missing or unreadable: the day's plan: {error.args[0]}"
@@ -1082,8 +1086,9 @@ def _choice(name: object, said: str) -> str:
     raise StrategiesUnread(f"{said} names neither the image's strategies nor a bundle")
 
 
-def pinned_strategies(machine: Machine, aws: Aws) -> str:
-    """What the environment's strategies' pin names. A missing pin never reads as the image's."""
+def pinned_strategies(machine: Machine, aws: Aws) -> tuple[str, str]:
+    """What the environment's strategies' pin names, and that the pin named it. A missing pin
+    never reads as the image's."""
     said = "the strategies' pin"
     try:
         held = aws.get_object(machine.bucket, STRATEGIES_PIN, most=MOST_PIN_BYTES)
@@ -1095,14 +1100,14 @@ def pinned_strategies(machine: Machine, aws: Aws) -> str:
         name = json.loads(held)["strategies"]
     except (ValueError, KeyError, TypeError, RecursionError):
         name = None
-    return _choice(name, said)
+    return _choice(name, said), said
 
 
-def session_strategies(machine: Machine, aws: Aws) -> str:
+def session_strategies(machine: Machine, aws: Aws) -> tuple[str, str]:
     """What the day's plan names where one is stored, so a VM that boots mid-session runs the
     session's own pair, and otherwise what the pin names."""
     try:
-        held = aws.get_object(machine.bucket, _plan_key(machine, aws))
+        held = aws.get_object(machine.bucket, _plan_key(machine, aws), most=MOST_PLAN_BYTES)
     except Failed as error:
         raise StrategiesUnread(f"the day's plan could not be read: {error.args[0]}") from None
     if held is None:
@@ -1115,11 +1120,11 @@ def session_strategies(machine: Machine, aws: Aws) -> str:
             name = plan["bundle"]
     except (ValueError, KeyError, TypeError, RecursionError):
         name = None
-    return _choice(name, "the day's plan")
+    return _choice(name, "the day's plan"), "the day's plan"
 
 
 def write_strategies(
-    machine: Machine, aws: Aws, folder: Path, resolved: Callable[[Machine, Aws], str]
+    machine: Machine, aws: Aws, folder: Path, resolved: Callable[[Machine, Aws], tuple[str, str]]
 ) -> str | None:
     """Leave the session's strategies in `folder`, and return their name, or None where none is.
 
@@ -1131,7 +1136,7 @@ def write_strategies(
     answer = folder / STRATEGIES_ANSWER
     answer.unlink(missing_ok=True)
     try:
-        name = resolved(machine, aws)
+        name, named_by = resolved(machine, aws)
         for old in folder.iterdir():
             # A bundle another session ran, or one a stopped write left.
             if SHA256.fullmatch(old.name.removesuffix(".part")) and old.name != name:
@@ -1143,7 +1148,7 @@ def write_strategies(
         return None
     write_file(answer, name + "\n", mode=0o444)
     said = "the image's strategies" if name == IMAGE_STRATEGIES else f"bundle {name[:12]}"
-    say(f"the strategies are {said}")
+    say(f"the strategies are {said}, which {named_by} names")
     return name
 
 

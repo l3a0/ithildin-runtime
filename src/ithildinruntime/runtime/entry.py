@@ -245,6 +245,7 @@ from .settings import (
     read_settings,
 )
 from .supervisor import Outcome, Supervisor, read_release_file
+from .supervisor.alarms import RUN_AGAIN
 from .supervisor.deadline import (
     CAUSE_ENDS_AFTER,
     PAGE_AGAIN_FIRST,
@@ -310,11 +311,19 @@ _ITS_SETTINGS = (
     "what this machine holds, which is the settings' environment and the strategies the host's pin "
     "step gave it from the plan"
 )
+# What a plan of other strategies asks for, which no start of one unit alone ends.
+_TAKES_THE_PLANS = (
+    f" Where the plan names other strategies than this machine holds, {RUN_AGAIN} instead, "
+    "which gives each unit the plan's"
+)
 # What ends an alarm on what a deployment runs, whose answer the session's start read from the pin.
 _NEXT_START = (
-    "The session's start read that answer from the environment's strategies' pin. So a pin moved "
-    "with `ithildin bundle set`, or a release that reads the bundle it names, ends this at the "
-    "next session's start, and a start of this unit alone reads the same answer again"
+    "The session's start read that answer from the environment's strategies' pin, and `sudo "
+    "journalctl -u ithildin-pin` on the VM says what it read and why it could give none. So put "
+    "right what those lines name: move the pin with `ithildin bundle set`, pin a release that "
+    "reads the bundle it names, or, where only the read failed, change nothing. Where today's plan "
+    f"is not stored, then {RUN_AGAIN}, which reads the pin again. Where it is stored, the next "
+    "session takes the change. A start of this unit alone reads the same answer again"
 )
 
 
@@ -449,7 +458,7 @@ def _serve(
         worker.alerts.alarm(
             PLAN_UNRUN(
                 f"{component}@{worker.deployment}: {halt.reason}, so it runs nothing. Correct the "
-                f"plan or {_ITS_SETTINGS}, then start the unit again"
+                f"plan or {_ITS_SETTINGS}, then start the unit again.{_TAKES_THE_PLANS}"
                 + _serves_no_cancel(component, worker.mode),
                 scope=f"{component}@{worker.deployment}",
             )

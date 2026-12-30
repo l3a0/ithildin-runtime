@@ -27,6 +27,7 @@ from ithildinruntime.core import (
     Halt,
     StrategySource,
     build_bundle,
+    in_a_checkout,
     load_sessions,
     read_bundle,
 )
@@ -36,7 +37,6 @@ from ithildinruntime.data.added import Reference, load_reference
 __all__ = ["CHECKOUT", "add_bundle", "kept_with", "master_of", "reference_of", "source_given"]
 
 CHECKOUT = Path(__file__).parents[3]
-_PACKAGE = Path("src/ithildinruntime")
 
 
 def add_bundle(parser: argparse.ArgumentParser) -> None:
@@ -56,7 +56,7 @@ def source_given(
     hidden[folder.absolute()] = "<bundle>"
     real = folder.resolve()
     hidden[real] = "<bundle>"
-    if any((place / _PACKAGE).is_dir() for place in (real, *real.parents)):
+    if in_a_checkout(real):
         raise Halt(
             "--bundle names a folder inside a checkout of this repository, whose files are one "
             "commit away from public, so move it out"

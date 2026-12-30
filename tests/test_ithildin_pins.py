@@ -444,8 +444,11 @@ def test_no_release_that_cannot_read_a_bundle_runs_while_the_pin_names_one(held:
     put(store, bundle_pin_key(), held)
     before_it = Hub(EVERY - {BUNDLE_READER})
     refused(store, f"#{BUNDLE_READER}, and shadow's strategies' pin names a bundle", hub=before_it)
+    # Moving that pin back is no way past it, since the command records what it replaced.
     put(store, bundle_pin_key(), {"strategies": "image"})
-    assert move(store, hub=before_it)[0] == ithildin.DONE
+    change = {"strategies": "image", "replaced_strategies": "a" * 64}
+    put(store, pin_change_key(NOW - timedelta(hours=1)), change)
+    refused(store, f"#{BUNDLE_READER}, and .* records that shadow's", hub=before_it)
 
 
 @pytest.mark.parametrize(
@@ -458,7 +461,7 @@ def test_no_release_that_cannot_read_a_bundle_runs_while_the_pin_names_one(held:
     ],
 )
 def test_no_such_release_runs_once_a_session_may_have_run_a_bundle(change: object) -> None:
-    """Its supervisor reads back the plans of earlier sessions, and halts on one naming a bundle."""
+    """It cannot read the plan of such a session, which a start, a report and a sample may need."""
     store = stocked()
     put(store, bundle_pin_key(), {"strategies": "image"})
     # The image's own first pin, and a move of the image, say nothing about a bundle.

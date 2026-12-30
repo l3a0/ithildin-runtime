@@ -98,6 +98,7 @@ _CORE_READS = frozenset(
         "drifted",
         "file_hashes",
         "image_models",
+        "in_a_checkout",
         "load_end",
         "load_records",
         "load_registration",

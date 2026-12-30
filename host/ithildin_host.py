@@ -374,6 +374,8 @@ RUN_ENTRY = frozenset(
 # The pin step, which the morning start runs before the run's target, on AWS and as CI's
 # stand-in, which installs the release's layer.
 PIN_UNIT = "ithildin-pin.service"
+SUPERVISOR_UNIT = "ithildin-supervisor.service"
+HOOK_UNIT = "ithildin-hook.service"
 STOP_UNIT = "ithildin-stop.service"
 # A unit its own timer starts again, whose failure repeats each run while its cause lasts.
 TIMED = frozenset({"ithildin-credentials.service"})
@@ -513,10 +515,15 @@ def execution_step(
 
 # How host/ithildin_provision.py's pin step starts a line that refuses a release's layer.
 LAYER_REFUSED = "release layer refused: "
+# How the launch hook's own line ends where it gave the launch up.
+LAUNCH_GIVEN_UP = "the launch hook was abandoned"
 
 
 def pin_step(unit: str, said: str, caps: Mapping[str, object] | None) -> str:
     """The broker step every page of the pin step's unit adds, or "" for another unit.
+
+    The launch hook's page adds it too where that step gave the launch up, because the VM never
+    enters service, and where it was replacing one that was lost, nothing else serves either.
 
     A pin step that did not pass starts no unit of the run on its VM, so nothing the start
     would have run serves a cancel or a pull of the kill switch. A VM started beside the one it
@@ -526,10 +533,17 @@ def pin_step(unit: str, said: str, caps: Mapping[str, object] | None) -> str:
     stands on every page, one of a pin step a person restarted beside a running instance
     included, because it asks only for cancels and a pull that stands.
     """
-    if unit != PIN_UNIT:
+    gave_up = unit == HOOK_UNIT and said.endswith(LAUNCH_GIVEN_UP)
+    if unit != PIN_UNIT and not gave_up:
         return ""
     console = caps.get("console") if caps is not None else None
     step = console if isinstance(console, str) and console else CONSOLE
+    if gave_up:
+        return (
+            " This VM never enters service. Where it is replacing a VM whose execution still runs, "
+            "that VM serves a cancel and a pull of the kill switch. Where that VM is gone, nothing "
+            f"serves either until a new VM enters service. {step}."
+        )
     if said.startswith(LAYER_REFUSED):
         return (
             " No container runs to act on a cancel or a pull of the kill switch until a "
@@ -592,8 +606,14 @@ def alarm_text(
         )
     why = f" It said: {said}" if said else ""
     again = f"run `systemctl reset-failed {unit}` and start it again."
-    if unit in RUN_ENTRY and (unit == "ithildin-pin.service" or happened == "unstarted"):
-        # The run's units require the pin check, and starting it alone starts none of them.
+    if unit in RUN_ENTRY and (
+        unit == PIN_UNIT
+        or happened == "unstarted"
+        or (unit == SUPERVISOR_UNIT and happened == "down" and status == NO_PLAN)
+    ):
+        # The run's units require the pin check, and starting it alone starts none of them. A
+        # supervisor that found no plan or strategies to run reads the same answer again if it
+        # alone starts.
         again = (
             "run `systemctl start ithildin-stop.service`, then `systemctl start "
             "ithildin-start.service`, which checks the pin again and starts the run."

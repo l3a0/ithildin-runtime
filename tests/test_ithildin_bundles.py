@@ -33,6 +33,7 @@ from ithildinruntime.core import (
     caps_key,
     check_cron,
     deploy_record_key,
+    load_sessions,
     pin_change_key,
     plan_key,
     promotion_record_key,
@@ -1351,12 +1352,62 @@ def papers(data: bytes) -> Memory:
 
 
 def test_paper_takes_a_bundle_shadow_ran_well(drill: bytes) -> None:
-    # The newest session on it lacks a comparison, and an older one lacks nothing.
-    shadow, store = shadowed(drill, {"no_replay": True}, {}), papers(drill)
+    # An older session on it differed, which the newer one answers.
+    shadow, store = shadowed(drill, {}, {"end": Compared.DIFFERS}), papers(drill)
     sha = sha256_of(drill)
     code, out, err = run(store, "--bundle", sha, environment="paper", shadow=shadow)
     assert (code, err, names(store)) == (ithildin.DONE, "", sha)
-    assert f"shadow ran the bundle {sha} well in its session of 2026-12-24" in out
+    assert f"shadow ran the bundle {sha} well in its session of 2026-12-28" in out
+    assert "passed over" not in out
+
+
+@pytest.mark.parametrize("how", [{"lost_run": True}, {"halted_run": True}])
+def test_a_session_of_shadows_that_never_finished_is_printed_and_passed_over(
+    drill: bytes, how: dict
+) -> None:
+    sha = sha256_of(drill)
+    shadow = shadowed(drill, how, {})
+    code, out, _ = run(papers(drill), "--bundle", sha, environment="paper", shadow=shadow)
+    assert code == ithildin.DONE and "well in its session of 2026-12-24" in out
+    assert "passed over a session of shadow's. 2026-12-28: it never finished" in out
+
+
+@pytest.mark.parametrize(
+    "how",
+    [
+        {"end": Compared.DIFFERS},
+        {"end": Compared.UNCOMPARED},
+        {"no_replay": True},
+        {"halted": True},
+    ],
+)
+def test_an_older_good_session_never_hides_a_newer_bad_one(drill: bytes, how: dict) -> None:
+    said = "shadow's newest finished session on this one did not. 2026-12-28: "
+    shadow = shadowed(drill, how, {})
+    sha = sha256_of(drill)
+    refused(papers(drill), said, "--bundle", sha, environment="paper", shadow=shadow, typed=never)
+
+
+def test_the_release_shadow_ran_it_on_is_said_where_it_is_not_papers(drill: bytes) -> None:
+    sha = sha256_of(drill)
+    for release, differs in ((DIGEST, False), (OTHER, True)):
+        shadow = shadowed(drill, {"release": release})
+        code, out, _ = run(papers(drill), "--bundle", sha, environment="paper", shadow=shadow)
+        assert code == ithildin.DONE
+        said = f"that session ran on {release}, and paper's pin names {DIGEST}, so shadow has not"
+        assert (said in out) == differs
+
+
+def test_paper_looks_back_60_sessions_of_shadows(drill: bytes) -> None:
+    sessions, sha = load_sessions().sessions, sha256_of(drill)
+    closed = sorted(day for day, one in sessions.items() if one.close <= NOW)
+    for back, taken in ((60, True), (61, False)):
+        day, shadow = closed[-back], Memory()
+        at = sessions[day].close - timedelta(minutes=20)
+        write_session(shadow, day.isoformat(), at, bundle=sha, sent=True)  # type: ignore[arg-type]
+        code, _, err = run(papers(drill), "--bundle", sha, environment="paper", shadow=shadow)
+        assert (code == ithildin.DONE) == taken
+        assert taken or "none of shadow's last 60 sessions ran this one" in err
 
 
 @pytest.mark.parametrize(
@@ -1398,7 +1449,7 @@ def test_a_plan_of_shadows_this_checkout_cannot_read_is_said_and_passed_over(dri
     assert code == ithildin.DONE and "well in its session of 2026-12-24" in out
     alone = shadowed(drill, {})
     put(alone, plan_key("shadow", RAN.date().isoformat()), b"{}")
-    said = "2026-12-28: it holds a record this checkout does not read"
+    said = "2026-12-28: its plan is one this checkout does not read"
     refused(papers(drill), said, "--bundle", sha, environment="paper", shadow=alone, typed=never)
 
 

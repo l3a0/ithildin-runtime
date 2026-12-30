@@ -32,10 +32,13 @@ bundle just built, to one already stored, or to the image's strategies. docs/des
    leaves a pin that names what it named before or a stored bundle, and a second run finishes it.
    A stored bundle is never written over. The pin is written on the tag it was read with, or
    created where none was stored.
-6. **Paper takes only a bundle shadow has run well**, as the promotion job asks of an image. A
-   finished session of shadow's names the bundle in its plan, a decision of it ran with no stage
-   halted, and its comparison with a replay matched every decision. Shadow's bucket is read
-   through a login that can only read. Shadow is where a bundle first runs, so it is asked nothing.
+6. **Paper takes only a bundle shadow has run well.** The newest session shadow finished on the
+   bundle decides. A decision of it ran with no stage halted, and its comparison with a replay
+   matched every decision, by the test the promotion job gives an image's. A session on the bundle
+   that never finished is printed and passed over, since its halt or its silence pages by itself.
+   Which release shadow ran the bundle on is printed too, since paper's may be another. Shadow's
+   bucket is read through a login that can only read. Shadow is where a bundle first runs, so it
+   is asked nothing.
 
 Of a bundle it cannot judge two things. It says so before the person answers, the second only
 where the choice changes.
@@ -87,6 +90,7 @@ from ithildinruntime.core import (
     check_cron,
     decode,
     hold_to_record,
+    in_a_checkout,
     is_sha256,
     load_sessions,
     parse_caps,
@@ -233,7 +237,7 @@ def bundle_set(
     _checked(tools, places, held, choice)
     takes = _taken_by(tools, places, held, changes)
     if choice.bundle is not None and environment != "shadow" and held.name != choice.name:
-        say(_shadow_ran(shadow(), choice.name))
+        _shadow_ran(shadow(), choice.name, digest, say)
     if choice.bundle is not None:
         say(_UNJUDGED)
         # The image's strategies share no name with a bundle's, so a move to them strands whatever
@@ -350,7 +354,7 @@ def _held_name(tools: Tools) -> str | None:
 def _asked(tools: Tools, folder: Path | None, sha256: str | None) -> _Choice:
     if folder is not None:
         real = folder.resolve()
-        if any((place / _PACKAGE).is_dir() for place in (real, *real.parents)):
+        if in_a_checkout(real):
             raise Refused(
                 "that folder is inside a checkout of this repository, whose files are one commit "
                 "away from public, so move it out"
@@ -670,12 +674,17 @@ def _planned(tools: Tools, place: Account, day: date) -> bool:
 # What shadow showed
 
 
-def _shadow_ran(shadow: Tools, sha256: str) -> str:
-    """Which session of shadow's ran the bundle well, or a refusal saying what each one lacked."""
+def _shadow_ran(shadow: Tools, sha256: str, digest: str, say: Callable[[str], None]) -> None:
+    """Say which session of shadow's ran the bundle well, or refuse and say what it lacked.
+
+    The newest one that finished decides, so a fault a later release mended holds no bundle, and
+    a good session never hides a newer one whose comparison differed. `digest` is the release
+    paper's pin names.
+    """
     (place,) = (a for a in ACCOUNTS.values() if a.environment == "shadow")
     table, now = load_sessions(), shadow.now()
     closed = [day for day, session in table.sessions.items() if session.close <= now]
-    lacked = []
+    passed_over = []
 
     def read(key: str, what: str) -> bytes | None:
         try:
@@ -690,21 +699,42 @@ def _shadow_ran(shadow: Tools, sha256: str) -> str:
         data = read(plan_key(place.deployment, run), f"shadow's plan of {run}")
         try:
             plan = None if data is None else read_plan(data)
-            if plan is None or plan.bundle != sha256:
-                continue
+        except CodecError:
+            passed_over.append(f"{run}: its plan is one this checkout does not read")
+            continue
+        if plan is None or plan.bundle != sha256:
+            continue
+        if read(run_stop_key(place.deployment, run), f"shadow's stop of {run}") is None:
+            passed_over.append(f"{run}: it never finished")
+            continue
+        if not plan.decisions:
+            passed_over.append(f"{run}: it held no decision")
+            continue
+        try:
             why = _lacks(shadow, place, plan, read)
         except CodecError:
             why = "it holds a record this checkout does not read"
         except NoComparison:
             why = "it stored no comparison with a replay"
-        if why is None:
-            return f"shadow ran {_said_of(sha256)} well in its session of {run}"
-        lacked.append(f"{run}: {why}")
+        if why is not None:
+            raise Refused(
+                "paper takes only a bundle shadow has run well, and shadow's newest finished "
+                f"session on this one did not. {run}: {why}"
+            )
+        for one in passed_over[:_SHOWN]:
+            say(f"passed over a session of shadow's. {one}")
+        say(f"shadow ran {_said_of(sha256)} well in its session of {run}")
+        if plan.release != digest:
+            say(
+                f"that session ran on {plan.release}, and paper's pin names {digest}, so shadow "
+                "has not shown the two together"
+            )
+        return
     raise Refused(
         "paper takes only a bundle shadow has run well, and "
         + (
-            f"none of shadow's sessions on this one did. {'. '.join(lacked[:_SHOWN])}"
-            if lacked
+            f"none of shadow's sessions on this one finished. {'. '.join(passed_over[:_SHOWN])}"
+            if passed_over
             else f"none of shadow's last {_LOOK_BACK} sessions ran this one. Give it to shadow "
             "first"
         )
@@ -714,12 +744,8 @@ def _shadow_ran(shadow: Tools, sha256: str) -> str:
 def _lacks(
     shadow: Tools, place: Account, plan: Plan, read: Callable[[str, str], bytes | None]
 ) -> str | None:
-    """What a session lacks to say its bundle ran well, or `None` where it lacks nothing."""
+    """What a finished session lacks to say its bundle ran well, or `None` where nothing."""
     run = plan.run
-    if read(run_stop_key(place.deployment, run), f"shadow's stop of {run}") is None:
-        return "it never finished"
-    if not plan.decisions:
-        return "it held no decision"
     prefix = f"runs/{place.deployment}/{run}/"
     try:
         named = [(key, read_result_key(key)) for key in shadow.store.list(prefix, None)]

@@ -216,7 +216,9 @@ RELEASE_DIFFERS = Kind(
         "Read this alarm's reason first. Where it says paper has run no decision on the release, "
         "a rollback before the next session's first decision keeps the sample open: pause "
         "promotion with `ithildin promotion pause`, and roll paper back with `ithildin pin set` "
-        "to the release the reason names. Where it says anything else, no rollback helps"
+        "to the release the reason names. Where paper's strategies' pin names other strategies "
+        "than the reason does, move it too, with `ithildin bundle set`. Where the reason says "
+        "anything else, no rollback helps"
     ),
 )
 RELEASE_UNREAD = Kind(

@@ -77,14 +77,6 @@ class ReplayResult:
     replayed: int
     decisions: tuple[DecisionCompared, ...]
 
-    @property
-    def matched(self) -> bool:
-        """Whether every decision of the session matched, an explained one included.
-
-        A session of no decisions does not.
-        """
-        return bool(self.decisions) and all(d.end in _MATCHES for d in self.decisions)
-
 
 class NoComparison(Exception):
     """A session that stored no comparison a reader can take, with why."""
@@ -132,8 +124,13 @@ def comparison_ends(replay: ReplayResult) -> dict[datetime, list[Compared]]:
 
 
 def matched(plan: Plan, replay: ReplayResult) -> bool:
-    """Whether the comparison matches or explains each decision of the plan, and names no other."""
+    """Whether the comparison matches or explains each decision of the plan, and names no other.
+
+    A session of no decisions does not match.
+    """
     ends = comparison_ends(replay)
-    return set(ends) == {d.at for d in plan.decisions} and all(
-        _MATCHES.issuperset(one) for one in ends.values()
+    return (
+        bool(ends)
+        and set(ends) == {d.at for d in plan.decisions}
+        and all(_MATCHES.issuperset(one) for one in ends.values())
     )

@@ -1376,6 +1376,36 @@ def test_a_failed_pin_check_pages_its_own_reason_and_the_remedy_that_starts_the_
     assert "reset-failed ithildin-pin.service" not in body
 
 
+@pytest.mark.parametrize(
+    ("unit", "status", "whole"),
+    [
+        ("ithildin-supervisor.service", host.NO_PLAN, True),
+        ("ithildin-supervisor.service", "1", False),
+        ("ithildin-data@1.service", host.NO_PLAN, False),
+    ],
+)
+def test_a_supervisor_with_nothing_to_run_pages_the_steps_that_read_the_pin_again(
+    unit: str, status: str, whole: bool
+) -> None:
+    state = {"ActiveState": "failed", "Result": "exit-code", "ExecMainStatus": status}
+    _, body = host.alarm_text(unit, "shadow", state)
+    assert ("`systemctl start ithildin-stop.service`, then" in body) == whole
+    assert (f"reset-failed {unit}" in body) != whole
+
+
+def test_a_launch_given_up_pages_the_step_at_the_broker(tmp_path: Path) -> None:
+    """The VM it was replacing may be gone, and then nothing serves a cancel."""
+    said = "the bucket holds no pin, so the launch hook was abandoned"
+    hook = "ithildin-hook.service"
+    (body,) = provisioning_page(tmp_path, hook, {"run2": f"ithildin-provision: {said}\n"})
+    assert "Where that VM is gone, nothing serves either until a new VM enters service. " in body
+    assert body.rstrip().endswith(f"{host.CONSOLE}.")
+    (tmp_path / "w").mkdir()
+    another = {"run2": "ithildin-provision: chrony is not synchronised\n"}
+    (body,) = provisioning_page(tmp_path / "w", hook, another)
+    assert "never enters service" not in body and host.CONSOLE not in body
+
+
 def test_a_failed_clock_step_pages_the_remedy_that_runs_it_before_the_hook(
     tmp_path: Path,
 ) -> None:

@@ -326,8 +326,9 @@ def test_a_strategies_pin_that_names_nothing_needs_a_look(held: bytes | None) ->
     got = shown(store)
     (need,) = [n for n in got["needs"] if "strategies' pin names no choice" in n["what"]]
     assert need["sev"] == "warn" and "the next session starts nothing" in need["what"]
-    said = json.dumps(got) + "\n".join(command(store, "status")[1])
-    assert "a-planted-name" not in said and "strategies' pin" in said
+    status = command(store, "status")
+    assert "strategies' pin" in "\n".join(map(str, status))
+    assert "a-planted-name" not in json.dumps(got) + "\n".join(map(str, status))
 
 
 def test_a_weekday_market_holiday_shows_its_own_run_with_no_decision() -> None:

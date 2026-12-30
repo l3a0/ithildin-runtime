@@ -176,6 +176,7 @@ from .alarms import (
     PLAN_UNSTORED,
     RELEASE_UNWRITTEN,
     RESTART_SWITCH,
+    RUN_AGAIN,
     RUN_HALT_IN_PLACE,
     RUN_HALT_STORED,
     RUN_HALT_UNREAD,
@@ -492,9 +493,10 @@ class Supervisor:
                 f"{self._deployment}: the supervisor could not store the plan of {run}, so "
                 "nothing watches its orders in doubt and nothing writes its stop: "
                 f"{halt.reason}. A plan of another release means the pin moved during the "
-                "session, and the next session runs the new release. Otherwise start the "
-                "supervisor's unit again "
-                "once the store answers",
+                "session, and the next session runs the new release. A plan of other strategies "
+                f"than this machine holds means the strategies' pin moved, so {RUN_AGAIN}, "
+                "which takes the plan's. Otherwise start the supervisor's unit again once the "
+                "store answers",
             )
             return Outcome(EXIT_PLAN, halt.reason)
         try:

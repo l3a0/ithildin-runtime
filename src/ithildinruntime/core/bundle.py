@@ -86,6 +86,7 @@ __all__ = [
     "REFERENCE",
     "Bundle",
     "build_bundle",
+    "in_a_checkout",
     "pinned_strategies",
     "read_bundle",
     "refused_by",
@@ -165,6 +166,15 @@ def pinned_strategies(data: bytes) -> str | None:
     except (ValueError, KeyError, TypeError, RecursionError):
         return None
     return name if name == IMAGE_STRATEGIES or is_sha256(name) else None
+
+
+def in_a_checkout(folder: Path) -> bool:
+    """Whether `folder`, already resolved, is inside a checkout of this public repository.
+
+    A bundle's files there are one commit away from public, so each command that builds one
+    refuses such a folder.
+    """
+    return any((one / "src" / "ithildinruntime").is_dir() for one in (folder, *folder.parents))
 
 
 def build_bundle(folder: Path) -> bytes:

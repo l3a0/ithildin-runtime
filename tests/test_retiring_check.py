@@ -1726,7 +1726,7 @@ def test_7_a_decided_session_with_no_plan_keeps_the_sample_open_and_halts_nothin
     assert match._retiring._orders_changed(view, seq, opened) is None
 
 
-@pytest.mark.parametrize("stored", ["nothing", "a result", "settled", "differs"])
+@pytest.mark.parametrize("stored", ["nothing", "a bundle's", "a result", "settled", "differs"])
 def test_7_a_release_no_replay_ran_the_sample_on_pages_once_a_run(
     sample: Sample, stored: str
 ) -> None:
@@ -1739,6 +1739,12 @@ def test_7_a_release_no_replay_ran_the_sample_on_pages_once_a_run(
     if stored == "a result":
         key = session_replayed_key("paper", home, NAME, second, DAYS[0])
         sample.store.create(key, b"{}", "")
+    elif stored == "a bundle's":
+        # A bundle ran on the same image, whose name the bundle's begins with.
+        ran = what_ran(second, "d" * 64)
+        key = session_replayed_key("paper", home, NAME, ran, DAYS[0])
+        sample.store.create(key, b"{}", "")
+        sample.store.create(replay_settled_key("paper", home, NAME, DAYS[0], ran), b"{}", "")
     elif stored == "settled":
         sample.store.create(replay_settled_key("paper", home, NAME, DAYS[0], second), b"{}", "")
     elif stored == "differs":
@@ -1749,7 +1755,7 @@ def test_7_a_release_no_replay_ran_the_sample_on_pages_once_a_run(
     sample.tick(DAYS[1])
     sample.tick(DAYS[1])
     pages = sample.paged(RELEASE_UNREPLAYED)
-    assert len(pages) == (stored == "nothing")
+    assert len(pages) == (stored in ("nothing", "a bundle's"))
     assert _cause(sample) is None
     if pages:
         assert second in pages[0] and DAYS[0].isoformat() in pages[0]

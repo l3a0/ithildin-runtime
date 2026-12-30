@@ -33,7 +33,7 @@ from ithildinruntime.core import (
 from ithildinruntime.journal import Journal, SampleEndedEntry, SampleOpenedEntry
 from ithildinruntime.monitoring import ReleaseReplay, ReplayResult
 from ithildinruntime.runtime import release_replay
-from ithildinruntime.runtime.deployment import FROM_IMAGE
+from ithildinruntime.runtime.deployment import FROM_IMAGE, FromBundle, what_runs
 from ithildinruntime.runtime.loop import Table
 from tests.support import replaying, trading
 from tests.support.journals import BY, WRITER, add
@@ -160,11 +160,13 @@ class Sampled:
         step: float = 0.0,
         stop: threading.Event | None = None,
         clock: Clock | None = None,
+        bundle: FromBundle | None = None,
         **named: object,
     ) -> int:
         """One try of the job, at `at` or at 20:00 New York on the newest session, on `release`.
 
-        Each session it runs again takes `step` seconds of the job's own clock.
+        Each session it runs again takes `step` seconds of the job's own clock. `bundle` is what
+        the environment runs, whose strategies here stay the fixture's own.
         """
         state = self.root / "state"
         state.mkdir(exist_ok=True)
@@ -186,7 +188,7 @@ class Sampled:
                     deployment=SimpleNamespace(
                         name=trading.DEPLOYMENT, account=trading.ACCOUNT, schedules={}
                     ),
-                    strategies_from=FROM_IMAGE,
+                    strategies_from=bundle or FROM_IMAGE,
                 ),
             ),
         )
@@ -198,6 +200,12 @@ class Sampled:
                 table=self.table,  # type: ignore[arg-type]
             )
 
+        def of_paper1(place: SimpleNamespace) -> object:
+            # A bundle lists the platform's own accounts, and this fixture's is none of them.
+            named = SimpleNamespace(**vars(place.deployment) | {"account": "paper1"})
+            return what_runs(SimpleNamespace(**vars(place) | {"deployment": named}))  # type: ignore[arg-type]
+
+        self.patch.setattr(release_replay, "what_runs", what_runs if bundle is None else of_paper1)
         self.patch.setattr(release_replay, "_say", self.said.append)
         return release_replay.run(
             settings,  # type: ignore[arg-type]
