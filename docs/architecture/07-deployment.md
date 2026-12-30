@@ -817,7 +817,7 @@ Each container runs as its component's own user, with every capability dropped, 
 | `/run/ithildin/state/ithildin-monitoring@<n>` | `/run/ithildin/state` | Each monitoring instance its own | Read-write, so it outlives a restart and not a reboot |
 | `/run/ithildin/state/ithildin-release-replay` | `/run/ithildin/state` | The overnight replay's, on paper alone | Read-write, and the host reads its `done` file as a plain file of at most 200 bytes |
 | `/run/ithildin/forwarder` | The same | The forwarder, and monitoring through the forwarder's group, which holds monitoring's user alone | Read-write for the forwarder, read-only for monitoring |
-| `/var/log/journal` | `/run/ithildin/journal` | The forwarder, through the journal's own group, so it can read every line on the host and keeps a runtime unit's alone. A journal of the runtime's own, with `LogNamespace=`, would narrow that, and is a follow-up | Read-only |
+| `/var/log/journal` | `/run/ithildin/journal` | The forwarder, through the journal's own group, so it can read every line on the host and keeps a runtime unit's alone. A journal of the runtime's own, with `LogNamespace=`, would narrow that, and is a follow-up. It would need `SplitMode=none` in settings of its own | Read-only |
 | `/srv/ithildin/store` and `/srv/ithildin/pipes` | The same | Every container but the forwarder, on the `ci` row alone | Read-write |
 | `/srv/ithildin/lake` and `/srv/ithildin/lake-live` | The same | Data's instances, on the `ci` row alone | Read-only |
 

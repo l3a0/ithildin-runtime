@@ -25,6 +25,8 @@ import importlib.util
 import io
 import json
 import re
+import shlex
+import subprocess
 import sys
 import textwrap
 import threading
@@ -281,6 +283,8 @@ def test_journalds_settings_are_the_bounds_the_shipper_reads() -> None:
     assert provision.SHIP_LAG_BOUND == dt.timedelta(hours=1)
     # A journal file holds an hour, so a line leaves within an hour of passing the bound.
     assert settings["MaxFileSec"] == "1h"
+    # One file for every user, because a reader that follows several can skip a line.
+    assert settings["SplitMode"] == "none"
     for key in ("SystemKeepFree", "SystemMaxFileSize", "RateLimitIntervalSec", "RateLimitBurst"):
         assert settings[key], key
     for name in ("shadow", "paper"):
@@ -294,8 +298,6 @@ def test_journalds_settings_are_the_bounds_the_shipper_reads() -> None:
 
 
 def test_the_install_puts_journalds_bounds_in_place_and_restarts_it(tmp_path: Path) -> None:
-    import subprocess
-
     ran: list[list[str]] = []
 
     def runner(argv, env, timeout):
@@ -384,25 +386,67 @@ def test_the_fill_counts_every_journal_file_and_nothing_else(tmp_path: Path) -> 
     assert provision.journal_usage(tmp_path) == 110
 
 
-def test_lines_rotation_removed_before_they_were_shipped_are_counted_and_paged(
+def test_lines_the_reader_passed_over_are_counted_and_paged_with_the_entries_around_them(
     tmp_path: Path,
 ) -> None:
     made, told, _ = shipper(tmp_path, Store())
     made.take(line(10))
     made.take(line(11))
-    assert made.counts.rotated == 0 and alarms(told) == []
+    assert made.counts.passed_over == 0 and alarms(told) == []
     made.take(line(15))
-    assert made.counts.rotated == 3
+    assert made.counts.passed_over == 3
     ((component, alarm),) = alarms(told)
-    assert component == "shipper" and alarm.cause == "shipper.behind:rotated"
-    assert "removed 3 lines" in alarm.reason
+    assert component == "shipper" and alarm.cause == "shipper.behind:passed-over"
+    # The numbers cannot say whether rotation or the reader lost them, so the page says neither
+    # alone, and names the entries on either side, in hex as a cursor writes them.
+    assert "passed over 3 lines" in alarm.reason and "entries b and f," in alarm.reason
+    assert (
+        "rotation removed them first, or the reader skipped them and the journal still holds them."
+        in alarm.reason
+    )
+    # A gap of one line pages too, and adds to the first, and the minute report gives the sum.
+    made.take(line(17))
+    assert made.counts.passed_over == 4 and len(alarms(told)) == 2
+    made.report()
+    assert " 4 passed over unread, 0 gaps not counted," in told[-1]
     # A new sequence cannot be compared with the old, so it is counted apart, and pages.
     made.take(line(1, sequence="b" * 32))
-    assert made.counts.unmeasured == 1 and made.counts.rotated == 3
+    assert made.counts.unmeasured == 1 and made.counts.passed_over == 4
     assert alarms(told)[-1][1].cause == "shipper.behind:unmeasured"
 
 
-def test_a_restarted_shipper_counts_what_rotation_removed_past_its_saved_cursor(
+def test_an_entry_read_twice_or_out_of_order_counts_no_gap(tmp_path: Path) -> None:
+    made, told, _ = shipper(tmp_path, Store())
+    for number in (10, 10, 7):
+        made.take(line(number))
+    assert made.counts.passed_over == 0 and alarms(told) == []
+
+
+def test_the_runbook_finds_the_passed_over_lines_by_the_entries_the_alarm_names(
+    tmp_path: Path,
+) -> None:
+    text = (ROOT / "docs" / "what-a-person-runs.md").read_text()
+    (command,) = re.findall(
+        r"sudo journalctl --output=json --output-fields=_SYSTEMD_UNIT,MESSAGE \| (sed .*)", text
+    )
+    made, told, _ = shipper(tmp_path, Store())
+    made.take(line(10))
+    made.take(line(15))
+    ((_, alarm),) = alarms(told)
+    named = re.search(r"entries (\w+) and (\w+),", alarm.reason)
+    assert named is not None
+    argv = shlex.split(command.replace("<first>", named[1]).replace("<last>", named[2]))
+    journal = "".join(
+        json.dumps({"__CURSOR": line(n).cursor, "MESSAGE": f"line {n}"}) + "\n"
+        for n in (0xA0, *range(1, 30))
+    )
+    found = subprocess.run(argv, input=journal, capture_output=True, text=True, check=True)
+    assert [json.loads(row)["MESSAGE"] for row in found.stdout.splitlines()] == [
+        f"line {n}" for n in range(10, 16)
+    ]
+
+
+def test_a_restarted_shipper_counts_what_it_passed_over_past_its_saved_cursor(
     tmp_path: Path,
 ) -> None:
     first, _, _ = shipper(tmp_path, Store())
@@ -410,7 +454,7 @@ def test_a_restarted_shipper_counts_what_rotation_removed_past_its_saved_cursor(
     assert first.flush()
     again, told, _ = shipper(tmp_path, Store())
     again.take(line(20))
-    assert again.counts.rotated == 9 and alarms(told)
+    assert again.counts.passed_over == 9 and alarms(told)
 
 
 def test_journalds_suppressed_lines_of_a_runtime_unit_are_counted_and_paged(
@@ -2814,7 +2858,7 @@ def test_the_lag_drill_reads_the_lines_the_shipper_saves_and_sends(tmp_path: Pat
     # Before the drills, the report shows the lag the first step asks for.
     (report,) = _greps(_paper_drill("Before the shipper's drills"))
     assert [row for row in said if report.search(row)] == [
-        row for row in said if "removed by rotation unshipped" in row
+        row for row in said if "passed over unread" in row
     ]
 
 

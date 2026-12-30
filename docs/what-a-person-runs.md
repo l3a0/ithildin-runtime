@@ -756,6 +756,14 @@ On the laptop, `uv run --locked --extra ithildin ithildin alarm explain --since 
 
 The shipper's own alarms, whose row names the shipper's lines first, are about the shipper, so read them in the VM's journal with the command their page names. The shipper copies its own lines too, but while the store refuses they wait in the bucket, so the alarm that says the store refuses reaches the group late, and the laptop's listing is no place to wait for it. A line a replaced VM saved in the bucket is in neither place, and the listing holds it once the group takes it. Where any other line is not there yet, or is older than 30 days, or the shipper is down, or a run of it was withheld as shaped like a credential, read the VM's own journal too. On the VM, `sudo journalctl -u 'ithildin-*' --since "<YYYY-MM-DD HH:MM> UTC" --output short-iso | grep -E ' (ALARM|MONITORING) '` lists the same lines from the page's time.
 
+An alarm of the cause `shipper.behind:passed-over` names two entries of the journal, by the hexadecimal number each entry's cursor holds after `i=`. This command prints both and every line between them that the journal still holds. Run it only on the VM that raised the alarm, because a replaced VM's journal is gone, and a new VM gives the same numbers to other lines.
+
+```bash
+sudo journalctl --output=json --output-fields=_SYSTEMD_UNIT,MESSAGE | sed -n '/;i=<first>;/,/;i=<last>;/p'
+```
+
+Where it prints lines between the two, the shipper's reader skipped them. The forwarder reads the journal the same way, so check each one whose message starts with `ALARM` against the phone, because it may never have paged. A repeat of a cause can be missing there because the forwarder held it. Monitoring sends its own pages, so a skipped `MONITORING` line lost none. Where the command prints nothing, rotation removed the first entry, and may have removed lines after it.
+
 The price is that a page no longer says which leg to cancel or which key failed. A person reads that on the laptop, or on the VM, before the step the page gives.
 
 Monitoring's report after each decision, which [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds and has not built, is to end with the same summary `ithildin status` prints.
