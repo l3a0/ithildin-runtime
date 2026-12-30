@@ -2111,7 +2111,7 @@ def test_every_key_the_pin_check_reads_falls_under_the_vm_roles_read(tmp_path: P
         def clock(self) -> datetime:
             return AT
 
-        def get_object(self, bucket: str, key: str) -> bytes | None:
+        def get_object(self, bucket: str, key: str, *, most: int = 0) -> bytes | None:
             self.read.append((bucket, key))
             return body if any(key.startswith(h) for h in self.held) else None
 

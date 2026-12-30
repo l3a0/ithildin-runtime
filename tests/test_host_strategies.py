@@ -175,7 +175,7 @@ def test_a_session_starts_on_the_bundle_the_pin_names(
 
 
 def test_a_boot_after_the_pin_moved_joins_the_run_on_its_plans_pair(
-    root: Path, bundle: bytes
+    root: Path, bundle: bytes, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A VM that boots mid-session runs what the session runs, whatever either pin names now."""
     fake = holding(bundle, pin=IMAGE)
@@ -184,6 +184,7 @@ def test_a_boot_after_the_pin_moved_joins_the_run_on_its_plans_pair(
     assert start(root, fake) == DIGEST
     assert left(root)["strategies"] == f"{sha(bundle)}\n".encode()
     assert PIN not in fake.keys()
+    assert f"bundle {sha(bundle)[:12]}, which the day's plan names\n" in capsys.readouterr().out
     # The other way too, where the session began on the image's.
     store(fake, PIN, {"strategies": sha(bundle)})
     store(fake, PLAN, plan(None))

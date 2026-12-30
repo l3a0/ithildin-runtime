@@ -93,14 +93,19 @@ def test_a_plan_with_no_bundle_is_of_the_images_format_alone(form: int) -> None:
 
 
 def test_every_reader_of_a_stored_plan_takes_both_formats() -> None:
-    """A reader that decodes a `Plan` itself halts on the first session that ran a bundle."""
+    """A reader that decodes a `Plan` itself halts on the first session that ran a bundle.
+
+    So no call outside `core/plan.py` is given either type to read with, through a helper included.
+    """
     itself = [
         f"{path.relative_to(PACKAGE)}:{node.lineno}"
         for path in PACKAGE.rglob("*.py")
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
         if isinstance(node, ast.Call)
-        and ast.unparse(node.func).rpartition(".")[2] in ("decode", "_decoded")
-        and any(ast.unparse(arg) in ("Plan", "BundlePlan") for arg in node.args)
+        and any(
+            ast.unparse(arg) in ("Plan", "BundlePlan")
+            for arg in (*node.args, *(named.value for named in node.keywords))
+        )
         and path.relative_to(PACKAGE).as_posix() != "core/plan.py"
     ]
     assert itself == [], "read a stored plan with `read_plan`"
