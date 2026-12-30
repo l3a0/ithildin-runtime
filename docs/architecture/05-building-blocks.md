@@ -1525,7 +1525,7 @@ classDiagram
 
 Holdings carry no cash, no other strategy's rows, and no order or broker id.
 
-A forecast still states the whole position the strategy wants, never the change. Execution subtracts what is held and what is working, so a model that wants a working order to stand forecasts the same position again. A direction of 0 asks for flat. Where what it asks for needs any order beyond one still working in that instrument, execution halts the decision until [#272](https://github.com/l3a0/ithildin-runtime/issues/272) can cancel and replace one.
+A forecast still states the whole position the strategy wants, never the change. Execution subtracts what is held and what is working, so a model that wants a working order to stand forecasts the same position again. A direction of 0 asks for flat. Where an instrument already has an order working and the forecast needs another there, execution halts the decision until [#272](https://github.com/l3a0/ithildin-runtime/issues/272) can cancel and replace one.
 
 ##### How the entry price is worked out
 
@@ -1534,7 +1534,7 @@ A forecast still states the whole position the strategy wants, never the change.
 3. It takes the price each fill records, before fees and dividends.
 4. The average is kept exact. The function rounds it once, half to even, to the places a price declares, in what it returns. So recover, a replay and research read one number.
 
-Holdings follow each instrument alone. [A result counts a position](../design.md#a-backtest-is-judged-against-its-position-bias-and-a-significance-test-is-built-where-its-null-holds) from the time it leaves flat until every leg is flat again. So a fill that crosses zero starts a new entry price, and does not end the position a result counts.
+Holdings follow each instrument alone. [A result counts a position](../design.md#a-result-counts-its-positions-and-keeps-every-trials-returns-a-spread-earns-only-from-its-legs-a-fitted-value-is-tested-where-its-answer-is-known-and-a-model-is-never-scored-on-what-it-trained-on) from the time it leaves flat until every leg is flat again. So a fill that crosses zero starts a new entry price, and does not end the position a result counts.
 
 A split also has to restate the entry price, which [#191](https://github.com/l3a0/ithildin-runtime/issues/191) owns. Until then a split halts the decision, except the three kinds that [read as a move of the market](06-runtime.md#what-each-difference-leads-to). A model that reads its entry price sees one of those as a gain or a loss. A correction that moves shares with no fill has no price, and [#227](https://github.com/l3a0/ithildin-runtime/issues/227) decides what it gives.
 
@@ -1552,7 +1552,7 @@ A split also has to restate the entry price, which [#191](https://github.com/l3a
 
 A price added to `book.json` would change the stored book of every run, asking or not.
 
-Alpha's role gains no permission, because it already reads what a run stores. Alpha's queue does need one more event rule, for recover's result. Every environment on AWS that runs a deployment holds that rule, whether or not a strategy there asks, before a release or a strategies' bundle relies on it.
+Alpha's role gains no permission, because it already reads what a run stores. Alpha's queue does need one more event rule, for recover's result. Every environment on AWS that runs a deployment holds that rule, whether or not a strategy there asks, before a release or a [strategy bundle](../design.md#where-a-strategy-comes-from) relies on it.
 
 ##### What halts a model that reads holdings
 
@@ -1567,7 +1567,7 @@ A decision that never ran leaves no gap in the holdings, because the next recove
 
 The caps on size, the [daily loss stop](06-runtime.md#the-daily-loss-stop) and [the retiring check](06-runtime.md#the-retiring-check) apply as they do to every strategy, and a halt holds a strategy's exits too.
 
-The gate's [worst loss](#what-each-limit-compares) does not count a loss that a strategy's own rule fixes, which [#33](https://github.com/l3a0/ithildin-runtime/issues/33) builds. Every strategy's worst loss has to be known before an order adds to its position, as [the rules for a sample](../design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) say, and reading holdings does not change that.
+The gate's [worst loss](#what-each-limit-compares) does not yet count a loss that a strategy's own rule fixes. [#33](https://github.com/l3a0/ithildin-runtime/issues/33) builds that count. Every strategy's worst loss has to be known before an order adds to its position, as [the rules for a sample](../design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) say, and reading holdings does not change that.
 
 ##### What reading holdings costs
 
