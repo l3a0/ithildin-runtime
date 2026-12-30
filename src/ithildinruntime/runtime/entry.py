@@ -1781,11 +1781,11 @@ def forwarder_for(settings: ForwarderSettings, post: Post = https_post) -> Forwa
 
 
 def _forwarder_line(alarm: Alarm) -> None:
-    """One of the forwarder's own alarms, whole, as an `ALARM` line of the forwarder's own unit.
+    """One of the forwarder's own alarms, as an `ALARM` line of the forwarder's own unit.
 
     The forwarder pages `ALARM` lines of the runtime's units alone, so it never pages this one.
     """
-    _record(alarm.line("forwarder"))
+    LogAlerts("forwarder").alarm(alarm)
 
 
 def forwarder_main() -> None:

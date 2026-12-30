@@ -17,6 +17,7 @@ import importlib
 import io
 import pkgutil
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -24,7 +25,7 @@ from botocore.exceptions import ClientError
 
 import ithildinruntime
 from ithildinruntime.adapters import LogAlerts
-from ithildinruntime.adapters.alerts import RecordedAlerts
+from ithildinruntime.adapters.alerts import LINE_BYTES, REASON_END, RecordedAlerts
 from ithildinruntime.adapters.s3 import _refusal
 from ithildinruntime.core import (
     EXPLAIN,
@@ -35,6 +36,9 @@ from ithildinruntime.core import (
     Kind,
     StoreUnavailable,
 )
+from ithildinruntime.execution.alarms import PROCESS_ENDS
+from ithildinruntime.runtime.execution_worker import _dropped, _hold
+from ithildinruntime.runtime.loop.alarms import HALT_DROPPED
 
 RUNBOOK = Path(__file__).resolve().parents[1] / "docs" / "halts-and-drills.md"
 KIND = Kind("test.kind", "Alarms on operations", "A worker restarted")
@@ -202,6 +206,76 @@ def test_log_alerts_writes_one_line_per_alarm() -> None:
     LogAlerts("supervisor", stream).alarm(KIND("a\nb"))
     (line,) = stream.getvalue().splitlines()
     assert Alarm.from_line(line)[1].reason == "a b"
+
+
+@pytest.mark.parametrize(
+    ("letter", "takes"), [(".", 1), ("é", 2), ('"', 2), ("\x01", 6), ("\udc80", 6), ("\n", 1)]
+)
+def test_a_reason_too_long_for_a_line_is_cut_and_says_so(letter: str, takes: int) -> None:
+    kind = Kind("test.long", "Alarms on operations", "A worker restarted", step="Do this")
+    reason = "first words " + letter * 100_000 + " last words" + " " * (REASON_END - 12) + "."
+    alarm = kind(reason, scope="paper1")
+    stream = io.StringIO()
+    LogAlerts("execution", stream).alarm(alarm)
+    written, whole, rest = stream.getvalue().split("\n")
+    size = len(written.encode(errors="backslashreplace"))
+    # As full as one more character allows, and never over.
+    assert LINE_BYTES - takes < size <= LINE_BYTES
+    component, back = Alarm.from_line(written)
+    start, _, said = back.reason.partition(" [")
+    cut, _, end = said.partition(
+        " characters cut here to fit one journal line, and the next line holds the whole alarm] "
+    )
+    assert start.startswith("first words ") and end == reason[-REASON_END:]
+    assert len(start) + int(cut) + len(end) == len(reason)
+    # All but the reason is what the alarm held.
+    assert replace(back, reason="x") == replace(alarm, reason="x")
+    assert component == "execution"
+    assert whole == f"WHOLE {alarm.line('execution')}" and rest == ""
+
+
+@pytest.mark.parametrize(
+    ("kind", "step"),
+    [(HALT_DROPPED, _dropped("paper1")), (PROCESS_ENDS, _hold("paper1"))],
+)
+def test_a_cut_reason_keeps_the_pull_it_asks_for(kind: Kind, step: str) -> None:
+    # The page sends a person to this line, and says to clear a pull its reason does not name.
+    stream = io.StringIO()
+    LogAlerts("execution", stream).alarm(kind(f"{'x' * 50_000}. {step}"))
+    _, back = Alarm.from_line(stream.getvalue().split("\n")[0])
+    assert "characters cut here" in back.reason and back.reason.endswith(step)
+
+
+@pytest.mark.parametrize(
+    "key", ["Zq7Kx2Vb9Lm4Tn8R", "AbCdEfGhIjKlMnOpQrStUvWxYz" * 2, "Zq7K" * 100]
+)
+def test_a_cut_leaves_no_part_of_a_key_on_the_line(key: str) -> None:
+    # The dots move each cut to each place in a key.
+    for more in range(len(key) + 1):
+        reason = f"{'.' * more} {f'{key} ' * 4_000}{'.' * more}"
+        stream = io.StringIO()
+        LogAlerts("data", stream).alarm(KIND(reason))
+        back = Alarm.from_line(stream.getvalue().split("\n")[0])[1].reason
+        head, _, end = back.partition(" [")
+        for part in (head, end.partition("] ")[2]):
+            assert set(part.replace(".", " ").split()) == {key}
+
+
+def test_a_line_that_just_fits_is_written_once_and_whole() -> None:
+    room = LINE_BYTES - len(KIND("x").line("data")) + 1
+    for more, cut in ((0, False), (1, True)):
+        stream = io.StringIO()
+        LogAlerts("data", stream).alarm(KIND("x" * (room + more)))
+        assert ("cut here to fit" in stream.getvalue()) is cut
+        assert (stream.getvalue() == KIND("x" * (room + more)).line("data") + "\n") is not cut
+
+
+@pytest.mark.parametrize("reason", ["a stall", "x" * 5_000])
+def test_a_line_no_cut_of_its_reason_fits_is_written_as_it_is(reason: str) -> None:
+    alarm = KIND(reason, scope="x" * LINE_BYTES)
+    stream = io.StringIO()
+    LogAlerts("data", stream).alarm(alarm)
+    assert stream.getvalue() == alarm.line("data") + "\n"
 
 
 def test_log_alerts_refuses_a_bare_reason() -> None:

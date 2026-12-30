@@ -89,7 +89,7 @@ EXECUTION_SLOW_START = Kind(
 
 # The forwarder's own. `adapters.ntfy` holds the alarm on the channel's load
 FORWARDER_UNREAD = Kind(
-    "forwarder.unread", _CHANNEL, "A line of a runtime unit that starts `ALARM` and is not an alarm"
+    "forwarder.unread", _CHANNEL, "A line of a runtime unit that the forwarder cannot read"
 )
 
 # The log shipper's, which host/ithildin_provision.py's `ship` writes as lines of this form,
