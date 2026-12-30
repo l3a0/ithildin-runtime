@@ -42,6 +42,7 @@ from .codec import CodecError, from_received
 from .halt import Halt
 from .limits import shown
 from .names import is_name, is_registration_name, is_sha256
+from .readers import REPOSITORY
 from .sessions import load_sessions
 
 __all__ = [
@@ -53,6 +54,7 @@ __all__ = [
     "Registration",
     "RegistrationFiles",
     "SampleEnd",
+    "comment_repository",
     "is_end_cause",
     "load_end",
     "load_registration",
@@ -125,8 +127,20 @@ _HOLDING_TERMS = (
     "borrow availability", "borrow fee", "short proceeds", "debit balance", "distributions",
 )  # fmt: skip
 _COMMENT = re.compile(
-    r"https://github\.com/l3a0/ithildin-runtime/(issues|pull)/[0-9]+#issuecomment-[0-9]+"
+    r"https://github\.com/([A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100})/(?:issues|pull)/[0-9]+"
+    r"#issuecomment-[0-9]+"
 )
+
+
+def comment_repository(address: str) -> str:
+    """The repository of a comment an `accepted_gaps` entry links, as `<owner>/<name>`.
+
+    GitHub reads either part in any case, so it is given in lower case.
+    """
+    found = _COMMENT.fullmatch(address)
+    if found is None:
+        raise ValueError("no comment's address on GitHub")
+    return found.group(1).lower()
 
 
 def is_end_cause(value: object) -> bool:
@@ -228,7 +242,7 @@ _SAYS: dict[Callable[[object], object], str] = {
     _share: "a number from 0 to below 1",
     _unit: '"trades" or "sessions"',
     _sign: '"negative" or "positive"',
-    _comment: "the address of a comment on this repository's issues",
+    _comment: "the address of a comment on a GitHub issue",
 }
 
 
@@ -598,16 +612,19 @@ class RegistrationFiles:
         return sorted({*held, *self.added})
 
     def holds(self, name: str) -> bool:
-        return name in self.added or (self.folder is not None and (self.folder / name).exists())
+        return name in self.added or self.in_folder(name)
+
+    def in_folder(self, name: str) -> bool:
+        """Whether the image's folder holds the file, whatever the bundle adds."""
+        return self.folder is not None and (self.folder / name).exists()
 
     def read(self, name: str, where: str) -> bytes:
         """One file's bytes, or a halt that calls what it should hold `where`."""
-        ours = None if self.folder is None else self.folder / name
-        if name in self.added and (ours is None or not ours.exists()):
+        if name in self.added and not self.in_folder(name):
             return self.added[name]
-        if ours is None:
+        if self.folder is None:
             raise Halt(f"{where} has no file {self.name}/{name}")
-        return _bytes(ours, where)
+        return _bytes(self.folder / name, where)
 
 
 def _files(held: Path | RegistrationFiles) -> RegistrationFiles:
@@ -617,7 +634,15 @@ def _files(held: Path | RegistrationFiles) -> RegistrationFiles:
 def load_registration(folder: Path | RegistrationFiles, name: str) -> Registration:
     """Read the registration `name` from its file in `folder`."""
     _named(name)
-    return parse_registration(name, _files(folder).read(f"{name}{_FILE}", f"registration {name}"))
+    files, file = _files(folder), f"{name}{_FILE}"
+    found = parse_registration(name, files.read(file, f"registration {name}"))
+    if files.in_folder(file) and any(
+        comment_repository(one.accepted) != REPOSITORY for one in found.accepted_gaps
+    ):
+        # The image's files are public, so none may name another repository. A bundle's may, and
+        # `ithildin sample open` holds each to the two its owner's comments can stand in.
+        raise Halt(f"registration {name} links a comment on another repository's issues")
+    return found
 
 
 def load_registrations(folder: Path | RegistrationFiles) -> tuple[Registration, ...]:

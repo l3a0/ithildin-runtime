@@ -144,10 +144,10 @@ ALLOWED = {
     "given_bundle.py": "it resolves what a research command measures, which no deployment runs",
     "held_out.py": "a research command over a checkout",
     "held_out_load.py": "a research command over a checkout",
-    # The tool runs on a laptop, so no process hands it the value. These three read the pin.
+    # The tool runs on a laptop, so no process hands it the value. These read the pins.
     "ithildin/bundles.py": "it judges the choice a pin would name",
     "ithildin/running.py": "it reads what an account runs from its bucket",
-    "ithildin/samples.py": "it reads a release's own files, and #955 is moving it to the pin",
+    "ithildin/samples.py": "it reads both of paper's pins, and the files each names",
 }
 # A default that a caller of a real process always replaces, which the next test holds.
 DEFAULTS = {
