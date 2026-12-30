@@ -950,6 +950,27 @@ def test_4_a_switch_off_journaled_before_the_decision_explains_no_send_halt(
     assert one.why == "execution/send stored a halt on shadow alone: the broker refused the call"
 
 
+@pytest.mark.parametrize(
+    ("name", "end"),
+    [("another", Compared.EXPLAINED), ("anothr", Compared.DIFFERS)],
+    ids=["one that decides later in the run", "a name the run does not run"],
+)
+def test_4_a_late_switch_off_explains_where_the_run_has_the_strategy_at_any_time(
+    name: str, end: Compared, made: Replaying
+) -> None:
+    """The send stage reads the off switch of every strategy of the run at each decision."""
+    from datetime import timedelta
+
+    from ithildinruntime.journal import StrategyOffEntry
+
+    at = made.decide(0)
+    journaled(made, StrategyOffEntry(name, "tag", at, "a drill", BY), at)
+    _send_halted(made, at, "the broker refused the call")
+    others = {at + timedelta(hours=1): ("another",)}
+    one = only(made.compare(at, made.replayer, others=others))
+    assert one.end is end, one.why
+
+
 def _replayer(made: Replaying, **changes: object):
     from ithildinruntime.runtime.replay import Replayer
     from tests.support.trading import DEPLOYMENT, RELEASE, RUN, TABLE

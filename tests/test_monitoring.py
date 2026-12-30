@@ -2762,7 +2762,7 @@ def test_monitorings_worker_hands_its_pages_the_kept_time(world: World) -> None:
     plan = SimpleNamespace(
         run=RUN,
         release=RELEASE,
-        decisions=[SimpleNamespace(at=at) for at in DECISIONS],
+        decisions=[SimpleNamespace(at=at, strategies=("chan_bollinger",)) for at in DECISIONS],
         pings=(),
     )
     made = MonitoringWorker(
@@ -2793,7 +2793,7 @@ def test_monitorings_worker_holds_an_unsent_claim_owed_as_it_starts(world: World
     plan = SimpleNamespace(
         run=RUN,
         release=RELEASE,
-        decisions=[SimpleNamespace(at=at) for at in DECISIONS],
+        decisions=[SimpleNamespace(at=at, strategies=("chan_bollinger",)) for at in DECISIONS],
         pings=(),
     )
     made = MonitoringWorker(
@@ -2838,7 +2838,7 @@ def test_monitorings_worker_hands_out_a_journal_whose_failure_stops_nothing(
     plan = SimpleNamespace(
         run=RUN,
         release=RELEASE,
-        decisions=[SimpleNamespace(at=at) for at in DECISIONS],
+        decisions=[SimpleNamespace(at=at, strategies=("chan_bollinger",)) for at in DECISIONS],
         pings=(),
     )
     made = MonitoringWorker(

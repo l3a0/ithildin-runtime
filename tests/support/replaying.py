@@ -22,10 +22,9 @@ table does not hold, which no handler of the run reads.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
-from functools import partial
 from pathlib import Path
 
 from ithildinruntime.adapters import FolderStore, PipeQueue
@@ -263,16 +262,17 @@ class Replaying:
         return at
 
     def compare(
-        self, at: datetime, replayer: Callable | None = None, stored: bool = False
+        self,
+        at: datetime,
+        replayer: Callable | None = None,
+        stored: bool = False,
+        others: Mapping[datetime, tuple[str, ...]] | None = None,
     ) -> ReplayResult:
         """Run the comparison's stage at `at`, its session's one decision, and read its result.
 
+        `others` gives the strategies the run's plan has at any other time.
         `stored` stores the stage's own result too, as the receive loop does."""
-        made = (
-            partial(PaperReplayStage, ran={at: tuple(s.name for s in self.table.strategies)})
-            if self.mode is Mode.PAPER
-            else ReplayStage
-        )
+        made = PaperReplayStage if self.mode is Mode.PAPER else ReplayStage
         stage = made(
             self.made.storage,
             pages=self.pages,
@@ -280,6 +280,7 @@ class Replaying:
             kind=StageKind.DETERMINISTIC,
             decisions=(at,),
             send=SEND_STAGE,
+            ran={**(others or {}), at: tuple(s.name for s in self.table.strategies)},
             send_inputs=self.table.stage(SEND_STAGE).inputs,
             deployment=DEPLOYMENT,
             run=RUN,

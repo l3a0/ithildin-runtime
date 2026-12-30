@@ -36,7 +36,6 @@ from ithildinruntime.core import (
     BOOK_DIFFERS,
     LOSS_UNREAD,
     NO_CLEAR,
-    STRATEGIES,
     SUITE,
     Account,
     BlobMissing,
@@ -54,7 +53,6 @@ from ithildinruntime.core import (
     clear_step,
     decode_output,
     kill_switch_key,
-    load_strategies,
     off_switch_key,
     pull_name,
     release_key,
@@ -88,7 +86,8 @@ from .clears import (
     confirm_step,
 )
 from .release_check import Refused, Unreachable, check
-from .switches import _named, _read, _stored, strategy_off
+from .running import Runs, in_force_on, instruments_of
+from .switches import _read, _stored, none_runs, not_next, strategy_off
 
 __all__ = ["fill_confirm"]
 
@@ -118,13 +117,17 @@ def fill_confirm(
     """Bring the unmatched fills at `entries` into `strategy`'s book, as the owner confirms them.
 
     `entries` is sorted and names each once. `source` is `broker` for the
-    broker's own trade and `other` for any other.
+    broker's own trade and `other` for any other. It confirms nothing until it
+    has read what both sessions run, since the strategy's own settings say what
+    it trades. A fill the journal already holds as confirmed asks for none of
+    that, so a rerun answers after the strategies' pin has moved too.
     """
-    _named(account, strategy, stopping=False)
     by = _caller(tools)
     journal = tools.journal(account)
     data = _record(account, entries, strategy, source)
     sha = sha256_of(data)
+    runs: Runs | None = None
+    trades: tuple[str, ...] = ()
     checked, stored, switched = False, False, False
     wrote = _wrote(account, strategy, None, switched)
     for _ in range(_VIEWS):
@@ -134,8 +137,15 @@ def fill_confirm(
             if held := _held(view, entries, strategy, source, say):
                 _left(tools, account, held, say)
                 return
+            if runs is None:
+                with _leaving(wrote):
+                    runs = in_force_on(tools, account, strategy, every=True)
+                    if not runs.by:
+                        none = none_runs(account, strategy, runs)
+                        raise Refused(f"{none}, so no book takes the fill")
+                    trades = instruments_of(tools, runs.by, strategy)
             with _leaving(wrote):
-                _refuse(tools, view, entries, strategy)
+                _refuse(tools, view, entries, strategy, trades)
         except _Kept as error:
             raise Refused(f"{error}. {wrote}") from None
         with _leaving(wrote):
@@ -152,10 +162,12 @@ def fill_confirm(
                     f"entries. {wrote}"
                 )
             check(tools.store, account, ["outside_fill"], tools.github, tools.now())
+            if not runs.next:
+                say(not_next(strategy))
             checked = True
         if off is None:
             try:
-                strategy_off(tools, account, strategy, reason, say)
+                strategy_off(tools, account, strategy, reason, say, runs.by[0].where)
             except (Refused, Unreachable) as error:
                 raise type(error)(
                     f"{error}. No fill was confirmed and no book moved, so once that is dealt "
@@ -350,8 +362,13 @@ def _listed_as(tools: Tools, view: View, broker_order_id: str) -> dict[str, str]
     return stamped(names)
 
 
-def _refuse(tools: Tools, view: View, entries: tuple[int, ...], strategy: str) -> None:
-    """Refuse a fill the strategy's book cannot take, naming its entry and why."""
+def _refuse(
+    tools: Tools, view: View, entries: tuple[int, ...], strategy: str, trades: tuple[str, ...]
+) -> None:
+    """Refuse a fill the strategy's book cannot take, naming its entry and why.
+
+    `trades` are the instruments the strategy trades wherever the account runs it.
+    """
     kept = {one.seq: one.name for one in view.unmatched if one.kind == "fill"}
     for number in entries:
         twins = [seq for seq, name in kept.items() if name == kept.get(number) and seq != number]
@@ -366,7 +383,6 @@ def _refuse(tools: Tools, view: View, entries: tuple[int, ...], strategy: str) -
         orders = {fill.broker_order_id for fill in fills}
         listed = {order: _listed_as(tools, view, order) for order in orders}
         taken_in(view, strategy, entries, "this confirmation", listed)
-        trades = load_strategies(STRATEGIES, [strategy])[0].instruments
     except Halt as halt:
         raise _Kept(halt.reason) from None
     for number, fill in zip(entries, fills, strict=True):
@@ -380,8 +396,7 @@ def _refuse(tools: Tools, view: View, entries: tuple[int, ...], strategy: str) -
             )
         if fill.instrument not in trades:
             raise _Kept(
-                f"entry {number} is a fill in {fill.instrument}, which {strategy} does not trade. "
-                f"It trades {', '.join(trades)}"
+                f"entry {number} is a fill in {fill.instrument}, which {strategy} does not trade"
             )
         if others := [name for name in view.holders(fill.instrument) if name != strategy]:
             named = [_sender(name) for name in others]
@@ -506,7 +521,7 @@ def _switch_off(tools: Tools, account: Account, view: View, one: OutsideFill, sa
     if stands is None:
         said = (
             ", so no decision closes what is left, and once nothing else stops the account the "
-            "next one trades to its full target, which `ithildin strategy off "
+            "next one that runs it trades to its full target, which `ithildin strategy off "
             f"--account {account.name} --strategy {strategy} --reason <why>` stops"
             if left
             else ""
@@ -520,10 +535,10 @@ def _switch_off(tools: Tools, account: Account, view: View, one: OutsideFill, sa
         assert isinstance(switch, StrategyOffEntry)
         say(
             f"{strategy} is off, by entry {by}, for the reason {switch.reason!r}. Once nothing "
-            f"else stops the account, the next decision closes what {strategy} still holds, even "
-            "where an earlier close was declined, and each later one closes what is left. Leave "
-            f"{strategy} off until it holds nothing, since switching it on ends the close. Close "
-            "nothing by hand at the broker's console"
+            f"else stops the account, the next decision that runs {strategy} closes what it still "
+            "holds, even where an earlier close was declined, and each later one closes what is "
+            f"left. Leave {strategy} off until it holds nothing, since switching it on ends the "
+            "close. Close nothing by hand at the broker's console"
         )
         return
     if standing == (named.off, named.stored_at):
