@@ -2883,8 +2883,10 @@ full session's last target is no share, and a half session's is one. Each
 decision sends one order of one share, through the one order path, the risk
 gate and the journal: a market order for the day, which fills at once, and at
 close−20 a market-on-close order. A decision whose order was cancelled, refused,
-never sent or expired unfilled leaves the book where it was, so the next
-decision finds nothing to change and sends nothing. Shadow's simulated broker
+never sent or expired unfilled leaves the book where it was, so the session's
+next decision finds nothing to change and sends nothing. The next session's
+first decision does the same after a full day's missed sale, and buys the share
+after a half day's missed buy. Shadow's simulated broker
 rests the market-on-close order until the close, so a drill that needs an order resting
 after a decision waits on no market move. On a full day Alpaca's paper account
 keeps it working until just before the close, then fills it or lets it
@@ -2913,7 +2915,8 @@ under a strategy the deployment does not run. On shadow the drill holds one of
 the two after every session that sent an order: the order on the close until
 the evening step after marketlake's sweep fills it at the official close, as
 [After the sweep, on shadow](architecture/06-runtime.md#after-the-sweep-on-shadow)
-says, and the share it bought after that. So adding another strategy keeps the drill strategy beside it,
+says, and after a half day the share it bought, once that order has filled. So
+adding another strategy keeps the drill strategy beside it,
 once [#11](https://github.com/l3a0/ithildin-runtime/issues/11) lifts the halt on two strategies, or first empties the drill as
 [#561](https://github.com/l3a0/ithildin-runtime/issues/561) tracks.
 

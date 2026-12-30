@@ -52,8 +52,8 @@ flight until `IN_FLIGHT_AFTER_CLOSE` past the next session's close, in every
 mode. The simulated broker fills one only at the first call after the close
 that reads the close's price. On shadow that is the evening step after
 marketlake's sweep, in runtime/after_sweep.py, or the next decision's recover
-where the close is still missing at its last try. A broker that fills at the close has
-ended it by then. A request exactly at its time counts as unmatched. A decision
+where the close is still missing at its last try. A broker that fills or expires
+it at the close has ended it by then. A request exactly at its time counts as unmatched. A decision
 whose orders have all ended is judged at once. The walk below goes oldest first
 and stops at a request in flight, so a working order on the close holds back
 the judging of every later decision until it leaves flight.

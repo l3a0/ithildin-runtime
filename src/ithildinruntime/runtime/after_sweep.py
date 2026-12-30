@@ -37,7 +37,7 @@ and the match goes on from its newest record. A step reads only what storage
 holds, and does nothing where the plan names another release than the pin,
 since a run's files are each written by the release the plan names.
 
-Paper and live run none of this, because their brokers handle orders on the
+Paper and live run none of this, because their brokers end orders on the
 close themselves. A backtest needs none either, since its next decision reads the
 close.
 """
@@ -342,7 +342,10 @@ def run(
     """Run one step for the environment `settings` names, and return its exit code."""
     place = settings.environment
     if place.mode is not Mode.SHADOW:
-        _say(component, f"{place.mode.value} fills at the close itself, so nothing runs")
+        _say(
+            component,
+            f"{place.mode.value}'s broker ends orders on the close itself, so nothing runs",
+        )
         return 0
     try:
         runs = what_runs(place)
