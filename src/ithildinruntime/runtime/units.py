@@ -79,12 +79,12 @@ writes, so the timers, the restart caps and the mounts have one source.
    clock's, which the hook requires, and `machine.toml`, the environment's
    values that step reads from this table. It also gets the log shipper's
    unit, which runs that script's `ship` as `HOST_USERS`' own user from boot to
-   shutdown, and journald's settings, `JOURNAL_SETTINGS`, which bound the host's
-   journal as the shipper's buffer. And it gets the reader of the VMs the
-   Auto Scaling group has ended, which runs that script's `ended` as root from
-   boot to shutdown and keeps execution's list of them. On paper alone, the
-   overnight replay's unit runs that script's `release-replay` before its
-   container.
+   shutdown, and journald's settings, `JOURNAL_SETTINGS`, which bound the
+   host's journal as the shipper's buffer and keep every line in one file. And
+   it gets the reader of the VMs the Auto Scaling group has ended, which runs
+   that script's `ended` as root from boot to shutdown and keeps execution's
+   list of them. On paper alone, the overnight replay's unit runs that script's
+   `release-replay` before its container.
    The pin check is part of `ithildin.target`, and the supervisor's and the
    forwarder's units require it, so a run starts on a checked pin and keeps it
    until the stop. CI's one machine has none of them, because its units check
@@ -230,8 +230,14 @@ HOST_USERS: Mapping[str, int] = {"shipper": 60110}
 # holds an hour, so a line leaves within an hour of passing the day's bound. The limit on
 # lines a unit writes is journald's own default, written so it cannot move unseen. The disk
 # keeps 2 GiB free for the rest of the 20 GiB root volume, which infra/modules/vm names.
+# Every line goes to one file. By default journald gives each regular user, such as the
+# shipper's, a file of its own, and a `journalctl --follow` over several files can skip a line
+# written to one it has just checked, which #979 reproduced. The shipper and the forwarder
+# both follow the journal, so a skipped line could be an alarm that never pages. docs/design.md's
+# rule on log lines says why the hourly change of file skips none.
 JOURNAL_SETTINGS: Mapping[str, str] = {
     "Storage": "persistent",
+    "SplitMode": "none",
     "SystemMaxUse": "2G",
     "SystemKeepFree": "2G",
     "SystemMaxFileSize": "128M",
@@ -1055,10 +1061,11 @@ def _ended_unit() -> str:
 
 
 def _journald() -> str:
-    """journald's settings, which bound the host's journal as the log store's buffer."""
+    """journald's settings, which bound the log store's buffer and keep it in one file."""
     lines = [
         "# Written by runtime/units.py. The host's journal is the buffer between each unit and",
-        "# the log store, and these are its bounds, as JOURNAL_SETTINGS says.",
+        "# the log store. These are its bounds, and SplitMode keeps every line in one file, as",
+        "# JOURNAL_SETTINGS says.",
         "[Journal]",
         *(f"{key}={value}" for key, value in JOURNAL_SETTINGS.items()),
     ]
