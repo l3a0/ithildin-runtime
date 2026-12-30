@@ -256,6 +256,7 @@ def test_no_module_outside_the_tool_calls_the_stores_delete() -> None:
         "runtime/ithildin/pauses.py",
         "runtime/ithildin/pins.py",
         "runtime/ithildin/switches.py",
+        "runtime/ithildin/unhalts.py",
     }
 
 

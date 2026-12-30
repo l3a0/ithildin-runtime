@@ -271,7 +271,7 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
 
 Writing commands take more friction the more they can resume trading, so they are grouped by what they do to trading.
 
-**Table:** The twenty writing commands, grouped by what they do to trading
+**Table:** The twenty-one writing commands, grouped by what they do to trading
 
 | # | Group | Command | What it does |
 | --- | --- | --- | --- |
@@ -295,6 +295,7 @@ Writing commands take more friction the more they can resume trading, so they ar
 | 18 | Hold a container's restarts | `ithildin restart on` | Turns one component's restart switch back on, which restarts nothing |
 | 19 | Open a sample | `ithildin sample open` | Opens a registered sample on paper, or with `--check` says whether it could and writes nothing |
 | 20 | Open a sample | `ithildin sample withdraw` | Closes an opening the journal never held and can hold no more |
+| 21 | Resume trading | `ithildin run unhalt` | Lifts the halt of today's run where its cause was false, so the decisions still to come trade |
 
 ##### Stop trading
 
@@ -445,7 +446,7 @@ A run that stops at step 3 or 4 moved no book. One that stops at step 5 with no 
 
 ##### Resume trading
 
-These run from the narrowest reach to the widest in the usual case: one halt, one strategy, the fired loss stop on the account's gate, then the kill switch on the whole account. A halt of all trading is account-wide, so clearing that one reaches as far as the last two.
+These run from the narrowest reach to the widest in the usual case: one halt, today's run, one strategy, the fired loss stop on the account's gate, then the kill switch on the whole account. A halt of all trading is account-wide, so clearing that one reaches as far as the last two.
 
 ###### `ithildin halt clear --account <a> <haltid> --reason <why>`
 
@@ -473,6 +474,37 @@ On an account that sets `release_needs_blob`, it first writes the release blob, 
 This doc proposes it as the confirmation after a stop that [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) asks for, and as the release of a mismatched request's halt, for [#33](https://github.com/l3a0/ithildin-runtime/issues/33).
 
 A clear brings a held cash record into the book, as the case list in design.md's `### Strategies, schedules and decisions` says, once [#333](https://github.com/l3a0/ithildin-runtime/issues/333) builds that part, which waits until a broker the platform uses books such a record. Until then a `clear` journaled after the record that passes the release test ends its hold and brings nothing in.
+
+###### `ithildin run unhalt --account <a> --reason <why> [--check]`
+
+This lifts the halt of today's run, so the decisions still to come trade today rather than from the next session. A run's halt otherwise lasts its session, even where its cause was false. On 2026-12-30 one dropped connection to S3 cost shadow its session that way, as [#984](https://github.com/l3a0/ithildin-runtime/issues/984) records.
+
+**Run it only where the cause was false or has ended.** Read the halt's reason first, with `ithildin halt explain` or `--check`. A halt over an order in doubt or a cancel not settled is right while either stands, and the command refuses then. Where the reason is not clear, leave the halt and ask the owner. Nothing lifts a halt on its own, because the platform cannot tell a false one from a real one.
+
+With `--check` it makes every check, says how many records would go and for which decisions, and changes nothing. Without it, the command takes five steps.
+
+1. It checks, and refuses, having changed nothing, where one of these holds.
+   - The run has ended, or holds a restart cap's record, since a component then went down more often than its cap allows.
+   - No decision of the run is at least five minutes ahead.
+   - The kill switch is pulled or cannot be read.
+   - The journal cannot be read, or holds an order in doubt or a cancel not settled.
+   - The supervisor still runs, or the environment has other than one VM in service, as during a deploy.
+   - A decision still ahead holds a record that neither the halt nor monitoring wrote.
+2. It stores a record of who lifted the halt, why, the halt itself and each key it is about to remove, at `runs/<deployment>/<run>/unhalts/<UTC time>.json`.
+3. It removes the results the halt wrote for each decision at least five minutes ahead, with what monitoring stored for those decisions, and then `halt.json`. The bucket keeps an old version of each. A nearer decision stays halted.
+4. It starts the supervisor on the VM and restarts the 14 workers, one instance of each at a time, because a worker remembers a result it has read.
+5. It waits for two new heartbeats of the supervisor, and ends with `run <run> trades again`. Expect about three minutes in all.
+
+**Table:** What to do where it does not end with that line
+
+| What the line says | What stands | What to do |
+| --- | --- | --- |
+| Refused, before step 2 | Everything, as it was | Fix what the line names, or leave the halt |
+| A record may still stand, or changed since it was read | The run is still halted | Run the command again, which goes on from there |
+| Nothing may be watching its orders | The halt is gone, and the supervisor or a worker may be down | Run the command again at once. Where it fails the same way, run `ithildin switch pull --account <a>` |
+| The supervisor halted the run again | A new halt, with its own reason | Read the new reason. The cause has not ended |
+
+It lifts no kill switch, loss stop, strategy halt or account halt, and names each halt that still holds. Only the owner's role may remove a run's records, so it runs under the owner's sign-in.
 
 ###### `ithildin strategy on --account <a> --strategy <s> --reason <why>`
 

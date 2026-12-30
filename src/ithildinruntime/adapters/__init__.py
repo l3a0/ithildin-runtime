@@ -31,6 +31,7 @@ from .clients import (
 from .clocks import HistoryClock, SystemTimer, WallClock
 from .folder import Faults, FolderStore
 from .host import ProcHost
+from .host_shell import HostShell, HostUnreached
 from .logs import LogEvent, LogReader, LogsUnread
 from .pipe import PipeQueue
 from .ready import CloudWatchReady
@@ -62,6 +63,8 @@ __all__ = [
     "IamAnswers",
     "LogEvent",
     "LogReader",
+    "HostShell",
+    "HostUnreached",
     "LogsUnread",
     "IamUnanswered",
     "KeyUnreadable",

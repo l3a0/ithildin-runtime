@@ -130,6 +130,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [Rule 2: two kinds of stage, declared in one place](../design.md#rule-2-two-kinds-of-stage-declared-in-one-place)
 - [Rule 7: how a run stops](../design.md#rule-7-how-a-run-stops)
 - [Rule 7: monitoring tells the owner once](../design.md#rule-7-monitoring-tells-the-owner-once)
+- [Rule 7: a person may lift a run's false halt](../design.md#rule-7-a-person-may-lift-a-runs-false-halt)
 - [Rule 9, fourth item: what is checked right before a broker call](../design.md#rule-9-fourth-item-what-is-checked-right-before-a-broker-call)
 - [Rule 9, fifth item: who takes over a dead send stage](../design.md#rule-9-fifth-item-who-takes-over-a-dead-send-stage)
 - [Rule 9: what may go out while a limit is past](../design.md#rule-9-what-may-go-out-while-a-limit-is-past)
@@ -202,4 +203,5 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [2026-12-27](../design.md#2026-12-27)
 - [2026-12-28](../design.md#2026-12-28)
 - [2026-12-29](../design.md#2026-12-29)
+- [2026-12-30](../design.md#2026-12-30)
 - [Considered and rejected](../design.md#considered-and-rejected)

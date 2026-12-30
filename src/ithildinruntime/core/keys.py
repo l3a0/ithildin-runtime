@@ -115,6 +115,8 @@ __all__ = [
     "run_cap_key",
     "run_caps_prefix",
     "run_halt_key",
+    "unhalt_key",
+    "unhalts_prefix",
     "run_part",
     "run_stop_key",
     "sim_account_key",
@@ -352,6 +354,16 @@ def drill_move_key(deployment: str, run: str) -> str:
 
 def run_stop_key(deployment: str, run: str) -> str:
     return f"{_run_prefix(deployment, run)}/stop.json"
+
+
+def unhalts_prefix(deployment: str, run: str) -> str:
+    """The folder of the records of each time a person lifted a run's halt."""
+    return f"{_run_prefix(deployment, run)}/unhalts/"
+
+
+def unhalt_key(deployment: str, run: str, at: datetime, done: bool = False) -> str:
+    """One lifting of a run's halt, by when it began, and with `done` the record that it ended."""
+    return f"{unhalts_prefix(deployment, run)}{utc_time_part(at)}{'.done' if done else ''}.json"
 
 
 def starts_prefix(deployment: str, run: str) -> str:
