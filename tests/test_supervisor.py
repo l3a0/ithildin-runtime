@@ -63,6 +63,7 @@ from ithildinruntime.core import (
     TargetPortfolio,
     TimeInForce,
     caps_key,
+    checkpoint_key,
     day_start,
     decode,
     encode,
@@ -79,6 +80,7 @@ from ithildinruntime.core import (
     read_heartbeat,
     read_plan,
     read_start,
+    release_key,
     result_key,
     run_halt_key,
     run_stop_key,
@@ -146,6 +148,7 @@ from tests.support.journals import (
     OTHER,
     USO,
     WRITER,
+    ack,
     add,
     bring_in,
     cancel,
@@ -180,7 +183,7 @@ BUT_SEND = [stage for stage in STAGES if stage != "execution/send"]
 
 
 class Timer:
-    """A timer that moves only when the supervisor waits."""
+    """A timer that moves only when the supervisor waits, or a read tried again pauses."""
 
     def __init__(self, at: datetime) -> None:
         self.at = at
@@ -195,6 +198,10 @@ class Timer:
     def after(self, seconds: float) -> object:
         raise NotImplementedError
 
+    def pause(self, seconds: float) -> None:
+        """Move the monotonic clock alone, so a store that never answers reaches a deadline."""
+        self.mono += seconds
+
 
 class World:
     def __init__(self, root: Path, at: datetime = CLOSE + STOP_AFTER_CLOSE) -> None:
@@ -206,7 +213,7 @@ class World:
         self.storage = Storage(
             self.store,
             timer=self.timer,
-            pause=lambda seconds: None,
+            pause=self.timer.pause,
             retry=Retry(timedelta(seconds=1), 0.01, 0.01),
             alerts=self.alerts,
             owner_step="nothing to do: a test",
@@ -537,14 +544,10 @@ def _unstored_firing(world: World) -> tuple[str, bytes, HaltRecord]:
     halt names it as `Storage.halt_record` does for every halt after it.
     """
     timer = Timer(world.timer.at)
-
-    def pause(seconds: float) -> None:
-        timer.mono += seconds
-
     storage = Storage(
         _RefusesTheStop(world.root),
         timer=timer,
-        pause=pause,
+        pause=timer.pause,
         retry=Retry(timedelta(seconds=1), 0.01, 0.01),
         alerts=world.alerts,
         owner_step="nothing to do: a test",
@@ -1654,6 +1657,306 @@ def test_a_journal_that_cannot_be_read_halts_the_run_on_the_first_tick(world: Wo
     outcome = world.supervisor().run(TODAY)
     assert outcome.code == EXIT_HALTED and "cannot be read, so no order in doubt" in outcome.line
     assert world.ticks == 1
+
+
+def _dropped(which: str) -> tuple[str, str]:
+    """The call and the key of one read whose failure stops the session."""
+    return {
+        "an entry": ("get", journal_entry_key(ACCOUNT, 2)),
+        "the journal's list": ("list", journal_entry_key(ACCOUNT, 1).rpartition("/")[0] + "/"),
+        "the start records": ("list", starts_prefix(DEPLOYMENT, TODAY.isoformat())),
+        "the halts that may stand in": ("list", strategy_halts_prefix(ACCOUNT, CHAN)),
+    }[which]
+
+
+@pytest.mark.parametrize(
+    "which",
+    ["an entry", "the journal's list", "the start records", "the halts that may stand in"],
+)
+def test_no_one_dropped_read_stops_the_session(world: World, which: str) -> None:
+    """#984: on 2026-12-30 one closed connection to S3 halted shadow for the day.
+
+    Each read of the key is dropped in turn, one a start, until a start makes
+    fewer reads of it than that, so no place that reads it goes untried.
+    """
+    call, key = _dropped(which)
+    world.opened()
+    world.ran()
+    world.first_start(OPEN, boot="boot-0")
+    world.timer.at = OPEN
+    reads, drop = 0, 0
+
+    def refused(made: str, at: str) -> bool:
+        nonlocal reads
+        if (made, at) != (call, key):
+            return False
+        reads += 1
+        return reads == drop
+
+    _refusing(world, refused)
+    while True:
+        reads, drop = 0, drop + 1
+        world.ticks, world.most_ticks = 0, 2
+        outcome = world.supervisor().run(TODAY)
+        assert outcome.code == EXIT_ASKED, (drop, outcome.line)
+        assert world.held() == [] and world.blob(run_halt_key(DEPLOYMENT, "2026-10-02")) is None
+        if reads < drop:
+            break
+    assert drop > 1
+
+
+def test_a_dropped_list_of_the_start_records_keeps_an_earlier_orders_bound(world: World) -> None:
+    """#984: the bound execution's start has to look an order up survives one closed connection."""
+    _left(world)
+    world.first_start(OPEN)
+    prefix = starts_prefix(DEPLOYMENT, TODAY.isoformat())
+    starts = world.root / prefix
+    dropped: list[str] = []
+
+    def refused(call: str, key: str) -> bool:
+        # The first list once this start is recorded beside the other is the bound's.
+        if call != "list" or key != prefix or len(list(starts.rglob("*.json"))) < 2 or dropped:
+            return False
+        dropped.append(key)
+        return True
+
+    _refusing(world, refused)
+    world.timer.at = OPEN
+    world.most_ticks = 1
+    outcome = world.supervisor().run(TODAY)
+    assert dropped and outcome.code == EXIT_ASKED, outcome.line
+
+
+def test_a_deadline_that_passes_while_the_journal_is_read_halts_on_that_tick(
+    world: World,
+) -> None:
+    """A read tried again takes up to the retries' deadline, so the clock is read after it."""
+    world.opened()
+    world.ran()
+    held = _doubtful(world, DECIDED[TODAY])
+    deadline = _deadline(DECIDED[TODAY])
+    journal = journal_entry_key(ACCOUNT, 1).rpartition("/")[0] + "/"
+
+    def refused(call: str, key: str) -> bool:
+        # The release file is written just before the watch, whose first list this is.
+        if (call, key) == ("list", journal) and (world.root / "local" / "release").exists():
+            world.timer.at = deadline + timedelta(seconds=1)
+        return False
+
+    _refusing(world, refused)
+    world.timer.at = deadline
+    world.most_ticks = 1
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_HALTED and held in outcome.line, outcome.line
+
+
+@pytest.mark.parametrize("dropped", [True, False])
+def test_an_order_answered_while_the_journal_is_read_halts_nothing(
+    world: World, dropped: bool
+) -> None:
+    """The answer lands after the view's list and before the deadline, and the view ends past it."""
+    world.opened()
+    world.ran()
+    held = _doubtful(world, DECIDED[TODAY])
+    deadline = _deadline(DECIDED[TODAY])
+    first = journal_entry_key(ACCOUNT, 1)
+    done: list[str] = []
+
+    def refused(call: str, key: str) -> bool:
+        watching = (world.root / "local" / "release").exists()
+        if (call, key) != ("get", first) or not watching or done:
+            return False
+        done.append(key)
+        answer = ack(held, "b1")
+        world.journal.record(world.journal.view(), answer, deadline - timedelta(seconds=1))
+        world.timer.at = deadline + timedelta(seconds=2)
+        return dropped
+
+    _refusing(world, refused)
+    world.timer.at = deadline - timedelta(seconds=5)
+    world.most_ticks = 3
+    outcome = world.supervisor().run(TODAY)
+    assert done and outcome.code == EXIT_ASKED, outcome.line
+
+
+@pytest.mark.parametrize("state", ["InDoubt", "CancelSent"])
+def test_a_second_look_that_cannot_read_leaves_the_order_the_first_one_found(
+    world: World, state: str, monkeypatch
+) -> None:
+    """The halt and its page name the order, whatever the store does after it was found."""
+    world.opened()
+    world.ran()
+    held = _doubtful(world, DECIDED[TODAY], state)
+    looks: list[int] = []
+    overdue = Supervisor._overdue
+
+    def noted(self, journal, plan, settles_until):
+        looks.append(1)
+        return overdue(self, journal, plan, settles_until)
+
+    monkeypatch.setattr(Supervisor, "_overdue", noted)
+    folder = journal_entry_key(ACCOUNT, 1).rpartition("/")[0] + "/"
+    _refusing(world, lambda call, key: len(looks) > 1 and call == "list" and key == folder)
+    world.timer.at = _deadline(DECIDED[TODAY]) + timedelta(minutes=30)
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_HALTED and held in outcome.line and len(looks) == 2
+    assert any(held in reason for reason in world.alarms())
+
+
+def test_a_journal_that_cannot_be_read_is_not_looked_at_twice(world: World, monkeypatch) -> None:
+    """A second look would double how long a dead store holds the halt back."""
+    world.opened()
+    world.ran()
+    looks: list[int] = []
+
+    def unread(self, journal, plan, settles_until):
+        looks.append(1)
+        raise StoreUnavailable("journal", "no answer")
+
+    monkeypatch.setattr(Supervisor, "_overdue", unread)
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_HALTED and "cannot be read" in outcome.line
+    assert len(looks) == 1
+
+
+def test_a_dropped_confirmation_does_not_end_the_check_for_an_unclean_stop(world: World) -> None:
+    """The hold reads the book, which halts on an `outside_fill` whose confirmation is unread."""
+    world.opened()
+    bring_in(world.journal, fill("x::1", "x-1", 1, "45"))
+    world.ran(stopped=False)
+    world.results()
+    dropped: list[str] = []
+
+    def refused(call: str, key: str) -> bool:
+        if call != "get" or "/releases/" not in key or dropped:
+            return False
+        dropped.append(key)
+        return True
+
+    _refusing(world, refused)
+    outcome = world.supervisor().run(TODAY)
+    assert dropped and outcome.code == EXIT_STOPPED, outcome.line
+    assert world.held() != []
+
+
+def test_each_tick_tries_a_dropped_read_again_whatever_an_earlier_tick_met(world: World) -> None:
+    """The deadline of one tick's reads does not run on into the next tick's."""
+    world.opened()
+    world.ran()
+    journal = journal_entry_key(ACCOUNT, 1).rpartition("/")[0] + "/"
+    dropped: set[int] = set()
+
+    def refused(call: str, key: str) -> bool:
+        watching = (world.root / "local" / "release").exists()
+        if (call, key) != ("list", journal) or not watching or world.ticks in dropped:
+            return False
+        dropped.add(world.ticks)
+        return True
+
+    world.store = Refusing(world.root, refused)
+    # The test's clock moves on a tick alone, so a tick outlasts the deadline and a try takes none.
+    assert TICK > 1
+    world.storage = Storage(
+        world.store,
+        timer=world.timer,
+        pause=lambda seconds: None,
+        retry=Retry(timedelta(seconds=1), 0.01, 0.01),
+        alerts=world.alerts,
+        owner_step="nothing to do: a test",
+    )
+    world.timer.at = OPEN
+    world.most_ticks = 3
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_ASKED, outcome.line
+    assert dropped == {0, 1, 2}
+
+
+def test_a_dropped_read_pages_no_halt_as_unread(world: World) -> None:
+    """#984: the page that names each standing halt reads the halts and the journal's clears."""
+    world.opened()
+    world.ran()
+    world.results()
+    world.put(strategy_halt_key(ACCOUNT, CHAN, "supervisor", "retired", DECIDED[TODAY], 1), b"{}")
+    journal = journal_entry_key(ACCOUNT, 1).rpartition("/")[0] + "/"
+    watched = {strategy_halts_prefix(ACCOUNT, CHAN), journal, journal_entry_key(ACCOUNT, 1)}
+    reads, drop = 0, 0
+
+    def refused(call: str, key: str) -> bool:
+        nonlocal reads
+        if key not in watched:
+            return False
+        reads += 1
+        return reads == drop
+
+    _refusing(world, refused)
+    while True:
+        reads, drop = 0, drop + 1
+        world.lines.truncate(0)
+        world.lines.seek(0)
+        world.ticks, world.most_ticks = 0, 1
+        world.supervisor().run(TODAY)
+        (page,) = [one for one in world.alarms() if "is still held by a halt" in one]
+        assert "could not be read" not in page, (drop, page)
+        if reads < drop:
+            break
+    assert drop > 3
+
+
+def test_the_watchs_journal_waits_on_its_entries_and_lists_alone(world: World, capsys) -> None:
+    """A blob the journal is read without, such as an owner's release, delays no check."""
+    calls: list[str] = []
+
+    def refused(call: str, key: str) -> bool:
+        calls.append(key)
+        return True
+
+    _refusing(world, refused)
+    made = world.supervisor()
+    entry = journal_entry_key(ACCOUNT, 1)
+    for key, once in (
+        (release_key(ACCOUNT, "0" * 64), True),
+        (caps_key(ACCOUNT), True),
+        (checkpoint_key(ACCOUNT, 1000), True),
+        (entry, False),
+    ):
+        calls.clear()
+        with pytest.raises(StoreUnavailable):
+            made._journal_reads().get(key)
+        assert (len(calls) == 1) is once, key
+    # A slow look names its first refused read, so a stale heartbeat has its cause in the journal.
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line.startswith("ithildin-supervisor: ") and entry in line
+
+
+def test_the_watch_itself_waits_on_its_entries_alone(world: World, capsys, monkeypatch) -> None:
+    """The journal `run` watches with, rather than one the test asks the supervisor for."""
+    world.opened()
+    world.ran()
+    watching: list[object] = []
+    calls: list[str] = []
+    late = Supervisor._late
+
+    def noted(self, journal, plan, until):
+        watching.append(journal._store)
+        return late(self, journal, plan, until)
+
+    def refused(call: str, key: str) -> bool:
+        calls.append(key)
+        return bool(watching) and key in (caps_key(ACCOUNT), missing)
+
+    missing = journal_entry_key(ACCOUNT, 10**6)
+    _refusing(world, refused)
+    monkeypatch.setattr(Supervisor, "_late", noted)
+    world.timer.at, world.most_ticks = OPEN, 1
+    world.supervisor().run(TODAY)
+    capsys.readouterr()
+    for key, once in ((caps_key(ACCOUNT), True), (missing, False)):
+        calls.clear()
+        with pytest.raises(StoreUnavailable):
+            watching[0].get(key)
+        assert (calls.count(key) == 1) is once, key
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line.startswith("ithildin-supervisor: ") and missing in line
 
 
 # The hold after an unclean stop
@@ -3411,21 +3714,18 @@ def test_halts_that_cannot_be_listed_are_named_and_halt_the_run(world: World) ->
 def test_a_stall_after_halts_that_could_not_be_read_says_they_stay_while_a_halt_is_there(
     world: World,
 ) -> None:
-    """The start's read of a strategy's halts fails once, and the watch's reads answer, so the
-    run stalls rather than halts, and the stall alarm makes no promise for that strategy."""
+    """The start's read of a strategy's halts fails past its tries, and the watch's reads answer,
+    so the run stalls rather than halts, and the stall alarm makes no promise for that strategy."""
     world.opened()
     world.ran()
     world.results(stages=BUT_SEND)
     world.timer.at = CLOSE
     folder = strategy_halts_prefix(ACCOUNT, CHAN)
-    lists = 0
 
     def refused(call: str, key: str) -> bool:
-        nonlocal lists
-        if call == "list" and key == folder:
-            lists += 1
-            return lists == 1
-        return False
+        # The release file is written once the start's reads are over, just before the watch.
+        started = (world.root / "local" / "release").exists()
+        return (call, key) == ("list", folder) and not started
 
     _refusing(world, refused)
     outcome = world.supervisor().run(TODAY)

@@ -1929,7 +1929,9 @@ def test_a_stale_supervisor_reason_says_what_to_run_for_a_hung_unit_and_a_stoppe
         "run's halt could not be stored, kill nothing and follow that alarm. Otherwise, where "
         "the unit shows active, a start of it does nothing, so kill its container with `sudo "
         "docker kill --signal KILL ithildin-supervisor`, which its unit restarts, pulling the "
-        "kill switch first where the journal says a heartbeat was not written. Pull it where "
+        "kill switch first where the journal says a heartbeat was not written. Where its newest "
+        "line says a read is tried again, or that the supervisor halts the run, wait until 90 "
+        "seconds after that line before the kill. Pull the switch where "
         "`ithildin status` shows no heartbeat newer than the kill within 2 minutes, since this "
         "page may not come again. Where the unit shows failed, inactive or still stopping, pull "
         "the kill switch, and start it again only "
@@ -2011,6 +2013,10 @@ def test_the_hung_supervisor_section_puts_each_command_under_its_own_state() -> 
         "an active unit does nothing. Where this run's journal says a heartbeat was not "
         "written, pull the kill switch under `supervisor-stale` first, because the "
         "restart may meet the same fault and end on an exit that stores no halt. The "
+        "supervisor may still be at work where the journal's newest line says that S3 did not "
+        "answer a read, `so it is tried again`, or is the alarm that the supervisor halts the "
+        "run, which comes before the halt is stored. Then wait once, until 90 seconds after "
+        "that line, and read steps 1 and 2 again before the kill. The "
         f"unit's process ends on the kill, and the unit restarts the supervisor {delay} "
         "seconds later. ```bash sudo docker kill --signal KILL ithildin-supervisor ``` "
         f"The restart spends one of the supervisor's {cap} restarts. The restart cap "
@@ -2062,6 +2068,13 @@ def test_the_hung_supervisor_section_puts_each_command_under_its_own_state() -> 
         " the unit and start it. The start brings the watch back and clears no halt. "
         "```bash sudo systemctl reset-failed ithildin-supervisor.service sudo systemctl "
         "start ithildin-supervisor.service ```"
+        " Where the supervisor ended because it halted the run, and that halt's cause "
+        "was false, lift the halt in place of that start. Clear `supervisor-stale` "
+        "first, because [`ithildin run unhalt`](#ithildin-run-unhalt---account-a---"
+        "reason-why---check) refuses while the switch is pulled. This clear waits for "
+        "the cancels and the sends named above, but not for a fresh heartbeat. The "
+        "run's halt still stops every new order, and the command lifts it only once the "
+        "supervisor has stored two heartbeats."
     )
     assert " ".join(section.split()) == said
     # The joined text drops indentation, so pin the exit notes inside the list's third item.
@@ -2086,6 +2099,31 @@ def test_no_supervisor_heartbeat_pages_once_and_none_after_the_runs_stop(
     world.timer.move(120)
     assert other.tick() == []
     assert len(world.channel.alarms) == 1
+
+
+def test_a_halt_a_person_lifted_leaves_the_supervisor_watched(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`ithildin run unhalt` removes `halt.json`, and a watch that saw it goes on watching."""
+    halt = run_halt_key(DEPLOYMENT, RUN)
+    world.store.create(halt, b"{}", sha256_of(b"{}"))
+    made, _ = watch(world)
+    made.tick()
+    world.timer.move(120)
+    assert made.tick() == []
+    # One dropped read of a halt that stands says nothing of it, so it pages nothing.
+    real = world.store.head
+    with monkeypatch.context() as patch:
+
+        def head(key: str):
+            if key == halt:
+                raise StoreUnavailable(key, "no answer")
+            return real(key)
+
+        patch.setattr(world.store, "head", head)
+        assert made.tick() == []
+    world.store.delete_if_match(halt, world.store.head(halt).etag)
+    assert made.tick() == [Paged.SENT]
 
 
 def test_a_clock_past_its_bound_pages_a_fault_and_a_quarter_of_it_a_warning(world: World) -> None:

@@ -128,6 +128,14 @@ def test_a_percent_sign_in_a_value_is_read_back_as_written(tmp_path: Path, no_me
     assert (frozen.access_key, frozen.secret_key) == ("%KEY", "%(SECRET")
 
 
+def test_the_client_that_runs_a_script_on_the_vm_sends_once() -> None:
+    groups, ssm = AwsClients("us-east-1").host()
+    assert groups.meta.service_model.service_name == "autoscaling"
+    # A script sent again after a lost answer would run twice.
+    assert ssm.meta.service_model.service_name == "ssm"
+    assert ssm.meta.config.retries["total_max_attempts"] == 1
+
+
 def test_the_session_ready_report_waits_briefly_and_sends_once() -> None:
     from datetime import timedelta
 
