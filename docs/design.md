@@ -629,6 +629,41 @@ silently. The process holding the halt keeps each such capture and stores
 it once S3 answers, and a capture is journaled as lost only once no process
 still holds it.
 
+The supervisor also tries again a read that S3 does not answer, where one failure would
+outlast the outage. A read through `core.Storage`, such as a result or a start record's
+blob, already has 20 seconds of its own. These reads are tried again as well.
+
+1. The journal's list and entries, in the check for an unclean stop, in each tick's
+   check of orders in doubt, and in the page that names each halt still standing.
+2. The list of the run's start records.
+3. The lists of each strategy's halts, one of which may stand in for the run's own.
+4. The records of the account's samples, which are compared with the journal once a run.
+
+A failure of the first three can halt the run, hold the strategies, end the supervisor
+or page a halt that was cleared, and none of those is taken back once the store answers.
+The other reads of the outcome match and the retiring check are tried once, because a
+later tick makes them again. So is the kill switch's, which only words a halt already
+decided. On each tick a confirmation, a release and the caps are tried once too, since
+one that cannot be read leaves its entry held, and so is a checkpoint, whose entries are
+read instead. The check for an unclean stop tries all of those again, because it halts on
+a confirmation it cannot read.
+
+One check of the journal has one deadline of 20 seconds, counted from its first refused
+read, so a store that drops many reads and answers each in time still halts the run. A read
+first refused past that deadline gets no second try. The clock is read after the journal,
+and an order found past its deadline is looked at once more before the halt, because its
+answer may have been journaled during the read. A check that could not read the journal is
+not made again, and where the second look cannot read it, the halt names what the first found.
+The price is that a real outage halts the run about 20 seconds later. A try S3 leaves
+hanging ends at the client's own timeout of 60 seconds, so the tries can take up to
+about 80 seconds, and a first try that hangs gets no second. The second look can wait as long
+again, and so can each other read a start tries again before its first check of orders in
+doubt. The supervisor stores no
+heartbeat meanwhile, and prints one line naming the refused read as the fault starts. A
+blob that is missing, or that does not decode, is an answer, so it halts at once.
+[#984](https://github.com/l3a0/ithildin-runtime/issues/984) holds the session one closed
+connection cost.
+
 A capture is never dropped without a record when the process holding it dies, whether or not its worker fails. A halt over it outlives that process, even one that died before S3 stored the halt's blob, and refuses a `clear` until each capture the process held is stored with its own bytes at one of the keys it tried, or is journaled as lost, by the supervisor or by the step a person takes that [#11](https://github.com/l3a0/ithildin-runtime/issues/11) names. A key S3 will not read counts as neither. The guarantee covers every capture the process held, whether a planned decision took it or not, such as the send stage's broker read, a takeover's order list and the order list that maps an order in doubt, and every capture within one decision, including one the process never tried to write. [#79](https://github.com/l3a0/ithildin-runtime/issues/79) holds how a process keeps each capture and how its halt names it. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds how the supervisor learns that such a process died, which keys it tried, and how a person ends a halt whose captures cannot be read or worked out, by journaling the loss.
 
 ### Rule 2: two kinds of stage, declared in one place

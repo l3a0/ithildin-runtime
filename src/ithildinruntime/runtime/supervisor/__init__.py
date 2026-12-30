@@ -38,7 +38,9 @@ One start runs in this order.
 6. It writes the local release file, naming the plan's release, the run and
    this boot.
 7. On each tick, outside a backtest, it checks the deadline of each order in
-   doubt, as `deadline` says, and halts the run past it. One an earlier session
+   doubt, as `deadline` says, and halts the run past it. A journal it cannot read
+   halts the run too, once `Storage.patient` has tried its reads again for as long
+   as `core.Storage` tries one of its own. One an earlier session
    left halts only once `START_SETTLE_LIMIT` has passed since the run's earliest
    start record and it is still unsettled, so execution's start has had that
    long to look it up. It then stores its
@@ -125,6 +127,7 @@ from ithildinruntime.core import (
     Mode,
     OrderRecord,
     OrderState,
+    Patient,
     Plan,
     RegistrationFiles,
     ReleaseTest,
@@ -146,6 +149,7 @@ from ithildinruntime.core import (
     heartbeat_key,
     is_halt_firing,
     is_retired_firing,
+    journal_prefix,
     load_sessions,
     ping_entry_key,
     ping_times,
@@ -190,6 +194,7 @@ from .alarms import (
     STOP_ASKED_BEFORE_HALT,
     raiser,
     run_again_for_the_plans,
+    say,
 )
 from .deadline import (
     IN_FLIGHT_AFTER_CLOSE,
@@ -434,7 +439,9 @@ class Supervisor:
             try:
                 found = hold_after_unclean_stops(
                     storage=self._storage,
-                    journal=Journal(self._store, self._account, secrets.token_hex(16)),
+                    # Its reading of the book halts on a confirmation it could not read, so every
+                    # blob is tried again here. The first check of orders in doubt waits for it.
+                    journal=Journal(self._patient(), self._account, secrets.token_hex(16)),
                     mode=self._mode,
                     deployment=self._deployment,
                     account=self._account,
@@ -539,14 +546,14 @@ class Supervisor:
         for strategy in sorted(s.name for s in self._table.strategies):
             prefix = strategy_halts_prefix(self._account, strategy)
             try:
-                keys = self._store.list(prefix, None)
+                keys = self._patient().list(prefix, None)
             except StoreError as error:
                 held.append(f"{strategy} (whose halts could not be read: {_said(error)})")
                 continue
             if not keys:
                 continue
             if test is None:
-                clears = clears_of(Journal(self._store, self._account))
+                clears = clears_of(Journal(self._journal_reads(), self._account))
                 test = ReleaseTest(self._storage.find_blob, self._account, clears)
                 unknown = clears is None
             found = test.standing(keys, prefix)
@@ -605,7 +612,7 @@ class Supervisor:
         counts: dict[str, int] = {}
         unplanned: set[str] = set()
         instances: set[str] = set()
-        for key in self._store.list(prefix, None):
+        for key in self._patient().list(prefix, None):
             boot, _, name = key.removeprefix(prefix).partition("/")
             counts[boot] = max(counts.get(boot, 0), int(name.removesuffix(".json")))
             if boot == self._boot:
@@ -747,7 +754,8 @@ class Supervisor:
         first_open = dict.fromkeys(stages, 0)
         marks = Marks(self._storage, self._store, self._account, self._deployment, plan.run)
         unrecorded = list(plan.pings)
-        journal = Journal(self._store, self._account)
+        reads = self._journal_reads()
+        journal = Journal(reads, self._account)
         # Until when an earlier session's unsettled order waits for execution's start, or `None`.
         settles_until: datetime | None = None
         if self._trading:
@@ -766,7 +774,8 @@ class Supervisor:
         while True:
             now = self._timer.now()
             if self._trading:
-                late = self._late(journal, now, plan, settles_until)
+                reads.renew()
+                late = self._late(journal, plan, settles_until)
                 if late:
                     return self._halt_run(plan, stages, decisions, late)
                 # After the check of orders in doubt, so a slow or failing beat delays no halt.
@@ -1060,49 +1069,78 @@ class Supervisor:
             missing += [(stage, at) for at in decisions[n:]]
         return missing
 
-    def _late(
-        self, journal: Journal, now: datetime, plan: Plan, settles_until: datetime | None
-    ) -> list[str]:
+    def _patient(self, folder: str | None = None) -> Patient:
+        """The store for reads outside `storage` that one refusal must not decide.
+
+        One that fails halts the run, holds the strategies, ends this process for
+        the session or pages that a strategy is held. Each call is one look, with
+        a deadline of its own.
+        """
+        return self._storage.patient(folder, say)
+
+    def _journal_reads(self) -> Patient:
+        """The store the watch's `Journal` reads with, which retries its lists and entries alone.
+
+        A confirmation, a release or the caps that cannot be read leaves its entry
+        held, and a checkpoint that cannot be read gives way to its entries, so
+        waiting on one of those would only delay the check of orders in doubt.
+        """
+        return self._patient(journal_prefix(self._account))
+
+    def _late(self, journal: Journal, plan: Plan, settles_until: datetime | None) -> list[str]:
         """Each order in doubt or unsettled cancel past its deadline, or why none is ruled out.
 
-        One planned before the run's day, which an earlier session left, is
-        left out while `now` is at or before `settles_until`, the time
-        execution's start has to look it up, and judged by its deadline after.
+        The clock is read after the view, so an answer journaled while the view was
+        read is missing from it. So where the first look finds one late, one more look
+        settles it. A look that cannot read the journal gets no second, and a second
+        that cannot leaves what the first one found, so the halt names its orders.
         """
+        late: list[str] = []
         try:
-            view = journal.view()
-            # Read inside the check, so a day the session table cannot place halts as a journal
-            # that cannot be read does.
-            waiting = settles_until is not None and now <= settles_until
-            starts = day_start(date.fromisoformat(plan.run), self._sessions) if waiting else None
-
-            def earlier(at: datetime) -> bool:
-                return starts is not None and at < starts
-
-            doubtful = [
-                (order, at)
-                for order in view.live.values()
-                if order.state in DOUBTFUL or order.state is OrderState.CANCEL_SENT
-                if not earlier(at := view.planned_at(order.decision))
-            ]
-            partners = {
-                order.intent.client_order_id: _partners(view, order)
-                for order, _ in doubtful
-                if order.state is OrderState.CANCEL_SENT
-            }
-            site = partial(site_step, self._mode)
-            closing = {name for name, order in view.live.items() if order.decision in view.closes}
-            late = past_deadline(
-                doubtful, now, self._sessions, partners, self._switched, site, closing
-            )
-            rows = [row for row in view.pending_rows if not earlier(row.decision_at)]
-            return late + rows_past_deadline(rows, now, self._sessions, self._switched, site)
+            late = self._overdue(journal, plan, settles_until)
+            return self._overdue(journal, plan, settles_until) if late else []
         except Exception as error:
             # Whatever fails, no order in doubt can be ruled out, so the run halts.
-            return [
+            return late or [
                 "the journal or an order's deadline cannot be read, so no order in doubt can be "
                 f"ruled out: {_said(error)}"
             ]
+
+    def _overdue(self, journal: Journal, plan: Plan, settles_until: datetime | None) -> list[str]:
+        """What one look at the journal finds past its deadline.
+
+        An order planned before the run's day, which an earlier session left, is
+        left out while `now` is at or before `settles_until`, the time
+        execution's start has to look it up, and judged by its deadline after.
+        """
+        view = journal.view()
+        # After the view, whose reads may have been tried again for a while, so a deadline
+        # that passed meanwhile counts on this tick.
+        now = self._timer.now()
+        # Read inside the check, so a day the session table cannot place halts as a journal
+        # that cannot be read does.
+        waiting = settles_until is not None and now <= settles_until
+        starts = day_start(date.fromisoformat(plan.run), self._sessions) if waiting else None
+
+        def earlier(at: datetime) -> bool:
+            return starts is not None and at < starts
+
+        doubtful = [
+            (order, at)
+            for order in view.live.values()
+            if order.state in DOUBTFUL or order.state is OrderState.CANCEL_SENT
+            if not earlier(at := view.planned_at(order.decision))
+        ]
+        partners = {
+            order.intent.client_order_id: _partners(view, order)
+            for order, _ in doubtful
+            if order.state is OrderState.CANCEL_SENT
+        }
+        site = partial(site_step, self._mode)
+        closing = {name for name, order in view.live.items() if order.decision in view.closes}
+        late = past_deadline(doubtful, now, self._sessions, partners, self._switched, site, closing)
+        rows = [row for row in view.pending_rows if not earlier(row.decision_at)]
+        return late + rows_past_deadline(rows, now, self._sessions, self._switched, site)
 
     def _settles_until(self, run: str) -> datetime | None:
         """When an earlier session's unsettled order stops waiting for execution's start.
@@ -1116,7 +1154,8 @@ class Supervisor:
         prefix = starts_prefix(self._deployment, run)
         try:
             starts = [
-                read_start(self._storage.read_blob(key)) for key in self._store.list(prefix, None)
+                read_start(self._storage.read_blob(key))
+                for key in self._patient().list(prefix, None)
             ]
         except Exception as error:
             # The halt that follows names the order, and this line says why it did not wait.
@@ -1345,7 +1384,7 @@ class Supervisor:
         mark = f"{HOLD_COMPONENT}-{RUN_HALT_CAUSE}-"
         for strategy in sorted(s.name for s in self._table.strategies):
             prefix = strategy_halts_prefix(self._account, strategy)
-            for key in sorted(self._store.list(prefix, None)):
+            for key in sorted(self._patient().list(prefix, None)):
                 if not key.removeprefix(prefix).startswith(mark):
                     continue
                 blob = self._storage.find_blob(key)

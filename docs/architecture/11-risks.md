@@ -127,6 +127,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 
 - [Design for 10x, plan the rewrite before 100x, build at 1x](../design.md#design-for-10x-plan-the-rewrite-before-100x-build-at-1x)
 - [One runtime](../design.md#one-runtime)
+- [Rule 1: a write S3 refuses or does not answer](../design.md#rule-1-a-write-s3-refuses-or-does-not-answer)
 - [Rule 2: two kinds of stage, declared in one place](../design.md#rule-2-two-kinds-of-stage-declared-in-one-place)
 - [Rule 7: how a run stops](../design.md#rule-7-how-a-run-stops)
 - [Rule 7: monitoring tells the owner once](../design.md#rule-7-monitoring-tells-the-owner-once)

@@ -11,6 +11,8 @@ unrecorded, are two kinds, so a pager never holds the outcome as a repeat.
 
 from __future__ import annotations
 
+import sys
+
 from ithildinruntime.core import EXPLAIN, STATUS, Alarm, Clears, Kind, Mode, pull_step
 from ithildinruntime.core.broker_step import (
     BUT_A_CLOSES,
@@ -52,7 +54,14 @@ __all__ = [
     "UNCLEAN_HOLD",
     "raised",
     "raiser",
+    "say",
 ]
+
+
+def say(line: str) -> None:
+    """Write `line` to the supervisor's journal, which pages nobody."""
+    print(f"ithildin-supervisor: {line}", file=sys.stderr)
+
 
 _SUPERVISOR = "Alarms of the supervisor and the commands"
 _OPERATIONS = "Alarms on operations"
