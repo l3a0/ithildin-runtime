@@ -6,6 +6,7 @@
         [--since "<YYYY-MM-DD HH:MM>"]
     uv run --locked --extra ithildin ithildin dashboard [--port <p>]
     uv run --locked --extra ithildin ithildin halt clear --account <a> <haltid> --reason <why>
+    uv run --locked --extra ithildin ithildin run unhalt --account <a> --reason <why> [--check]
     uv run --locked --extra ithildin ithildin stop clear --account <a> --fired <entry> \
         --reason <why>
     uv run --locked --extra ithildin ithildin switch pull --account <a> [--name <n>] \
@@ -49,9 +50,10 @@ the account's role under its own `restarts.policy`, the opening of a shadow or p
 account in `accounts.py`, a drill's
 record in `drills.py`, the pause on promotion to paper in `pauses.py`, the move of
 an environment's pin and the lift of a block in `pins.py`, the choice of the
-image's strategies or a bundle's in `bundles.py`, and the opening of a
+image's strategies or a bundle's in `bundles.py`, the opening of a
 registered sample on paper in `samples.py`, with the repository that approves a bundle's in
-`approving.py`. The commands #356 adds join it here. The two stops in
+`approving.py`, and the lifting of a run's false halt in `unhalts.py`. The commands #356 adds
+join it here. The two stops in
 `switches.py` write their blob before anything else but the opening of the
 account's session, which asks STS to assume the account's role once, so a stop
 waits on no caller lookup, GitHub or the journal.
@@ -72,6 +74,10 @@ waits on no caller lookup, GitHub or the journal.
    under `_read_policy`, which allows only getting and listing and denies every
    other action, because its page stays open for hours. It also refuses the
    keys that `RefuseTheBrokersPages` in the bootstrap module's `roles.tf` names.
+   `ithildin run unhalt` opens a second session under `unhalts.policy`, which may
+   run a script on the environment's own VM, because a unit is started nowhere
+   else. No other command opens it. Root on paper's VM can reach the broker key, so
+   the guarantee above does not cover this session.
    `ithildin alarm explain` assumes it under `alarms.policy`, which allows only
    reading the account's host log group and denies every other action.
    The profile itself stays the
@@ -117,6 +123,7 @@ from typing import Any, NoReturn, TextIO
 from ithildinruntime.adapters import (
     AwsClients,
     CannotNarrow,
+    HostShell,
     LogsUnread,
     NoLogin,
     NoProfile,
@@ -158,6 +165,9 @@ from .switches import (
     switch_pull,
     unopened,
 )
+from .unhalts import Host, run_unhalt
+from .unhalts import group as _vm_group
+from .unhalts import policy as _host_policy
 
 __all__ = [
     "DONE",
@@ -225,6 +235,11 @@ def _parser() -> argparse.ArgumentParser:
     clear.add_argument("--account", required=True)
     clear.add_argument("--reason", required=True)
     clear.add_argument("haltid")
+    runs = groups.add_parser("run").add_subparsers(dest="command", required=True)
+    unhalt = runs.add_parser("unhalt", allow_abbrev=False)
+    unhalt.add_argument("--account", required=True)
+    unhalt.add_argument("--reason", required=True)
+    unhalt.add_argument("--check", action="store_true")
     stop = groups.add_parser("stop").add_subparsers(dest="command", required=True)
     cleared = stop.add_parser("clear", allow_abbrev=False)
     cleared.add_argument("--account", required=True)
@@ -432,6 +447,12 @@ def _parameters(place: Account) -> Any:
     return _session(place, _restart_policy(place)).parameters()
 
 
+def _hosts(place: Account) -> Host:
+    """What `ithildin run unhalt` starts units with: a shell on the environment's VM alone."""
+    clients = _session(place, _host_policy(place))
+    return HostShell(*clients.host(), _vm_group(place))
+
+
 def _loggers(place: Account) -> Lines:
     """What `ithildin alarm explain` reads with: the account's host log group, and nothing more."""
     return _session(place, _logs_policy(place)).logs(_alarm_group(place))
@@ -511,6 +532,7 @@ def main(
     readers: Callable[[Account], Tools] = _readers,
     loggers: Callable[[Account], Lines] = _loggers,
     parameters: Callable[[Account], Any] = _parameters,
+    hosts: Callable[[Account], Host] = _hosts,
     approver: Callable[[], Approving] = approving,
     serving: Callable[[Board, int, Callable[[str], None]], None] = serve,
     ask: Callable[[str], str] = _ask,
@@ -664,6 +686,8 @@ def main(
         match given.group, given.command:
             case "halt", _:
                 halt_clear(made, place, given.haltid, reason, say)
+            case "run", _:
+                run_unhalt(made, lambda: hosts(place), place, reason, given.check, say)
             case "stop", _:
                 stop_clear(made, place, given.fired, reason, say)
             case "switch", "pull":

@@ -107,6 +107,7 @@ from functools import partial
 from pathlib import Path
 
 from ithildinruntime.core import (
+    HALTED_RESULT,
     HEARTBEAT_FORMAT,
     LAUNCH_REFRESH,
     LAUNCH_UNPLANNED,
@@ -1219,10 +1220,13 @@ class Supervisor:
                 f"{self._deployment}: the supervisor halts {plan.run}, and the run ends with no "
                 f"stop: {'; '.join(doubts)}. Settle at the broker each order this names that its "
                 "site shows, and confirm the account's positions there. Once the halt is stored, "
-                "the next session's start holds every strategy. Execution's start in the next "
+                "the next session's start holds every strategy, unless `ithildin run unhalt` lifts "
+                "it and the run then stops. Execution's start in the next "
                 "trading session looks each order up, and gives up one the broker never showed. "
                 "Where that settles it, `ithildin halt clear` resumes each strategy, for an order "
-                "given up only after the step the page of an order given up as lost names. "
+                "given up only after the step the page of an order given up as lost names. Where "
+                "the cause was false and no order is in doubt, `ithildin run unhalt` resumes "
+                "today's run. "
                 f"{who(self._mode)}",
             )
         record = RunHalt(
@@ -1239,7 +1243,7 @@ class Supervisor:
             stored = self._halt_in_place(plan, key, record, error)
             if stored is not None:
                 return stored
-        halt = Halt(f"the supervisor halted the run: {reason}")
+        halt = Halt(f"{HALTED_RESULT}{reason}")
         for at in decisions:
             for stage in stages:
                 key = result_key(self._deployment, plan.run, at, stage)
