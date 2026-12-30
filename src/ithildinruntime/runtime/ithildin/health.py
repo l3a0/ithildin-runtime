@@ -235,8 +235,7 @@ def _strategies(read: _Reader, account: Account, view: View | None, now: datetim
     is true where nothing the account runs or holds has the name.
     """
     known = _known_strategies(read, account, view, now, _RUN_WINDOW)
-    # The pin's own line says a pin that is missing or names nothing, so only a bundle is said.
-    _say_unknown(read, [one for one in known.unread if one.bundle is not None])
+    _say_unknown(read, known.unread)
     shown = []
     for one in known.strategies:
         found = _off_switch(read, account, one.name)
@@ -788,7 +787,8 @@ def _needs(shown: Mapping[str, Any]) -> list[Json]:
         if s["idle"]:
             what = (
                 f"An off switch stands under {s['strategy']}, which nothing the account runs or "
-                "holds is named, so it stops nothing"
+                "holds is named, so it stops nothing. `ithildin status` gives the command that "
+                "removes it"
             )
             warn.append(_need(what, status))
         elif s["state"] == "off":

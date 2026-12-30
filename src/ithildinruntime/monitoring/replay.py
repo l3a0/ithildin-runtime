@@ -121,7 +121,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from enum import StrEnum
@@ -396,6 +396,7 @@ class _Reads:
     store: BlobStore | None
     account: str | None
     replayer: Replayer | None
+    ran: Mapping[datetime, tuple[str, ...]]
 
 
 class ReplayStage:
@@ -403,9 +404,11 @@ class ReplayStage:
 
     `decisions` is every decision time of the plan, which tells a session's last
     decision from the others. An empty one makes every decision its session's
-    last. `send` is the send stage's name and `send_inputs` the stages its row
-    reads. `slow_after` is how long a comparison may take before it pages, `now`
-    reads the wall clock and `monotonic` the clock its time is measured on.
+    last. `ran` gives the strategies each of them runs, so a switch-off under a
+    name none of them runs explains nothing. `send` is the send stage's name and
+    `send_inputs` the stages its row reads. `slow_after` is how long a
+    comparison may take before it pages, `now` reads the wall clock and
+    `monotonic` the clock its time is measured on.
     `compares` is true on shadow, and on paper, whose stage is `PaperReplayStage`.
     `store` and `account` give the account's journal, and `replayer` runs a
     decision again. Without all three, a decision whose send stage read every
@@ -420,6 +423,7 @@ class ReplayStage:
         stage: str,
         kind: StageKind,
         decisions: Iterable[datetime],
+        ran: Mapping[datetime, tuple[str, ...]],
         send: str,
         send_inputs: Iterable[str],
         deployment: str,
@@ -453,6 +457,7 @@ class ReplayStage:
             store,
             account,
             replayer,
+            dict(ran),
         )
         self._run = StageRun(
             storage,
@@ -769,7 +774,9 @@ class _Comparing:
             why = f"the replay planned the same {count}, with the same verdicts and halts"
             return DecisionCompared(at, Compared.MATCHED, why)
         bound = _bound(at, stage.decisions)
-        standing = _explaining(shadow, at, bound, stage.send, halts)
+        # The send stage reads the off switch of every strategy of the run, whoever decides at `at`.
+        ran = frozenset().union(*stage.ran.values())
+        standing = _explaining(shadow, at, bound, stage.send, halts, ran)
         return _verdict(at, differences, standing)
 
     def _stored(self, at: datetime, made: Replayed) -> dict[str, DecisionResult] | DecisionCompared:
@@ -1004,12 +1011,16 @@ def _explaining(
     bound: datetime,
     send_stage: str,
     halts: Mapping[str, tuple[str | None, str | None]],
+    ran: Collection[str],
 ) -> list[_Explaining]:
     """Each record of shadow's standing at the decision at `at`, with what it can explain.
 
     An entry after the last one the replay's copy of the journal holds is one journaled from
     the decision on, whatever time it carries. `_through` decides that cut here, as it does for
     the copy, so the two cannot drift.
+
+    A switch-off counts only under a name in `ran`, the strategies the run runs. `ithildin
+    strategy off` stores and journals one under any name, and one under another stops nothing.
     """
     through = _through(shadow, at)
     found: list[_Explaining] = []
@@ -1041,7 +1052,7 @@ def _explaining(
                 held.setdefault(record.firing, entry.seq)
             case ClearEntry():
                 cleared.add(record.firing)
-            case StrategyOffEntry():
+            case StrategyOffEntry() if record.strategy in ran:
                 off[record.strategy, record.off] = entry.seq, entry.seq > through, record.stored_at
             case StrategyOnEntry():
                 on[record.strategy] = max(

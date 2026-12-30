@@ -119,7 +119,12 @@ WRITER = "f" * 32
 
 
 class Hub:
-    """A GitHub that answers from a table: each merged pull request, and what each commit holds."""
+    """A GitHub that answers from a table: each merged pull request, and what each commit holds.
+
+    Every commit's files are `files`, which are this checkout's own unless a test gives others.
+    """
+
+    files = Path(__file__).parents[1]
 
     def __init__(self, merged: bool = True, holds: dict[str, bool] | None = None) -> None:
         self.merged = merged
@@ -134,6 +139,10 @@ class Hub:
         self.asked.append(f"compare {commit[:4]}")
         assert reader == READER
         return self.holds.get(commit, False)
+
+    def tree(self, ref: str, into: Path) -> Path:
+        self.asked.append(f"tree {ref[:4]}")
+        return self.files
 
 
 def released(store: Memory, digest: str = DIGEST, commit: str = COMMIT) -> None:

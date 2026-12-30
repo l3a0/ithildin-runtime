@@ -1780,6 +1780,41 @@ process.stdout.write(JSON.stringify(out));
 """
 
 
+@pytest.mark.skipif(
+    shutil.which("node") is None and not os.environ.get("CI"),
+    reason="Node is not installed here, and CI runs it",
+)
+def test_the_page_marks_an_off_switch_that_stops_nothing_apart_from_one_that_does() -> None:
+    row = {"strategy": "one", "state": "off", "runs": None, "idle": False}
+    said = "the next session runs it, and the run of <b>today</b> does not"
+    account = {
+        "switch": {"state": "clear"},
+        "stop": {"state": "not fired", "known": True},
+        "lease": {"state": "none"},
+        "halts": {"open": []},
+        "strategies": [
+            row,
+            {**row, "strategy": "two", "idle": True, "runs": "nothing runs it"},
+            {**row, "strategy": "three", "state": "on", "runs": said},
+        ],
+    }
+    # The same page of Node's stand-ins as the drill figure's, with another panel drawn.
+    start = _TILES.index("const out = {}")
+    drawn = "ctx.c = cases; process.stdout.write(vm.runInContext('stops(c)', ctx));"
+    ran = subprocess.run(
+        ["node", "-e", _TILES[:start] + drawn, str(dashboard._PAGE / "app.js")],
+        input=json.dumps(account),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    _, one, two, three = ran.stdout.split("<span>Strategy ")
+    assert "Switched off" in one and "stops nothing" not in one
+    assert "Off switch stored, stops nothing" in two and "Switched off" not in two
+    assert "the run of &lt;b&gt;today&lt;/b&gt; does not" in three
+
+
 def _drill_tile(held: int | None, other: int | None, total: int, pin: str = "stored") -> object:
     return {
         "tiles": {

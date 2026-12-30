@@ -86,7 +86,7 @@ from .clears import (
     confirm_step,
 )
 from .release_check import Refused, Unreachable, check
-from .running import in_force_on, instruments_of
+from .running import Runs, in_force_on, instruments_of
 from .switches import _read, _stored, none_runs, not_next, strategy_off
 
 __all__ = ["fill_confirm"]
@@ -117,17 +117,17 @@ def fill_confirm(
     """Bring the unmatched fills at `entries` into `strategy`'s book, as the owner confirms them.
 
     `entries` is sorted and names each once. `source` is `broker` for the
-    broker's own trade and `other` for any other. It refuses until it has read
-    what the account runs, since the strategy's own settings say what it trades.
+    broker's own trade and `other` for any other. It confirms nothing until it
+    has read what both sessions run, since the strategy's own settings say what
+    it trades. A fill the journal already holds as confirmed asks for none of
+    that, so a rerun answers after the strategies' pin has moved too.
     """
-    runs = in_force_on(tools, account, strategy)
-    if not runs.by:
-        raise Refused(f"{none_runs(account, strategy, runs)}, so no book takes the fill")
-    trades = instruments_of(tools, runs.by, strategy)
     by = _caller(tools)
     journal = tools.journal(account)
     data = _record(account, entries, strategy, source)
     sha = sha256_of(data)
+    runs: Runs | None = None
+    trades: tuple[str, ...] = ()
     checked, stored, switched = False, False, False
     wrote = _wrote(account, strategy, None, switched)
     for _ in range(_VIEWS):
@@ -137,6 +137,13 @@ def fill_confirm(
             if held := _held(view, entries, strategy, source, say):
                 _left(tools, account, held, say)
                 return
+            if runs is None:
+                with _leaving(wrote):
+                    runs = in_force_on(tools, account, strategy, every=True)
+                    if not runs.by:
+                        none = none_runs(account, strategy, runs)
+                        raise Refused(f"{none}, so no book takes the fill")
+                    trades = instruments_of(tools, runs.by, strategy)
             with _leaving(wrote):
                 _refuse(tools, view, entries, strategy, trades)
         except _Kept as error:
@@ -155,6 +162,8 @@ def fill_confirm(
                     f"entries. {wrote}"
                 )
             check(tools.store, account, ["outside_fill"], tools.github, tools.now())
+            if not runs.next:
+                say(not_next(strategy))
             checked = True
         if off is None:
             try:
@@ -189,8 +198,6 @@ def fill_confirm(
                 f"the confirmation may not have been journaled, {before}",
                 f"the confirmation was not journaled, {before}",
             ) from None
-        if not runs.next:
-            say(not_next(strategy))
         say(
             f"entry {ack.seq} brings the {_fills(entries)} into {strategy}'s book as "
             f"{_whose(source)}, by {_who(by)}"
@@ -389,8 +396,7 @@ def _refuse(
             )
         if fill.instrument not in trades:
             raise _Kept(
-                f"entry {number} is a fill in {fill.instrument}, which {strategy} does not trade. "
-                f"It trades {', '.join(trades)}"
+                f"entry {number} is a fill in {fill.instrument}, which {strategy} does not trade"
             )
         if others := [name for name in view.holders(fill.instrument) if name != strategy]:
             named = [_sender(name) for name in others]
@@ -515,7 +521,7 @@ def _switch_off(tools: Tools, account: Account, view: View, one: OutsideFill, sa
     if stands is None:
         said = (
             ", so no decision closes what is left, and once nothing else stops the account the "
-            "next one trades to its full target, which `ithildin strategy off "
+            "next one that runs it trades to its full target, which `ithildin strategy off "
             f"--account {account.name} --strategy {strategy} --reason <why>` stops"
             if left
             else ""
@@ -529,10 +535,10 @@ def _switch_off(tools: Tools, account: Account, view: View, one: OutsideFill, sa
         assert isinstance(switch, StrategyOffEntry)
         say(
             f"{strategy} is off, by entry {by}, for the reason {switch.reason!r}. Once nothing "
-            f"else stops the account, the next decision closes what {strategy} still holds, even "
-            "where an earlier close was declined, and each later one closes what is left. Leave "
-            f"{strategy} off until it holds nothing, since switching it on ends the close. Close "
-            "nothing by hand at the broker's console"
+            f"else stops the account, the next decision that runs {strategy} closes what it still "
+            "holds, even where an earlier close was declined, and each later one closes what is "
+            f"left. Leave {strategy} off until it holds nothing, since switching it on ends the "
+            "close. Close nothing by hand at the broker's console"
         )
         return
     if standing == (named.off, named.stored_at):

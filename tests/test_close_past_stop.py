@@ -1022,7 +1022,7 @@ def test_13_a_standing_firing_explains_a_decisions_order_and_no_leg_of_a_close()
     stop = _Shadow(
         ((JournalEntry(1, 1, AT, {}, ""), StopFiredEntry("s", None, None, None, None, "a loss")),)
     )
-    (explains,) = _explaining(stop, AT, gates.CLOSE, "execution/send", {})
+    (explains,) = _explaining(stop, AT, gates.CLOSE, "execution/send", {}, (OTHER,))
     assert explains.said == "the loss stop fired at entry 1"
     for one in found:
         assert explains.explains(one) is (one.orders == {mine.client_order_id}) is not one.close
