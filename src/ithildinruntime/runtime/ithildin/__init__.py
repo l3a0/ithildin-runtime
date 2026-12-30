@@ -41,7 +41,8 @@ and who may run it. This package holds the tool, its two reading commands in
 `reads.py`, the alarm lines `ithildin alarm explain` reads from the host's log
 group in `alarms.py`, the page `ithildin dashboard` serves in `dashboard.py` from what
 `health.py` reads, its two clears in `clears.py`, its four switch commands in
-`switches.py`, the owner's confirmation of a fill the platform did not send in
+`switches.py`, what an account runs in `running.py`, which each command that names a
+strategy asks, the owner's confirmation of a fill the platform did not send in
 `fills.py`, the flip of a container's restart switch in `restarts.py`, which assumes
 the account's role under its own `restarts.policy`, the opening of a shadow or paper
 account in `accounts.py`, a drill's
@@ -146,7 +147,9 @@ from .restarts import policy as _restart_policy
 from .samples import sample_open, sample_withdraw
 from .switches import (
     STOP_REASON,
+    Nothing,
     Unserved,
+    Unsure,
     strategy_off,
     strategy_on,
     switch_clear,
@@ -154,15 +157,29 @@ from .switches import (
     unopened,
 )
 
-__all__ = ["DONE", "PROFILE", "REFUSED", "UNREACHABLE", "UNSERVED", "USAGE", "main"]
+__all__ = [
+    "DONE",
+    "NOTHING",
+    "PROFILE",
+    "REFUSED",
+    "UNREACHABLE",
+    "UNSERVED",
+    "UNSURE",
+    "USAGE",
+    "main",
+]
 
 # The tool's exit codes: done or nothing to do, refused, wrong arguments, a store, STS or
-# GitHub that did not answer, and a kill switch pulled whose cancels no entry says are done.
+# GitHub that did not answer, a kill switch pulled whose cancels no entry says are done, a
+# switch-off under a name nothing the account runs or holds has, so no strategy was stopped, and
+# one no place read names while another could not be read, so whether it stops one is not known.
 DONE = 0
 REFUSED = 1
 USAGE = 2
 UNREACHABLE = 3
 UNSERVED = 4
+NOTHING = 5
+UNSURE = 6
 
 
 # The AWS profile each account is reached through, by its environment, as
@@ -664,6 +681,12 @@ def main(
     except Unserved as error:
         print(f"ithildin: not confirmed: {_one_line(str(error))}", file=err)
         return UNSERVED
+    except Nothing as error:
+        print(f"ithildin: stopped nothing: {_one_line(str(error))}", file=err)
+        return NOTHING
+    except Unsure as error:
+        print(f"ithildin: not known: {_one_line(str(error))}", file=err)
+        return UNSURE
     except StoreError as error:
         print(f"ithildin: not reached: {_one_line(f'{error.key}: {error.answer}')}", file=err)
         return UNREACHABLE

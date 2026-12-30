@@ -38,7 +38,6 @@ from __future__ import annotations
 import secrets
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
-from functools import partial
 from pathlib import Path
 
 from ithildinruntime.core import (
@@ -284,17 +283,14 @@ class MonitoringWorker:
                 else None
             )
             # Paper is judged by its orders, and shadow by its plans, verdicts and halts.
-            made = (
-                partial(PaperReplayStage, ran={d.at: d.strategies for d in plan.decisions})
-                if Mode(mode) is Mode.PAPER
-                else ReplayStage
-            )
+            made = PaperReplayStage if Mode(mode) is Mode.PAPER else ReplayStage
             self.handlers[REPLAY_STAGE] = made(
                 storage,
                 pages=self.pages,
                 stage=replayed.name,
                 kind=replayed.kind,
                 decisions=[d.at for d in plan.decisions],
+                ran={d.at: d.strategies for d in plan.decisions},
                 send=SEND_STAGE,
                 send_inputs=table.stage(SEND_STAGE).inputs,
                 deployment=deployment,

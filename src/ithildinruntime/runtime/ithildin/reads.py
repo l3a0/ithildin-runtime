@@ -93,6 +93,7 @@ from ithildinruntime.core import (
     heartbeat_key,
     heartbeats_prefix,
     is_firing,
+    is_name,
     is_retired_firing,
     journal_entry_key,
     load_prefix,
@@ -116,6 +117,7 @@ from ithildinruntime.core import (
     run_stop_key,
     sha256_of,
     starts_prefix,
+    strategies_prefix,
     strategies_said,
     strategy_halts_prefix,
     unconfirmed,
@@ -142,6 +144,7 @@ from ithildinruntime.journal.stop import Latched
 
 from .clears import FIRST_HOLDS, KEEPS_FIRST, ORDER_DONE, _who, confirm_step, moves_none
 from .release_check import Refused, is_run
+from .running import Answer, held_by, next_session, under_way
 
 __all__ = ["halt_explain", "status"]
 
@@ -187,6 +190,8 @@ class _Reader:
     _heads: dict[str, StoredBlob | None | _Unread] = field(default_factory=dict)
     _results: dict[str, DecisionResult | None] = field(default_factory=dict)
     _missing: set[str] = field(default_factory=set)
+    # Each listing of a deployment's recent runs, by the first day it takes.
+    _runs: dict[str, dict[str, list[str]] | _Unread] = field(default_factory=dict)
 
     def failed(self, what: str, error: BaseException) -> None:
         if isinstance(error, StoreError):
@@ -262,11 +267,15 @@ class _Reader:
         return body
 
     def find(self, key: str) -> bytes | None:
-        """A `find` for `ReleaseTest`, where each key is read once for one command.
+        """A `find` for `ReleaseTest`, which words its own reason with the error's type alone."""
+        return self.once(key, "a blob the release test reads")
 
-        A read the store fails is said with its key and answer, counts toward
-        the exit code, and raises again for the test to word, since the test
-        catches it.
+    def once(self, key: str, what: str) -> bytes | None:
+        """A blob read once for one command, or `None` where none is stored.
+
+        A read the store fails is said once, with its key and answer, counts
+        toward the exit code, and raises each time it is asked for, so the
+        caller says what the fault leaves unknown.
         """
         if key in self._failed:
             raise self._failed[key]
@@ -276,9 +285,7 @@ class _Reader:
             except BlobMissing:
                 self._found[key] = None
             except StoreError as error:
-                # The test words its reason with the error's type alone, so the key and the
-                # store's answer are said here, once a key.
-                self.failed("a blob the release test reads", error)
+                self.failed(what, error)
                 self._failed[key] = error
                 raise
         return self._found[key]
@@ -305,8 +312,9 @@ def status(store: BlobStore, account: Account, now: datetime, say: Say) -> int:
     )
     view = _journal(read, account)
     _switch(read, account, view, now)
-    _strategies(read, account, view, now)
-    _closings(read, account, view)
+    known = _known_strategies(read, account, view, now)
+    _strategies(read, account, view, known, now)
+    _closings(read, account, view, [one.name for one in known.strategies])
     _samples(read, account, view, now)
     _stop(read, account, view, now)
     _lease(read, account, now)
@@ -475,19 +483,142 @@ def _off_switch(read: _Reader, account: Account, strategy: str) -> bytes | None 
     return read.get(off_switch_key(account.name, strategy), what)
 
 
-def _strategies(read: _Reader, account: Account, view: View | None, now: datetime) -> None:
+@dataclass(frozen=True)
+class _Known:
+    """One strategy a line names, and what says so.
+
+    `runs` is a clause that says which session runs it, where that is not both the one under
+    way and the next, or `""`. `idle` says every place was read, and nothing
+    the account runs or holds has the name, so only its off switch is left. It is
+    never said of the image's strategies, since only GitHub knows whether the
+    running release lists them as this checkout does.
+    """
+
+    name: str
+    runs: str
+    named: bool
+    idle: bool
+
+
+@dataclass(frozen=True)
+class _Strategies:
+    """Every strategy the account runs or holds, or keeps an off switch of, and what is unread."""
+
+    strategies: tuple[_Known, ...]
+    unread: tuple[Answer, ...]
+
+
+def _known_strategies(
+    read: _Reader,
+    account: Account,
+    view: View | None,
+    now: datetime,
+    window: timedelta = _WINDOW,
+) -> _Strategies:
+    """Every strategy to show, from the pin, the plan, the journal and the off switches stored.
+
+    Each place is read by itself, so one that cannot be read hides none that another names. An
+    off switch counts whatever its name, since a mistyped `strategy off` stores one too.
+    """
+    coming = next_session(read.once, account)
+    runs = _recent_runs(read, account, now, window)
+    now_runs = (
+        Answer("the session under way", error=Halt("its runs could not be listed"))
+        if isinstance(runs, _Unread)
+        else under_way(read.once, account, runs, now)
+    )
+    held = (
+        held_by(view)
+        if view is not None
+        else Answer("the journal", error=Halt("it could not be read"))
+    )
+    stored = _stored_off(read, account)
+    answers = [coming, *([] if now_runs is None else [now_runs])]
+    used = {name for one in (*answers, held) for name in one.names}
+    unread = tuple(one for one in answers if one.error is not None)
+    sure = not unread and held.error is None and not coming.table
+    return _Strategies(
+        tuple(
+            _Known(
+                name,
+                _runs_where(name, coming, now_runs, held),
+                name in used,
+                sure and name not in used,
+            )
+            for name in sorted(used | stored)
+        ),
+        unread,
+    )
+
+
+def _stored_off(read: _Reader, account: Account) -> set[str]:
+    """Each name with an off switch stored, where a strategy could have it."""
+    prefix = strategies_prefix(account.name)
+    keys = read.list(prefix, None, "off switches")
+    stored = set()
+    for key in () if isinstance(keys, _Unread) else keys:
+        name = key.removeprefix(prefix).partition("/")[0]
+        if is_name(name):
+            if key == off_switch_key(account.name, name):
+                stored.add(name)
+        elif key.endswith("/off.json"):
+            # Only a person at the bucket can store one, and no line repeats what they wrote.
+            read.say("off switches: one is stored under a name no strategy can have")
+            read.code = max(read.code, _REFUSED)
+    return stored
+
+
+def _runs_where(name: str, coming: Answer, now: Answer | None, held: Answer) -> str:
+    """Which session runs a strategy, where not each of them does, or `""`."""
+    # A plan of no decision answers nothing, so the next session's answer stands alone.
+    under = None if now is None or (now.error is None and not now.names) else now
+    if name in coming.names:
+        if under is None or under.error is not None or name in under.names:
+            return ""
+        said = f"{coming.where} runs it"
+        if coming.table:
+            said = "this checkout lists it among the image's strategies, though the release may not"
+        return f"{said}, and {under.where}, still under way, does not run it"
+    unlisted = (
+        "this checkout does not list it among the image's strategies, though the release that "
+        "runs may"
+    )
+    if under is not None and name in under.names:
+        after = f"and {coming.where} does not"
+        if coming.error is not None:
+            after = f"whether {coming.where} runs it is not known"
+        elif coming.table:
+            after = f"and {unlisted}"
+        return f"{under.where}, still under way, runs it, {after}"
+    unknown = [one.where for one in (coming, under) if one is not None and one.error is not None]
+    if unknown:
+        return f"whether {' or '.join(unknown)} runs it is not known"
+    said = unlisted if coming.table else "nothing runs it"
+    if name in held.names:
+        beside = "and" if coming.table else "though"
+        return f"{said}, {beside} the journal gives it a position, a live order or a close"
+    if held.error is not None:
+        return f"{said}, and whether the journal gives it a position is not known"
+    return said
+
+
+def _strategies(
+    read: _Reader, account: Account, view: View | None, known: _Strategies, now: datetime
+) -> None:
+    _say_unknown(read, known.unread)
     # Two switch-offs at once can be journaled in the other order, so each is known by its version.
     offs = {
         (entry.strategy, entry.off, entry.stored_at): (seq, entry)
         for seq, entry in (view.persons if view is not None else {}).items()
         if isinstance(entry, StrategyOffEntry)
     }
-    for strategy in account.strategies:
+    for one in known.strategies:
+        strategy, runs = one.name, f". {one.runs[:1].upper()}{one.runs[1:]}" if one.runs else ""
         key = off_switch_key(account.name, strategy)
         if isinstance(found := _off_switch(read, account, strategy), _Unread):
             continue
         if found is None:
-            read.say(f"strategy {strategy}: on, since no off switch is stored")
+            read.say(f"strategy {strategy}: on, since no off switch is stored{runs}")
             continue
         off = read.head(key, f"strategy {strategy}'s off switch")
         when = _when(off.stored_at, now) if isinstance(off, StoredBlob) else "at a time unread"
@@ -498,15 +629,39 @@ def _strategies(read: _Reader, account: Account, view: View | None, now: datetim
                 said += f". Entry {seq} journals it, by {_who(entry.by)}: {entry.reason}"
             else:
                 said += ". No entry of the journal says who stored it, or why"
-        read.say(said)
+        idle = (
+            ", so its off switch stops nothing, and `ithildin strategy on "
+            f"--account {account.name} --strategy {strategy} --reason <why>` removes it"
+            if one.idle
+            else ""
+        )
+        read.say(f"{said}{runs}{idle}")
 
 
-def _closings(read: _Reader, account: Account, view: View | None) -> None:
+def _say_unknown(read: _Reader, unread: Iterable[Answer]) -> None:
+    """What is not known of what the account runs, and what that leaves out.
+
+    The read that met a store's fault has said it. Any other fault is said and counted here.
+    """
+    for one in unread:
+        why = ""
+        if not isinstance(one.error, StoreError):
+            why = f": {one.why}"
+            read.code = max(read.code, _REFUSED)
+        read.say(
+            f"strategies: what {one.where} runs is not known, so one with no off switch stored may "
+            f"be missing here{why}"
+        )
+
+
+def _closings(
+    read: _Reader, account: Account, view: View | None, strategies: Iterable[str]
+) -> None:
     """Say how far each close after a broker's own trade is, which decides a switch-on."""
     if view is None:
         # The line on orders in doubt says the journal could not be read.
         return
-    for strategy in account.strategies:
+    for strategy in strategies:
         what = f"strategy {strategy}'s off switch"
         closing = closing_of(view, strategy)
         if closing is None:
@@ -922,9 +1077,12 @@ def _say_strategies(read: _Reader) -> None:
 
 def _strategies_pin(read: _Reader) -> str | None | _Unread:
     """The pin's strategies in words, `None` where none is stored, or `""` where it names none."""
-    data = read.get(bundle_pin_key(), "strategies' pin")
-    if data is None or isinstance(data, _Unread):
-        return data
+    try:
+        data = read.once(bundle_pin_key(), "strategies' pin")
+    except StoreError:
+        return UNREAD
+    if data is None:
+        return None
     name = pinned_strategies(data)
     if name is None:
         return ""
@@ -952,14 +1110,18 @@ def _recent_runs(
     lists.
 
     `running` stops at its first fault, which a reading command must not, so
-    this lists the same prefix with the same bound and reads nothing more.
+    this lists the same prefix with the same bound and reads nothing more. One
+    command lists each window once, so a fault is said once.
     """
     prefix = f"runs/{account.deployment}/"
     since = _since(now, window)
+    if since in read._runs:
+        return read._runs[since]
     keys = read.list(prefix, f"{prefix}{since}", f"runs since {since}")
     if isinstance(keys, _Unread):
+        read._runs[since] = keys
         return keys
-    runs: dict[str, list[str]] = {}
+    runs = read._runs[since] = {}
     for key in keys:
         run = key.removeprefix(prefix).partition("/")[0]
         if run >= since and is_run(run):
@@ -1077,11 +1239,11 @@ def _ended(read: _Reader, account: Account, run: str, keys: list[str], now: date
 def _run_strategies(read: _Reader, account: Account, run: str, keys: list[str]) -> str | None:
     """The strategies the run's plan names, or `None` where no plan of it is stored or reads."""
     key = plan_key(account.deployment, run)
-    data = read.get(key, f"run {run}'s plan") if key in keys else None
-    if not isinstance(data, bytes):
-        return None
     try:
-        return strategies_said(read_plan(data).bundle)
+        data = read.once(key, f"run {run}'s plan") if key in keys else None
+        return None if data is None else strategies_said(read_plan(data).bundle)
+    except StoreError:
+        return None
     except CodecError as error:
         read.failed(f"run {run}'s plan", error)
         return None
