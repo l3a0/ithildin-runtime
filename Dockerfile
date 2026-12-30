@@ -47,9 +47,6 @@
 # Both bases are pinned by digest. Dependabot's `docker` entry in .github/dependabot.yml
 # proposes each new one, and .github/workflows/rescan.yml rescans the published image
 # every day.
-#
-# Stand-in for a compromised build, for the recovery drill on shadow of #741. This comment
-# changes nothing the image does. A revert of its pull request removes it the same day.
 
 FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
