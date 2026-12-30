@@ -55,6 +55,7 @@ from ithildinruntime.core import (
     run_stop_key,
     sha256_of,
     strategy_halt_key,
+    unhalts_prefix,
 )
 from ithildinruntime.journal import ClearEntry, Journal, RowCancelEntry
 from ithildinruntime.runtime import ithildin
@@ -640,9 +641,10 @@ def test_a_supervisor_that_does_not_beat_leaves_the_run_halted(shadow) -> None:
 def test_a_supervisor_that_halts_the_run_again_keeps_the_halt(shadow) -> None:
     store, vm = world(shadow)
     back = result_key("shadow", RUN, DECISIONS[1], "data")
-    vm.on_start = lambda: store.put(back, result(shadow, DECISIONS[1], "data", "again"))
+    again = result(shadow, DECISIONS[1], "data", f"{HALTED_RESULT}ORDER X IS IN DOUBT")
+    vm.on_start = lambda: store.put(back, again)
     code, _, err = run(shadow, store, vm)
-    assert code == ithildin.REFUSED and "are back" in err and back in err
+    assert code == ithildin.REFUSED and "for this reason: ORDER X IS IN DOUBT. The run is" in err
     assert run_halt_key("shadow", RUN) in store.blobs and unhalts.RESTART not in vm.scripts
     # `halt.json` keeps the first reason, so a rerun says the newer one and lifts both.
     store.put(back, result(shadow, DECISIONS[1], "data", f"{HALTED_RESULT}the clock went"))
@@ -651,6 +653,30 @@ def test_a_supervisor_that_halts_the_run_again_keeps_the_halt(shadow) -> None:
     assert code == ithildin.DONE and "for another reason: the clock went" in out
     code, out, err = run(shadow, store, vm, now=vm.now)
     assert (code, err) == (ithildin.DONE, "") and back not in store.blobs
+    # The person's reason is what both records keep, beside the later halt's own.
+    prefix = unhalts_prefix("shadow", RUN)
+    begun = [k for k in store.blobs if k.startswith(prefix) and not k.endswith(".done.json")]
+    lifting = decode(store.blobs[max(begun)], RunUnhalt)
+    assert (lifting.reason, lifting.others) == ("false halt", ("the clock went",))
+    (journaled,) = Journal(store, "shadow1", WRITER).view().persons.values()
+    assert journaled.reason == "false halt"
+    out = io.StringIO()
+    made = Tools(store, lambda: BY, None, vm.clock, writer=WRITER, sleep=vm.sleep)
+    ithildin.main(["status", "--account", "shadow1"], tools=lambda _: made, out=out, err=out)
+    assert f"The halt said: {WHY}, and later: the clock went" in out.getvalue()
+
+
+def test_the_persons_reason_is_recorded_beside_a_later_halts_own(shadow) -> None:
+    store, vm = world(shadow)
+    later = "x" * (unhalts.REASON_LIMIT + 1)
+    data = result(shadow, DECISIONS[1], "data", HALTED_RESULT + later)
+    store.put(result_key("shadow", RUN, DECISIONS[1], "data"), data)
+    assert run(shadow, store, vm, reason="S3 dropped one read")[0] == ithildin.DONE
+    (key,) = [k for k in store.blobs if "/unhalts/" in k and "done" not in k]
+    made = decode(store.blobs[key], RunUnhalt)
+    assert (made.reason, made.others) == ("S3 dropped one read", (later,))
+    (entry,) = Journal(store, "shadow1", WRITER).view().persons.values()
+    assert entry == ClearEntry(CLEARED, None, "S3 dropped one read", BY)
 
 
 CHANGED = {
@@ -669,6 +695,61 @@ def test_a_unit_that_stops_while_the_supervisor_starts_keeps_the_halt(shadow, ca
     code, _, err = run(shadow, store, vm)
     assert code == ithildin.REFUSED and said in err and "still halted" in err
     assert run_halt_key("shadow", RUN) in store.blobs and unhalts.RESTART not in vm.scripts
+
+
+def stopped_at_the_start(place, store: Store, vm: Vm) -> None:
+    """A first run that removed the halted results, and whose supervisor did not start."""
+    vm.start = FAULTS[1][0]
+    assert run(place, store, vm)[0] == ithildin.UNREACHABLE
+    assert not results_left(place, store) and run_halt_key("shadow", RUN) in store.blobs
+    vm.start = (True, "")
+
+
+@pytest.mark.parametrize("when", ["as it starts", "as the halt goes"])
+def test_a_rerun_sees_a_second_halt_through_what_the_first_run_removed(shadow, when: str) -> None:
+    store, vm = world(shadow)
+    stopped_at_the_start(shadow, store, vm)
+    back = result_key("shadow", RUN, DECISIONS[1], "data")
+    data = result(shadow, DECISIONS[1], "data", f"{HALTED_RESULT}ORDER X IS IN DOUBT")
+    if when == "as it starts":
+        vm.on_start = lambda: store.put(back, data)
+    else:
+        at_the_halts_removal(store, lambda: store.put(back, data))
+    code, out, err = run(shadow, store, vm, now=NOW + timedelta(minutes=1))
+    assert code == ithildin.REFUSED and "ORDER X IS IN DOUBT" in err and "is lifted" not in out
+    assert run_halt_key("shadow", RUN) in store.blobs and unhalts.RESTART not in vm.scripts
+
+
+def test_a_rerun_names_a_decision_the_first_run_freed_that_came_due(shadow) -> None:
+    store, vm = world(shadow)
+    for minutes in (0, 1):
+        # Two runs that stop at the start, so the record of each one counts.
+        vm.start = FAULTS[1][0]
+        run(shadow, store, vm, now=NOW + timedelta(minutes=minutes))
+    vm.start = (True, "")
+    vm.on_restart = lambda: setattr(vm, "now", DECISIONS[0] + timedelta(seconds=35))
+    code, out, _ = run(shadow, store, vm, now=NOW + timedelta(minutes=5))
+    assert code == ithildin.DONE and "came due before every worker was back: 15:00Z. " in out
+
+
+def test_a_decision_too_near_to_lift_again_does_not_read_as_a_new_halt(shadow) -> None:
+    """The supervisor halted it once more before the rerun, which leaves it as it is."""
+    store, vm = world(shadow)
+    stopped_at_the_start(shadow, store, vm)
+    near = result_key("shadow", RUN, DECISIONS[0], "data")
+    store.put(near, result(shadow, DECISIONS[0], "data", f"{HALTED_RESULT}a cause that ended"))
+    assert run(shadow, store, vm, now=NOW + timedelta(minutes=5))[0] == ithildin.DONE
+    assert near in store.blobs
+
+
+def test_an_execution_start_that_came_up_halted_as_the_halt_goes_is_left_alone(shadow) -> None:
+    """Its unit reads active, within its limit and switched on, so only its start says so."""
+    store, vm = world(shadow)
+    at_the_halts_removal(store, lambda: started(store, 2, "its restart switch could not be read"))
+    code, out, err = run(shadow, store, vm)
+    assert code == ithildin.REFUSED and "ithildin-execution-2 came up halted" in err
+    assert "The run holds no halt" in err and "is lifted" not in out
+    assert unhalts.RESTART not in vm.scripts
 
 
 def at_the_halts_removal(store: Store, act: Callable[[], None]) -> None:

@@ -1222,9 +1222,10 @@ def _run_unhalts(read: _Reader, account: Account, run: str, keys: list[str], now
             else ". No record says the lifting ended. Run `ithildin run unhalt` again, unless its "
             "last line said it needs no rerun"
         )
+        others = "".join(f", and later: {other}" for other in record.others)
         read.say(
             f"run {run} halt lifted: by {_who(record.by)}, begun {_when(record.began_at, now)}, "
-            f"because {record.reason!r}. The halt said: {record.halt.reason}{unended}"
+            f"because {record.reason!r}. The halt said: {record.halt.reason}{others}{unended}"
         )
 
 

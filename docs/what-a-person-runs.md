@@ -513,11 +513,11 @@ With `--check` it makes every check, says how many records would go, for which d
    - A strategy's halt stands in for the run's halt, which the supervisor writes where the store refuses the run's own. The supervisor's next start would halt the run again from it, so such a run waits for the next session.
    - A component's restart switch is not on, a worker is not active, or an execution instance counts more than three restarts or came up halted. A restart by hand would undo each of those stops, so follow that unit's page first.
    - The supervisor's unit is still stopping, or the environment has other than one VM in service, as during a deploy.
-2. It journals a `clear` that names the run's halt, who lifted it and why. Then it stores a record of the halt itself and each key it is about to remove, at `runs/<deployment>/<run>/unhalts/<UTC time>.json`. `ithildin status` shows it.
+2. It journals a `clear` that names the run's halt, who lifted it and why. Then it stores a record of the halt itself, the reason of each later halt of the run, and each key it is about to remove, at `runs/<deployment>/<run>/unhalts/<UTC time>.json`. `ithildin status` shows it.
 3. It removes the results the halt wrote for each decision at least eight minutes ahead, with what monitoring stored for those decisions and its claims on pages about the whole session. The bucket keeps an old version of each. A nearer decision stays halted.
 4. It starts the supervisor on the VM and waits for two heartbeats, while the run is still halted. Then it reads each unit once more, and refuses as step 1 does.
 5. It removes `halt.json`, unless a removed result is back, which says the supervisor halted the run again. Then it looks for a restart cap reached meanwhile and for a removed result that is back, and halts the run again where it finds one or cannot look.
-6. It waits for one more heartbeat and restarts the 14 workers, one instance of each at a time, because a worker remembers a result it has read. It leaves an instance alone, and stops, where one of its units has since reached a stop that step 1 names. It waits until each one serves.
+6. It waits for one more heartbeat and restarts the 14 workers, one instance of each at a time, because a worker remembers a result it has read. Just before the first restart it reads whether an execution instance came up halted, and just before each instance's it reads that instance's units. Where it finds a stop that step 1 names, it stops and leaves alone each instance it has not restarted. It waits until each one serves.
 7. It ends with `the halt of run <run> is lifted, and its supervisor watches it`. Below that it names each halt, loss stop and switched-off strategy that still stops an order. It also names each decision that came due before every worker was back, whose stages may have skipped it. Expect about three minutes in all, and up to fifteen where the VM or S3 is slow.
 
 **Table:** What to do where it does not end with that line
@@ -526,7 +526,7 @@ With `--check` it makes every check, says how many records would go, for which d
 | --- | --- | --- |
 | Refused, before step 2 | Everything, as it was | Fix what the line names, or leave the halt |
 | A record may still stand or changed since it was read, or the run is still halted | The run's halt, with some of its results gone | Run the command again, which goes on from there |
-| Some of the removed records are back | The run's halt, whose record keeps the first reason | Read the newer reason with `--check`. Once that cause has ended or is false, run the command again, which goes on from there |
+| The supervisor halted the run again, for this reason | The run's halt, whose record keeps the first reason | Once the cause it names has ended or is false, run the command again, which goes on from there |
 | The supervisor stored no heartbeats in time, or its unit has stored none since the halt | The run's halt | Wait 2 minutes and run the command again. Where it ends the same way, follow [Bring back a supervisor whose heartbeat stopped](#bring-back-a-supervisor-whose-heartbeat-stopped) |
 | Any line that ends with the run holding no halt, whatever it starts with | No halt. A worker may still skip its decisions | Run the command again now. Where that fails too, whatever it says, run `ithildin switch pull --account <a>`, then fix what the line names |
 | The run is halted again | A new halt, with its own reason | Read the new reason. For a restart cap, follow that cap's page. Where it says something could not be read, run the command again |
@@ -3562,7 +3562,7 @@ Run them in this order, apart from drill 16, which runs before a session's first
 15. [Drill the long wait on a claim on shadow](#drill-the-long-wait-on-a-claim-on-shadow), in a session where no other drill acts on the decision at close−20, since it halts that decision. Its pull must stand until the session's close, or that decision reads as `differs` and the session holds the digest under test from paper, as [its steps](#drill-the-long-wait-on-a-claim-on-shadow) say. It may share the session of drill 14 once both instances carry their VM again.
 16. [Drill the dead-man check on shadow](#drill-the-dead-man-check-on-shadow), which this order does not bind. It runs on the morning of any session, between 09:05 and 09:45 New York time, with its change of schedule saved by 09:30.
 17. [Drill the kill switch on shadow](#drill-the-kill-switch-on-shadow), in a session where no other drill acts on the decision at close−20, since it cancels that decision's order.
-18. [Drill a stale supervisor heartbeat on shadow](#drill-a-stale-supervisor-heartbeat-on-shadow), after the session's last decision has sent, in a session with no pull or clear of the kill switch, whose run holds no halt, since monitoring judges no heartbeat after one. It may share the session of drill 19 where it runs first.
+18. [Drill a stale supervisor heartbeat on shadow](#drill-a-stale-supervisor-heartbeat-on-shadow), after the session's last decision has sent, in a session with no pull or clear of the kill switch, whose run holds no halt, since monitoring judges no heartbeat while one stands. It may share the session of drill 19 where it runs first.
 19. [Drill a restart cap on shadow](#drill-a-restart-cap-on-shadow), after the session's last decision, in a session where no other drill acts on that decision or after it but drill 18, which runs before it, since it halts the run and holds every strategy at the next session's start until `ithildin halt clear` runs.
 20. [Drill an order given up as lost on shadow](#drill-an-order-given-up-as-lost-on-shadow), over two sessions that no other drill shares, apart from the dead-man check's on the first morning, since it writes the first run's faults blob, halts that run and holds every strategy at the next session's start until step 7 clears the hold.
 
@@ -4534,7 +4534,7 @@ Record nothing where step 1 ended in an error, where step 2 found the check down
 
 A supervisor that hangs while its unit stays active stops watching the run, and nothing on the host notices. The host's watchdog reads no heartbeat file of the supervisor's, and the restart cap's handler runs only for a unit that fails. So monitoring's page `No supervisor instance's heartbeat is fresh` is the only page for it. The drill freezes the supervisor's container, shows that the page reaches the phone and that nothing halts, and unfreezes it. A second part freezes the supervisor once more and kills it, to measure how long the way back in [Bring back a supervisor whose heartbeat stopped](#bring-back-a-supervisor-whose-heartbeat-stopped) takes. It ran on 2026-12-28, and runs again only once the journal has outgrown that measurement.
 
-A stop of the unit would not show this. It halts the run through the supervisor's restart cap at once, as [Drill a restart cap on shadow](#drill-a-restart-cap-on-shadow) shows, and monitoring stops judging the heartbeat once a halt is stored.
+A stop of the unit would not show this. It halts the run through the supervisor's restart cap at once, as [Drill a restart cap on shadow](#drill-a-restart-cap-on-shadow) shows, and monitoring judges no heartbeat while a run's halt stands.
 
 ##### When to run the stale heartbeat's drill
 
@@ -4548,7 +4548,7 @@ Run it between the session's last decision, at close−20, and the close, once t
    ```
 
    Any other output, an error included, does not meet this condition. Note the number of the journal's newest entry, which `ls "$j" | tail -1` prints. Then remove the copy with `rm -r "$j"`.
-2. **The run holds no halt,** which `ithildin status` shows too, because monitoring judges no heartbeat after one. So where the restart cap's drill shares the session, this drill comes first, and that one starts only once step 4 has shown a fresh heartbeat, or step 7 where the kill runs.
+2. **The run holds no halt,** which `ithildin status` shows too, because monitoring judges no heartbeat while one stands. So where the restart cap's drill shares the session, this drill comes first, and that one starts only once step 4 has shown a fresh heartbeat, or step 7 where the kill runs.
 
 The kill of steps 5 to 7 measures the time a killed supervisor needs to come back, which the runbook's 2 minutes have to cover. Three more conditions hold for it. Where any of them fails, run steps 1 to 4 alone.
 

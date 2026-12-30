@@ -248,14 +248,19 @@ class RunUnhalt(_Record):
     """A person's lifting of a run's halt, at `unhalt_key`, written before anything is removed.
 
     - `halt` is the halt it lifts, whole, since its blob goes last.
-    - `removed` names each blob it removes, with its SHA-256. The bucket keeps
-      each one's bytes as an old version, which no role may delete.
+    - `others` is the reason of each later halt of the run it lifts too. No blob
+      but the halted results holds one, since a halt that stands is not replaced.
+    - `reason` is the person's own, for lifting it.
+    - `removed` names each blob it removes, with its SHA-256, and each result an
+      earlier lifting that did not end removed and that is still gone. The bucket
+      keeps each one's bytes as an old version, which no role may delete.
     """
 
     format: int
     deployment: str
     run: str
     halt: RunHalt
+    others: tuple[str, ...]
     reason: str
     by: str
     began_at: datetime
