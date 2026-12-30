@@ -623,8 +623,8 @@ def alarm_text(
     elif status == NO_PLAN and happened in ("down", "restarts"):
         # Its causes ask for different steps, and only the process knows which it met.
         again = (
-            "take the step the unit's own `ALARM` line in that journal names, since a start of "
-            "this unit alone may read the same answer again."
+            "take the step the unit's own `ALARM` or `MONITORING` line in that journal names, "
+            "since a start of this unit alone may read the same answer again."
         )
     elif abandoned(unit, said):
         again = (

@@ -384,7 +384,10 @@ def run(
     try:
         hold_to_plan(plan, runs.bundle)
     except Halt as halt:
-        _say(component, f"{halt.reason}, so nothing runs")
+        _say(
+            component,
+            f"{halt.reason}, so nothing runs and the next session's first recover reads the fills",
+        )
         return entry.EXIT_PLAN
     decisions = tuple(d.at for d in plan.decisions)
     if decisions and found.at <= max(decisions):

@@ -1382,9 +1382,20 @@ def test_a_unit_that_ended_with_6_sends_a_person_to_its_own_alarm(unit: str) -> 
     for status, sent in ((host.NO_PLAN, True), ("1", False)):
         state = {"ActiveState": "failed", "Result": "exit-code", "ExecMainStatus": status}
         _, body = host.alarm_text(unit, "shadow", state)
-        assert ("take the step the unit's own `ALARM` line in that journal names" in body) == sent
+        assert ("take the step the unit's own `ALARM` or `MONITORING` line in" in body) == sent
         assert (f"reset-failed {unit}" in body) != sent
         assert "ithildin-stop.service" not in body
+
+
+def test_execution_restarting_on_6_sends_a_person_to_its_alarm_and_the_timers_do_not() -> None:
+    state = {"ActiveState": "activating", "SubState": "auto-restart", "ExecMainStatus": "6"}
+    _, body = host.alarm_text("ithildin-execution@1.service", "paper", state)
+    assert "take the step the unit's own `ALARM`" in body and "reset-failed" not in body
+    # These two raise no alarm of their own, so nothing in their journal names a step.
+    failed = {"ActiveState": "failed", "Result": "exit-code", "ExecMainStatus": "6"}
+    for unit in ("ithildin-after-sweep.service", "ithildin-release-replay.service"):
+        _, body = host.alarm_text(unit, "shadow", failed)
+        assert "`ALARM`" not in body
 
 
 def test_a_launch_given_up_pages_the_step_at_the_broker(tmp_path: Path) -> None:

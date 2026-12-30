@@ -1064,7 +1064,8 @@ def test_a_run_on_other_strategies_ends_the_start_and_starts_no_worker(
         said = RELEASE if name is None else f"{RELEASE} with bundle {name[:12]}"
         assert f"on release {said}," in outcome.line or f"on {said}, writes none" in outcome.line
     (alarm,) = [a for a in world.alarms() if "could not store the plan" in a]
-    assert "ithildin-stop.service` on the VM and then" in alarm and "each unit the plan's" in alarm
+    assert "ithildin-stop.service` on the VM. That ends execution too, so cancel each" in alarm
+    assert "each unit the plan's" in alarm
     assert world.blob(key) == first and not released.exists()
 
 
@@ -4444,6 +4445,7 @@ def test_a_date_past_the_session_table_writes_no_plan_and_alarms(world: World) -
     assert outcome.code == EXIT_PLAN
     (alarm,) = world.alarms()
     assert "could not tell whether 2028-01-04 needs a run" in alarm
+    assert "needs a release with a longer table" in alarm
     assert not (world.root / "runs").exists()
 
 
@@ -5039,8 +5041,11 @@ def test_a_format_one_beat_still_reads_with_no_positions() -> None:
 
 
 @pytest.mark.parametrize("mode", [Mode.SHADOW, Mode.PAPER])
-def test_the_step_for_a_plan_of_other_strategies_looks_at_the_broker_first(mode: Mode) -> None:
-    """The stop in it ends execution, and with it every cancel the platform could send."""
+def test_the_step_for_a_plan_of_other_strategies_cancels_between_stop_and_start(
+    mode: Mode,
+) -> None:
+    """The stop ends execution, so no order is sent after it, and no cancel is served."""
     step = run_again_for_the_plans(mode)
     look, stop = step.find("cancel each order still open"), step.find("ithildin-stop.service")
-    assert stop > 0 and (look == -1 if mode is Mode.SHADOW else 0 < look < stop)
+    start = step.find("ithildin-start.service")
+    assert 0 < stop < start and (look == -1 if mode is Mode.SHADOW else stop < look < start)

@@ -317,9 +317,9 @@ _NEXT_START = (
     "The session's start read that answer, and `sudo journalctl -u ithildin-pin` on the VM says "
     "what it read and why it could give none. Where only a read failed, "
     f"{RUN_AGAIN}, which reads it again. Where the pin or its bundle is wrong, move the pin with "
-    "`ithildin bundle set`, or pin a release that reads the bundle. The same two commands take "
-    "that change today where today's plan is not stored, and where it is, the next session takes "
-    "it. A start of this unit alone reads the same answer again"
+    "`ithildin bundle set`, or pin a release that reads the bundle. The stop and start then "
+    "take that change today where today's plan is not stored, and where it is, the next session "
+    "takes it. A start of this unit alone reads the same answer again"
 )
 
 

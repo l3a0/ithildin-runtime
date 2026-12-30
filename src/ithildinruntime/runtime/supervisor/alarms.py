@@ -134,23 +134,24 @@ LAUNCH_UNREAD = Kind(
     "`sudo journalctl -u ithildin-settings` on the VM for the step that wrote its launch file.",
 )
 # What starts the whole run on its VM again, so the pin step reads the day's plan, or else the pins.
-RUN_AGAIN = (
-    "run `sudo systemctl start ithildin-stop.service` on the VM and then `sudo systemctl start "
-    "ithildin-start.service`"
-)
+_STOP = "run `sudo systemctl start ithildin-stop.service` on the VM"
+_START = "`sudo systemctl start ithildin-start.service`"
+RUN_AGAIN = f"{_STOP} and then {_START}"
 
 
 def run_again_for_the_plans(mode: Mode | str | None) -> str:
     """The step where the day's plan names other strategies than a machine holds.
 
-    The stop ends execution too, so the look at the broker comes before it.
+    The stop ends execution too. So a person cancels at the broker between the two commands,
+    when nothing here can send an order any more and nothing here can cancel one.
     """
-    look = "cancel each order still open in the account on the broker's own site"
+    gives = "which gives each unit the plan's"
+    if mode == Mode.SHADOW:
+        return f"{RUN_AGAIN}, {gives}"
     return (
-        f"first {look}, because nothing serves a cancel or the kill switch from the next step "
-        f"until execution runs again. Then {RUN_AGAIN}, which gives each unit the plan's"
-        if mode != Mode.SHADOW
-        else f"{RUN_AGAIN}, which gives each unit the plan's"
+        f"{_STOP}. That ends execution too, so cancel each order still open in the account on the "
+        f"broker's own site, because nothing else serves a cancel until execution runs again. "
+        f"Then run {_START}, {gives}"
     )
 
 

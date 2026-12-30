@@ -345,6 +345,7 @@ def test_every_worker_halts_and_builds_no_adapter(
     assert "A start of this unit alone reads the same answer again" in alarm.reason
     assert "journalctl -u ithildin-pin`" in alarm.reason, "where the cause of no answer is"
     assert "Where only a read failed, run `sudo systemctl start ithildin-stop" in alarm.reason
+    assert "The stop and start then take that change today where" in alarm.reason
     assert "where it is, the next session takes it" in alarm.reason
     assert "`sudo systemctl start ithildin-stop.service` on the VM and then" in alarm.reason
     again = "The unit starts execution again on its own"

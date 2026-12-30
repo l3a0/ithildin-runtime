@@ -598,6 +598,17 @@ def test_a_plan_of_another_mode_halts_the_worker(tmp_path: Path) -> None:
     )
 
 
+def test_a_paper_worker_on_other_strategies_asks_for_the_cancels_at_the_broker(
+    tmp_path: Path,
+) -> None:
+    worker = _idle_worker(tmp_path, Mode.PAPER)
+    _store_plan(worker, Mode.PAPER)
+    held = dataclasses.replace(worker, bundle="b" * 64)
+    assert entry.run_alpha(held) == entry.EXIT_PLAN
+    (alarm,) = held.alerts.reasons  # type: ignore[attr-defined]
+    assert "ithildin-stop.service` on the VM. That ends execution too, so cancel each" in alarm
+
+
 def test_a_worker_that_holds_other_strategies_than_its_plan_runs_nothing(tmp_path: Path) -> None:
     worker = _idle_worker(tmp_path, Mode.SHADOW)
     _store_plan(worker, Mode.SHADOW)

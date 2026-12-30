@@ -33,12 +33,12 @@ bundle just built, to one already stored, or to the image's strategies. docs/des
    A stored bundle is never written over. The pin is written on the tag it was read with, or
    created where none was stored.
 6. **Paper takes only a bundle shadow has run well.** The newest session on the bundle that held a
-   decision decides. It finished, a decision of it ran with
-   no stage halted, and its comparison with a replay matched every decision, by the test the
-   promotion job gives an image's. A newer plan of shadow's this checkout cannot read refuses too.
-   Which release shadow ran the bundle on is printed too, since paper's may be another. Shadow's
-   bucket is read through a login that can only read. Shadow is where a bundle first runs, so it
-   is asked nothing.
+   decision decides, one still running included. It finished, a decision of it ran with no stage
+   halted, and its comparison with a replay matched every decision, by the test the promotion job
+   gives an image's. A newer plan of shadow's this checkout cannot read refuses too. Which release
+   shadow ran the bundle on is printed too, since paper's may be another. Shadow's bucket is read
+   through a login that can only read. Shadow is where a bundle first runs, so it is asked
+   nothing.
 
 Of a bundle it cannot judge two things. It says so before the person answers, the second only
 where the choice changes.
@@ -678,13 +678,14 @@ def _shadow_ran(shadow: Tools, sha256: str, digest: str, say: Callable[[str], No
     """Say which session of shadow's ran the bundle well, or refuse and say what it lacked.
 
     The newest one on it that held a decision decides alone, so a fault a later release mended
-    holds no bundle, and a good session never hides a newer one that differed, never finished or
-    cannot be read. A session of no decision, such as a market holiday's, says nothing of a
-    bundle. `digest` is the release paper's pin names.
+    holds no bundle, and a good session never hides a newer one that differed, never finished, is
+    still running or cannot be read. A session of no decision, such as a market holiday's, says
+    nothing of a bundle. `digest` is the release paper's pin names.
     """
     (place,) = (a for a in ACCOUNTS.values() if a.environment == "shadow")
     table, now = load_sessions(), shadow.now()
-    closed = [day for day, session in table.sessions.items() if session.close <= now]
+    # Today's counts from its first plan, since a session under way may have halted already.
+    begun = [day for day in table.sessions if day <= now.date()]
     bad = "paper takes only a bundle shadow has run well, and"
     unread = ""
 
@@ -696,7 +697,7 @@ def _shadow_ran(shadow: Tools, sha256: str, digest: str, say: Callable[[str], No
         except StoreError as error:
             raise _said(error, f"{what} could not be read") from None
 
-    for day in sorted(closed)[: -_LOOK_BACK - 1 : -1]:
+    for day in sorted(begun)[: -_LOOK_BACK - 1 : -1]:
         run = day.isoformat()
         data = read(plan_key(place.deployment, run), f"shadow's plan of {run}")
         try:
@@ -704,15 +705,17 @@ def _shadow_ran(shadow: Tools, sha256: str, digest: str, say: Callable[[str], No
         except CodecError:
             unread = unread or (
                 f"this checkout does not read shadow's plan of {run}, which may name this one. "
-                "Run this from a checkout of the release shadow runs"
+                "Paper takes a bundle again once its pin names a release that reads that plan. "
+                "Where shadow's own release does not read it either, tell the owner"
             )
             continue
         if plan is None or plan.bundle != sha256 or not plan.decisions:
             continue
         if unread:
             raise Refused(f"{bad} {unread}")
+        ran = 0
         try:
-            why = _lacks(shadow, place, plan, read)
+            why, ran = _lacks(shadow, place, plan, read)
         except CodecError:
             why = "it holds a record this checkout does not read"
         except NoComparison:
@@ -721,7 +724,10 @@ def _shadow_ran(shadow: Tools, sha256: str, digest: str, say: Callable[[str], No
             raise Refused(
                 f"{bad} shadow's newest session on this one does not show that. {run}: {why}"
             )
-        say(f"shadow ran {_said_of(sha256)} well in its session of {run}")
+        say(
+            f"shadow ran {_said_of(sha256)} well in its session of {run}, where {ran} of "
+            f"{len(plan.decisions)} decisions ran with no stage halted"
+        )
         if plan.release != digest:
             say(
                 f"that session ran on {plan.release}, and paper's pin names {digest}, so shadow "
@@ -734,15 +740,15 @@ def _shadow_ran(shadow: Tools, sha256: str, digest: str, say: Callable[[str], No
 
 def _lacks(
     shadow: Tools, place: Account, plan: Plan, read: Callable[[str, str], bytes | None]
-) -> str | None:
-    """What a session lacks to say its bundle ran well, or `None` where it lacks nothing."""
+) -> tuple[str | None, int]:
+    """What a session lacks to say its bundle ran well, or `None`, and how many decisions ran."""
     run = plan.run
     if read(run_stop_key(place.deployment, run), f"shadow's stop of {run}") is None:
         # Shadow stores a session's stop about half an hour after its close.
         return (
             "it has not finished. Where it ran today, try again once `ithildin status` shows its "
             "stop. Otherwise shadow has to run this one again"
-        )
+        ), 0
     prefix = f"runs/{place.deployment}/{run}/"
     try:
         named = [(key, read_result_key(key)) for key in shadow.store.list(prefix, None)]
@@ -757,11 +763,12 @@ def _lacks(
             halted[decision].add(data is None or decode(data, DecisionResult).halt is not None)
             if stage == SEND_STAGE:
                 sent.add(decision)
-    if not any(halted[decision] == {False} for decision in sent):
-        return "no decision of it ran with no stage halted"
+    ran = sum(halted[decision] == {False} for decision in sent)
+    if not ran:
+        return "no decision of it ran with no stage halted", 0
     if not matched(plan, stored_comparison(read, place.deployment, plan)):
-        return "its comparison with a replay does not match on every decision"
-    return None
+        return "its comparison with a replay does not match on every decision", ran
+    return None, ran
 
 
 # What writes

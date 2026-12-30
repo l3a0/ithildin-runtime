@@ -1358,7 +1358,7 @@ def test_paper_takes_a_bundle_shadow_ran_well(drill: bytes) -> None:
     code, out, err = run(store, "--bundle", sha, environment="paper", shadow=shadow)
     assert (code, err, names(store)) == (ithildin.DONE, "", sha)
     assert f"shadow ran the bundle {sha} well in its session of 2026-12-28" in out
-    assert "passed over" not in out
+    assert "where 1 of 1 decisions ran with no stage halted" in out
 
 
 def test_a_session_of_no_decision_says_nothing_of_a_bundle(drill: bytes) -> None:
@@ -1386,6 +1386,36 @@ def test_an_older_good_session_never_hides_a_newer_bad_one(drill: bytes, how: di
     shadow = shadowed(drill, how, {})
     sha = sha256_of(drill)
     refused(papers(drill), said, "--bundle", sha, environment="paper", shadow=shadow, typed=never)
+
+
+@pytest.mark.parametrize("how", [{"halted": True, "halted_run": True}, {"lost_run": True}])
+def test_a_session_under_way_decides_before_an_older_good_one(
+    drill: bytes, tmp_path: Path, how: dict
+) -> None:
+    """Shadow may have halted on it already this morning, and has shown nothing yet.
+
+    A corrected model moves at any hour, so only what shadow showed stands in its way here.
+    """
+    fixed = drilled(tmp_path, **corrected())
+    sha, midday = sha256_of(fixed), RAN.replace(hour=17)
+    store, shadow = papers(fixed), shadowed(fixed, how, {})
+    put(store, bundle_key(sha256_of(drill)), drill)
+    put(store, PIN, {"strategies": sha256_of(drill)})
+    code, out, _ = run(
+        store, "--bundle", sha, environment="paper", shadow=shadowed(fixed, {}, {}), now=midday
+    )
+    assert code == ithildin.DONE, "the same move where today's session had already ended well"
+    put(store, PIN, {"strategies": sha256_of(drill)})
+    refused(
+        store,
+        "2026-12-28: it has not finished. Where it ran today, try again once",
+        "--bundle",
+        sha,
+        environment="paper",
+        shadow=shadow,
+        typed=never,
+        now=midday,
+    )
 
 
 def test_the_release_shadow_ran_it_on_is_said_where_it_is_not_papers(drill: bytes) -> None:

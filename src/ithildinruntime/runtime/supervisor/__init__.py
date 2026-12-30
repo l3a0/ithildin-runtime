@@ -386,7 +386,8 @@ class Supervisor:
                         PLAN_UNSTORED,
                         f"{self._deployment}: the supervisor could not tell whether "
                         f"{today.isoformat()} needs a run, so it writes no plan and the "
-                        f"dead-man check pages at its time: {halt.reason}",
+                        f"dead-man check pages at its time: {halt.reason}. A date past the "
+                        "session table's range needs a release with a longer table",
                     )
                     return Outcome(EXIT_PLAN, halt.reason)
                 if not due:
