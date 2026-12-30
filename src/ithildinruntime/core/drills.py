@@ -76,7 +76,8 @@ class Drill:
 
     row: str
     gate: str
-    # Whether the record says if a push arrived: a row with an alarm, and the push topic's.
+    # Whether the record says if a push arrived: a row with an alarm, the push topic's, and the
+    # strategy bundle's, whose steps expect another row's page.
     push: bool
     # Whether the record says if an email arrived, on the rows the doc names for it.
     email: bool = False
@@ -217,6 +218,11 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
         ),
         "supervisor-stale": Drill(
             "No supervisor instance's heartbeat is fresh", "paper", push=True
+        ),
+        "strategy-bundle": Drill(
+            "A strategy bundle through a session, and one nobody stored",
+            "Before paper runs a strategy bundle",
+            push=True,
         ),
     }
 )
