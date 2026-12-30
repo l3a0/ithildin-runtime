@@ -655,9 +655,10 @@ answer may have been journaled during the read. A check that could not read the 
 not made again, and where the second look cannot read it, the halt names what the first found.
 The price is that a real outage halts the run about 20 seconds later. A try S3 leaves
 hanging ends at the client's own timeout of 60 seconds, so the tries can take up to
-about 80 seconds, and a first try that hangs gets no second. Two more waits are as long:
-the second look, where the store stops answering between the two, and the check for an
-unclean stop, which each start ends before its first check of orders in doubt. The supervisor stores no
+about 80 seconds, and a first try that hangs gets no second. Other waits can be as long, and they
+add up. One is the second look, where the store stops answering between the two. The rest
+come before a start's first check of orders in doubt: the check for an unclean stop, and
+each list of start records or of halts. The supervisor stores no
 heartbeat meanwhile, and prints one line naming the refused read as the fault starts. A
 blob that is missing, or that does not decode, is an answer, so it halts at once.
 [#984](https://github.com/l3a0/ithildin-runtime/issues/984) holds the session one closed
