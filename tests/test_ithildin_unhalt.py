@@ -706,7 +706,10 @@ def stopped_at_the_start(place, store: Store, vm: Vm) -> None:
 
 
 @pytest.mark.parametrize("when", ["as it starts", "as the halt goes"])
-def test_a_rerun_sees_a_second_halt_through_what_the_first_run_removed(shadow, when: str) -> None:
+@pytest.mark.parametrize("later", [1, 25], ids=["still ahead", "too near by the rerun"])
+def test_a_rerun_sees_a_second_halt_through_what_the_first_run_removed(
+    shadow, when: str, later: int
+) -> None:
     store, vm = world(shadow)
     stopped_at_the_start(shadow, store, vm)
     back = result_key("shadow", RUN, DECISIONS[1], "data")
@@ -715,7 +718,7 @@ def test_a_rerun_sees_a_second_halt_through_what_the_first_run_removed(shadow, w
         vm.on_start = lambda: store.put(back, data)
     else:
         at_the_halts_removal(store, lambda: store.put(back, data))
-    code, out, err = run(shadow, store, vm, now=NOW + timedelta(minutes=1))
+    code, out, err = run(shadow, store, vm, now=NOW + timedelta(minutes=later))
     assert code == ithildin.REFUSED and "ORDER X IS IN DOUBT" in err and "is lifted" not in out
     assert run_halt_key("shadow", RUN) in store.blobs and unhalts.RESTART not in vm.scripts
 
