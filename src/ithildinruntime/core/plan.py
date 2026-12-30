@@ -27,13 +27,16 @@ release whose schedule moves fails a test before its session.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 
+from .codec import CodecError, decode
 from .halt import Halt
 from .keys import run_part
-from .records import Mode, Plan, PlanDecision
+from .names import is_sha256
+from .records import BundlePlan, Mode, Plan, PlanDecision
 from .sessions import (
     BeforeClose,
     ExchangeTime,
@@ -45,17 +48,29 @@ from .sessions import (
 )
 
 __all__ = [
+    "BUNDLE_PLAN_FORMAT",
     "PLAN_FORMAT",
     "BuiltPlan",
     "build_plan",
     "check_cron",
     "check_times",
     "decision_on",
+    "hold_to_plan",
     "ping_times",
+    "read_plan",
+    "release_said",
+    "strategies_said",
+    "what_ran",
 ]
 
 # 2 adds the plan's ping-only entries, `Plan.pings`.
 PLAN_FORMAT = 2
+# 3 adds the strategy bundle the run runs, by its SHA-256. Only a run on a bundle is written in it,
+# so an environment on the image's strategies can still go back to a release that reads 2 alone.
+BUNDLE_PLAN_FORMAT = 3
+# How much of a bundle's hash a page or a status line shows.
+BUNDLE_SHOWN = 12
+_ON_A_BUNDLE = re.compile(r"(.+)-([0-9a-f]{64})")
 
 
 @dataclass(frozen=True)
@@ -73,12 +88,14 @@ def build_plan(
     first: date,
     last: date,
     table: SessionTable | None = None,
+    bundle: str | None = None,
 ) -> BuiltPlan:
     """Build the plan for the sessions from `first` to `last`.
 
     `schedules` maps each strategy to its decision times on a trading day.
     Each decision holds its UTC time and the strategies deciding at it, in
-    time order, with the strategies sorted.
+    time order, with the strategies sorted. `bundle` is the SHA-256 of the bundle the
+    strategies come from, or `None` for the image's own.
     """
     table = table or load_sessions()
     run = run_part(mode, first, last)
@@ -105,16 +122,69 @@ def build_plan(
         days = (first + timedelta(days=n) for n in range((last - first).days + 1))
         due = sorted({at for day in days for at in ping_times(day, schedules, table)})
         pings = tuple(at for at in due if at not in deciding)
-    plan = Plan(
-        format=PLAN_FORMAT,
-        deployment=deployment,
-        run=run,
-        mode=mode,
-        release=release,
-        decisions=decisions,
-        pings=pings,
-    )
+    plan = Plan(PLAN_FORMAT, deployment, run, mode, release, decisions, pings)
+    if bundle is not None:
+        plan = BundlePlan(
+            BUNDLE_PLAN_FORMAT, deployment, run, mode, release, decisions, pings, bundle=bundle
+        )
     return BuiltPlan(plan=plan, sessions_left=table.sessions_after(last))
+
+
+def read_plan(data: bytes) -> Plan:
+    """A stored plan of either format, refusing bytes that are neither.
+
+    Every reader of a plan reads it here. `Plan.bundle` says what the run runs: the SHA-256 of
+    its strategy bundle, or `None` for the image's own strategies. A plan whose format does not
+    match what it holds is refused, so a bundle a reader does not know never reads as the image's.
+    """
+    try:
+        plan = decode(data, Plan)
+    except CodecError as error:
+        try:
+            plan = decode(data, BundlePlan)
+        except CodecError:
+            raise error from None
+        if plan.format != BUNDLE_PLAN_FORMAT or not is_sha256(plan.bundle):
+            raise CodecError(f"a plan of format {plan.format} names no one bundle") from None
+        return plan
+    if plan.format != PLAN_FORMAT:
+        raise CodecError(f"a plan of format {plan.format} is not one this reads")
+    return plan
+
+
+def strategies_said(bundle: str | None) -> str:
+    """The strategies a page or a halt names: the image's, or a bundle by its first characters."""
+    return "the image's strategies" if bundle is None else f"bundle {bundle[:BUNDLE_SHOWN]}"
+
+
+def what_ran(release: str, bundle: str | None) -> str:
+    """One name for a release and the strategies it ran, whole, which a record or a key holds.
+
+    A release on the image's strategies is its digest alone. One on a bundle adds the bundle's
+    hash, so the same release on two bundles is never one name.
+    host/ithildin_provision.py writes it too, and `tests/test_host_strategies.py` holds the two
+    equal.
+    """
+    return release if bundle is None else f"{release}-{bundle}"
+
+
+def release_said(ran: str) -> str:
+    """A name `what_ran` made, as a page shows it: a bundle by the start of its hash."""
+    found = _ON_A_BUNDLE.fullmatch(ran)
+    return ran if found is None else f"{found[1]} with {strategies_said(found[2])}"
+
+
+def hold_to_plan(plan: Plan, bundle: str | None) -> None:
+    """Halt where a process holds other strategies than the run's plan names.
+
+    The plan is the one record of what a run runs, so a process that worked out another answer
+    would trade, price or judge strategies the run does not have.
+    """
+    if plan.bundle != bundle:
+        raise Halt(
+            f"the plan of {plan.run} names {strategies_said(plan.bundle)}, and this process holds "
+            f"{strategies_said(bundle)}"
+        )
 
 
 def decision_on(

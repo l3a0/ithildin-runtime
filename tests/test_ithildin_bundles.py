@@ -2,8 +2,7 @@
 
 Each case runs the tool's `main` against a store in memory, a GitHub that hands out folders in
 place of commits and a person whose typing is scripted. A refusal is judged by the store's
-bytes, which it must leave as they were. No release reads the pin yet, so the cases that name a
-bundle set `BUNDLE_READER` as #954's second pull request will.
+bytes, which it must leave as they were.
 """
 
 from __future__ import annotations
@@ -25,6 +24,7 @@ from ithildinruntime.core import (
     ACCOUNTS,
     IMAGE_SCHEDULES,
     SUITE,
+    Account,
     Halt,
     KeyExists,
     StoreUnavailable,
@@ -33,12 +33,14 @@ from ithildinruntime.core import (
     caps_key,
     check_cron,
     deploy_record_key,
+    load_sessions,
     pin_change_key,
     plan_key,
     promotion_record_key,
     release_pin_key,
     sha256_of,
 )
+from ithildinruntime.core.comparison import Compared
 from ithildinruntime.journal import Journal, SampleEndedEntry, SampleOpenedEntry, SuiteEntry
 from ithildinruntime.runtime import ithildin
 from ithildinruntime.runtime.deployment import (
@@ -52,6 +54,8 @@ from tests.support import gates, journals
 from tests.support.bundles import answer, files_of, made, record_of
 from tests.support.journals import BY, GLD, USO, Memory, add, opening, planned
 from tests.support.order_world import caps_blob
+from tests.test_ithildin_reads import ReadOnly
+from tests.test_promote_paper import write_session
 from tests.test_registration import COMPLETE, toml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -93,10 +97,8 @@ def put(store: Memory, key: str, data: object) -> None:
 
 
 def stocked(store: Memory | None = None, environment: str = "shadow") -> Memory:
-    """The environment's store, pinned to `DIGEST`, with caps and an opened journal.
-
-    Where a release reads the strategies' pin, it names the image's, as the owner stores it first.
-    """
+    """The environment's store, pinned to `DIGEST` and the image's strategies, with caps and an
+    opened journal."""
     store = Memory() if store is None else store
     account = f"{environment}1"
     put(store, release_pin_key(), {"digest": DIGEST})
@@ -104,8 +106,15 @@ def stocked(store: Memory | None = None, environment: str = "shadow") -> Memory:
     put(store, record(DIGEST), {"format": 1, "digest": DIGEST, "commit": COMMIT})
     put(store, caps_key(account), caps_blob(CAPS, account))
     add(journal(store, account), opening(account=account), NOW - timedelta(days=9))
-    if bundles.BUNDLE_READER is not None:
-        put(store, PIN, {"strategies": "image"})
+    put(store, PIN, {"strategies": "image"})
+    return store
+
+
+def bare(store: Memory | None = None, environment: str = "shadow") -> Memory:
+    """The same store before the owner has stored the strategies' pin."""
+    store = stocked(store, environment)
+    del store.blobs[PIN]
+    store._keys = sorted(store.blobs)
     return store
 
 
@@ -131,6 +140,7 @@ def run(
     hub: Hub | None = None,
     why: str = "the drill",
     out: io.StringIO | None = None,
+    shadow: Memory | None = None,
 ) -> tuple[int, str, str]:
     out, err = out or io.StringIO(), io.StringIO()
     clock = now if callable(now) else lambda: now
@@ -138,11 +148,17 @@ def run(
     code = ithildin.main(
         ["bundle", "set", "--environment", environment, *choice, "--reason", why],
         tools=lambda place: tools,
+        readers=lambda place: replace(tools, store=_only(shadow, place)),
         ask=typed or willing(environment),
         out=out,
         err=err,
     )
     return code, out.getvalue(), err.getvalue()
+
+
+def _only(shadow: Memory | None, place: Account) -> Memory:
+    assert shadow is not None and place.environment == "shadow", "it read shadow's store"
+    return ReadOnly(shadow.blobs)
 
 
 def names(store: Memory) -> str:
@@ -156,12 +172,6 @@ def refused(store: Memory, said: str, *choice: str, **how) -> None:
     assert (code, err.count("\n")) == (ithildin.REFUSED, 1), err
     assert re.search(said, err), err
     assert store.blobs == before
-
-
-@pytest.fixture
-def reads(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A release that reads the pin, as #954's second pull request makes it."""
-    monkeypatch.setattr(bundles, "BUNDLE_READER", 1)
 
 
 def drilled(root: Path, **files: str) -> bytes:
@@ -211,28 +221,29 @@ def holding(
     return store
 
 
-# The image's strategies, which is all the command takes until a release reads the pin
+# The image's strategies
 
 
 @pytest.mark.parametrize("environment", ["shadow", "paper"])
 def test_an_environment_with_no_pin_is_given_the_images_strategies(environment: str) -> None:
-    store = stocked(environment=environment)
+    store = bare(environment=environment)
     before = set(store.blobs)
     code, out, err = run(store, "--image", environment=environment)
     assert (code, err) == (ithildin.DONE, "")
     assert store.blobs[PIN] == b'{"strategies": "image"}\n'
     assert set(store.blobs) - before == {PIN, CHANGE}
     assert json.loads(store.blobs[CHANGE]) == {
-        "format": 1, "digest": DIGEST, "strategies": "image", "replaced_strategies": "image",
+        "format": 1, "digest": DIGEST, "strategies": "image", "replaced_strategies": None,
         "at": "2026-12-29T22:00:00.250000Z", "by": BY, "why": "the drill",
     }  # fmt: skip
-    # Nothing it runs changes, so nobody is asked to move the dead-man check.
-    assert "dead-man" not in out and BY not in out
+    # Its last session halted on the missing pin, so nothing says what the dead-man check watches.
+    assert f"{environment} runs nothing, since no pin says which strategies are its own, now" in out
+    assert "dead-man check runs at `a time that could not be read` now" in out and BY not in out
     assert f"{environment}'s pin names the image's strategies. The session of {NEXT}" in out
 
 
 def test_a_second_run_finds_nothing_to_do() -> None:
-    store = stocked()
+    store = bare()
     assert run(store, "--image")[0] == ithildin.DONE
     before = dict(store.blobs)
     code, out, err = run(store, "--image", typed=never)
@@ -244,33 +255,25 @@ def test_a_second_run_finds_nothing_to_do() -> None:
     )
 
 
-def test_the_first_pin_promises_the_day_whose_run_has_started() -> None:
-    # No release reads the pin yet, so that run holds the image's strategies either way.
-    code, out, _ = run(stocked(), "--image", now=STARTS + timedelta(minutes=1))
+def test_a_first_pin_stored_once_the_run_started_needs_its_start_again() -> None:
+    code, out, _ = run(bare(), "--image", now=STARTS + timedelta(minutes=1))
+    assert code == ithildin.DONE and "takes this choice only if its start runs again" in out
+    # Before it, the run about to start reads the pin.
+    code, out, _ = run(bare(), "--image", now=STARTS - timedelta(minutes=1))
     assert code == ithildin.DONE and "The session of 2026-12-30 takes it" in out
-    assert "start runs again" not in out
 
 
 def test_a_first_pin_that_landed_unanswered_is_the_move(drill: bytes) -> None:
-    store = stocked(Faulty())
+    store = bare(Faulty())
     store.key, store.error, store.lands = PIN, StoreUnavailable(PIN, "no answer"), True
     code, out, err = run(store, "--image")
     assert (code, err, names(store)) == (ithildin.DONE, "", "image")
     assert "shadow's pin names the image's strategies. The session of 2026-12-30 takes it" in out
 
 
-def test_a_rerun_says_the_times_the_bundle_the_pin_names_needs(reads: None, bands: bytes) -> None:
+def test_a_rerun_says_the_times_the_bundle_the_pin_names_needs(bands: bytes) -> None:
     out = run(running(bands), "--bundle", sha256_of(bands), typed=never)[1]
     assert "shadow1's dead-man check has to be set to `40 15 * * 1-5`, in New York time" in out
-
-
-def test_no_bundle_is_taken_while_no_release_reads_the_pin(drill: bytes, tmp_path: Path) -> None:
-    assert bundles.BUNDLE_READER is None
-    store = stocked()
-    put(store, bundle_key(sha256_of(drill)), drill)
-    drilled(tmp_path)
-    for choice in (("--bundle", sha256_of(drill)), ("--folder", str(tmp_path))):
-        refused(store, "no release reads the pin yet", *choice, typed=never)
 
 
 @pytest.mark.parametrize(
@@ -292,15 +295,13 @@ def test_a_command_that_names_no_one_choice_is_a_usage_error(argv: list[str]) ->
 
 
 def test_nothing_is_written_until_the_environment_is_typed() -> None:
-    refused(stocked(), "shadow was not typed", "--image", typed=lambda _: "paper")
+    refused(bare(), "shadow was not typed", "--image", typed=lambda _: "paper")
 
 
 # A bundle
 
 
-def test_a_folder_is_built_published_and_pinned_in_that_order(
-    reads: None, drill: bytes, tmp_path: Path
-) -> None:
+def test_a_folder_is_built_published_and_pinned_in_that_order(drill: bytes, tmp_path: Path) -> None:
     drilled(tmp_path)
     store, written = stocked(), []
     create, replaces = store.create, store.replace_if_match
@@ -316,7 +317,7 @@ def test_a_folder_is_built_published_and_pinned_in_that_order(
     assert f"shadow's pin names the bundle {sha}. The session of {NEXT} takes it" in out
 
 
-def test_a_stored_bundle_is_pinned_by_its_hash_and_left_again(reads: None, drill: bytes) -> None:
+def test_a_stored_bundle_is_pinned_by_its_hash_and_left_again(drill: bytes) -> None:
     store, sha = stocked(), sha256_of(drill)
     put(store, bundle_key(sha), drill)
     assert run(store, "--bundle", sha)[0] == ithildin.DONE
@@ -328,16 +329,16 @@ def test_a_stored_bundle_is_pinned_by_its_hash_and_left_again(reads: None, drill
 
 
 @pytest.mark.parametrize("sha256", ["B" * 64, "a" * 63, "../pin", "image"])
-def test_a_name_that_is_no_hash_is_refused(reads: None, sha256: str) -> None:
+def test_a_name_that_is_no_hash_is_refused(sha256: str) -> None:
     refused(stocked(), "is no bundle's name", "--bundle", sha256, typed=never)
 
 
-def test_a_bundle_that_is_not_stored_is_refused(reads: None) -> None:
+def test_a_bundle_that_is_not_stored_is_refused() -> None:
     refused(stocked(), "no bundle is stored at", "--bundle", "a" * 64, typed=never)
 
 
 def test_a_stored_bundle_whose_bytes_are_not_its_names_is_refused(
-    reads: None, drill: bytes, bands: bytes
+    drill: bytes, bands: bytes
 ) -> None:
     store, sha = stocked(), sha256_of(drill)
     put(store, bundle_key(sha), bands)
@@ -345,7 +346,7 @@ def test_a_stored_bundle_whose_bytes_are_not_its_names_is_refused(
 
 
 def test_a_folder_that_makes_no_bundle_is_refused_and_its_text_is_not_quoted(
-    reads: None, tmp_path: Path
+    tmp_path: Path,
 ) -> None:
     drilled(tmp_path)
     settings = tmp_path / "strategies/s00.toml"
@@ -357,7 +358,7 @@ def test_a_folder_that_makes_no_bundle_is_refused_and_its_text_is_not_quoted(
     refused(before, "no bundle could be built", "--folder", str(tmp_path / "none"), typed=never)
 
 
-def test_a_bundle_says_what_only_a_worker_judges(reads: None, drill: bytes) -> None:
+def test_a_bundle_says_what_only_a_worker_judges(drill: bytes) -> None:
     store = running(drill)
     assert "cannot judge what a worker reads" not in run(store, "--image")[1]
     _, out, _ = run(store, "--bundle", sha256_of(drill), now=NOW + timedelta(minutes=1))
@@ -372,7 +373,7 @@ def test_a_bundle_says_what_only_a_worker_judges(reads: None, drill: bytes) -> N
     ],
 )
 def test_a_refusal_of_a_bundles_limits_quotes_none_of_it(
-    reads: None, tmp_path: Path, old: str, new: str, said: str
+    tmp_path: Path, old: str, new: str, said: str
 ) -> None:
     drilled(tmp_path, **settings(old, new))
     code, out, err = run(stocked(), "--folder", str(tmp_path), typed=never)
@@ -380,9 +381,7 @@ def test_a_refusal_of_a_bundles_limits_quotes_none_of_it(
     assert not re.search("ZEBRA|73519", out + err)
 
 
-def test_a_refusal_of_caps_below_a_bundles_record_quotes_no_figure(
-    reads: None, tmp_path: Path
-) -> None:
+def test_a_refusal_of_caps_below_a_bundles_record_quotes_no_figure(tmp_path: Path) -> None:
     drilled(tmp_path)
     figure = re.search(r'(?m)^stress_move = "?([\d.]+)', record_of(DRILL, "s00")).group(1)
     store = stocked()
@@ -393,9 +392,7 @@ def test_a_refusal_of_caps_below_a_bundles_record_quotes_no_figure(
     assert figure not in out + err
 
 
-def test_a_bundle_stored_with_other_bytes_moves_nothing(
-    reads: None, drill: bytes, tmp_path: Path
-) -> None:
+def test_a_bundle_stored_with_other_bytes_moves_nothing(drill: bytes, tmp_path: Path) -> None:
     drilled(tmp_path)
     store = stocked()
     put(store, bundle_key(sha256_of(drill)), b"other")
@@ -404,7 +401,7 @@ def test_a_bundle_stored_with_other_bytes_moves_nothing(
     assert names(store) == "image" and store.blobs[bundle_key(sha256_of(drill))] == b"other"
 
 
-def test_the_person_reads_what_runs_now_and_what_will(reads: None, drill: bytes) -> None:
+def test_the_person_reads_what_runs_now_and_what_will(drill: bytes) -> None:
     store, sha = stocked(), sha256_of(drill)
     put(store, bundle_key(sha), drill)
     _, out, _ = run(store, "--bundle", sha)
@@ -460,7 +457,7 @@ def test_a_checkout_that_is_not_the_release_names_the_commit_to_run_from(
     file = root / PACKAGE / path
     file.write_bytes(file.read_bytes() + b"\n")
     said = f"this checkout's {re.escape(path)} is not .* checkout of commit {COMMIT}"
-    refused(stocked(), said, "--image", hub=Hub(root), typed=never)
+    refused(bare(), said, "--image", hub=Hub(root), typed=never)
 
 
 def test_a_file_the_release_has_and_this_checkout_lacks_is_a_difference(tmp_path: Path) -> None:
@@ -468,21 +465,21 @@ def test_a_file_the_release_has_and_this_checkout_lacks_is_a_difference(tmp_path
     file = root / PACKAGE / "registrations/chan-9.toml"
     file.parent.mkdir(exist_ok=True)
     file.write_text("")
-    refused(stocked(), "registrations/chan-9.toml", "--image", hub=Hub(root), typed=never)
+    refused(bare(), "registrations/chan-9.toml", "--image", hub=Hub(root), typed=never)
 
 
 def test_a_release_from_before_the_command_says_to_wait(tmp_path: Path) -> None:
     root = release(tmp_path)
     (root / PACKAGE / "runtime/ithildin/bundles.py").unlink()
-    refused(stocked(), "is from before this command. Wait", "--image", hub=Hub(root), typed=never)
+    refused(bare(), "is from before this command. Wait", "--image", hub=Hub(root), typed=never)
 
 
 def test_a_release_that_moves_while_the_person_types_is_refused() -> None:
-    store = stocked()
+    store = bare()
 
-    def typed(_: str) -> str:
+    def typed(prompt: str) -> str:
         put(store, release_pin_key(), {"digest": OTHER})
-        return "shadow"
+        return willing()(prompt)
 
     code, _, err = run(store, "--image", typed=typed)
     assert code == ithildin.REFUSED and "release moved while this command waited" in err
@@ -494,7 +491,7 @@ def test_a_release_that_moves_while_the_person_types_is_refused() -> None:
 
 @pytest.mark.parametrize("state", ["Filled", "Acknowledged"])
 def test_a_position_or_a_live_order_of_a_strategy_left_out_is_refused(
-    reads: None, drill: bytes, state: str
+    drill: bytes, state: str
 ) -> None:
     store, sha = holding(stocked(), DRILL, state=state), sha256_of(drill)
     put(store, bundle_key(sha), drill)
@@ -505,7 +502,7 @@ def test_a_position_or_a_live_order_of_a_strategy_left_out_is_refused(
 
 
 def test_a_move_back_across_two_strategies_is_refused_by_the_one_that_holds(
-    reads: None, drill: bytes, bands: bytes
+    drill: bytes, bands: bytes
 ) -> None:
     store = holding(running(bands), "s01")
     put(store, bundle_key(sha256_of(drill)), drill)
@@ -514,7 +511,7 @@ def test_a_move_back_across_two_strategies_is_refused_by_the_one_that_holds(
 
 
 def test_a_new_model_of_the_same_strategy_is_taken_while_it_holds(
-    reads: None, drill: bytes, tmp_path: Path
+    drill: bytes, tmp_path: Path
 ) -> None:
     changed = drilled(tmp_path, **corrected())
     assert changed != drill
@@ -538,17 +535,13 @@ def one_leg(root: Path) -> bytes:
     return drilled(root, **{path: fewer})
 
 
-def test_an_instrument_the_choice_drops_is_refused(
-    reads: None, drill: bytes, tmp_path: Path
-) -> None:
+def test_an_instrument_the_choice_drops_is_refused(drill: bytes, tmp_path: Path) -> None:
     one_leg(tmp_path)
     store = holding(running(drill), "s00", instrument=USO)
     refused(store, "drops an instrument of s00", "--folder", str(tmp_path), typed=never)
 
 
-def test_dropping_an_instrument_waits_for_the_close(
-    reads: None, drill: bytes, tmp_path: Path
-) -> None:
+def test_dropping_an_instrument_waits_for_the_close(drill: bytes, tmp_path: Path) -> None:
     fewer = one_leg(tmp_path)
     old, new = (bundles._judged(one, sha256_of(one)) for one in (drill, fewer))
     assert bundles._changes(old, new, ACCOUNTS["shadow1"])
@@ -560,7 +553,7 @@ def sized(root: Path, most: int) -> bytes:
     return drilled(root, **settings("GLD = 1\n", f"GLD = {most}\n"))
 
 
-def test_a_smaller_max_order_waits_for_the_close(reads: None, tmp_path: Path) -> None:
+def test_a_smaller_max_order_waits_for_the_close(tmp_path: Path) -> None:
     # The session's later decisions run the old choice, which could open more than the new closes.
     store = running(sized(tmp_path / "old", 5))
     put(store, plan_key("shadow", NEXT.isoformat()), b"{}")
@@ -572,7 +565,7 @@ def test_a_smaller_max_order_waits_for_the_close(reads: None, tmp_path: Path) ->
 
 
 def test_a_limit_the_gate_weighs_at_a_price_is_named_and_not_judged(
-    reads: None, drill: bytes, tmp_path: Path
+    drill: bytes, tmp_path: Path
 ) -> None:
     store, said = holding(running(drill), "s00"), "cannot judge what the gate weighs"
     drilled(tmp_path, **settings("max_net = 2000", "max_net = 1999"))
@@ -600,7 +593,7 @@ def test_a_limit_the_gate_weighs_at_a_price_is_named_and_not_judged(
 
 @pytest.mark.parametrize("most", [4, 5])
 def test_a_buy_and_a_sell_that_may_each_fill_alone_are_not_netted(
-    reads: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, most: int
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, most: int
 ) -> None:
     # Two held, and a buy of four with one filled beside a sell of two, can come to five.
     live = {
@@ -634,7 +627,7 @@ def test_a_buy_and_a_sell_that_may_each_fill_alone_are_not_netted(
     ],
 )
 def test_a_max_order_below_what_is_held_is_refused(
-    reads: None, tmp_path: Path, held: int, live: int | None, most: int, taken: bool
+    tmp_path: Path, held: int, live: int | None, most: int, taken: bool
 ) -> None:
     store = holding(running(sized(tmp_path / "old", 5)), "s00", held)
     if live is not None:
@@ -653,7 +646,7 @@ def test_a_max_order_below_what_is_held_is_refused(
         refused(store, "sets a max_order_qty of s00 below it", *choice, typed=never)
 
 
-def test_a_contract_suites_live_order_strands_nothing(reads: None, drill: bytes) -> None:
+def test_a_contract_suites_live_order_strands_nothing(drill: bytes) -> None:
     store, sha = stocked(), sha256_of(drill)
     put(store, bundle_key(sha), drill)
     book, at = journal(store), journals.AT + timedelta(seconds=4)
@@ -669,13 +662,25 @@ def test_a_contract_suites_live_order_strands_nothing(reads: None, drill: bytes)
     assert run(store, "--bundle", sha)[0] == ithildin.DONE
 
 
-def test_a_first_pin_that_changes_nothing_is_taken_whatever_the_account_holds() -> None:
-    # A strategy the image retired halts every decision already, and no choice runs it.
-    store = holding(stocked(), "chan_bollinger")
-    assert run(store, "--image")[0] == ithildin.DONE
+def test_a_position_of_a_strategy_no_choice_runs_holds_no_move_back(drill: bytes) -> None:
+    # One the image retired halts every decision under any choice, so refusing would only leave
+    # the environment with no pin at all.
+    assert run(holding(bare(), "chan_bollinger"), "--image")[0] == ithildin.DONE
+    held = holding(bare(), "chan_bollinger")
+    put(held, bundle_key(sha256_of(drill)), drill)
+    assert run(held, "--bundle", sha256_of(drill))[0] == ithildin.DONE
+    # One of the image's own, or an id a bundle can hold, still has a choice that closes it.
+    for strategy in ("s00", "s01"):
+        refused(holding(bare(), strategy), f"does not run {strategy}", "--image", typed=never)
 
 
-def test_a_position_opened_while_the_person_types_is_seen(reads: None, drill: bytes) -> None:
+def test_a_pin_nothing_can_read_never_strands_what_its_bundle_held(drill: bytes) -> None:
+    store = holding(running(drill), "s00")
+    put(store, bundle_key(sha256_of(drill)), b"{}")
+    refused(store, "does not run s00, so nothing would close it", "--image", typed=never)
+
+
+def test_a_position_opened_while_the_person_types_is_seen(drill: bytes) -> None:
     store, sha = stocked(), sha256_of(drill)
     put(store, bundle_key(sha), drill)
 
@@ -701,7 +706,7 @@ def sampled(store: Memory, strategy: str = "s00", data: bytes = REGISTERED) -> i
 
 
 def test_a_book_that_halts_after_the_check_was_moved_still_says_to_set_it_back(
-    reads: None, bands: bytes, monkeypatch: pytest.MonkeyPatch
+    bands: bytes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store, sha = stocked(), sha256_of(bands)
     put(store, bundle_key(sha), bands)
@@ -724,7 +729,7 @@ def test_a_book_that_halts_after_the_check_was_moved_still_says_to_set_it_back(
 
 @pytest.mark.parametrize("holds", ["nothing", "other bytes"])
 def test_a_sample_whose_registration_the_choice_lacks_is_refused(
-    reads: None, drill: bytes, tmp_path: Path, holds: str
+    drill: bytes, tmp_path: Path, holds: str
 ) -> None:
     store = running(drill)
     sampled(store)
@@ -736,7 +741,7 @@ def test_a_sample_whose_registration_the_choice_lacks_is_refused(
 
 
 def test_a_sample_whose_registration_the_choice_holds_is_taken(
-    reads: None, drill: bytes, tmp_path: Path
+    drill: bytes, tmp_path: Path
 ) -> None:
     store = running(drill)
     sampled(store)
@@ -746,7 +751,7 @@ def test_a_sample_whose_registration_the_choice_holds_is_taken(
 
 
 def test_a_sample_that_ended_binds_only_a_choice_that_still_runs_its_strategy(
-    reads: None, drill: bytes, tmp_path: Path
+    drill: bytes, tmp_path: Path
 ) -> None:
     store = running(drill)
     add(journal(store), SampleEndedEntry(sampled(store), "declared", "the owner's"), NOW)
@@ -761,7 +766,7 @@ def test_a_sample_that_ended_binds_only_a_choice_that_still_runs_its_strategy(
 
 
 def test_caps_that_name_another_strategys_stress_record_are_refused(
-    reads: None, drill: bytes, tmp_path: Path
+    drill: bytes, tmp_path: Path
 ) -> None:
     other = "d" * 64
     text = made_record(tmp_path, other)
@@ -777,7 +782,7 @@ def test_caps_that_name_another_strategys_stress_record_are_refused(
     refused(store, "do not fit drill_rest, .*of no record of drill_rest", "--image", typed=never)
 
 
-def test_a_held_position_is_named_before_caps_that_do_not_fit(reads: None, tmp_path: Path) -> None:
+def test_a_held_position_is_named_before_caps_that_do_not_fit(tmp_path: Path) -> None:
     # Moving the caps first would halt the strategy that has the position to close.
     made_record(tmp_path, "d" * 64)
     store = holding(stocked(), DRILL)
@@ -790,7 +795,7 @@ def made_record(root: Path, vintage: str) -> bytes:
 
 
 def test_an_account_with_no_caps_or_unreadable_caps_is_refused() -> None:
-    store = stocked()
+    store = bare()
     put(store, caps_key("shadow1"), b"{")
     refused(store, "shadow1's hard caps cannot be used", "--image", typed=never)
     del store.blobs[caps_key("shadow1")]
@@ -800,9 +805,7 @@ def test_an_account_with_no_caps_or_unreadable_caps_is_refused() -> None:
 # The dead-man check
 
 
-def test_a_change_of_the_dead_man_cron_prints_both_and_waits_for_the_word(
-    reads: None, bands: bytes
-) -> None:
+def test_a_change_of_the_dead_man_cron_prints_both_and_waits_for_the_word(bands: bytes) -> None:
     store, sha = stocked(), sha256_of(bands)
     put(store, bundle_key(sha), bands)
     asked: list[str] = []
@@ -830,7 +833,7 @@ def test_a_change_of_the_dead_man_cron_prints_both_and_waits_for_the_word(
     ],
 )  # fmt: skip
 def test_a_move_that_fails_after_the_check_was_moved_says_what_to_set_it_back_to(
-    reads: None, bands: bytes, after: str, at: str
+    bands: bytes, after: str, at: str
 ) -> None:
     store, sha = stocked(Faulty()), sha256_of(bands)
     clock, creates = [WAITS - timedelta(minutes=1)], store.create
@@ -863,7 +866,7 @@ def test_a_move_that_fails_after_the_check_was_moved_says_what_to_set_it_back_to
     assert names(store) == "image"
 
 
-def test_an_old_choice_nothing_can_read_gives_no_times_to_set_back(reads: None) -> None:
+def test_an_old_choice_nothing_can_read_gives_no_times_to_set_back() -> None:
     store = stocked()
     put(store, PIN, b"{")
     code, _, err = run(store, "--image", typed=lambda _: "shadow")
@@ -871,7 +874,7 @@ def test_an_old_choice_nothing_can_read_gives_no_times_to_set_back(reads: None) 
     assert err.endswith("moved was not typed, so nothing was written\n")
 
 
-def test_a_bundle_no_one_cron_fits_is_refused(reads: None, tmp_path: Path) -> None:
+def test_a_bundle_no_one_cron_fits_is_refused(tmp_path: Path) -> None:
     made(tmp_path)
     said = "dead-man check cannot follow the choice: its times fit no one cron expression\\n"
     refused(stocked(), said, "--folder", str(tmp_path), typed=never)
@@ -886,7 +889,7 @@ WAITS = STARTS - timedelta(minutes=15)
 
 @pytest.mark.parametrize("planned", [True, False])
 def test_a_change_waits_from_just_before_the_runs_start_to_the_close(
-    reads: None, drill: bytes, planned: bool
+    drill: bytes, planned: bool
 ) -> None:
     store, sha = stocked(), sha256_of(drill)
     put(store, bundle_key(sha), drill)
@@ -903,7 +906,7 @@ def test_a_change_waits_from_just_before_the_runs_start_to_the_close(
     assert code == ithildin.DONE and "The session of 2026-12-31 takes it" in out
 
 
-def test_a_plan_stored_before_that_holds_a_change_too(reads: None, drill: bytes) -> None:
+def test_a_plan_stored_before_that_holds_a_change_too(drill: bytes) -> None:
     store, sha = stocked(), sha256_of(drill)
     put(store, bundle_key(sha), drill)
     put(store, plan_key("shadow", NEXT.isoformat()), b"{}")
@@ -919,7 +922,7 @@ def test_a_plan_stored_before_that_holds_a_change_too(reads: None, drill: bytes)
 
 
 def test_an_old_choice_whose_limits_cannot_be_read_counts_as_a_change(
-    reads: None, drill: bytes, tmp_path: Path
+    drill: bytes, tmp_path: Path
 ) -> None:
     drilled(tmp_path, **settings("loss_stop = 200", "loss_stop = -1"))
     data = bundles.build_bundle(tmp_path)
@@ -928,7 +931,7 @@ def test_an_old_choice_whose_limits_cannot_be_read_counts_as_a_change(
 
 
 def test_a_corrected_choice_of_the_same_strategies_goes_through_during_a_session(
-    reads: None, drill: bytes, tmp_path: Path
+    drill: bytes, tmp_path: Path
 ) -> None:
     store = running(drill)
     put(store, plan_key("shadow", NEXT.isoformat()), b"{}")
@@ -938,7 +941,7 @@ def test_a_corrected_choice_of_the_same_strategies_goes_through_during_a_session
     assert "The session of 2026-12-31 takes it" in out
 
 
-def test_new_decision_times_wait_for_the_close(reads: None, drill: bytes, tmp_path: Path) -> None:
+def test_new_decision_times_wait_for_the_close(drill: bytes, tmp_path: Path) -> None:
     store = running(drill)
     put(store, plan_key("shadow", NEXT.isoformat()), b"{}")
     table = files_of(DRILL)["table.toml"].replace(", 'close-20'", "").replace("10:20", "10:40")
@@ -948,9 +951,7 @@ def test_new_decision_times_wait_for_the_close(reads: None, drill: bytes, tmp_pa
 
 
 @pytest.mark.parametrize("fault", ["refused", "not stored", "no pin", "names nothing"])
-def test_a_pin_a_run_halts_on_is_repaired_while_the_run_starts(
-    reads: None, drill: bytes, fault: str
-) -> None:
+def test_a_pin_a_run_halts_on_is_repaired_while_the_run_starts(drill: bytes, fault: str) -> None:
     store, sha = running(drill), sha256_of(drill)
     if fault == "refused":
         put(store, bundle_key(sha), b"{}")
@@ -965,7 +966,10 @@ def test_a_pin_a_run_halts_on_is_repaired_while_the_run_starts(
     # What it ran is not known, so the check's old times are not either.
     assert "a time that could not be read" in out
     assert "from the session of 2026-12-30, if its start runs again, because" in out
-    assert out.endswith("so it takes this choice only if its start runs again\n")
+    assert out.endswith(
+        "so it takes this choice only if its start runs again. Its plan says which it runs, by the "
+        "bundle it names, or by naming none where it runs the image's\n"
+    )
     named = sha if fault in ("refused", "not stored") else None
     change = pin_change_key(STARTS + timedelta(minutes=1))
     assert json.loads(store.blobs[change])["replaced_strategies"] == named
@@ -977,19 +981,17 @@ def test_a_pin_a_run_halts_on_is_repaired_while_the_run_starts(
     )
 
 
-def test_a_corrected_choice_goes_through_while_a_run_starts(
-    reads: None, drill: bytes, tmp_path: Path
-) -> None:
+def test_a_corrected_choice_goes_through_while_a_run_starts(drill: bytes, tmp_path: Path) -> None:
     drilled(tmp_path, **corrected())
     for at, sure in ((STARTS - timedelta(seconds=1), True), (STARTS, False)):
         code, out, err = run(running(drill), "--folder", str(tmp_path), now=at)
         assert (code, err) == (ithildin.DONE, "")
         assert ("The session of 2026-12-30 takes it\n" in out) is sure
-        assert ("takes this choice only if its start runs again\n" in out) is not sure
+        assert ("takes this choice only if its start runs again. Its plan" in out) is not sure
         assert ("from the session of 2026-12-30, if its start runs again" in out) is not sure
 
 
-def test_a_plan_stored_while_the_person_types_is_refused(reads: None, drill: bytes) -> None:
+def test_a_plan_stored_while_the_person_types_is_refused(drill: bytes) -> None:
     store, sha = stocked(), sha256_of(drill)
     put(store, bundle_key(sha), drill)
     clock = [WAITS - timedelta(minutes=1)]
@@ -1010,7 +1012,7 @@ def test_a_plan_stored_while_the_person_types_is_refused(reads: None, drill: byt
 
 
 def test_a_corrected_choice_passes_a_plan_stored_while_the_person_types(
-    reads: None, drill: bytes, tmp_path: Path
+    drill: bytes, tmp_path: Path
 ) -> None:
     drilled(tmp_path, **corrected())
     store = running(drill)
@@ -1029,9 +1031,7 @@ def test_the_hour_a_run_starts_at_is_the_hosts_own() -> None:
 
 
 @pytest.mark.parametrize("late", [True, False])
-def test_the_hours_are_read_again_just_before_the_pin_moves(
-    reads: None, drill: bytes, late: bool
-) -> None:
+def test_the_hours_are_read_again_just_before_the_pin_moves(drill: bytes, late: bool) -> None:
     # A slow write, or a laptop that slept through one, must not move the pin under a run.
     store, sha = stocked(), sha256_of(drill)
     put(store, bundle_key(sha), drill)
@@ -1052,7 +1052,7 @@ def test_the_hours_are_read_again_just_before_the_pin_moves(
 
 @pytest.mark.parametrize("late", [True, False])
 def test_a_corrected_choice_whose_write_ends_after_the_run_started_is_said(
-    reads: None, drill: bytes, tmp_path: Path, late: bool
+    drill: bytes, tmp_path: Path, late: bool
 ) -> None:
     store = running(drill)
     drilled(tmp_path, **corrected())
@@ -1066,12 +1066,10 @@ def test_a_corrected_choice_whose_write_ends_after_the_run_started_is_said(
     code, out, err = run(store, "--folder", str(tmp_path), now=lambda: clock[0])
     assert (code, err) == (ithildin.DONE, "")
     assert ("The session of 2026-12-30 takes it\n" in out) is not late
-    assert ("takes this choice only if its start runs again\n" in out) is late
+    assert ("takes this choice only if its start runs again. Its plan" in out) is late
 
 
-def test_a_command_left_waiting_past_the_close_reads_everything_again(
-    reads: None, drill: bytes
-) -> None:
+def test_a_command_left_waiting_past_the_close_reads_everything_again(drill: bytes) -> None:
     store, sha = stocked(), sha256_of(drill)
     put(store, bundle_key(sha), drill)
     before, clock = dict(store.blobs), [WAITS - timedelta(minutes=1)]
@@ -1087,7 +1085,7 @@ def test_a_command_left_waiting_past_the_close_reads_everything_again(
 
 def test_the_session_that_takes_the_pin_skips_a_holiday() -> None:
     friday = datetime(2027, 1, 1, 15, 0, tzinfo=UTC)
-    code, out, _ = run(stocked(), "--image", now=friday)
+    code, out, _ = run(bare(), "--image", now=friday)
     assert code == ithildin.DONE and "The session of 2027-01-04 takes it" in out
 
 
@@ -1137,7 +1135,7 @@ class Faulty(Memory):
 @pytest.mark.parametrize("stop", [KeyboardInterrupt(), StoreUnavailable("k", "no answer")])
 @pytest.mark.parametrize("at", ["record", "bundle", "pin"])
 def test_a_run_stopped_at_any_write_is_finished_by_the_same_command(
-    reads: None, drill: bytes, tmp_path: Path, at: str, stop: BaseException, lands: bool, held: str
+    drill: bytes, tmp_path: Path, at: str, stop: BaseException, lands: bool, held: str
 ) -> None:
     drilled(tmp_path)
     sha = sha256_of(drill)
@@ -1160,7 +1158,7 @@ def test_a_run_stopped_at_any_write_is_finished_by_the_same_command(
 
 
 def test_a_bundle_the_pin_names_and_the_store_lost_is_stored_again(
-    reads: None, drill: bytes, tmp_path: Path
+    drill: bytes, tmp_path: Path
 ) -> None:
     drilled(tmp_path)
     store, sha = running(drill), sha256_of(drill)
@@ -1168,7 +1166,7 @@ def test_a_bundle_the_pin_names_and_the_store_lost_is_stored_again(
     # The day's run halted on the missing bundle, so the day needs its start again.
     lost = Memory(dict(store.blobs))
     out = run(lost, "--folder", str(tmp_path), now=STARTS + timedelta(minutes=1))[1]
-    assert "takes this choice only if its start runs again\n" in out
+    assert "takes this choice only if its start runs again. Its plan" in out
     # It changes nothing the environment runs, so it waits for no close and moves no check.
     put(store, plan_key("shadow", NEXT.isoformat()), b"{}")
     code, out, _ = run(store, "--folder", str(tmp_path), now=OPEN)
@@ -1177,9 +1175,7 @@ def test_a_bundle_the_pin_names_and_the_store_lost_is_stored_again(
 
 
 @pytest.mark.parametrize("when", ["typing", "between the two reads"])
-def test_a_pin_moved_after_it_was_read_is_never_written_over(
-    reads: None, drill: bytes, when: str
-) -> None:
+def test_a_pin_moved_after_it_was_read_is_never_written_over(drill: bytes, when: str) -> None:
     store, sha = stocked(), sha256_of(drill)
     put(store, bundle_key(sha), drill)
     theirs = {"strategies": "e" * 64}
@@ -1206,9 +1202,7 @@ def test_a_pin_moved_after_it_was_read_is_never_written_over(
     assert code != ithildin.DONE and names(store) == "e" * 64, err
 
 
-def test_another_writer_after_a_check_was_moved_says_to_set_it_again(
-    reads: None, bands: bytes
-) -> None:
+def test_another_writer_after_a_check_was_moved_says_to_set_it_again(bands: bytes) -> None:
     store, sha = stocked(), sha256_of(bands)
     put(store, bundle_key(sha), bands)
     replaces = store.replace_if_match
@@ -1229,7 +1223,7 @@ def test_another_writer_after_a_check_was_moved_says_to_set_it_again(
 
 @pytest.mark.parametrize("after", ["moved again", "not read", "stopped"])
 def test_a_pin_that_cannot_be_read_back_as_written_is_said(after: str) -> None:
-    store = stocked()
+    store = bare()
     create, get, down = store.create, store.get, []
 
     def creates(key: str, data: bytes, sha256: str) -> str:
@@ -1257,7 +1251,7 @@ def test_a_pin_that_cannot_be_read_back_as_written_is_said(after: str) -> None:
         assert "Run the same command again, which finishes the move" in err
 
 
-def test_a_pin_another_writer_moved_is_never_written_over(reads: None, bands: bytes) -> None:
+def test_a_pin_another_writer_moved_is_never_written_over(bands: bytes) -> None:
     store, sha = stocked(), sha256_of(bands)
     put(store, PIN, {"strategies": "image"})
     put(store, bundle_key(sha), bands)
@@ -1279,9 +1273,8 @@ def test_a_pin_another_writer_moved_is_never_written_over(reads: None, bands: by
     assert names(store) == "e" * 64
 
 
-def test_a_first_pin_another_writer_stored_is_never_written_over(reads: None, drill: bytes) -> None:
-    store, sha = stocked(), sha256_of(drill)
-    del store.blobs[PIN]
+def test_a_first_pin_another_writer_stored_is_never_written_over(drill: bytes) -> None:
+    store, sha = bare(), sha256_of(drill)
     create = store.create
 
     def raced(key: str, data: bytes, sha256: str) -> str:
@@ -1297,7 +1290,7 @@ def test_a_first_pin_another_writer_stored_is_never_written_over(reads: None, dr
 
 
 def test_a_store_that_refuses_the_login_says_who_may_write() -> None:
-    store = stocked(Faulty())
+    store = bare(Faulty())
     store.key, store.error = PIN, StoreUnavailable(PIN, "403 AccessDenied")
     code, _, err = run(store, "--image")
     assert code == ithildin.REFUSED
@@ -1306,7 +1299,7 @@ def test_a_store_that_refuses_the_login_says_who_may_write() -> None:
 
 @pytest.mark.parametrize("key", [PIN, caps_key("shadow1"), plan_key("shadow", "2026-12-30")])
 def test_a_read_nothing_answered_ends_unreached_and_writes_nothing(key: str) -> None:
-    store = stocked()
+    store = bare()
     before = dict(store.blobs)
     for name in ("get", "head"):
         real = getattr(store, name)
@@ -1331,3 +1324,257 @@ def test_the_images_schedules_are_the_ones_each_environment_runs() -> None:
         times = {name: IMAGE_SCHEDULES[name] for name in place.strategies}
         assert deployment.schedules == times
         assert deployment.check_cron == check_cron(times)
+
+
+# What paper asks of shadow
+
+RAN = datetime(2026, 12, 28, 20, 40, tzinfo=UTC)
+
+
+def shadowed(data: bytes, *sessions: dict) -> Memory:
+    """Shadow's store after these sessions on the bundle in `data`, each a day before the last."""
+    shadow = Memory()
+    for back, how in enumerate(sessions):
+        at = RAN - timedelta(days=(0, 4, 5, 6)[back])
+        write_session(
+            shadow,  # type: ignore[arg-type]
+            at.date().isoformat(),
+            at,
+            **{"bundle": sha256_of(data), "sent": True, **how},
+        )
+    return shadow
+
+
+def papers(data: bytes) -> Memory:
+    store = stocked(environment="paper")
+    put(store, bundle_key(sha256_of(data)), data)
+    return store
+
+
+def test_paper_takes_a_bundle_shadow_ran_well(drill: bytes) -> None:
+    # An older session on it differed, which the newer one answers.
+    shadow, store = shadowed(drill, {}, {"end": Compared.DIFFERS}), papers(drill)
+    sha = sha256_of(drill)
+    code, out, err = run(store, "--bundle", sha, environment="paper", shadow=shadow)
+    assert (code, err, names(store)) == (ithildin.DONE, "", sha)
+    assert f"shadow ran the bundle {sha} well in its session of 2026-12-28" in out
+    assert "where 1 of 1 decisions ran with no stage halted" in out
+
+
+def test_a_session_of_no_decision_says_nothing_of_a_bundle(drill: bytes) -> None:
+    """A market holiday's session holds none, and never stands between paper and a good one."""
+    sha = sha256_of(drill)
+    shadow = shadowed(drill, {"no_decisions": True}, {})
+    code, out, _ = run(papers(drill), "--bundle", sha, environment="paper", shadow=shadow)
+    assert code == ithildin.DONE and "well in its session of 2026-12-24" in out
+
+
+@pytest.mark.parametrize(
+    "how",
+    [
+        {"end": Compared.DIFFERS},
+        {"end": Compared.UNCOMPARED},
+        {"no_replay": True},
+        {"halted": True},
+        {"lost_run": True},
+        {"halted_run": True},
+        {"lost_run": True, "end": Compared.DIFFERS},
+    ],
+)
+def test_an_older_good_session_never_hides_a_newer_bad_one(drill: bytes, how: dict) -> None:
+    said = "shadow's newest session on this one does not show that. 2026-12-28: "
+    shadow = shadowed(drill, how, {})
+    sha = sha256_of(drill)
+    refused(papers(drill), said, "--bundle", sha, environment="paper", shadow=shadow, typed=never)
+
+
+@pytest.mark.parametrize("how", [{"halted": True, "halted_run": True}, {"lost_run": True}])
+def test_a_session_under_way_decides_before_an_older_good_one(
+    drill: bytes, tmp_path: Path, how: dict
+) -> None:
+    """Shadow may have halted on it already this morning, and has shown nothing yet.
+
+    A corrected model moves at any hour, so only what shadow showed stands in its way here.
+    """
+    fixed = drilled(tmp_path, **corrected())
+    sha, midday = sha256_of(fixed), RAN.replace(hour=17)
+    store, shadow = papers(fixed), shadowed(fixed, how, {})
+    put(store, bundle_key(sha256_of(drill)), drill)
+    put(store, PIN, {"strategies": sha256_of(drill)})
+    code, out, _ = run(
+        store, "--bundle", sha, environment="paper", shadow=shadowed(fixed, {}, {}), now=midday
+    )
+    assert code == ithildin.DONE, "the same move where today's session had already ended well"
+    put(store, PIN, {"strategies": sha256_of(drill)})
+    refused(
+        store,
+        "2026-12-28: it has not finished. Where it ran today, try again once",
+        "--bundle",
+        sha,
+        environment="paper",
+        shadow=shadow,
+        typed=never,
+        now=midday,
+    )
+
+
+def test_a_session_of_shadows_that_starts_while_the_person_types_is_read(
+    drill: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixed = drilled(tmp_path, **corrected())
+    sha, store, shadow = sha256_of(fixed), papers(fixed), Memory()
+    put(store, bundle_key(sha256_of(drill)), drill)
+    put(store, PIN, {"strategies": sha256_of(drill)})
+    at = RAN - timedelta(days=4)
+    write_session(shadow, at.date().isoformat(), at, bundle=sha, sent=True)  # type: ignore[arg-type]
+
+    live = ReadOnly(shadow.blobs)
+    monkeypatch.setitem(globals(), "_only", lambda *_: live)
+
+    def types(prompt: str) -> str:
+        live.blobs.update(shadowed(fixed, {"lost_run": True}).blobs)
+        return "paper"
+
+    midday = RAN.replace(hour=17)
+    refused(
+        store, "2026-12-28: it has not finished", "--bundle", sha,
+        environment="paper", shadow=shadow, typed=types, now=midday,
+    )  # fmt: skip
+
+
+def test_the_count_said_is_of_the_decisions_that_ran_with_no_stage_halted(drill: bytes) -> None:
+    sha, shadow = sha256_of(drill), Memory()
+    run_, first = RAN.date().isoformat(), RAN - timedelta(minutes=40)
+    write_session(shadow, run_, first, bundle=sha, sent=False)  # type: ignore[arg-type]
+    halted = dict(shadow.blobs)
+    shadow = shadowed(drill, {"earlier": (first,)})
+    for key, held in halted.items():
+        shadow.blobs.setdefault(key, held)
+    shadow._keys = sorted(shadow.blobs)
+    code, out, _ = run(papers(drill), "--bundle", sha, environment="paper", shadow=shadow)
+    assert code == ithildin.DONE and "where 1 of 2 decisions ran with no stage halted" in out
+
+
+def test_the_release_shadow_ran_it_on_is_said_where_it_is_not_papers(drill: bytes) -> None:
+    sha = sha256_of(drill)
+    for release, differs in ((DIGEST, False), (OTHER, True)):
+        shadow = shadowed(drill, {"release": release})
+        code, out, _ = run(papers(drill), "--bundle", sha, environment="paper", shadow=shadow)
+        assert code == ithildin.DONE
+        said = f"that session ran on {release}, and paper's pin names {DIGEST}, so shadow has not"
+        assert (said in out) == differs
+
+
+def test_paper_looks_back_60_sessions_of_shadows(drill: bytes) -> None:
+    sessions, sha = load_sessions().sessions, sha256_of(drill)
+    closed = sorted(day for day, one in sessions.items() if one.close <= NOW)
+    for back, taken in ((60, True), (61, False)):
+        day, shadow = closed[-back], Memory()
+        at = sessions[day].close - timedelta(minutes=20)
+        write_session(shadow, day.isoformat(), at, bundle=sha, sent=True)  # type: ignore[arg-type]
+        code, _, err = run(papers(drill), "--bundle", sha, environment="paper", shadow=shadow)
+        assert (code == ithildin.DONE) == taken
+        assert taken or "none of shadow's last 60 sessions ran a decision on this one" in err
+
+
+@pytest.mark.parametrize(
+    ("how", "said"),
+    [
+        ({"lost_run": True}, "2026-12-28: it has not finished"),
+        ({"halted_run": True}, "2026-12-28: it has not finished"),
+        ({"no_decisions": True}, "none of shadow's last 60 sessions ran a decision on this one"),
+        ({"sent": None}, "2026-12-28: no decision of it ran with no stage halted"),
+        ({"sent": False}, "2026-12-28: no decision of it ran with no stage halted"),
+        ({"halted": True}, "2026-12-28: no decision of it ran with no stage halted"),
+        ({"no_replay": True}, "2026-12-28: it stored no comparison with a replay"),
+        ({"replay_halted": True}, "2026-12-28: no decision of it ran with no stage halted"),
+        ({"replay_sha": "0" * 64}, "2026-12-28: it stored no comparison with a replay"),
+        ({"end": Compared.DIFFERS}, "does not match on every decision"),
+        ({"end": Compared.UNCOMPARED}, "does not match on every decision"),
+        # The image's strategies, or another bundle, say nothing of this one.
+        (
+            {"bundle": None},
+            "none of shadow's last 60 sessions ran a decision on this one. Give it to shadow",
+        ),
+        (
+            {"bundle": "e" * 64},
+            "none of shadow's last 60 sessions ran a decision on this one. Give it to",
+        ),
+        ({"no_plan": True}, "none of shadow's last 60 sessions ran a decision on this one"),
+    ],
+)
+def test_paper_refuses_a_bundle_shadow_has_not_run_well(drill: bytes, how: dict, said: str) -> None:
+    refused(
+        papers(drill),
+        re.escape(said),
+        "--bundle",
+        sha256_of(drill),
+        environment="paper",
+        shadow=shadowed(drill, how),
+        typed=never,
+    )
+
+
+def test_a_plan_of_shadows_this_checkout_cannot_read_refuses_what_it_may_hide(
+    drill: bytes,
+) -> None:
+    sha = sha256_of(drill)
+    said = "read shadow's plan of 2026-12-28, which may name this one. Paper takes a bundle again"
+    for sessions in (({}, {}), ({},)):
+        shadow = shadowed(drill, *sessions)
+        put(shadow, plan_key("shadow", RAN.date().isoformat()), b"{}")
+        refused(
+            papers(drill), said, "--bundle", sha, environment="paper", shadow=shadow, typed=never
+        )
+    # One older than the session that decides hides nothing.
+    shadow = shadowed(drill, {}, {})
+    put(shadow, plan_key("shadow", "2026-12-24"), b"{}")
+    code, out, _ = run(papers(drill), "--bundle", sha, environment="paper", shadow=shadow)
+    assert code == ithildin.DONE and "well in its session of 2026-12-28" in out
+
+
+def test_a_store_of_shadows_that_does_not_answer_moves_nothing(drill: bytes) -> None:
+    store = papers(drill)
+    before = dict(store.blobs)
+
+    class Down(Memory):
+        def get(self, key: str) -> bytes:
+            raise StoreUnavailable("503 SlowDown", "unavailable")
+
+    tools = Tools(store, lambda: BY, Hub(), lambda: NOW, writer=WRITER)
+    out, err = io.StringIO(), io.StringIO()
+    argv = ["bundle", "set", "--environment", "paper", "--bundle", sha256_of(drill)]
+    code = ithildin.main(
+        [*argv, "--reason", "the drill"],
+        tools=lambda place: tools,
+        readers=lambda place: replace(tools, store=Down()),
+        ask=never,
+        out=out,
+        err=err,
+    )
+    assert code not in (ithildin.DONE, ithildin.REFUSED) and store.blobs == before
+    assert "shadow's plan of" in err.getvalue()
+
+
+def test_the_images_strategies_ask_nothing_of_shadow(drill: bytes) -> None:
+    store, sha = papers(drill), sha256_of(drill)
+    put(store, PIN, {"strategies": sha})
+    # `run` gives no store of shadow's, so a read of it would raise.
+    assert run(store, "--image", environment="paper")[0] == ithildin.DONE
+    assert names(store) == "image"
+
+
+@pytest.mark.parametrize("inside", ["", "a/folder", "src/ithildinruntime/strategies"])
+def test_a_folder_inside_a_checkout_is_refused(tmp_path: Path, inside: str) -> None:
+    """Its files are one commit away from public, and a public strategy is copied or traded on."""
+    checkout = tmp_path / "checkout"
+    (checkout / PACKAGE).mkdir(parents=True)
+    folder = checkout / inside
+    folder.mkdir(parents=True, exist_ok=True)
+    drilled(folder)
+    said = "inside a checkout of this repository, whose files are one commit away from public"
+    refused(stocked(), said, "--folder", str(folder), typed=never)
+    # A link from outside the checkout leads to the same files.
+    link = tmp_path / "link"
+    link.symlink_to(folder, target_is_directory=True)
+    refused(stocked(), said, "--folder", str(link), typed=never)

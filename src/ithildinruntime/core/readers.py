@@ -22,10 +22,13 @@ Four more limits on that second question are not kinds.
   record above 1, which a release reads back for each run still open.
 - `LENGTH_READERS` names, for a journal of more than so many entries, the first
   release that reads one that long before the host's watchdog kills it.
-- `BUNDLE_READER` names the first release that reads the pin naming a strategy
-  bundle, and is `None` until one does. `ithildin bundle set` takes no bundle
-  while it is `None`, because a release before it runs the image's strategies
-  whatever that pin says.
+- `BUNDLE_READER` names the first release that reads the pin of an environment's
+  strategies. While that pin names a bundle, no environment goes back past it,
+  because an earlier release runs the image's strategies whatever the pin says.
+  Nor does one whose pin has ever named a bundle, because an earlier release
+  cannot read the stored plan of a session that ran one. It would halt on it as
+  it starts after a run that ended badly with no decision journaled, in the next
+  daily report, and in the check of an open sample.
 - `EARLIEST` is option 2's first release, the first whose image carries the
   host's files. No environment goes back past it. Every other stored format
   that moved after the first recorded digest moved before it, apart from the
@@ -156,9 +159,8 @@ START_READERS: Mapping[int, int] = MappingProxyType({2: 754})
 # #845 reads a journal 16 entries at a time, and #868 starts from its checkpoints.
 LENGTH_READERS: Mapping[int, int] = MappingProxyType({2000: 845, 5000: 868})
 
-# #954's second pull request sets it, and makes `ithildin bundle set` refuse paper a bundle that
-# shadow has not run well in the same change, since nothing else asks that of one.
-BUNDLE_READER: int | None = None
+# #954's second pull request.
+BUNDLE_READER = 983
 
 # #726's pull request.
 EARLIEST = 737

@@ -113,7 +113,6 @@ from ithildinruntime.core import (
     JournalEntry,
     Mode,
     Money,
-    Plan,
     Progress,
     Rate,
     SessionTable,
@@ -125,7 +124,6 @@ from ithildinruntime.core import (
     StressRecords,
     Valuation,
     code_of,
-    decode,
     encode,
     fall_from_peak,
     held,
@@ -139,6 +137,7 @@ from ithildinruntime.core import (
     plan_key,
     position,
     quotient,
+    read_plan,
     result_key,
     rounded,
     run_part,
@@ -588,7 +587,7 @@ class ReportStage:
         if data is None:
             return run, []
         try:
-            plan = decode(data, Plan)
+            plan = read_plan(data)
         except CodecError as error:
             raise Halt(f"{key} is no plan this release reads: {error}") from None
         return run, [d.at for d in plan.decisions if sessions.opened_by(d.at).day == day]

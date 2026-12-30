@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from ithildinruntime.runtime import units
+from ithildinruntime.runtime import entry, units
 from ithildinruntime.runtime.deployment import ENVIRONMENTS, SESSION_STOP, SESSION_TIMER
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1376,6 +1376,50 @@ def test_a_failed_pin_check_pages_its_own_reason_and_the_remedy_that_starts_the_
     assert "reset-failed ithildin-pin.service" not in body
 
 
+@pytest.mark.parametrize("unit", ["ithildin-supervisor.service", "ithildin-data@1.service"])
+def test_a_unit_that_ended_with_6_sends_a_person_to_its_own_alarm(unit: str) -> None:
+    """Its causes ask for different steps, and a stop of the run ends execution's cancels."""
+    for status, sent in ((host.NO_PLAN, True), ("1", False)):
+        state = {"ActiveState": "failed", "Result": "exit-code", "ExecMainStatus": status}
+        _, body = host.alarm_text(unit, "shadow", state)
+        assert ("take the step the unit's own `ALARM` or `MONITORING` line in" in body) == sent
+        assert (f"reset-failed {unit}" in body) != sent
+        assert "ithildin-stop.service" not in body
+
+
+def test_execution_restarting_on_6_sends_a_person_to_its_alarm_and_the_timers_do_not() -> None:
+    state = {"ActiveState": "activating", "SubState": "auto-restart", "ExecMainStatus": "6"}
+    _, body = host.alarm_text("ithildin-execution@1.service", "paper", state)
+    assert "take the step the unit's own `ALARM`" in body and "reset-failed" not in body
+    # These two raise no alarm of their own, so nothing in their journal names a step.
+    failed = {"ActiveState": "failed", "Result": "exit-code", "ExecMainStatus": "6"}
+    for unit in ("ithildin-after-sweep.service", "ithildin-release-replay.service"):
+        _, body = host.alarm_text(unit, "shadow", failed)
+        assert "`ALARM`" not in body
+
+
+def test_a_launch_given_up_pages_the_step_at_the_broker(tmp_path: Path) -> None:
+    """The VM it was replacing may be gone, and then nothing serves a cancel."""
+    said = "the bucket holds no pin, so the launch hook was abandoned"
+    hook = "ithildin-hook.service"
+    (body,) = provisioning_page(tmp_path, hook, {"run2": f"ithildin-provision: {said}\n"})
+    assert "Where that VM is gone, nothing serves either until a new VM enters service. " in body
+    assert "start nothing on this VM" in body and "reset-failed" not in body
+    assert body.rstrip().endswith(f"{host.CONSOLE}.")
+    (tmp_path / "w").mkdir()
+    another = {"run2": "ithildin-provision: chrony is not synchronised\n"}
+    (body,) = provisioning_page(tmp_path / "w", hook, another)
+    assert "never enters service" not in body and host.CONSOLE not in body
+
+
+def test_a_long_refusal_of_a_launch_keeps_the_step_at_the_broker(tmp_path: Path) -> None:
+    said = f"{'the layer is refused ' * 30}so {host.LAUNCH_GIVEN_UP}"
+    runs = {"run2": f"ithildin-provision: {said}\n"}
+    (body,) = provisioning_page(tmp_path, "ithildin-hook.service", runs)
+    assert said[:250] in body and said not in body
+    assert body.rstrip().endswith(f"{host.CONSOLE}.")
+
+
 def test_a_failed_clock_step_pages_the_remedy_that_runs_it_before_the_hook(
     tmp_path: Path,
 ) -> None:
@@ -1497,6 +1541,7 @@ def test_the_host_scripts_step_at_the_broker_is_cores() -> None:
     ("state", "named"),
     [
         ({"ExecMainStatus": "2", "SubState": "auto-restart", "NRestarts": "0"}, "digest"),
+        ({"ExecMainStatus": "6", "SubState": "auto-restart", "NRestarts": "5"}, "plan"),
         ({"ExecMainStatus": "1", "SubState": "auto-restart", "NRestarts": "4"}, "halted"),
         ({"ExecMainStatus": "1", "SubState": "auto-restart-queued", "NRestarts": "5"}, "halted"),
         ({"ExecMainStatus": "1", "SubState": "running", "NRestarts": "5"}, "halted"),
@@ -1506,6 +1551,7 @@ def test_the_host_scripts_step_at_the_broker_is_cores() -> None:
     ],
     ids=[
         "no-digest",
+        "no-plan",
         "past-waiting",
         "past-queued",
         "past-running-again",
@@ -1524,7 +1570,9 @@ def test_an_execution_page_names_the_broker_where_its_start_served_no_cancel(
         return
     assert body.endswith(step) and step.endswith("Cancel at the broker's own site.")
     assert ("could not confirm its image's digest" in step) is (named == "digest")
+    assert ("no plan or strategies it can run" in step) is (named == "plan")
     assert ("past its limit of 3 restarts" in step) is (named == "halted")
+    assert host.NO_PLAN == str(entry.EXIT_PLAN)
 
 
 def test_after_the_sessions_end_a_count_past_the_limit_names_no_broker() -> None:

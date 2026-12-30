@@ -53,6 +53,7 @@ from ithildinruntime.core import (
     session_replayed_key,
     session_unread_key,
     sha256_of,
+    what_ran,
 )
 from ithildinruntime.monitoring import (
     RELEASE_DIFFERS,
@@ -74,6 +75,7 @@ from ithildinruntime.runtime.deployment import (
     SESSION_TIMER,
 )
 from tests.support import trading
+from tests.support.bundles import answer, made
 from tests.support.sampling import SAMPLE, A, B, C, Clock, Sampled, at_night
 from tests.test_account_check import PINS
 from tests.test_account_check import read as settings
@@ -133,6 +135,8 @@ def causes(sampled: Sampled) -> list[str]:
 
 # 1. Equal orders, one order different, and zero orders compared
 
+_HEAD = "added,id,ticker,first_session,last_session\n"
+
 
 def test_1_a_release_that_gives_every_recorded_order_settles_the_replay(sampled: Sampled) -> None:
     sampled.session(0)
@@ -143,6 +147,63 @@ def test_1_a_release_that_gives_every_recorded_order_settles_the_replay(sampled:
     assert (one.sessions, one.replayed, one.orders) == (2, 2, 4)
     assert [record(sampled, n).orders for n in (0, 1)] == [2, 2]
     assert causes(sampled) == []
+
+
+def test_1_a_session_on_a_bundle_is_another_release_than_its_image_alone(sampled: Sampled) -> None:
+    """A bundle that moves under one image can change an order as a new image can."""
+    ran = what_ran(B, "d" * 64)
+    sampled.session(0, release=B, bundle="d" * 64)
+    sampled.session(1, release=B)
+    assert sampled.replayed(B) == 0
+    # The first session ran the bundle, so it runs again, and the second ran what is pinned now.
+    assert record(sampled, 0).ran == ran
+    one = settled(sampled, 1)
+    assert (one.release, one.ran) == (B, (ran,))
+    done = (sampled.root / "state" / release_replay.DONE).read_text()
+    assert done == f"{sampled.days[1]} {B}\n" and causes(sampled) == []
+
+
+def test_1_a_release_on_a_bundle_stores_and_says_everything_under_both_names(
+    sampled: Sampled, tmp_path: Path
+) -> None:
+    """The host reads the night as done, and the supervisor the sample as replayed, by that name."""
+    runs = answer(made(tmp_path / "bundle"))
+    ran = what_ran(B, runs.sha256)
+    sampled.session(0)
+    assert sampled.replayed(B, bundle=runs) == 0
+    assert record(sampled, 0, ran).release == ran
+    one = settled(sampled, 0, ran)
+    assert (one.release, one.ran) == (ran, (A,))
+    done = (sampled.root / "state" / release_replay.DONE).read_text()
+    assert done == f"{sampled.days[0]} {ran}\n" and causes(sampled) == []
+
+
+def test_1_two_bundles_under_one_image_that_change_an_order_page_apart(
+    sampled: Sampled, tmp_path: Path
+) -> None:
+    sampled.session(0)
+    changes_an_order(sampled)
+    first = answer(made(tmp_path / "first"))
+    second = answer(made(tmp_path / "second", **{"reference/security_master.csv": _HEAD}))
+    assert first.sha256 != second.sha256
+    for runs in (first, second):
+        assert sampled.replayed(B, bundle=runs) == 0
+        ran = what_ran(B, runs.sha256)
+        assert differs(sampled, ran).release == ran
+        assert f"the release {B} with bundle {runs.sha256[:12]} changes" in (
+            sampled.channel.alarms[-1].reason
+        )
+    assert len(sampled.channel.alarms) == 2
+
+
+def test_1_a_page_names_a_bundle_by_the_start_of_its_hash(sampled: Sampled) -> None:
+    sampled.session(0, release=A, bundle="d" * 64)
+    changes_an_order(sampled)
+    assert sampled.replayed(B) == 0
+    (page,) = sampled.channel.alarms
+    assert f"which ran on {A} with bundle dddddddddddd, in the sample" in page.reason
+    assert "d" * 13 not in page.reason
+    assert differs(sampled).ran == what_ran(A, "d" * 64)
 
 
 def test_1_one_order_that_differs_pages_with_the_release_and_the_first_session(

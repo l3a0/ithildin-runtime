@@ -82,6 +82,8 @@ function verdict(a) {
     ['Newest run', run ? `${esc(run.name)}, ${esc(run.ended)}` : 'none in the last 7 days'],
     ['Release', run && run.releases.length ? `<code>${esc(run.releases.join(', '))}</code>, ${pinned}` : 'not known'],
     ['Pin', a.pin.state === 'stored' ? (pin ? `<code>${esc(pin)}</code>` : 'stored, and names no digest') : a.pin.state === 'unread' ? 'not read' : 'none stored'],
+    ['Strategies', run && run.strategies ? esc(run.strategies) : 'not known'],
+    ['Strategies\' pin', a.strategies_pin.state === 'stored' ? esc(a.strategies_pin.said || 'stored, and names no choice') : a.strategies_pin.state === 'unread' ? 'not read' : 'none stored'],
     ['Journal', a.journal == null ? 'not read' : `through entry ${esc(a.journal)}`],
     ['Read', time(a.read_at)],
   ];
@@ -239,8 +241,8 @@ function drills(a) {
   const d = a.drills;
   if (!d.known) return '<div class="panel"><h2>Drills</h2><p class="empty">The drill records could not be listed.</p></div>';
   const yn = v => v === true ? 'arrived' : v === false ? 'missing' : 'none sent';
-  const rows = d.items.map(x => [esc(x.row), esc(x.gate), esc(x.session), state(x.held ? 'ok' : 'halt', x.held ? 'Held' : 'Failed'), x.on_pin === null ? 'not known' : x.on_pin ? 'the pin\'s' : 'another', esc(yn(x.push)), esc(yn(x.email)), `${time(x.at)}, ${esc(ago(x.at))}`]);
-  return `<div class="panel"><h2>Drills</h2>${rows.length ? table(['Drill', 'Gate', 'Session', 'Outcome', 'Digest', 'Push', 'Email', 'Recorded'], rows) : '<p class="empty">No drill record of this deployment.</p>'}<p class="src">Each drill's newest record of this deployment. A drill with no record here is not listed. Whether a record counts toward a gate is the gate's rule, which no code reads yet, so the page shows the record's age and marks none expired. The next gate's rows with no passing record ${gap}</p></div>`;
+  const rows = d.items.map(x => [esc(x.row), esc(x.gate), esc(x.session), state(x.held ? 'ok' : 'halt', x.held ? 'Held' : 'Failed'), x.on_pin === null ? 'not known' : x.on_pin ? 'the pin\'s' : 'another', esc(x.strategies), esc(yn(x.push)), esc(yn(x.email)), `${time(x.at)}, ${esc(ago(x.at))}`]);
+  return `<div class="panel"><h2>Drills</h2>${rows.length ? table(['Drill', 'Gate', 'Session', 'Outcome', 'Digest', 'Strategies', 'Push', 'Email', 'Recorded'], rows) : '<p class="empty">No drill record of this deployment.</p>'}<p class="src">Each drill's newest record of this deployment. A drill with no record here is not listed. Whether a record counts toward a gate is the gate's rule, which no code reads yet, so the page shows the record's age and marks none expired. The next gate's rows with no passing record ${gap}</p></div>`;
 }
 
 function render() {

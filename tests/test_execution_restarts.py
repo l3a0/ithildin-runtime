@@ -199,7 +199,7 @@ def test_only_a_hosts_unit_counts_its_restarts(mode: Mode) -> None:
 def _plan(mode: Mode = Mode.SHADOW) -> Plan:
     at = datetime(2026, 11, 30, 20, 40, tzinfo=UTC)
     return Plan(
-        format=1,
+        format=2,
         deployment=DEPLOYMENT,
         run=RUN,
         mode=mode,

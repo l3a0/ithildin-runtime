@@ -251,7 +251,7 @@ def test_the_entry_point_hands_execution_the_record_of_its_deployment(
     from tests.test_entry_points import DEPLOYMENT, Run
 
     run = Run(tmp_path, tmp_path / "lake")
-    plan = Plan(1, DEPLOYMENT, "2026-11-26", Mode.SHADOW, "r", (), ())
+    plan = Plan(2, DEPLOYMENT, "2026-11-26", Mode.SHADOW, "r", (), ())
     monkeypatch.setattr(entry, "wait_for_plan", lambda worker: plan)
     asked: list[tuple] = []
     monkeypatch.setattr(entry, "newest_match", lambda *given: asked.append(given))

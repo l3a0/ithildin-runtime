@@ -964,6 +964,10 @@ classDiagram
         +str mode
         +str release
         +list decisions
+        +list pings
+    }
+    class BundlePlan {
+        +str bundle
     }
     class JournalEntry {
         +int seq
@@ -977,6 +981,7 @@ classDiagram
         +str reason
     }
 
+    Plan <|-- BundlePlan
     Snapshot o-- Bar
     Snapshot o-- Quote
     Snapshot o-- Segment

@@ -63,9 +63,13 @@ def boot(tmp_path: Path) -> Path:
 
 
 @pytest.mark.parametrize("name", sorted(ENVIRONMENTS))
-def test_every_environment_runs_the_image_s_strategies_as_before(name: str) -> None:
+def test_no_row_says_whose_strategies_run_and_the_image_s_are_the_row_s(name: str) -> None:
+    """The host's answer alone says it, so a row on its own halts."""
     place = ENVIRONMENTS[name]
-    assert place.strategies_from == FROM_IMAGE
+    assert place.strategies_from is None
+    with pytest.raises(Halt, match=f"nothing says whether {name} runs the image's strategies"):
+        what_runs(place)
+    place = replace(place, strategies_from=FROM_IMAGE)
     runs = what_runs(place)
     assert runs.schedules == place.deployment.schedules
     assert runs.table() == deployment_table(place.deployment)
@@ -133,7 +137,6 @@ ALLOWED = {
     "given_bundle.py": "it resolves what a research command measures, which no deployment runs",
     "held_out.py": "a research command over a checkout",
     "held_out_load.py": "a research command over a checkout",
-    "sealed_rows.py": "marketlake's rows by the image's master, which #954 moves",
     "ithildin/": "the tool, which #955 moves",
 }
 # A default that a caller of a real process always replaces, which the next test holds.
@@ -338,8 +341,13 @@ def test_every_worker_halts_and_builds_no_adapter(
     assert alarm.cause == f"{STRATEGIES_UNKNOWN.cause}:{component}@shadow"
     assert "or serves a cancel or the kill switch" in alarm.reason
     pulls_first(alarm.reason)
-    # The answer ships in the release, so a start in this session changes nothing.
-    assert "a start of this unit alone reads the same release again" in alarm.reason
+    # The session's start read the answer, so what reads it again is the whole run's start.
+    assert "A start of this unit alone reads the same answer again" in alarm.reason
+    assert "journalctl -u ithildin-pin`" in alarm.reason, "where the cause of no answer is"
+    assert "Where only a read failed, run `sudo systemctl start ithildin-stop" in alarm.reason
+    assert "The stop and start then take that change today where" in alarm.reason
+    assert "where it is, the next session takes it" in alarm.reason
+    assert "`sudo systemctl start ithildin-stop.service` on the VM and then" in alarm.reason
     again = "The unit starts execution again on its own"
     assert (again in alarm.reason) is (component == "execution")
     assert clients.asked == []
@@ -362,7 +370,8 @@ def test_the_supervisor_writes_no_plan_and_pages(
     assert "writes no plan and no local release file" in alarm.reason
     pulls_first(alarm.reason)
     assert "workers this machine released earlier" in alarm.reason.lower()
-    assert "a start of this unit alone reads the same release again" in alarm.reason
+    assert "A start of this unit alone reads the same answer again" in alarm.reason
+    assert "`sudo systemctl start ithildin-stop.service` on the VM and then" in alarm.reason
 
 
 def test_the_page_pulls_before_it_sends_a_person_to_the_broker() -> None:
@@ -437,6 +446,7 @@ def test_every_worker_takes_its_strategies_and_records_from_the_bundle(
     settings = settings_with(tmp_path, boot, answer(data))
     parts = entry.parts_for(settings, component, threading.Event(), StandInClients(), SESSION)
     assert parts.unloaded is None
+    assert parts.worker.bundle == answer(data).sha256
     assert [s.name for s in parts.worker.table.strategies] == ["s00"]
     assert [r.strategy for r in parts.worker.stress_moves][-1] == "s00"
     expected = {"reference/security_master.csv": text} if component == "data" else {}
@@ -493,8 +503,8 @@ def evening(tmp_path, monkeypatch):
     """The evening step on one machine, whose environment runs a bundle with a registration."""
     from tests.test_after_sweep import FIRST, _machine, _run, _stored_close
 
-    settings, store = _machine(tmp_path)
     chosen = answer(registered(tmp_path / "bundle"))
+    settings, store = _machine(tmp_path, bundle=chosen.sha256)
     settings = replace(settings, environment=replace(settings.environment, strategies_from=chosen))
 
     def ran(component: str, at=FIRST, stored: bool = False) -> int:
@@ -570,8 +580,10 @@ def test_the_overnight_replay_builds_from_the_bundle(tmp_path, monkeypatch) -> N
 def test_the_supervisor_takes_its_schedule_and_registrations_from_the_bundle(
     tmp_path, boot
 ) -> None:
-    settings = settings_with(tmp_path, boot, answer(registered(tmp_path / "bundle")))
+    runs = answer(registered(tmp_path / "bundle"))
+    settings = settings_with(tmp_path, boot, runs)
     found = entry.supervisor_for(settings, threading.Event(), StandInClients(), SESSION)
+    assert found._bundle == runs.sha256
     assert set(found._schedules) == {"s00"}
     assert [s.name for s in found._table.strategies] == ["s00"]
     assert "mine" in names_of(found._registrations)

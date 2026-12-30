@@ -38,6 +38,7 @@ from ithildinruntime.core import (
     BeforeClose,
     BlobHeader,
     BlobRef,
+    BundlePlan,
     Clears,
     CodecError,
     CostSchedule,
@@ -76,6 +77,7 @@ from ithildinruntime.core import (
     ping_entry_key,
     plan_key,
     read_heartbeat,
+    read_plan,
     read_start,
     result_key,
     run_halt_key,
@@ -113,7 +115,7 @@ from ithildinruntime.runtime.supervisor import (
     SWITCHES_EVERY,
     Supervisor,
 )
-from ithildinruntime.runtime.supervisor.alarms import RESTART_SWITCH
+from ithildinruntime.runtime.supervisor.alarms import RESTART_SWITCH, run_again_for_the_plans
 from ithildinruntime.runtime.supervisor.deadline import (
     CANCEL_LIMIT,
     DAY_ORDER_WINDOW,
@@ -1029,7 +1031,7 @@ def test_a_second_start_on_this_boot_writes_the_release_file_again(world: World)
 def test_another_plan_already_stored_ends_the_start_and_starts_no_worker(world: World) -> None:
     world.opened()
     world.ran()
-    other = Plan(1, DEPLOYMENT, TODAY.isoformat(), Mode.PAPER, "sha256:other", (), ())
+    other = Plan(2, DEPLOYMENT, TODAY.isoformat(), Mode.PAPER, "sha256:other", (), ())
     world.put(plan_key(DEPLOYMENT, TODAY.isoformat()), encode(other))
     # The start that stored that plan, on this boot, recorded itself.
     _start_on(world, "boot-a")
@@ -1038,10 +1040,39 @@ def test_another_plan_already_stored_ends_the_start_and_starts_no_worker(world: 
     assert not (world.root / "local" / "release").exists()
 
 
+B, C = "b" * 64, "c" * 64
+
+
+@pytest.mark.parametrize(("ran", "holds"), [(B, None), (None, B), (C, B)])
+def test_a_run_on_other_strategies_ends_the_start_and_starts_no_worker(
+    world: World, ran: str | None, holds: str | None
+) -> None:
+    """One release on two choices is two runs, and only the first one's plan stands."""
+    world.opened()
+    world.ran()
+    world.results()
+    world.supervisor(bundle=ran).run(TODAY)
+    key = plan_key(DEPLOYMENT, TODAY.isoformat())
+    first = world.blob(key)
+    plan = read_plan(first)
+    assert (plan.release, plan.bundle, plan.format) == (RELEASE, ran, 2 if ran is None else 3)
+    released = world.root / "local" / "release"
+    released.unlink()
+    outcome = world.supervisor(bundle=holds).run(TODAY)
+    assert outcome.code == EXIT_PLAN
+    for name in (ran, holds):
+        said = RELEASE if name is None else f"{RELEASE} with bundle {name[:12]}"
+        assert f"on release {said}," in outcome.line or f"on {said}, writes none" in outcome.line
+    (alarm,) = [a for a in world.alarms() if "could not store the plan" in a]
+    assert "ithildin-stop.service` on the VM. That ends execution too, so cancel each" in alarm
+    assert "each unit the plan's" in alarm
+    assert world.blob(key) == first and not released.exists()
+
+
 def test_a_stored_plan_of_another_mode_ends_the_start(world: World) -> None:
     world.opened()
     world.ran()
-    other = Plan(1, DEPLOYMENT, TODAY.isoformat(), Mode.SHADOW, RELEASE, (), ())
+    other = Plan(2, DEPLOYMENT, TODAY.isoformat(), Mode.SHADOW, RELEASE, (), ())
     world.put(plan_key(DEPLOYMENT, TODAY.isoformat()), encode(other))
     # The start that stored that plan, on this boot, recorded itself.
     _start_on(world, "boot-a")
@@ -1879,12 +1910,16 @@ def test_a_stop_that_is_not_the_runs_own_holds(world: World, stop: bytes, why: s
     assert world.held() and why in world.alarms()[0]
 
 
+@pytest.mark.parametrize("bundle", [None, "b" * 64])
 def test_a_previous_run_with_no_journaled_decision_holds_from_its_plans_first(
-    world: World,
+    world: World, bundle: str | None
 ) -> None:
     # On shadow the send stage halts before it journals a decision, so none names the run.
     world.opened(decided=False)
     world.ran(stopped=False)
+    if bundle is not None:
+        ran = BundlePlan(**vars(_plan(YESTERDAY)) | {"format": 3, "bundle": bundle})
+        world.put(plan_key(DEPLOYMENT, YESTERDAY.isoformat()), encode(ran))
     world.results()
     world.supervisor().run(TODAY)
     (pause,) = world.pauses()
@@ -2482,7 +2517,7 @@ def test_the_pause_record_reads_back_and_moves_nothing_in_the_book(world: World)
 def test_a_plan_that_cannot_be_stored_alarms(world: World) -> None:
     world.opened()
     world.ran()
-    other = Plan(1, DEPLOYMENT, TODAY.isoformat(), Mode.PAPER, "sha256:other", (), ())
+    other = Plan(2, DEPLOYMENT, TODAY.isoformat(), Mode.PAPER, "sha256:other", (), ())
     world.put(plan_key(DEPLOYMENT, TODAY.isoformat()), encode(other))
     # The start that stored that plan, on this boot, recorded itself.
     _start_on(world, "boot-a")
@@ -3238,7 +3273,7 @@ def test_a_runs_halt_that_cannot_be_read_stores_no_stop(world: World) -> None:
 
 def test_an_unclean_run_whose_plan_holds_no_decision_holds_everything(world: World) -> None:
     world.opened(decided=False)
-    empty = Plan(1, DEPLOYMENT, YESTERDAY.isoformat(), Mode.PAPER, RELEASE, (), ())
+    empty = Plan(2, DEPLOYMENT, YESTERDAY.isoformat(), Mode.PAPER, RELEASE, (), ())
     world.put(plan_key(DEPLOYMENT, YESTERDAY.isoformat()), encode(empty))
     outcome = world.supervisor().run(TODAY)
     assert outcome.code == EXIT_HELD and "holds no entry" in outcome.line
@@ -4410,6 +4445,7 @@ def test_a_date_past_the_session_table_writes_no_plan_and_alarms(world: World) -
     assert outcome.code == EXIT_PLAN
     (alarm,) = world.alarms()
     assert "could not tell whether 2028-01-04 needs a run" in alarm
+    assert "needs a release with a longer table" in alarm
     assert not (world.root / "runs").exists()
 
 
@@ -5002,3 +5038,14 @@ def test_a_format_one_beat_still_reads_with_no_positions() -> None:
     old = b'{"at":"2026-12-16T15:00:00.000000Z","format":1,"writer":"supervisor@boot-a"}'
     beat = read_heartbeat(old)
     assert (beat.format, beat.writer, beat.restarts) == (1, "supervisor@boot-a", None)
+
+
+@pytest.mark.parametrize("mode", [Mode.SHADOW, Mode.PAPER])
+def test_the_step_for_a_plan_of_other_strategies_cancels_between_stop_and_start(
+    mode: Mode,
+) -> None:
+    """The stop ends execution, so no order is sent after it, and no cancel is served."""
+    step = run_again_for_the_plans(mode)
+    look, stop = step.find("cancel each order still open"), step.find("ithildin-stop.service")
+    start = step.find("ithildin-start.service")
+    assert 0 < stop < start and (look == -1 if mode is Mode.SHADOW else stop < look < start)

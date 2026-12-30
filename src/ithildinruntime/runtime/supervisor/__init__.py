@@ -150,7 +150,9 @@ from ithildinruntime.core import (
     ping_times,
     plan_key,
     read_kill_switch,
+    read_plan,
     read_start,
+    release_said,
     result_key,
     run_halt_key,
     run_part,
@@ -159,6 +161,7 @@ from ithildinruntime.core import (
     starts_prefix,
     strategy_halts_prefix,
     supervisor_start_key,
+    what_ran,
 )
 from ithildinruntime.core.broker_step import leg_name, site_step
 from ithildinruntime.core.switch import clear_step, pull_step
@@ -185,6 +188,7 @@ from .alarms import (
     STOP_ASKED,
     STOP_ASKED_BEFORE_HALT,
     raiser,
+    run_again_for_the_plans,
 )
 from .deadline import (
     IN_FLIGHT_AFTER_CLOSE,
@@ -310,6 +314,7 @@ class Supervisor:
         switches_every: float = SWITCHES_EVERY,
         costs: Callable[[str], CostSchedule] = _no_costs,
         registrations: Path | RegistrationFiles = REGISTRATIONS,
+        bundle: str | None = None,
     ) -> None:
         self._mode = Mode(mode)
         if (self._mode is Mode.BACKTEST) != (span is not None):
@@ -357,6 +362,7 @@ class Supervisor:
         # not import the cost model.
         self._costs = costs
         self._registrations = registrations
+        self._bundle = bundle
         self._switches_every = switches_every
         self._switches_last: float | None = None
         self._positions: tuple[SwitchPosition, ...] | None = None
@@ -380,7 +386,8 @@ class Supervisor:
                         PLAN_UNSTORED,
                         f"{self._deployment}: the supervisor could not tell whether "
                         f"{today.isoformat()} needs a run, so it writes no plan and the "
-                        f"dead-man check pages at its time: {halt.reason}",
+                        f"dead-man check pages at its time: {halt.reason}. A date past the "
+                        "session table's range needs a release with a longer table",
                     )
                     return Outcome(EXIT_PLAN, halt.reason)
                 if not due:
@@ -487,9 +494,10 @@ class Supervisor:
                 f"{self._deployment}: the supervisor could not store the plan of {run}, so "
                 "nothing watches its orders in doubt and nothing writes its stop: "
                 f"{halt.reason}. A plan of another release means the pin moved during the "
-                "session, and the next session runs the new release. Otherwise start the "
-                "supervisor's unit again "
-                "once the store answers",
+                "session, and the next session runs the new release. A plan of other strategies "
+                "than this machine holds means the strategies' pin moved. There, "
+                f"{run_again_for_the_plans(self._mode)}. Otherwise start the supervisor's unit "
+                "again once the store answers",
             )
             return Outcome(EXIT_PLAN, halt.reason)
         try:
@@ -680,6 +688,7 @@ class Supervisor:
             first=first,
             last=last,
             table=self._sessions,
+            bundle=self._bundle,
         )
         plan, key = built.plan, plan_key(self._deployment, built.plan.run)
         if not plan.decisions and not plan.pings:
@@ -687,7 +696,7 @@ class Supervisor:
         if self._storage.claim(key, encode(plan)):
             return plan
         try:
-            stored = decode(self._storage.read_blob(key), Plan)
+            stored = read_plan(self._storage.read_blob(key))
         except CodecError as error:
             raise Halt(f"{key} holds no plan the codec reads: {error}") from None
         if stored.mode is not self._mode:
@@ -696,8 +705,9 @@ class Supervisor:
                 f"runs {self._mode.value}"
             )
         raise Halt(
-            f"another plan of {plan.run} is stored, on release {stored.release}, so this start, on "
-            f"{plan.release}, writes none"
+            f"another plan of {plan.run} is stored, on release "
+            f"{release_said(what_ran(stored.release, stored.bundle))}, so this start, on "
+            f"{release_said(what_ran(plan.release, plan.bundle))}, writes none"
         )
 
     def _write_release_file(self, release: str, run: str) -> None:

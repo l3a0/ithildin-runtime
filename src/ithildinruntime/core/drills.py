@@ -6,7 +6,8 @@ format is written here once and kept.
 
 1. **One record per drill run.** It names the row of halts-and-drills.md the
    drill ran, the row's gate, the environment, the deployment and the session
-   the drill ran in, the digest that session's plan names, the UTC time it was
+   the drill ran in, the digest that session's plan names, the strategy bundle
+   the plan names where it names one, the UTC time it was
    recorded, whether the row's expected outcome held, and for a row that sends
    a push or an email, whether each arrived. It also names who recorded it, by
    the ARN AWS's STS gives the login, and what was seen, in a line that holds
@@ -37,27 +38,36 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import MappingProxyType
+from typing import ClassVar
 
+from .codec import CodecError, decode
+from .names import is_sha256
 from .records import InstrumentId, _Record
 
 __all__ = [
     "DRILLS",
     "DRILL_RECORD_FORMAT",
+    "BUNDLE_DRILL_RECORD_FORMAT",
     "MOVE_DRILL_FORMAT",
     "OPENING_ALARMS",
+    "BundleDrillRecord",
     "Drill",
     "DrillRecord",
     "MoveDrill",
     "OpeningAlarm",
+    "read_drill_record",
     "read_move_drill",
     "utc_z_time",
 ]
 
 DRILL_RECORD_FORMAT = 1
+# 2 adds the strategy bundle the session ran, by its SHA-256. Only a drill of a session on a bundle
+# is written in it, as only such a session's plan is in format 3.
+BUNDLE_DRILL_RECORD_FORMAT = 2
 
 
 @dataclass(frozen=True)
@@ -96,6 +106,29 @@ class DrillRecord(_Record):
     email: bool | None
     by: str
     note: str
+    # The strategy bundle the session ran, which only a `BundleDrillRecord` stores.
+    bundle: ClassVar[str | None] = None
+
+
+@dataclass(frozen=True)
+class BundleDrillRecord(DrillRecord):
+    """The record of a drill whose session ran a strategy bundle, by the bundle's SHA-256.
+
+    A drill's record stands outside the run it tested, so it names both, as `Plan` does.
+    """
+
+    bundle: str = field(kw_only=True)
+
+
+def read_drill_record(data: bytes) -> DrillRecord:
+    """A stored drill record of either format, or a `CodecError`."""
+    try:
+        record = decode(data, DrillRecord)
+    except CodecError:
+        record = decode(data, BundleDrillRecord)
+        if record.format != BUNDLE_DRILL_RECORD_FORMAT or not is_sha256(record.bundle):
+            raise CodecError("a drill record that names no bundle by its SHA-256") from None
+    return record
 
 
 DRILLS: Mapping[str, Drill] = MappingProxyType(

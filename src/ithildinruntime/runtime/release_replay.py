@@ -14,8 +14,9 @@ this order.
    since each session's result is stored as it ends. The next try starts under the pin that then
    stands, so a release promoted meanwhile waits for one try at most. Where one decision never
    returns, the program ends itself `RELEASE_REPLAY_GRACE` later, so none is left by 08:45.
-3. Once nothing is left it writes the night and the release to `done` in its own state folder,
-   which the host reads before it starts a container for the rest of that night.
+3. Once nothing is left it writes the night, and the release with any bundle it runs, to `done`
+   in its own state folder, which the host reads before it starts a container for the rest of
+   that night.
 
 A page with no record that it went leaves its claim, so the try ends with 1 and writes no `done`.
 The unit then fails, the host's own alarm pages, and a later try pushes the claim again. Any
@@ -52,6 +53,7 @@ from ithildinruntime.core import (
     Timer,
     caps_key,
     load_sessions,
+    what_ran,
 )
 from ithildinruntime.monitoring import Pages, ReleaseReplay, Replayer, ReplayUnreadable
 from ithildinruntime.monitoring.release_replay import Run, Setting
@@ -229,11 +231,12 @@ def run(
         )
         return 0
     try:
-        source = what_runs(place).source
+        runs = what_runs(place)
     except Halt as halt:
         _say(f"{halt.reason}, so nothing runs")
         return entry.EXIT_PLAN
-    night, release = night_of(timer.now()), worker.release()
+    source, night, release = runs.source, night_of(timer.now()), worker.release()
+    ran = what_ran(release, runs.bundle)
     account = place.deployment.account
     if store is None:
         store = S3Store((clients or entry._clients(worker, "monitoring")).s3(), place.bucket)
@@ -260,7 +263,7 @@ def run(
         mode=place.mode,
         deployment=place.deployment.name,
         account=account,
-        release=release,
+        release=ran,
         night=night,
         sessions=load_sessions(),
         settings=make(
@@ -291,7 +294,7 @@ def run(
         _say("a page has no record that it went, so a later try pushes it again")
         return 1
     if finished:
-        (settings.state / DONE).write_text(f"{night.isoformat()} {release}\n")
+        (settings.state / DONE).write_text(f"{night.isoformat()} {ran}\n")
     else:
         _say("the try's time is over, and the next one goes on")
     return 0

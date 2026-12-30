@@ -1284,7 +1284,7 @@ def test_the_loop_stores_one_strategys_forecast_and_another_files_halt(tmp_path)
     storage = folder_storage(folder.store(), alarms)
     data, file = write_data(storage, HAND_SNAPSHOT, table)
     plan = Plan(
-        format=1,
+        format=2,
         deployment=DEPLOYMENT,
         run=RUN,
         mode=Mode.PAPER,

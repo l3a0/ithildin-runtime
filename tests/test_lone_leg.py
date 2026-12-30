@@ -829,7 +829,7 @@ DUE = CLOSED.close + LONE_LEG_MOST
 def planned(store: Memory, decisions: int = 1) -> None:
     day = CLOSED.day.isoformat()
     deciding = (PlanDecision(CLOSED.close - timedelta(minutes=20), (CHAN,)),) * decisions
-    plan = Plan(1, "paper", day, Mode.PAPER, "r1", deciding, ())
+    plan = Plan(2, "paper", day, Mode.PAPER, "r1", deciding, ())
     store.create(plan_key("paper", day), encode(plan), "")
 
 
@@ -886,7 +886,7 @@ def test_a_day_with_no_session_judges_the_last_one_closed() -> None:
     at = before.close + timedelta(days=1) - timedelta(minutes=20)
     stored(store, at, day.isoformat())
     stored(store, before.close, before.day.isoformat())
-    plan = Plan(1, "paper", "2026-11-25", Mode.PAPER, "r1", (PlanDecision(before.open, ()),), ())
+    plan = Plan(2, "paper", "2026-11-25", Mode.PAPER, "r1", (PlanDecision(before.open, ()),), ())
     store.create(plan_key("paper", "2026-11-25"), encode(plan), "")
     made = LoneLegJob(store, deployment="paper", run=day.isoformat())  # type: ignore[arg-type]
     assert [late.name for late in made.late(at).late] == ["2026-11-25-close"]

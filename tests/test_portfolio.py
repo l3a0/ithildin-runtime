@@ -2108,7 +2108,7 @@ def looped(
     # The loop finds these in its check as it starts.
     wrote = write(storage, inputs, table, halts)
     plan = Plan(
-        format=1,
+        format=2,
         deployment=DEPLOYMENT,
         run=RUN,
         mode=Mode.PAPER,

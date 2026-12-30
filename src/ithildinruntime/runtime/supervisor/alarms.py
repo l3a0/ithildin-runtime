@@ -11,7 +11,7 @@ unrecorded, are two kinds, so a pager never holds the outcome as a repeat.
 
 from __future__ import annotations
 
-from ithildinruntime.core import EXPLAIN, STATUS, Alarm, Clears, Kind, pull_step
+from ithildinruntime.core import EXPLAIN, STATUS, Alarm, Clears, Kind, Mode, pull_step
 from ithildinruntime.core.broker_step import (
     BUT_A_CLOSES,
     CANCEL_NOW,
@@ -133,6 +133,28 @@ LAUNCH_UNREAD = Kind(
     step="Read the alarm's reason for the first step for its cause, and run "
     "`sudo journalctl -u ithildin-settings` on the VM for the step that wrote its launch file.",
 )
+# What starts the whole run on its VM again, so the pin step reads the day's plan, or else the pins.
+_STOP = "run `sudo systemctl start ithildin-stop.service` on the VM"
+_START = "`sudo systemctl start ithildin-start.service`"
+RUN_AGAIN = f"{_STOP} and then {_START}"
+
+
+def run_again_for_the_plans(mode: Mode | str | None) -> str:
+    """The step where the day's plan names other strategies than a machine holds.
+
+    The stop ends execution too. So a person cancels at the broker between the two commands,
+    when nothing here can send an order any more and nothing here can cancel one.
+    """
+    gives = "which gives each unit the plan's"
+    if mode == Mode.SHADOW:
+        return f"{RUN_AGAIN}, {gives}"
+    return (
+        f"{_STOP}. That ends execution too, so cancel each order still open in the account on the "
+        "broker's own site, because nothing else serves a cancel or the kill switch until "
+        f"execution runs again. Then run {_START}, {gives}"
+    )
+
+
 PLAN_UNSTORED = Kind("supervisor.plan-unstored", _SUPERVISOR, "A plan that could not be stored")
 RELEASE_UNWRITTEN = Kind(
     "supervisor.release-unwritten", _SUPERVISOR, "A release file that could not be written"

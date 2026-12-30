@@ -22,13 +22,14 @@ import pytest
 
 from ithildinruntime.adapters.alerts import RecordedAlerts
 from ithildinruntime.core import (
+    BUNDLE_PLAN_FORMAT,
     CLOSE_STAGE,
     DATA_STAGE,
+    PLAN_FORMAT,
     PORTFOLIO_STAGE,
     REGISTRATION_LOST,
     RETIRED,
     RETIRING_MISSES,
-    RUN_RECORD_FORMAT,
     SAMPLE_FORMAT,
     SNAPSHOT_OUTPUT,
     STRATEGIES,
@@ -38,6 +39,7 @@ from ithildinruntime.core import (
     Alarm,
     BlobHeader,
     BlobRef,
+    BundlePlan,
     CostKind,
     CostSchedule,
     CostSide,
@@ -87,6 +89,7 @@ from ithildinruntime.core import (
     sha256_of,
     strategy_halt_key,
     strategy_halts_prefix,
+    what_ran,
 )
 from ithildinruntime.journal import (
     ClearEntry,
@@ -187,6 +190,7 @@ class Sample:
         self.strategies = (CONFIG,)
         self.place = 0
         self.release = "r"
+        self.bundle: str | None = None
         self.storage = Storage(
             self.store,
             timer=self,
@@ -268,7 +272,7 @@ class Sample:
     def plan(self, day: date) -> None:
         run = day.isoformat()
         made = Plan(
-            RUN_RECORD_FORMAT,
+            PLAN_FORMAT,
             "paper",
             run,
             Mode.PAPER,
@@ -276,6 +280,8 @@ class Sample:
             (PlanDecision(self.decided(day), (CHAN,)),),
             (),
         )
+        if self.bundle is not None:
+            made = BundlePlan(**vars(made) | {"format": BUNDLE_PLAN_FORMAT, "bundle": self.bundle})
         self.store.create(plan_key("paper", run), encode(made), "")
 
     def snapshot(self, day: date, price: object, prior: object = None) -> None:
@@ -1633,6 +1639,23 @@ def test_7_a_release_paper_ran_before_its_replay_differed_ends_the_sample_at_the
     assert _cause(sample) == "release_changed_orders"
 
 
+def test_7_a_bundle_that_changes_an_order_under_one_image_ends_the_sample(sample: Sample) -> None:
+    """The replay names what ran by the image and its bundle, so either one's move is a change."""
+    sample.release, (first, second) = RELEASES[0], ("b" * 64, "c" * 64)
+    sample.bundle = first
+    sample.play(DAYS[0], 1000, 1)
+    # A change under the image alone, or under it with another bundle, is no change of this run's.
+    _differs(sample, RELEASES[0])
+    _differs(sample, what_ran(RELEASES[0], second))
+    sample.play(DAYS[1], 1000)
+    assert _cause(sample) is None
+    sample.bundle = second
+    sample.play(DAYS[2], 1000)
+    (end,) = sample.ends()
+    assert end.cause == "release_changed_orders"
+    assert f"{RELEASES[0]} with bundle {second[:12]}" in end.reason
+
+
 def test_7_a_newer_sample_answers_for_no_decision_before_it_opened(sample: Sample) -> None:
     first, second = RELEASES
     sample.release = second
@@ -1703,7 +1726,7 @@ def test_7_a_decided_session_with_no_plan_keeps_the_sample_open_and_halts_nothin
     assert match._retiring._orders_changed(view, seq, opened) is None
 
 
-@pytest.mark.parametrize("stored", ["nothing", "a result", "settled", "differs"])
+@pytest.mark.parametrize("stored", ["nothing", "a bundle's", "a result", "settled", "differs"])
 def test_7_a_release_no_replay_ran_the_sample_on_pages_once_a_run(
     sample: Sample, stored: str
 ) -> None:
@@ -1716,6 +1739,12 @@ def test_7_a_release_no_replay_ran_the_sample_on_pages_once_a_run(
     if stored == "a result":
         key = session_replayed_key("paper", home, NAME, second, DAYS[0])
         sample.store.create(key, b"{}", "")
+    elif stored == "a bundle's":
+        # A bundle ran on the same image, whose name the bundle's begins with.
+        ran = what_ran(second, "d" * 64)
+        key = session_replayed_key("paper", home, NAME, ran, DAYS[0])
+        sample.store.create(key, b"{}", "")
+        sample.store.create(replay_settled_key("paper", home, NAME, DAYS[0], ran), b"{}", "")
     elif stored == "settled":
         sample.store.create(replay_settled_key("paper", home, NAME, DAYS[0], second), b"{}", "")
     elif stored == "differs":
@@ -1726,7 +1755,7 @@ def test_7_a_release_no_replay_ran_the_sample_on_pages_once_a_run(
     sample.tick(DAYS[1])
     sample.tick(DAYS[1])
     pages = sample.paged(RELEASE_UNREPLAYED)
-    assert len(pages) == (stored == "nothing")
+    assert len(pages) == (stored in ("nothing", "a bundle's"))
     assert _cause(sample) is None
     if pages:
         assert second in pages[0] and DAYS[0].isoformat() in pages[0]

@@ -55,6 +55,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from ithildinruntime.core import (
+    IMAGE_STRATEGIES,
     NO_CLEAR,
     RETIRED_HOLDS_NO_CLOSE,
     RETIRED_STANDS,
@@ -85,6 +86,7 @@ from ithildinruntime.core import (
     TimeInForce,
     account_halts_prefix,
     account_lease_key,
+    bundle_pin_key,
     decode,
     encode,
     explain_command,
@@ -98,9 +100,12 @@ from ithildinruntime.core import (
     newest_match,
     off_switch_key,
     open_firings,
+    pinned_strategies,
+    plan_key,
     read_body,
     read_heartbeat,
     read_kill_switch,
+    read_plan,
     read_result_key,
     read_retiring,
     read_start,
@@ -111,6 +116,7 @@ from ithildinruntime.core import (
     run_stop_key,
     sha256_of,
     starts_prefix,
+    strategies_said,
     strategy_halts_prefix,
     unconfirmed,
     wait_halt_key,
@@ -880,6 +886,7 @@ def _runs(read: _Reader, account: Account, now: datetime) -> _Stages | None:
         read.say(f"pin: none stored at {release_pin_key()}")
     elif not isinstance(pin, _Unread):
         read.say(f"pin: {pin.get('digest')}, which the next session takes")
+    _say_strategies(read)
     runs = _recent_runs(read, account, now)
     if isinstance(runs, _Unread):
         return None
@@ -893,6 +900,35 @@ def _runs(read: _Reader, account: Account, now: datetime) -> _Stages | None:
                 (run, decision, key) for decision, key in sorted(decisions.items())
             )
     return stages
+
+
+def _say_strategies(read: _Reader) -> None:
+    """Whose strategies the environment is told to run, which no line quotes a bad pin of."""
+    pin = _strategies_pin(read)
+    if isinstance(pin, _Unread):
+        return
+    if pin is None:
+        read.say(
+            f"strategies' pin: none stored at {bundle_pin_key()}, so the next session starts "
+            "nothing. The owner stores it with `ithildin bundle set`"
+        )
+    elif not pin:
+        read.failed(
+            "strategies' pin", CodecError("it names neither the image's strategies nor a bundle")
+        )
+    else:
+        read.say(f"strategies' pin: {pin}, which the next session takes")
+
+
+def _strategies_pin(read: _Reader) -> str | None | _Unread:
+    """The pin's strategies in words, `None` where none is stored, or `""` where it names none."""
+    data = read.get(bundle_pin_key(), "strategies' pin")
+    if data is None or isinstance(data, _Unread):
+        return data
+    name = pinned_strategies(data)
+    if name is None:
+        return ""
+    return strategies_said(None if name == IMAGE_STRATEGIES else name)
 
 
 def _pin(read: _Reader) -> Mapping[str, object] | None | _Unread:
@@ -1011,7 +1047,9 @@ def _run(
     used = ", ".join(_releases(read, account, run, keys)) or (
         "none, since no supervisor start is stored"
     )
-    read.say(f"run {run}: {ended}. Its supervisor's starts used {used}")
+    planned = _run_strategies(read, account, run, keys)
+    on = "" if planned is None else f". Its plan names {planned}"
+    read.say(f"run {run}: {ended}. Its supervisor's starts used {used}{on}")
     results = _results_by_stage(keys)
     if not results:
         read.say(f"run {run}: no stage has stored a result yet")
@@ -1034,6 +1072,19 @@ def _ended(read: _Reader, account: Account, run: str, keys: list[str], now: date
     return _run_halt(read, account, run, keys, now, say=False) or (
         "stopped cleanly" if run_stop_key(account.deployment, run) in keys else "open"
     )
+
+
+def _run_strategies(read: _Reader, account: Account, run: str, keys: list[str]) -> str | None:
+    """The strategies the run's plan names, or `None` where no plan of it is stored or reads."""
+    key = plan_key(account.deployment, run)
+    data = read.get(key, f"run {run}'s plan") if key in keys else None
+    if not isinstance(data, bytes):
+        return None
+    try:
+        return strategies_said(read_plan(data).bundle)
+    except CodecError as error:
+        read.failed(f"run {run}'s plan", error)
+        return None
 
 
 def _releases(read: _Reader, account: Account, run: str, keys: list[str]) -> list[str]:

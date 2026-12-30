@@ -43,6 +43,7 @@ from ithildinruntime.core import (
     TimeInForce,
     account,
     account_lease_key,
+    bundle_pin_key,
     caps_key,
     encode,
     explain_command,
@@ -185,6 +186,7 @@ def base() -> tuple[Memory, Journal]:
     """An account with its pin, its caps and an opened journal, and nothing holding it."""
     store = Memory()
     put(store, release_pin_key(), json.dumps({"digest": DIGEST}).encode())
+    put(store, bundle_pin_key(), b'{"strategies": "image"}\n')
     caps = {"format": 1, "account": NAME, "limits": {}, "release_needs_blob": True}
     put(store, caps_key(NAME), json.dumps(caps).encode())
     journal = Journal(store, NAME, WRITER)

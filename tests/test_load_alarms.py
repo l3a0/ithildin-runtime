@@ -77,7 +77,7 @@ MEMINFO = "MemTotal:        3903448 kB\nMemFree:          100000 kB\nMemAvailabl
 def plan_of(times: list[datetime], run: str = RUN) -> Plan:
     decisions = tuple(PlanDecision(at=at, strategies=("chan_bollinger",)) for at in times)
     return Plan(
-        format=1,
+        format=2,
         deployment="shadow",
         run=run,
         mode=Mode.SHADOW,
@@ -637,7 +637,7 @@ def test_a_refused_load_page_on_the_tick_withholds_a_ping_only_entry_due_on_it(
     world.store.create(lone_leg_key(DEPLOYMENT, "2026-12-25", ran), data, sha256_of(data))
     world.channel.refuse = True
     plan = Plan(
-        format=1,
+        format=2,
         deployment=DEPLOYMENT,
         run="2026-12-25",
         mode=Mode.SHADOW,

@@ -159,6 +159,7 @@ from ithildinruntime.core import (
     result_key,
     sha256_of,
 )
+from ithildinruntime.core.comparison import Compared, DecisionCompared, ReplayResult
 from ithildinruntime.journal import (
     AbandonedEntry,
     ClearEntry,
@@ -279,60 +280,6 @@ class _Explaining:
 
 class _Item(Protocol):
     decision_at: datetime
-
-
-class Compared(StrEnum):
-    """How one decision's orders compared with the replay's."""
-
-    # Both sides hold the same orders and verdicts, none included.
-    MATCHED = "matched"
-    # The two differ, and a record shadow journaled explains it, which counts as a match.
-    EXPLAINED = "explained"
-    # The two differ, and nothing shadow recorded explains it.
-    DIFFERS = "differs"
-    # The comparison could not be made, so it is no match.
-    UNCOMPARED = "not compared"
-
-
-@dataclass(frozen=True)
-class DecisionCompared:
-    """One decision's comparison, and why it ended as it did."""
-
-    decision_at: datetime
-    end: Compared
-    why: str
-
-
-@dataclass(frozen=True)
-class ReplayResult:
-    """One session's comparison.
-
-    - `session` is the session it compares.
-    - `release` is the release digest the run's plan names, so paper's
-      promotion reads the result for that digest alone.
-    - `started_at` and `ended_at` stamp the comparison on the wall clock, and
-      `seconds` is how long it took, rounded up to a whole second on the
-      monotonic clock, which a stepped wall clock cannot shorten. `replayed`
-      counts the decisions the replay ran again, which are its load.
-    - `decisions` holds each decision of the session in the plan's order.
-    """
-
-    session: date
-    release: str
-    started_at: datetime
-    ended_at: datetime
-    seconds: int
-    replayed: int
-    decisions: tuple[DecisionCompared, ...]
-
-    @property
-    def matched(self) -> bool:
-        """Whether every decision of the session matched, an explained one included.
-
-        A session of no decisions does not.
-        """
-        ends = (Compared.MATCHED, Compared.EXPLAINED)
-        return bool(self.decisions) and all(d.end in ends for d in self.decisions)
 
 
 class ReplayUnreadable(Exception):

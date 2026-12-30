@@ -47,9 +47,12 @@ failed or differed from the manifest. None of those stores a record, the last
 two because the fault may be the runtime's own, so the session stays owed and
 the next run, or a run by `--date`, reads it again. A plan or snapshot of a
 format this release's codec refuses stays owed until a step runs the release
-that wrote it. A setting it cannot read, a `--date` that is no session, a
-session table or security master it cannot load, or a mirror folder it cannot
-make exits 2.
+that wrote it. A session whose plan names other strategies than the environment
+runs now stays owed too, and exits 1, because a bundle adds rows to the security
+master, so an answer read with another's could replace a good record with a worse
+one. A setting it cannot read, strategies nothing names, a `--date` that is no session, a
+session table, security master or other reference file it cannot load, or a
+mirror folder it cannot make exits 2.
 """
 
 from __future__ import annotations
@@ -79,22 +82,24 @@ from ithildinruntime.core import (
     Storage,
     Timer,
     attempt_key,
-    decode,
     decode_output,
     encode_output,
+    hold_to_plan,
     load_sessions,
     output_key,
     plan_key,
+    read_plan,
     run_part,
     sha256_of,
 )
-from ithildinruntime.core.records import Plan
 from ithildinruntime.data import Mirror
+from ithildinruntime.data.added import load_reference
 from ithildinruntime.data.mirror import LakeRoot
-from ithildinruntime.data.reference import SecurityMaster, load_master
+from ithildinruntime.data.reference import SecurityMaster
 from ithildinruntime.data.sealed_rows import NotYet, read_sealed_rows
 
 from .data_worker import DataBuckets
+from .deployment import what_runs
 from .settings import SettingError, Settings, read_settings
 
 __all__ = [
@@ -147,6 +152,7 @@ def store_sealed_rows(
     deployment: str,
     mode: Mode,
     release: str,
+    bundle: str | None,
     sessions: SessionTable,
     master: SecurityMaster,
     days: Sequence[date],
@@ -158,7 +164,8 @@ def store_sealed_rows(
 
     `window_end` is the oldest session of a scheduled run's window, whose
     partitions that never arrived get a record of their own, and `None` for a
-    run by date.
+    run by date. `bundle` is the strategy bundle whose rows `master` holds, or
+    `None` for the image's own, and a session that ran another is left as it is.
     """
     owed = Owed(out)
     roots: list[LakeRoot | Halt] = []
@@ -180,6 +187,7 @@ def store_sealed_rows(
                 deployment,
                 mode,
                 release,
+                bundle,
                 sessions,
                 master,
                 day,
@@ -201,6 +209,7 @@ def _session(
     deployment: str,
     mode: Mode,
     release: str,
+    bundle: str | None,
     sessions: SessionTable,
     master: SecurityMaster,
     day: date,
@@ -212,7 +221,7 @@ def _session(
     key = plan_key(deployment, run)
     try:
         data = storage.find_blob(key)
-        plan = None if data is None else decode(data, Plan)
+        plan = None if data is None else read_plan(data)
     except Halt as halt:
         owed.say(key, f"could not be read: {halt.reason}", failed=True)
         return
@@ -254,6 +263,15 @@ def _session(
         (snapshot,) = file.entries
         if not snapshot.provisional:
             continue
+        try:
+            hold_to_plan(plan, bundle)
+        except Halt as halt:
+            owed.say(
+                key,
+                f"stays owed until a step holds the strategies it ran, because {halt.reason}",
+                failed=True,
+            )
+            return
         made = root()
         if isinstance(made, Halt):
             said = f"marketlake could not be read, so nothing is stored: {made.reason}"
@@ -424,7 +442,8 @@ def main(
         return SETTING
     try:
         sessions = load_sessions()
-        master = load_master()
+        runs = what_runs(settings.environment)
+        master = load_reference(runs.source.reference, sessions).master
         days, end = chosen(sessions, args.date, timer.now())
     except Halt as halt:
         print(f"the command cannot start: {halt.reason}", file=err)
@@ -442,6 +461,7 @@ def main(
         deployment=place.deployment.name,
         mode=place.mode,
         release=release,
+        bundle=runs.bundle,
         sessions=sessions,
         master=master,
         days=days,

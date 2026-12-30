@@ -18,6 +18,8 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from ithildinruntime.core import (
+    BUNDLE_PLAN_FORMAT,
+    BundlePlan,
     HardCaps,
     Mode,
     Plan,
@@ -31,7 +33,7 @@ from ithildinruntime.core import (
 from ithildinruntime.journal import Journal, SampleEndedEntry, SampleOpenedEntry
 from ithildinruntime.monitoring import ReleaseReplay, ReplayResult
 from ithildinruntime.runtime import release_replay
-from ithildinruntime.runtime.deployment import FROM_IMAGE
+from ithildinruntime.runtime.deployment import FROM_IMAGE, FromBundle, what_runs
 from ithildinruntime.runtime.loop import Table
 from tests.support import replaying, trading
 from tests.support.journals import BY, WRITER, add
@@ -111,8 +113,17 @@ class Sampled:
         entry = SampleEndedEntry(opened or self.opened, cause, "a test ended it")
         add(Journal(self.store, trading.ACCOUNT, WRITER), entry, at)
 
-    def session(self, n: int, release: str = A, caps: HardCaps | None = None) -> ReplayResult:
-        """Run the session `n` after the first on `release`, with its in-session comparison."""
+    def session(
+        self,
+        n: int,
+        release: str = A,
+        caps: HardCaps | None = None,
+        bundle: str | None = None,
+    ) -> ReplayResult:
+        """Run the session `n` after the first on `release`, with its in-session comparison.
+
+        `bundle` is the name its plan gives the strategies, which stay the same here.
+        """
         day = self.days[n]
         for module in (trading, replaying):
             self.patch.setattr(module, "RUN", day.isoformat())
@@ -131,12 +142,14 @@ class Sampled:
         }
         run.replayer._run, run.replayer._release = day.isoformat(), release
         at = run.decide(n, caps)
-        self.plan(day, release, at)
+        self.plan(day, release, at, bundle=bundle)
         return run.compare(at, stored=True)
 
-    def plan(self, day: date, release: str, *times: datetime) -> None:
+    def plan(self, day: date, release: str, *times: datetime, bundle: str | None = None) -> None:
         decisions = tuple(PlanDecision(at, (trading.NAME,)) for at in times)
-        plan = Plan(1, trading.DEPLOYMENT, day.isoformat(), Mode.PAPER, release, decisions, ())
+        plan = Plan(2, trading.DEPLOYMENT, day.isoformat(), Mode.PAPER, release, decisions, ())
+        if bundle is not None:
+            plan = BundlePlan(**vars(plan) | {"format": BUNDLE_PLAN_FORMAT, "bundle": bundle})
         data = encode(plan)
         self.store.create(plan_key(trading.DEPLOYMENT, day.isoformat()), data, sha256_of(data))
 
@@ -147,11 +160,13 @@ class Sampled:
         step: float = 0.0,
         stop: threading.Event | None = None,
         clock: Clock | None = None,
+        bundle: FromBundle | None = None,
         **named: object,
     ) -> int:
         """One try of the job, at `at` or at 20:00 New York on the newest session, on `release`.
 
-        Each session it runs again takes `step` seconds of the job's own clock.
+        Each session it runs again takes `step` seconds of the job's own clock. `bundle` is what
+        the environment runs, whose strategies here stay the fixture's own.
         """
         state = self.root / "state"
         state.mkdir(exist_ok=True)
@@ -173,7 +188,7 @@ class Sampled:
                     deployment=SimpleNamespace(
                         name=trading.DEPLOYMENT, account=trading.ACCOUNT, schedules={}
                     ),
-                    strategies_from=FROM_IMAGE,
+                    strategies_from=bundle or FROM_IMAGE,
                 ),
             ),
         )
@@ -185,6 +200,12 @@ class Sampled:
                 table=self.table,  # type: ignore[arg-type]
             )
 
+        def of_paper1(place: SimpleNamespace) -> object:
+            # A bundle lists the platform's own accounts, and this fixture's is none of them.
+            named = SimpleNamespace(**vars(place.deployment) | {"account": "paper1"})
+            return what_runs(SimpleNamespace(**vars(place) | {"deployment": named}))  # type: ignore[arg-type]
+
+        self.patch.setattr(release_replay, "what_runs", what_runs if bundle is None else of_paper1)
         self.patch.setattr(release_replay, "_say", self.said.append)
         return release_replay.run(
             settings,  # type: ignore[arg-type]

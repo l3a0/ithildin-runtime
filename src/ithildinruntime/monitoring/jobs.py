@@ -121,6 +121,7 @@ from ithildinruntime.core import (
     page_claim_key,
     ping_entry_key,
     plan_key,
+    read_plan,
     result_key,
     run_part,
     sha256_of,
@@ -286,7 +287,7 @@ def _planned(store: BlobStore, deployment: str, run: str) -> Plan | None:
     """The plan of `run`, or `None` where it holds none. One nobody can read is `Unread`."""
     key = plan_key(deployment, run)
     try:
-        return decode(store.get(key), Plan)
+        return read_plan(store.get(key))
     except BlobMissing:
         return None
     except StoreError as error:
@@ -500,7 +501,7 @@ class ReplayJob:
         key = plan_key(self._deployment, day.isoformat())
         name = f"plan-{day.isoformat()}"
         try:
-            plan = decode(self._store.get(key), Plan)
+            plan = read_plan(self._store.get(key))
         except BlobMissing:
             plan = None
         except StoreError as error:

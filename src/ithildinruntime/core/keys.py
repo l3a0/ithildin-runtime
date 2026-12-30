@@ -79,6 +79,7 @@ __all__ = [
     "page_sent_key",
     "pages_prefix",
     "pin_change_key",
+    "pin_changes_prefix",
     "ping_entry_key",
     "plan_key",
     "lone_leg_key",
@@ -901,7 +902,12 @@ def promotion_pause_key() -> str:
 
 
 def pin_change_key(at: datetime) -> str:
-    return f"release/changes/{utc_time_part(at)}.json"
+    return f"{pin_changes_prefix()}{utc_time_part(at)}.json"
+
+
+def pin_changes_prefix() -> str:
+    """Where `ithildin pin set` and `ithildin bundle set` record each move of their pin."""
+    return "release/changes/"
 
 
 def drill_records_prefix(drill: str) -> str:

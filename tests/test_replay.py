@@ -170,7 +170,7 @@ def test_2_each_decision_of_a_run_matches_its_replay(made: Replaying) -> None:
     refused_result = made.compare(refused)
     for result in (sent_result, filled_result, refused_result):
         assert only(result).end is Compared.MATCHED, only(result).why
-        assert result.matched and result.replayed == 1
+        assert result.replayed == 1
     assert "same 2 orders" in only(sent_result).why
     records = [record_of(e) for e in Journal(made.made.store, ACCOUNT).read()]
     verdicts = {
@@ -344,7 +344,7 @@ def test_3_a_switch_pull_standing_at_the_decision_explains_where_shadow_stopped(
     assert one.end is Compared.EXPLAINED, one.why
     assert f"the kill switch pulled at entry {seq}" in one.why
     assert "shadow planned 0 orders and the replay 2" in one.why
-    assert result.matched and pages(made) == []
+    assert pages(made) == []
 
 
 def test_3_a_pull_replaced_by_a_later_pull_then_cleared_explains_nothing(made: Replaying) -> None:
@@ -444,7 +444,7 @@ def test_3_a_hold_cleared_before_the_decision_explains_nothing_and_pages_once(
     journaled(made, ClearEntry(firing, None, "put right at the broker", BY), at)
     result = made.compare(at, Changed(made.replayer, on_in_the_replay))
     one = only(result)
-    assert one.end is Compared.DIFFERS and not result.matched
+    assert one.end is Compared.DIFFERS
     assert one.why.startswith("shadow planned 0 orders and the replay 2")
     assert pages(made) == [REPLAY_DIFFERS.row]
     reason = made.channel.alarms[0].reason
@@ -474,7 +474,7 @@ def test_4_a_broker_call_with_no_stored_answer_is_not_compared(made: Replaying) 
     one = only(result)
     assert one.end is Compared.UNCOMPARED
     assert "no answer at this decision to the broker's calls: a read of" in one.why
-    assert not result.matched and pages(made) == [REPLAY_UNCOMPARED.row]
+    assert pages(made) == [REPLAY_UNCOMPARED.row]
 
 
 def test_4_a_replayed_stage_that_halts_where_shadows_did_not_differs(made: Replaying) -> None:
@@ -674,7 +674,7 @@ def test_4_a_send_stage_taken_over_before_any_broker_read_reads_as_shadows_stop(
     assert one.end is Compared.EXPLAINED, one.why
     assert f"which the kill switch pulled at entry {seq} explains" in one.why
     assert UNANSWERED in one.why and "taken over" in one.why
-    assert result.matched and pages(made) == []
+    assert pages(made) == []
 
 
 def test_4_a_takeover_before_any_broker_read_with_nothing_standing_differs(
@@ -686,7 +686,7 @@ def test_4_a_takeover_before_any_broker_read_with_nothing_standing_differs(
     assert one.end is Compared.DIFFERS, one.why
     assert one.why.startswith(f"{SEND_STAGE} stored a halt on shadow alone, {UNANSWERED}: ")
     assert "taken over" in one.why
-    assert not result.matched and pages(made) == [REPLAY_DIFFERS.row]
+    assert pages(made) == [REPLAY_DIFFERS.row]
     assert UNANSWERED in made.channel.alarms[0].reason
 
 

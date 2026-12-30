@@ -204,7 +204,7 @@ class Replaying:
         at = held.decision_at
         _caps(self.made.store, caps or caps_on(days[first + n]), self.written)
         plan = Plan(
-            1,
+            2,
             DEPLOYMENT,
             RUN,
             Mode.BACKTEST,

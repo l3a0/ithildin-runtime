@@ -38,9 +38,9 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime
 from enum import StrEnum
+from functools import partial
 
 from ithildinruntime.core import (
-    REPLAY_OUTPUT,
     REPLAY_STAGE,
     BlobMissing,
     BlobStore,
@@ -52,18 +52,23 @@ from ithildinruntime.core import (
     StoreError,
     blocked_record_key,
     decode,
-    decode_output,
     deploy_record_key,
-    output_key,
     plan_key,
     promotion_pause_key,
     promotion_record_key,
+    read_plan,
     release_pin_key,
     result_key,
     run_stop_key,
     sha256_of,
 )
-from ithildinruntime.monitoring.replay import Compared, ReplayResult
+from ithildinruntime.core.comparison import (
+    NoComparison,
+    ReplayResult,
+    comparison_ends,
+    matched,
+    stored_comparison,
+)
 
 __all__ = [
     "NotYet",
@@ -78,7 +83,6 @@ __all__ = [
     "taken",
 ]
 
-_MATCHES = (Compared.MATCHED, Compared.EXPLAINED)
 # A digest as a pin names it, which every key built from one requires too.
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
@@ -130,6 +134,14 @@ def _decoded[T](store: BlobStore, key: str, kind: type[T], what: str) -> T | Non
         return None
     try:
         return decode(data, kind)
+    except CodecError:
+        raise Refused(Reason.READ_FAILED, f"{what} is not one this checkout reads") from None
+
+
+def _plan(store: BlobStore, key: str, what: str) -> Plan | None:
+    data = _read(store, key, what)
+    try:
+        return None if data is None else read_plan(data)
     except CodecError:
         raise Refused(Reason.READ_FAILED, f"{what} is not one this checkout reads") from None
 
@@ -257,7 +269,7 @@ def differences(shadow: BlobStore, deployments: Iterable[str], digest: str) -> N
     for deployment in deployments:
         for run, held in _runs_since(shadow, deployment, since).items():
             where = f"{deployment}'s session {run}"
-            plan = _decoded(shadow, plan_key(deployment, run), Plan, f"{where}'s plan")
+            plan = _plan(shadow, plan_key(deployment, run), f"{where}'s plan")
             stop = _decoded(shadow, run_stop_key(deployment, run), RunStop, f"run {run}'s stop")
             if stop is None and "stop.json" in held:
                 raise Refused(Reason.READ_FAILED, f"run {run}'s stop record was listed and is gone")
@@ -275,18 +287,14 @@ def differences(shadow: BlobStore, deployments: Iterable[str], digest: str) -> N
                 continue
             if stop is None and not _stored(shadow, deployment, run, plan):
                 continue
-            replay = _replay(shadow, deployment, run, plan)
+            replay = _replay(shadow, deployment, plan)
             if replay.release != digest:
                 raise NotYet(f"{where}'s comparison names another release")
-            ends: dict[datetime, list[Compared]] = {}
-            for d in replay.decisions:
-                ends.setdefault(d.decision_at, []).append(d.end)
-            times = [d.at for d in plan.decisions]
-            if set(ends) - set(times):
+            if set(comparison_ends(replay)) - {d.at for d in plan.decisions}:
                 raise Refused(
                     Reason.CHECK_FAILED, f"{where}'s comparison names a decision its plan does not"
                 )
-            if any(not ends.get(at) or any(e not in _MATCHES for e in ends[at]) for at in times):
+            if not matched(plan, replay):
                 raise NotYet(
                     f"{where}'s comparison with a replay does not match on at least one "
                     "decision, so the digest is held until a later one"
@@ -319,34 +327,21 @@ def _stored(shadow: BlobStore, deployment: str, run: str, plan: Plan) -> bool:
     return result is not None and result.halt is None
 
 
-def _replay(shadow: BlobStore, deployment: str, run: str, plan: Plan) -> ReplayResult:
-    """The session's comparison, found through the result of its plan's last decision.
+def _replay(shadow: BlobStore, deployment: str, plan: Plan) -> ReplayResult:
+    """The session's comparison, as `core.comparison` finds it.
 
     Where no comparison result is stored, it halted, or it lists no readable comparison, this
     waits with `NotYet`.
     """
-    where = f"{deployment}'s session {run}"
-    last = max(d.at for d in plan.decisions)
-    result = _decoded(
-        shadow, result_key(deployment, run, last, REPLAY_STAGE), DecisionResult,
-        f"{where}'s comparison result",
-    )  # fmt: skip
-    if result is None or result.halt is not None:
-        raise NotYet(f"{where} stored no comparison with a replay")
-    want = output_key(deployment, run, last, REPLAY_STAGE, REPLAY_OUTPUT)
-    refs = [ref for ref in result.outputs if ref.key == want]
-    if len(refs) != 1:
-        raise NotYet(f"{where}'s comparison result lists no comparison")
-    data = _read(shadow, want, f"{where}'s comparison")
-    if data is None or sha256_of(data) != refs[0].sha256:
-        raise NotYet(f"{where}'s comparison is missing or holds other bytes than its result names")
     try:
-        file = decode_output(data, ReplayResult)
+        return stored_comparison(partial(_read, shadow), deployment, plan)
+    except NoComparison as none:
+        raise NotYet(str(none)) from None
     except CodecError:
-        raise NotYet(f"{where}'s comparison is not one this checkout reads") from None
-    if len(file.entries) != 1:
-        raise NotYet(f"{where}'s comparison holds {len(file.entries)} entries, not one")
-    return file.entries[0]
+        raise Refused(
+            Reason.READ_FAILED,
+            f"{deployment}'s session {plan.run}'s comparison result is not one this checkout reads",
+        ) from None
 
 
 def deploy_commit(shadow: BlobStore, digest: str) -> str:

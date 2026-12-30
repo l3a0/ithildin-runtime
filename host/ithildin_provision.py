@@ -55,6 +55,11 @@ SHA-256, and installs them with item 6.
    it writes the pin it copies that layer out of the verified image without running
    it, reads it, and installs it with `install_layer`. A layer it cannot install ends
    with "release layer refused: " and the reason, and leaves no release's file installed.
+   Beside the pin it leaves whose strategies the session runs, in the file `strategies`:
+   `image`, or a bundle's SHA-256, whose bytes it fetches into a file of that name. The day's
+   plan says which where one is stored, and `release/bundle.json` otherwise. It checks a
+   bundle's hash and size and judges nothing else. Where it cannot learn or fetch the choice
+   it writes no answer, logs why and passes, and each unit halts on that and pages.
 4. `firewall` lets only root reach the instance metadata service, by a rule matched on
    the process's owner, and drops traffic from Docker's bridges to the service's two
    addresses, never to all of 169.254.0.0/16, because data, execution and monitoring
@@ -64,9 +69,10 @@ SHA-256, and installs them with item 6.
    in service only once its release is verified and pulled and, through the clock unit
    it requires, its clock is synchronised. A boot that is no launch has no hook to
    complete, which passes. Where the VM runs the release's layer, it also reads that
-   layer as `pin` does, and installs nothing. On a new VM a refused layer completes
-   the hook with ABANDON and pages. On a reboot no hook waits, so it passes and leaves
-   the page to `pin`.
+   layer as `pin` does, and installs nothing. It also reads the strategies' pin, even
+   where the day's plan is stored. On a new VM a refused layer, or a strategies' pin that is
+   missing or cannot be read, completes the hook with ABANDON and pages. On a reboot no hook
+   waits, so it passes and leaves the page to `pin` and the units.
 
 6. `install <host> <environment>`, run once by the start-up data after it has checked each
    file, installs the environment's units, users, directories, the two scripts,
@@ -126,14 +132,16 @@ SHA-256, and installs them with item 6.
    last list standing, because an ended VM never comes back. Once none has succeeded for
    `ENDED_LIMIT` seconds it ends with 1, which pages, and systemd starts it again.
 12. `release-replay`, which paper's `ithildin-release-replay.service` runs first at each start
-   of the night, picks the release the overnight replay runs on. It reads the pin alone, never
+   of the night, picks the release the overnight replay runs on. It reads the pins alone, never
    the day's plan, because a release promoted after the session is the one that owes the
    replay. It admits the digest by the same records, and checks its attestation and its Ubuntu
    release as `pin` does unless its own pin file already names that digest. It pulls the image
    and writes that file, which is apart from the run's. Where the replay's `done` file says the
    night's work under that digest is finished, it removes the file instead, and no container
    starts. It installs no layer and removes no image, so the next session's start is the same
-   whether or not it ran.
+   whether or not it ran. It leaves the strategies' answer beside its own pin as `pin` does,
+   from `release/bundle.json` alone, and `done` names the bundle too, so a bundle that moves
+   under an unchanged image is fetched and its night's work done again.
 
 Nothing it prints names a credential, an account or an address other than a time
 server's, so no AWS answer's message is printed, only its code. Each failure ends with 1
@@ -558,11 +566,21 @@ class Aws:
             raise NoAnswer(f"s3 answered a list of {prefix} with no list of keys") from None
         return found, after
 
-    def get_object(self, bucket: str, key: str) -> bytes | None:
-        """The object's bytes, or None where the bucket says it holds no such key."""
-        status, body = self.call("s3", self._object(bucket, key))
-        if status == 200:
+    def get_object(self, bucket: str, key: str, *, most: int | None = None) -> bytes | None:
+        """The object's bytes, or None where the bucket says it holds no such key.
+
+        With `most`, it asks for one byte more than that and no further, so an object of any
+        size costs no more memory, and one past `most` fails.
+        """
+        asked = {} if most is None else {"Range": f"bytes=0-{most}"}
+        status, body = self.call("s3", self._object(bucket, key), **asked)
+        if status == 200 or (most is not None and status == 206):
+            if most is not None and len(body) > most:
+                raise Failed(f"{key} holds more than {most} bytes")
             return body
+        if most is not None and status == 416:
+            # A range of an empty object.
+            return b""
         if status == 404:
             return None
         raise Failed(f"s3 refused a read of {key} with {status} {_code(body)}")
@@ -784,7 +802,7 @@ def metadata(opener: Open = open_url) -> tuple[Identity, Credential]:
 # -- writing files root owns or hands to a user -----------------------------------------
 
 
-def write_file(path: Path, text: str, *, uid: int = 0, mode: int = 0o400) -> None:
+def write_file(path: Path, text: str | bytes, *, uid: int = 0, mode: int = 0o400) -> None:
     """Write `path` whole, owned by `uid` with `mode`, refusing a link at either name.
 
     Owner and mode are set on the open file before a byte is written, so no reader ever
@@ -797,7 +815,9 @@ def write_file(path: Path, text: str, *, uid: int = 0, mode: int = 0o400) -> Non
         if os.geteuid() == 0:
             os.fchown(fd, uid, uid)
         os.fchmod(fd, mode)
-        os.write(fd, text.encode())
+        left = memoryview(text.encode() if isinstance(text, str) else text)
+        while left:
+            left = left[os.write(fd, left) :]
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -1012,11 +1032,19 @@ def _digest_in(body: bytes, key: str, field: str) -> str:
     return value
 
 
+# Far past any day's plan, so reading one of any size costs the step no more memory.
+MOST_PLAN_BYTES = 4 * 1024 * 1024
+
+
+def _plan_key(machine: Machine, aws: Aws) -> str:
+    return f"runs/{machine.deployment}/{session_date(aws.clock())}/plan.json"
+
+
 def resolve(machine: Machine, aws: Aws) -> tuple[str, str]:
     """The digest the run starts on, and what named it: the day's plan, else the pin."""
-    plan = f"runs/{machine.deployment}/{session_date(aws.clock())}/plan.json"
+    plan = _plan_key(machine, aws)
     try:
-        held = aws.get_object(machine.bucket, plan)
+        held = aws.get_object(machine.bucket, plan, most=MOST_PLAN_BYTES)
     except Failed as error:
         raise Unread(
             f"release pin missing or unreadable: the day's plan: {error.args[0]}"
@@ -1030,6 +1058,117 @@ def resolve(machine: Machine, aws: Aws) -> tuple[str, str]:
     if pin is None:
         raise Unread("release pin missing or unreadable: the bucket holds no pin")
     return _digest_in(pin, "release/pin.json", "digest"), "the pin"
+
+
+# Whose strategies a session runs: the word for the image's own, else a bundle's SHA-256. The keys,
+# the size and the formats are core/keys.py's, core/bundle.py's and core/plan.py's, the answer's
+# file is runtime/settings.py's STRATEGIES_ANSWER, and tests/test_host_strategies.py holds each
+# equal.
+IMAGE_STRATEGIES = "image"
+STRATEGIES_ANSWER = "strategies"
+STRATEGIES_PIN = "release/bundle.json"
+BUNDLES = "release/bundles/"
+MOST_BUNDLE_BYTES = 2 * 1024 * 1024
+MOST_PIN_BYTES = 4096
+PLAN_FORMAT, BUNDLE_PLAN_FORMAT = 2, 3
+SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+class StrategiesUnread(Failed):
+    """The strategies' pin, the plan's choice or the bundle is missing or could not be read."""
+
+
+def _choice(name: object, said: str) -> str:
+    """`name` where it names the image's strategies or a bundle. It never quotes one that is
+    neither, since the text is whatever the file held."""
+    if isinstance(name, str) and (name == IMAGE_STRATEGIES or SHA256.fullmatch(name)):
+        return name
+    raise StrategiesUnread(f"{said} names neither the image's strategies nor a bundle")
+
+
+def pinned_strategies(machine: Machine, aws: Aws) -> tuple[str, str]:
+    """What the environment's strategies' pin names, and that the pin named it. A missing pin
+    never reads as the image's."""
+    said = "the strategies' pin"
+    try:
+        held = aws.get_object(machine.bucket, STRATEGIES_PIN, most=MOST_PIN_BYTES)
+    except Failed as error:
+        raise StrategiesUnread(f"{said} could not be read: {error.args[0]}") from None
+    if held is None:
+        raise StrategiesUnread(f"the bucket holds no {STRATEGIES_PIN}, {said}")
+    try:
+        name = json.loads(held)["strategies"]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        name = None
+    return _choice(name, said), said
+
+
+def session_strategies(machine: Machine, aws: Aws) -> tuple[str, str]:
+    """What the day's plan names where one is stored, so a VM that boots mid-session runs the
+    session's own pair, and otherwise what the pin names."""
+    try:
+        held = aws.get_object(machine.bucket, _plan_key(machine, aws), most=MOST_PLAN_BYTES)
+    except Failed as error:
+        raise StrategiesUnread(f"the day's plan could not be read: {error.args[0]}") from None
+    if held is None:
+        return pinned_strategies(machine, aws)
+    try:
+        plan = json.loads(held)
+        # Only a run on a bundle writes the later format, so the earlier one is the image's.
+        name = IMAGE_STRATEGIES if plan["format"] == PLAN_FORMAT else None
+        if plan["format"] == BUNDLE_PLAN_FORMAT and plan["bundle"] != IMAGE_STRATEGIES:
+            name = plan["bundle"]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        name = None
+    return _choice(name, "the day's plan"), "the day's plan"
+
+
+def write_strategies(
+    machine: Machine, aws: Aws, folder: Path, resolved: Callable[[Machine, Aws], tuple[str, str]]
+) -> str | None:
+    """Leave the session's strategies in `folder`, and return their name, or None where none is.
+
+    The answer file is written last and an earlier one is removed first, so a unit reads this
+    session's whole answer or none. The bundle is fetched and never judged, which
+    `core.read_bundle` does in each process. Where the choice or its bundle cannot be read, no
+    answer is written and the reason is logged, and the units start, halt on it and page.
+    """
+    answer = folder / STRATEGIES_ANSWER
+    answer.unlink(missing_ok=True)
+    try:
+        name, named_by = resolved(machine, aws)
+        for old in folder.iterdir():
+            # A bundle another session ran, or one a stopped write left.
+            if SHA256.fullmatch(old.name.removesuffix(".part")) and old.name != name:
+                old.unlink()
+        if name != IMAGE_STRATEGIES:
+            _keep_bundle(machine, aws, folder / name)
+    except Failed as error:
+        say(f"no strategies' answer written, so every unit that needs one halts: {error.args[0]}")
+        return None
+    write_file(answer, name + "\n", mode=0o444)
+    said = "the image's strategies" if name == IMAGE_STRATEGIES else f"bundle {name[:12]}"
+    say(f"the strategies are {said}, which {named_by} names")
+    return name
+
+
+def _keep_bundle(machine: Machine, aws: Aws, path: Path) -> None:
+    """Fetch the bundle `path` is named for, unless `path` holds its bytes already."""
+    sha256, said = path.name, f"bundle {path.name[:12]}"
+    try:
+        if hashlib.sha256(path.read_bytes()).hexdigest() == sha256:
+            return
+    except OSError:
+        pass
+    try:
+        data = aws.get_object(machine.bucket, BUNDLES + sha256, most=MOST_BUNDLE_BYTES)
+    except Failed as error:
+        raise StrategiesUnread(f"{said} could not be read: {error.args[0]}") from None
+    if data is None:
+        raise StrategiesUnread(f"the bucket holds no {said}")
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise StrategiesUnread(f"{said} holds other bytes than its name says")
+    write_file(path, data, mode=0o444)
 
 
 def recorded(machine: Machine, aws: Aws, digest: str) -> str:
@@ -1223,9 +1362,12 @@ def write_pin(
     """Check the run's digest and pull it, install its release's layer where the VM runs
     one, and only then write the pin file, which the supervisor and the forwarder read."""
     root = root or RUN
+    # Before anything can fail, so no unit started by hand reads an earlier session's answer.
+    (root / "pin" / STRATEGIES_ANSWER).unlink(missing_ok=True)
     digest, source, record = checked(machine, aws, runner)
     if counts is not None:
         install_layer(f"{IMAGE}@{digest}", digest, counts, runner)
+    write_strategies(machine, aws, root / "pin", session_strategies)
     write_file(root / "pin" / "pin", digest + "\n", mode=0o444)
     say(f"the run starts on {digest}, from {source}, with a {record} record and its attestation")
     return digest
@@ -1240,6 +1382,11 @@ REPLAY_DONE = "state/ithildin-release-replay/done"
 def replay_night(now: dt.datetime) -> str:
     """The New York date the night `now` falls in began on, which noon turns over."""
     return (now.astimezone(ZONE) - dt.timedelta(hours=12)).date().isoformat()
+
+
+def what_ran(digest: str, strategies: str) -> str:
+    """One name for a release and its strategies, by core/plan.py's rule, which a test holds."""
+    return digest if strategies == IMAGE_STRATEGIES else f"{digest}-{strategies}"
 
 
 def _short_file(path: Path) -> str:
@@ -1261,9 +1408,15 @@ def _short_file(path: Path) -> str:
 def write_replay_pin(
     machine: Machine, aws: Aws, runner: Run = run, root: Path | None = None
 ) -> str:
-    """Pick the release the overnight replay runs on, or remove its pin where the night is done."""
+    """Pick the release and the strategies the overnight replay runs on, or remove its pin where
+    the night is done.
+
+    It reads both pins and never a plan. A bundle that moves under an unchanged image is another
+    name in `done`, so the night's work is done again on it.
+    """
     root = root or RUN
     path = root / REPLAY_PIN
+    (path.parent / STRATEGIES_ANSWER).unlink(missing_ok=True)
     try:
         pin = aws.get_object(machine.bucket, "release/pin.json")
     except Failed as error:
@@ -1271,7 +1424,10 @@ def write_replay_pin(
     if pin is None:
         raise Unread("release pin missing or unreadable: the bucket holds no pin")
     digest = _digest_in(pin, "release/pin.json", "digest")
-    if _short_file(root / REPLAY_DONE) == f"{replay_night(aws.clock())} {digest}":
+    strategies = write_strategies(machine, aws, path.parent, pinned_strategies)
+    # With no strategies to name, no night is done: the container starts, halts and pages.
+    done = strategies and f"{replay_night(aws.clock())} {what_ran(digest, strategies)}"
+    if done and _short_file(root / REPLAY_DONE) == done:
         path.unlink(missing_ok=True)
         say(f"tonight's replay under {digest} is done, so no container starts")
         return ""
@@ -3184,21 +3340,25 @@ def main(
             write_replay_pin(machine, aws, runner)
         else:
             digest, source, _ = checked(machine, aws, runner)
-            # A new VM that cannot install the release it would run never enters service.
+            # A new VM that cannot install the release it would run never enters service, and
+            # neither does one that cannot read the strategies' pin, even where the day's plan
+            # already says what this session runs.
             counts = vm_counts()
-            if counts is not None:
-                try:
+            try:
+                pinned_strategies(machine, aws)
+                if counts is not None:
                     install_layer(f"{IMAGE}@{digest}", digest, counts, runner, installs=False)
-                except LayerRefused as refused:
-                    # A new VM ends here, and this step's page says why. On a reboot no hook
-                    # waits, and the pin step refuses the same layer and pages with the step
-                    # at the broker, so this step pages nothing of its own.
-                    if aws.complete_hook(
-                        machine.group, machine.hook, identity.instance, result="ABANDON"
-                    ):
-                        raise Failed(f"{refused}, so the launch hook was abandoned") from None
-                    say(f"no launch hook waits on this instance, and {refused}")
-                    return 0
+            except (LayerRefused, StrategiesUnread) as refused:
+                # A new VM ends here, and this step's page says why. On a reboot no hook waits.
+                # The pin step then refuses the same layer and pages with the step at the broker,
+                # and the units halt on a missing answer and page, so this step pages nothing of
+                # its own.
+                if aws.complete_hook(
+                    machine.group, machine.hook, identity.instance, result="ABANDON"
+                ):
+                    raise Failed(f"{refused}, so the launch hook was abandoned") from None
+                say(f"no launch hook waits on this instance, and {refused}")
+                return 0
             if aws.complete_hook(machine.group, machine.hook, identity.instance):
                 say(f"completed the launch hook on {digest}, from {source}")
             else:

@@ -25,11 +25,14 @@ import pytest
 from ithildinruntime.adapters.ntfy import page_of
 from ithildinruntime.core import (
     ACCOUNTS,
+    BUNDLE_PLAN_FORMAT,
     DRILL_RECORD_FORMAT,
     DRILLS,
     OPENING_ALARMS,
     PAGE_ROUTES,
     PLAN_FORMAT,
+    BundlePlan,
+    CodecError,
     DrillRecord,
     Mode,
     Plan,
@@ -39,6 +42,7 @@ from ithildinruntime.core import (
     drill_record_key,
     encode,
     plan_key,
+    read_drill_record,
     release_pin_key,
     supervisor_start_key,
 )
@@ -84,7 +88,7 @@ def started(
     store._keys = sorted(store.blobs)
 
 
-def planned(release: str = DIGEST, pin: str = OTHER) -> Memory:
+def planned(release: str = DIGEST, pin: str = OTHER, bundle: str | None = None) -> Memory:
     """A store holding the session's plan and its supervisor's start, which ran `release`.
 
     It holds a pin naming `pin` too. The pin names the release the next session
@@ -93,6 +97,8 @@ def planned(release: str = DIGEST, pin: str = OTHER) -> Memory:
     """
     store = Memory()
     plan = Plan(PLAN_FORMAT, "shadow", SESSION, Mode.SHADOW, release, (), ())
+    if bundle is not None:
+        plan = BundlePlan(**vars(plan) | {"format": BUNDLE_PLAN_FORMAT, "bundle": bundle})
     store.blobs[plan_key("shadow", SESSION)] = encode(plan)
     started(store, release)
     store.blobs[release_pin_key()] = json.dumps({"digest": pin}).encode()
@@ -123,6 +129,26 @@ def record(drill: str, *more: str, session: str = SESSION) -> list[str]:
 
 def stored(store: Memory, drill: str) -> DrillRecord:
     return decode(store.blobs[drill_record_key(drill, NOW)], DrillRecord)
+
+
+def test_a_drill_of_a_session_on_a_bundle_names_the_bundle_too() -> None:
+    name = "b" * 64
+    argv = record("stored-halt", "--outcome", "held", "--push", "arrived", "--note", "it halted")
+    plain, bundled = planned(), planned(bundle=name)
+    assert run(plain, *argv)[0] == ithildin.DONE
+    code, out, err = run(bundled, *argv)
+    assert (code, err) == (ithildin.DONE, "")
+    assert f"in the session of {SESSION} on {DIGEST} with bundle {name[:12]}" in out
+    key = drill_record_key("stored-halt", NOW)
+    ours, theirs = read_drill_record(plain.blobs[key]), read_drill_record(bundled.blobs[key])
+    assert (ours.format, ours.bundle) == (1, None)
+    assert (theirs.format, theirs.bundle, theirs.digest) == (2, name, DIGEST)
+    # A record of the image's strategies holds no such field, so an earlier checkout reads it.
+    assert "bundle" not in json.loads(plain.blobs[key])
+    for spoiled in ({"format": 1}, {"bundle": "image"}, {"bundle": "B" * 64}):
+        data = json.dumps(json.loads(bundled.blobs[key]) | spoiled).encode()
+        with pytest.raises(CodecError):
+            read_drill_record(data)
 
 
 def _rows() -> set[tuple[str, str]]:

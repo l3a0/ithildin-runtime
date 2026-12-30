@@ -374,6 +374,7 @@ RUN_ENTRY = frozenset(
 # The pin step, which the morning start runs before the run's target, on AWS and as CI's
 # stand-in, which installs the release's layer.
 PIN_UNIT = "ithildin-pin.service"
+HOOK_UNIT = "ithildin-hook.service"
 STOP_UNIT = "ithildin-stop.service"
 # A unit its own timer starts again, whose failure repeats each run while its cause lasts.
 TIMED = frozenset({"ithildin-credentials.service"})
@@ -442,6 +443,9 @@ CONSOLE = (
 )
 # The exit with which an execution start that could not confirm its image's digest ends.
 NO_DIGEST = "2"
+# The exit with which one ends that found no plan or strategies it can run, runtime/entry.py's
+# EXIT_PLAN, which tests/test_host_script.py pins it to.
+NO_PLAN = "6"
 # The exit with which a capped container's restart ends where its restart switch does not read
 # on, runtime/units.py's RESTART_REFUSED, which tests/test_host_script.py pins it to.
 REFUSED = "8"
@@ -472,9 +476,10 @@ def execution_step(
     """The broker step an execution unit's page adds, or "" where its start served cancels.
 
     A start that ends with 2 could not confirm its image's digest, so it ran
-    nothing and served neither a cancel nor the kill switch. A start past
+    nothing and served neither a cancel nor the kill switch. One that ends with 6 has no plan or
+    strategies it can run, and served neither as well. A start past
     `execution_halted_past` restarts of its own instance had come up halted, sending no new order,
-    and fails too. Both leave no instance's cancel to count on, so the page
+    and fails too. Each leaves no instance's cancel to count on, so the page
     gives the step at the broker, which caps.toml words for this environment.
     Where caps.toml cannot be read, the count is not judged, and the step is
     the VM's own where its part reads on a VM that runs the release's layer,
@@ -491,6 +496,11 @@ def execution_step(
             " This start could not confirm its image's digest, so it ran nothing and served "
             f"neither a cancel nor the kill switch. {step}."
         )
+    if state.get("ExecMainStatus") == NO_PLAN:
+        return (
+            " This start found no plan or strategies it can run, so it ran nothing and served "
+            f"neither a cancel nor the kill switch. {step}."
+        )
     count = failed_count(state)
     if isinstance(limit, int) and not isinstance(limit, bool) and count is not None:
         if count > limit and not after_stop:
@@ -504,10 +514,20 @@ def execution_step(
 
 # How host/ithildin_provision.py's pin step starts a line that refuses a release's layer.
 LAYER_REFUSED = "release layer refused: "
+# How the launch hook's own line ends where it gave the launch up.
+LAUNCH_GIVEN_UP = "the launch hook was abandoned"
+
+
+def abandoned(unit: str, said: str) -> bool:
+    """Whether the launch hook's step gave the launch up, so its VM never enters service."""
+    return unit == HOOK_UNIT and said.endswith(LAUNCH_GIVEN_UP)
 
 
 def pin_step(unit: str, said: str, caps: Mapping[str, object] | None) -> str:
     """The broker step every page of the pin step's unit adds, or "" for another unit.
+
+    The launch hook's page adds it too where that step gave the launch up, because the VM never
+    enters service, and where it was replacing one that was lost, nothing else serves either.
 
     A pin step that did not pass starts no unit of the run on its VM, so nothing the start
     would have run serves a cancel or a pull of the kill switch. A VM started beside the one it
@@ -517,10 +537,17 @@ def pin_step(unit: str, said: str, caps: Mapping[str, object] | None) -> str:
     stands on every page, one of a pin step a person restarted beside a running instance
     included, because it asks only for cancels and a pull that stands.
     """
-    if unit != PIN_UNIT:
+    gave_up = abandoned(unit, said)
+    if unit != PIN_UNIT and not gave_up:
         return ""
     console = caps.get("console") if caps is not None else None
     step = console if isinstance(console, str) and console else CONSOLE
+    if gave_up:
+        return (
+            " This VM never enters service. Where it is replacing a VM whose execution still runs, "
+            "that VM serves a cancel and a pull of the kill switch. Where that VM is gone, nothing "
+            f"serves either until a new VM enters service. {step}."
+        )
     if said.startswith(LAYER_REFUSED):
         return (
             " No container runs to act on a cancel or a pull of the kill switch until a "
@@ -583,7 +610,7 @@ def alarm_text(
         )
     why = f" It said: {said}" if said else ""
     again = f"run `systemctl reset-failed {unit}` and start it again."
-    if unit in RUN_ENTRY and (unit == "ithildin-pin.service" or happened == "unstarted"):
+    if unit in RUN_ENTRY and (unit == PIN_UNIT or happened == "unstarted"):
         # The run's units require the pin check, and starting it alone starts none of them.
         again = (
             "run `systemctl start ithildin-stop.service`, then `systemctl start "
@@ -593,6 +620,17 @@ def alarm_text(
         again = f"run `systemctl start {unit}`."
     elif happened in ("timer unstarted", "night unstarted"):
         again = "let its timer run it again."
+    elif status == NO_PLAN and happened in ("down", "restarts"):
+        # Its causes ask for different steps, and only the process knows which it met.
+        again = (
+            "take the step the unit's own `ALARM` or `MONITORING` line in that journal names, "
+            "since a start of this unit alone may read the same answer again."
+        )
+    elif abandoned(unit, said):
+        again = (
+            "start nothing on this VM, which its group ends. The group's next VM runs the same "
+            "checks again."
+        )
     elif unit == "ithildin-clock.service":
         # The launch hook requires the clock step, and starting the step alone starts no hook.
         again = (
@@ -684,7 +722,9 @@ def provision_said(unit: str, runner: Run = run) -> str:
         return "no line of its own was found for its last run"
     if unit in NIGHT and mine[-1].startswith(PROVISION_SAYS + REPLAY_PICKED):
         return ""
-    return mine[-1].removeprefix(PROVISION_SAYS)[:300]
+    last = mine[-1].removeprefix(PROVISION_SAYS)
+    # A long line keeps its end, which says what the step did about the cause.
+    return last if len(last) <= 300 else f"{last[:250]} ... {last[-45:]}"
 
 
 def host_settings(path: Path = HOST_SETTINGS) -> tuple[str, str]:

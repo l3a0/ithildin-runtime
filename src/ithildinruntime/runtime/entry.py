@@ -85,7 +85,8 @@ Each command ends with one of these codes, which #202's units read.
   for execution, a run's day the session table cannot place or a run that names
   no date, or a worker but execution, or the supervisor, found a strategy file
   that does not load, or any of them found no answer on what the deployment runs, or a
-  strategy bundle that is refused. Each alarms.
+  strategy bundle that is refused, or a worker found a plan of other strategies than it
+  holds. Each alarms.
 - 7: SIGTERM ended the supervisor before the run's stop was stored, so nothing
   watches the rest of the session. It alarms.
 
@@ -178,11 +179,12 @@ from ithildinruntime.core import (
     StressRecords,
     Timer,
     build_plan,
-    decode,
+    hold_to_plan,
     kill_switch_key,
     load_sessions,
     newest_match,
     plan_key,
+    read_plan,
     run_part,
     run_stop_key,
 )
@@ -244,6 +246,7 @@ from .settings import (
     read_settings,
 )
 from .supervisor import Outcome, Supervisor, read_release_file
+from .supervisor.alarms import RUN_AGAIN, run_again_for_the_plans
 from .supervisor.deadline import (
     CAUSE_ENDS_AFTER,
     PAGE_AGAIN_FIRST,
@@ -304,10 +307,19 @@ RETRY = Retry(timedelta(seconds=20), 0.5, 4.0)
 OWNER_STEP = "check the account's orders and positions on the broker's own site"
 # The same where nothing on the machine cancels an order or serves the kill switch.
 _CHECK_AND_CANCEL = f"{OWNER_STEP}, and cancel there each order still open"
-# What ends an alarm on what a deployment runs, since the release's own table gives the answer.
-_NEXT_RELEASE = (
-    "A release whose answer and bundle are good ends this, and a start of this unit alone reads "
-    "the same release again"
+# What a worker refused its plan over, besides the plan itself.
+_ITS_SETTINGS = (
+    "what this machine holds, which is the settings' environment and the strategies the host's pin "
+    "step gave it from the plan"
+)
+# What ends an alarm on what a deployment runs, whose answer the session's start wrote down.
+_NEXT_START = (
+    "The session's start read that answer, and `sudo journalctl -u ithildin-pin` on the VM says "
+    "what it read and why it could give none. Where only a read failed, "
+    f"{RUN_AGAIN}, which reads it again. Where the pin or its bundle is wrong, move the pin with "
+    "`ithildin bundle set`, or pin a release that reads the bundle. The stop and start then "
+    "take that change today where today's plan is not stored, and where it is, the next session "
+    "takes it. A start of this unit alone reads the same answer again"
 )
 
 
@@ -371,6 +383,8 @@ class Worker:
     # How many execution instances run across the deployment, where the VM's settings name
     # them, which execution's share of the broker's limit divides by, or `None`.
     executions: int | None = None
+    # The SHA-256 of the strategy bundle this process holds, or `None` for the image's strategies.
+    bundle: str | None = None
 
 
 def wait_for_plan(worker: Worker) -> Plan | None:
@@ -392,7 +406,7 @@ def wait_for_plan(worker: Worker) -> Plan | None:
             data = None
         if data is not None:
             try:
-                plan = decode(data, Plan)
+                plan = read_plan(data)
             except CodecError as error:
                 raise Halt(f"{key} holds no plan the codec reads: {error}") from None
             if plan.mode is not worker.mode:
@@ -400,6 +414,7 @@ def wait_for_plan(worker: Worker) -> Plan | None:
                     f"{key} is a plan for {plan.mode.value}, and this worker runs "
                     f"{worker.mode.value}"
                 )
+            hold_to_plan(plan, worker.bundle)
             if _released(worker.release_file, plan.release, plan.run, worker.boot):
                 return plan
         worker.stop.wait(worker.plan_every)
@@ -416,6 +431,14 @@ def _released(path: Path | None, release: str, run: str, boot: str | None) -> bo
     if path is None:
         return True
     return boot is not None and read_release_file(path) == (release, run, boot)
+
+
+def _other_strategies(worker: Worker) -> str:
+    """The step a plan of other strategies asks for, which no start of one unit alone ends."""
+    return (
+        ". Where the plan names other strategies than this machine holds, do this instead: "
+        + run_again_for_the_plans(worker.mode)
+    )
 
 
 def _serve(
@@ -439,7 +462,8 @@ def _serve(
         worker.alerts.alarm(
             PLAN_UNRUN(
                 f"{component}@{worker.deployment}: {halt.reason}, so it runs nothing. Correct the "
-                "plan or the settings' environment, then start the unit again"
+                f"plan or {_ITS_SETTINGS}, then start the unit again"
+                + _other_strategies(worker)
                 + _serves_no_cancel(component, worker.mode),
                 scope=f"{component}@{worker.deployment}",
             )
@@ -920,8 +944,8 @@ def run_switch(
     except Halt as halt:
         worker.alerts.alarm(
             PLAN_UNRUN(
-                f"{scope}: {halt.reason}, so it runs nothing. Correct the plan or the settings' "
-                "environment, then start the unit again"
+                f"{scope}: {halt.reason}, so it runs nothing. Correct the plan or "
+                f"{_ITS_SETTINGS}, then start the unit again"
                 + _serves_no_cancel("execution", worker.mode),
                 scope=scope,
             )
@@ -1288,6 +1312,7 @@ def parts_for(
         boot=settings.boot,
         load=partial(release_load, place) if component == "monitoring" else None,
         executions=settings.executions,
+        bundle=runs.bundle,
     )
     asked = place.machine.time_servers if place.machine is not None else TIME_SERVERS
     servers = TimeServers(asked, now=timer.now) if component in _TIMED else None
@@ -1398,6 +1423,7 @@ def supervisor_for(
         switches=switches,
         costs=stated_costs(table),
         registrations=runs.source.registrations,
+        bundle=runs.bundle,
     )
 
 
@@ -1531,7 +1557,7 @@ def _unknown(place: Environment, component: str, alerts: Alerts, halt: Halt) -> 
             "sends an order, measures a loss stop or serves a cancel or the kill switch. "
             "A process that started earlier may still send orders, so pull the kill switch at "
             f"once with {_pulled_first(place)}. "
-            f"{_NEXT_RELEASE}. {again}",
+            f"{_NEXT_START}. {again}",
             scope=scope,
         )
     )
@@ -1607,7 +1633,7 @@ def supervise(
                 "serves the kill switch. Workers this machine released earlier in the session run "
                 "on with no supervisor and may send orders, so pull the kill switch at once with "
                 f"{_pulled_first(place)}. "
-                f"{_NEXT_RELEASE}. The unit does not restart on its own",
+                f"{_NEXT_START}. The unit does not restart on its own",
                 scope=scope,
             )
         )

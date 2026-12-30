@@ -121,9 +121,11 @@ from ithildinruntime.core import (
     output_key,
     parse_caps,
     plan_key,
+    read_plan,
     read_retiring,
     release_differs_prefix,
     release_replays_prefix,
+    release_said,
     result_key,
     retiring_text,
     run_part,
@@ -131,6 +133,7 @@ from ithildinruntime.core import (
     session_close,
     strategy_halts_prefix,
     strategy_result,
+    what_ran,
 )
 from ithildinruntime.journal import (
     NOT_SENT,
@@ -611,14 +614,14 @@ class Retiring:
                 continue
             if release in differing:
                 return RELEASE_ORDERS, (
-                    f"the release {release} ran a decision of {opened.strategy} on "
+                    f"the release {release_said(release)} ran a decision of {opened.strategy} on "
                     f"{day.isoformat()}, and its replay changes an order of an earlier session, "
                     f"as {folder}{release}.json says"
                 )
         return None
 
     def _ran_on(self, day: date) -> str | None:
-        """The release the run of `day` ran on, or `None` where its plan is lost or unreadable.
+        """What the run of `day` ran, by `core.what_ran`, or `None` where no plan of it reads.
 
         A store that does not answer raises, so a caller can tell it from a lost plan.
 
@@ -632,7 +635,7 @@ class Retiring:
             raise
         except Halt:
             return None
-        return None if plan is None else plan.release
+        return None if plan is None else what_ran(plan.release, plan.bundle)
 
     def _replayed(self, seq: int, opened: SampleOpenedEntry) -> tuple[str, ...]:
         """Each key the overnight replay stored for the sample, read once a run.
@@ -656,7 +659,10 @@ class Retiring:
             return
         try:
             release = self._ran_on(self._today)
-            if release is None or any(release in key for key in self._replayed(seq, opened)):
+            if release is None or any(
+                release in key.removesuffix(".json").split("/")
+                for key in self._replayed(seq, opened)
+            ):
                 return
             # The newest first, so a sample whose last session ran on another release costs one.
             days = sorted(decided_since(view, seq, opened.strategy, self._sessions), reverse=True)
@@ -668,12 +674,18 @@ class Retiring:
             return
         self._unreplayed.add(seq)
         day, other = owed
+        on = (
+            "a release no plan can name, since its own is lost or unreadable"
+            if other is None
+            else release_said(other)
+        )
         self._page(
             RELEASE_UNREPLAYED,
             opened.strategy,
-            f"no overnight replay under {release} is stored for the sample {opened.registration}, "
+            f"no overnight replay under {release_said(release)} is stored for the sample "
+            f"{opened.registration}, "
             f"whose session of {day.isoformat()} ran on "
-            f"{other or 'a release no plan can name, since its own is lost or unreadable'}. Where "
+            f"{on}. Where "
             "paper's pin moved to it after 07:45 New York this morning, tonight's replay is the "
             "first. Otherwise the job may not have run",
         )
@@ -1177,7 +1189,7 @@ class Retiring:
             run = run_part(self._mode, day, day)
             data = self._storage.find_blob(plan_key(self._deployment, run))
             try:
-                self._plans[day] = None if data is None else decode(data, Plan)
+                self._plans[day] = None if data is None else read_plan(data)
             except CodecError as error:
                 raise Halt(f"the plan of {run} is none this release reads: {error}") from None
         return self._plans[day]

@@ -10,7 +10,7 @@ decision reads as not compared. `tests/test_replay.py` holds the replay itself.
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -204,7 +204,7 @@ def test_a_session_shadow_halted_at_recover_matches_with_no_orders_on_either_sid
     assert written.session == MONDAY and written.release == RELEASE
     assert written.replayed == 0 and written.seconds == 3
     assert [d.decision_at for d in written.decisions] == [day.early, day.last]
-    assert all(d.end is Compared.MATCHED for d in written.decisions) and written.matched
+    assert all(d.end is Compared.MATCHED for d in written.decisions)
     assert f"{RECOVER_STAGE} stored a halt" in written.decisions[0].why
     assert RECOVER_HALT in written.decisions[0].why
     assert pages(world) == []
@@ -239,7 +239,7 @@ def test_a_send_stage_that_read_every_input_is_not_compared_and_pages_once(
     assert day.compare(day.last).halt is None
     written = day.written(day.last)
     (only,) = written.decisions
-    assert only.end is Compared.UNCOMPARED and not written.matched
+    assert only.end is Compared.UNCOMPARED
     assert "names no account or no folder to replay the decision in" in only.why
     assert pages(world) == [REPLAY_UNCOMPARED.row]
     reason = world.channel.alarms[0].reason
@@ -281,7 +281,6 @@ def test_one_decision_not_compared_spoils_a_session_whose_others_match(world: Wo
     day.compare(day.last, day.stage((day.early, day.last)))
     written = day.written(day.last)
     assert [d.end for d in written.decisions] == [Compared.MATCHED, Compared.UNCOMPARED]
-    assert not written.matched
     reason = world.channel.alarms[0].reason
     assert "did not compare 1 of 2 decisions" in reason
     assert f"{day.last:%Y-%m-%dT%H:%M}Z: {written.decisions[1].why}" in reason
@@ -375,12 +374,6 @@ def test_a_stage_that_does_not_compare_stores_an_empty_result(world: World) -> N
     result = day.compare(day.last, day.stage(compares=False))
     assert result.halt is None and result.outputs == ()
     assert pages(world) == []
-
-
-def test_a_session_of_no_decisions_never_reads_as_matched() -> None:
-    at = datetime(2026, 11, 30, 20, 40, tzinfo=UTC)
-    empty = ReplayResult(MONDAY, RELEASE, at, at, 0, 0, ())
-    assert not empty.matched
 
 
 # The worker's wiring

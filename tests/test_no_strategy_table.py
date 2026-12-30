@@ -21,6 +21,7 @@ import hashlib
 import os
 import threading
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -47,6 +48,7 @@ from ithildinruntime.runtime import deployment, entry
 from ithildinruntime.runtime.alarms import PLAN_UNRUN, STRATEGY_UNLOADED
 from ithildinruntime.runtime.deployment import (
     ENVIRONMENTS,
+    FROM_IMAGE,
     SWITCH_ROUTE,
     WORKERS,
     stage_table,
@@ -61,6 +63,7 @@ from tests.support.sim_world import ACCOUNT, DEPLOYMENT, FULL, GLD, USO, after, 
 from tests.test_commands import FixedTimer, StandInClients, _settings_of
 
 DRILL = "drill_rest"
+SHADOW = replace(ENVIRONMENTS["shadow"], strategies_from=FROM_IMAGE)
 # A file whose TOML no reader takes, which is what the drill breaks.
 BROKEN = b'instruments = ["GLD"\n'
 
@@ -212,7 +215,7 @@ def test_a_malformed_strategy_file_halts_new_orders_and_its_switch_still_cancels
     from ithildinruntime.journal import SwitchDoneEntry, record_of
 
     with pytest.raises(Halt) as refused:
-        deployment.what_runs(ENVIRONMENTS["shadow"]).table()
+        deployment.what_runs(SHADOW).table()
     # The refusal names the strategy and its file, which every alarm below carries.
     assert f"strategy {DRILL}'s configuration strategies/{DRILL}.toml is not TOML" in str(
         refused.value
@@ -222,7 +225,7 @@ def test_a_malformed_strategy_file_halts_new_orders_and_its_switch_still_cancels
     assert made.send_stage().halt is None
     first, second = order_id(CHAN, DECIDED, 1), order_id(CHAN, DECIDED, 2)
     assert made.states() == {first: "Acknowledged", second: "Acknowledged"}
-    hashes = deployment.what_runs(ENVIRONMENTS["shadow"]).hashes()
+    hashes = deployment.what_runs(SHADOW).hashes()
     assert hashes == {DRILL: hashlib.sha256(BROKEN).hexdigest()}
     worker = SwitchWorker(
         mode=Mode.SHADOW,
@@ -583,7 +586,7 @@ def test_execution_with_no_table_and_a_pin_it_cannot_read_exits_2(
     tmp_path, boot, broken, capsys
 ) -> None:
     settings = _settings_of(tmp_path, boot)
-    (tmp_path / "pin").unlink()
+    (tmp_path / "release" / "pin").unlink()
     with pytest.raises(SystemExit) as ended:
         entry.serve(settings, "execution", threading.Event(), StandInClients(), NOON, Alarms())
     assert ended.value.code == entry.EXIT_SETTING

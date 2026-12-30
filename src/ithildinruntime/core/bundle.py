@@ -80,11 +80,14 @@ from .stress import StressRecord, parse_records
 
 __all__ = [
     "BUNDLE_FORMAT",
+    "IMAGE_STRATEGIES",
     "MOST_BUNDLE_BYTES",
     "MOST_FILE_BYTES",
     "REFERENCE",
     "Bundle",
     "build_bundle",
+    "in_a_checkout",
+    "pinned_strategies",
     "read_bundle",
     "refused_by",
 ]
@@ -94,6 +97,9 @@ BUNDLE_FORMAT = 1
 # reference file is under 12 KB, so each leaves room for ten times that and more.
 MOST_FILE_BYTES = 256 * 1024
 MOST_BUNDLE_BYTES = 2 * 1024 * 1024
+
+# The word an environment's strategies' pin holds for the image's own.
+IMAGE_STRATEGIES = "image"
 
 STRESS = "reference/stress_moves.toml"
 # Each reference file a bundle may add rows to. `core` judges the stress records, and `data`
@@ -148,6 +154,27 @@ def refused_by(what: str, halt: Exception, judge: str) -> Halt:
     place = _PLACE.search(str(halt)) if isinstance(halt, Halt) else None
     at = f" at {place.group()}" if place else ""
     return Halt(f"the bundle's {what} is refused{at} by {judge}, whose own words may quote it")
+
+
+def pinned_strategies(data: bytes) -> str | None:
+    """What the bytes of a strategies' pin name: `image`, a bundle's hash, or `None` for neither.
+
+    host/ithildin_provision.py reads the pin by the same rule, since it may import nothing here.
+    """
+    try:
+        name = json.loads(data)["strategies"]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return None
+    return name if name == IMAGE_STRATEGIES or is_sha256(name) else None
+
+
+def in_a_checkout(folder: Path) -> bool:
+    """Whether `folder`, already resolved, is inside a checkout of this public repository.
+
+    A bundle's files there are one commit away from public, so each command that builds one
+    refuses such a folder.
+    """
+    return any((one / "src" / "ithildinruntime").is_dir() for one in (folder, *folder.parents))
 
 
 def build_bundle(folder: Path) -> bytes:

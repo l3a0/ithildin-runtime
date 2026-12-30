@@ -51,6 +51,12 @@ Monitoring reads a worker's keys and four of its own, through
 `read_monitoring_settings`, since it alone of the workers holds that address
 and the dead-man check's.
 
+Which strategies the process runs is no key. The provisioning step writes that answer beside
+the pin, in the pin's own folder, as `STRATEGIES_ANSWER` says, because an older release refuses
+a key it does not know. `Settings.environment` is the release's row with that answer in it. An
+answer that is missing, malformed or names a bundle that cannot be read leaves the row saying
+neither the image nor a bundle, and `runtime.deployment.what_runs` halts on that row.
+
 The boot id is read from `/proc/sys/kernel/random/boot_id`, which Linux writes
 fresh at each boot. A key that is missing, empty or of the wrong type, or a
 file that cannot be read, raises `SettingError`, which each command turns into
@@ -87,14 +93,14 @@ import os
 import re
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ithildinruntime.core import is_name
+from ithildinruntime.core import is_name, is_sha256
 from ithildinruntime.execution.runner import Runner
 
-from .deployment import ENVIRONMENTS, Environment, environment
+from .deployment import ENVIRONMENTS, FROM_IMAGE, Environment, FromBundle, environment
 
 __all__ = [
     "BOOT_ID",
@@ -103,6 +109,7 @@ __all__ = [
     "LAYERED",
     "RUNNER_VARIABLES",
     "SWITCH_VARIABLE",
+    "STRATEGIES_ANSWER",
     "STOPS",
     "SETTINGS_VARIABLE",
     "STARTED_VARIABLE",
@@ -141,6 +148,12 @@ LAUNCH = Path("/run/ithildin/own/launch")
 # a line, which host/ithildin_provision.py's `ended` writes into execution's own folder and names
 # as `ENDED` too. A test holds the two equal.
 ENDED = Path("/run/ithildin/own/ended")
+# The file beside the pin that says whose strategies the session runs: `image`, or a bundle's
+# SHA-256, whose bytes are in a file of that name in the same folder. The provisioning step writes
+# it last, once the bundle is there, and removes an earlier one first, so a process reads this
+# session's whole answer or none. host/ithildin_provision.py names it too, and a test holds the
+# two equal.
+STRATEGIES_ANSWER = "strategies"
 _REQUIRED = (
     "environment",
     "mirror",
@@ -279,6 +292,20 @@ def _environment(name: str) -> Environment:
         raise SettingError(str(error.args[0])) from None
 
 
+def _strategies_from(pin: Path) -> str | FromBundle | None:
+    """The answer the provisioning step left beside `pin`, or `None` where there is none to read.
+
+    The bundle's bytes are judged later, by `core.read_bundle`, so only a missing file is `None`.
+    """
+    try:
+        said = pin.with_name(STRATEGIES_ANSWER).read_text(encoding="utf-8").strip()
+        if said == FROM_IMAGE:
+            return FROM_IMAGE
+        return FromBundle(said, pin.with_name(said).read_bytes()) if is_sha256(said) else None
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
 def read_settings(variables: Mapping[str, str] | None = None, boot_id: Path = BOOT_ID) -> Settings:
     """The settings the file `ITHILDIN_SETTINGS` names, or a `SettingError` saying what is wrong."""
     values = _values(variables, _REQUIRED, _OPTIONAL, by_place=True)
@@ -328,7 +355,7 @@ def _settings(
     keys = ("heartbeat", *_ON_ONE_MACHINE)
     paths = {key: Path(values[key]) for key in keys if key in values}
     return Settings(
-        environment=place,
+        environment=replace(place, strategies_from=_strategies_from(Path(values["pin"]))),
         mirror=Path(values["mirror"]),
         lake_bucket=values.get("lake_bucket"),
         lake_prefix=values.get("lake_prefix"),

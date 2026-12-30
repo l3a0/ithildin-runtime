@@ -577,12 +577,16 @@ def main(
                 raise _Usage("--reason gives no reason")
             pin_set(made, given.environment, given.digest, why, ask, say)
             return DONE
+
+        def shadow() -> Tools:
+            return readers(next(a for a in ACCOUNTS.values() if a.environment == "shadow"))
+
         if given.group == "bundle":
             why = given.reason.strip()
             if not why:
                 raise _Usage("--reason gives no reason")
             made = tools(next(a for a in ACCOUNTS.values() if a.environment == given.environment))
-            bundle_set(made, given.environment, given.folder, given.bundle, why, ask, say)
+            bundle_set(made, given.environment, given.folder, given.bundle, why, ask, say, shadow)
             return DONE
         if given.group == "sample":
             # A sample opens on paper alone, whose account the command takes from the table. The
@@ -594,9 +598,6 @@ def main(
                     raise _Usage("--reason gives no reason")
                 sample_withdraw(tools(paper), paper, given.registration, why, say)
                 return DONE
-
-            def shadow() -> Tools:
-                return readers(next(a for a in ACCOUNTS.values() if a.environment == "shadow"))
 
             made = (readers if given.check else tools)(paper)
             sample_open(made, shadow, paper, given.registration, given.check, say)

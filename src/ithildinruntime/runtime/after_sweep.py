@@ -62,15 +62,18 @@ from ithildinruntime.core import (
     SessionTable,
     Storage,
     Timer,
-    decode,
+    hold_to_plan,
     load_sessions,
     match_keys,
     match_prefix,
     plan_key,
+    read_plan,
+    release_said,
     result_key,
     run_part,
     to_utc,
     utc_time_part,
+    what_ran,
 )
 from ithildinruntime.execution.close import on_the_close_working
 
@@ -304,7 +307,7 @@ class _Report:
 
 def _plan(storage: Storage, deployment: str, run: str) -> Plan | None:
     data = storage.find_blob(plan_key(deployment, run))
-    return None if data is None else decode(data, Plan)
+    return None if data is None else read_plan(data)
 
 
 def _say(component: str, words: str) -> None:
@@ -316,7 +319,8 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     It ends with 0 where the step did its work or had none to do, and names
     which on standard error. It ends with 6 where nothing says what the
-    deployment runs, or its strategy bundle is refused. Any error it does not expect ends it as a
+    deployment runs, its strategy bundle is refused, or the run's plan names other
+    strategies than this step holds. Any error it does not expect ends it as a
     traceback, which fails the unit and pages through its `OnFailure` handler.
     """
     args = list(sys.argv[1:] if argv is None else argv)
@@ -372,10 +376,19 @@ def run(
     if pinned != plan.release:
         _say(
             component,
-            f"run {found.run} ran {plan.release} and the pin names {pinned}, so nothing runs and "
+            f"run {found.run} ran {release_said(what_ran(plan.release, plan.bundle))} and the pin "
+            f"names {pinned}, so nothing runs and "
             "the next session's first recover reads the fills",
         )
         return 0
+    try:
+        hold_to_plan(plan, runs.bundle)
+    except Halt as halt:
+        _say(
+            component,
+            f"{halt.reason}, so nothing runs and the next session's first recover reads the fills",
+        )
+        return entry.EXIT_PLAN
     decisions = tuple(d.at for d in plan.decisions)
     if decisions and found.at <= max(decisions):
         _say(component, f"the try at {found.at.isoformat()} is not after the run's last decision")

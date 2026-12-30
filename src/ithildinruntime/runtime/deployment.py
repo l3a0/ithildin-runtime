@@ -76,6 +76,7 @@ from ithildinruntime.core import (
     BUNDLE_STRATEGIES,
     DRILL_STRATEGIES,
     IMAGE_SCHEDULES,
+    IMAGE_STRATEGIES,
     NO_BYTES,
     STRATEGIES,
     BeforeClose,
@@ -231,7 +232,7 @@ class Deployment:
 
 
 # The answer that says a deployment runs the strategies the release's own image holds.
-FROM_IMAGE = "image"
+FROM_IMAGE = IMAGE_STRATEGIES
 
 
 @dataclass(frozen=True)
@@ -276,8 +277,9 @@ class Environment:
     # installs every host file, as before #726. `runtime/units.py` writes the VM's layer alone
     # where it is on, and every file where it is off.
     layered: bool = False
-    # Where the deployment's strategies come from, `FROM_IMAGE` or a `FromBundle`. A row that
-    # says neither halts every process, since nothing else says which was meant.
+    # Where the deployment's strategies come from, `FROM_IMAGE` or a `FromBundle`. No row of the
+    # table below says, because the environment's pin does, and `runtime/settings.py` puts in what
+    # the provisioning step read of it. A row that says neither halts every process.
     strategies_from: str | FromBundle | None = None
 
     def __post_init__(self) -> None:
@@ -328,7 +330,6 @@ ENVIRONMENTS: Mapping[str, Environment] = MappingProxyType(
                 dict(IMAGE_SCHEDULES),
                 check_cron=_SHADOWS_CHECK_CRON,
             ),
-            strategies_from=FROM_IMAGE,
         ),
         # Paper's schedules and dead-man cron are shadow's, above. Its queue prefix is the
         # one infra/modules/bootstrap/main.tf grants paper's roles, `ithildin-paper-*`.
@@ -347,7 +348,6 @@ ENVIRONMENTS: Mapping[str, Environment] = MappingProxyType(
             # Paper takes the release's layer from the image, and before shadow does, as
             # docs/design.md's decisions of 2026-12-14 allow while no registered sample is open.
             layered=True,
-            strategies_from=FROM_IMAGE,
         ),
         # CI's units check: the real unit files over a folder, named pipes and a lake folder,
         # with stand-in time servers on two documentation addresses the check gives the runner.
@@ -370,7 +370,6 @@ ENVIRONMENTS: Mapping[str, Environment] = MappingProxyType(
             # CI's units check installs the release's layer from the image CI built, through
             # the VM layer's own reader and install, so the refusals it runs are a VM's.
             layered=True,
-            strategies_from=FROM_IMAGE,
         ),
     }
 )
@@ -497,6 +496,11 @@ class Runs:
 
     source: StrategySource
     schedules: Mapping[str, tuple[ScheduleTime, ...]]
+
+    @property
+    def bundle(self) -> str | None:
+        """The bundle's SHA-256, or `None` where the image's own strategies run."""
+        return None if self.source.bundle is None else self.source.bundle.sha256
 
     def table(self) -> Table:
         """The stage table, or a halt naming a strategy file of the image's that does not load."""

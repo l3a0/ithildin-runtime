@@ -25,6 +25,7 @@ import pytest
 import ithildinruntime
 from ithildinruntime.core import (
     ACCOUNTS,
+    BUNDLE_READER,
     EARLIEST,
     LENGTH_READERS,
     READERS,
@@ -39,6 +40,7 @@ from ithildinruntime.core import (
     StoreUnavailable,
     SupervisorStart,
     blocked_record_key,
+    bundle_pin_key,
     checkpoint_key,
     deploy_record_key,
     encode,
@@ -72,7 +74,15 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 PIN = release_pin_key()
 BLOCK = blocked_record_key(OLD)
 CHANGE = pin_change_key(NOW)
-EVERY = frozenset({EARLIEST, *READERS.values(), *START_READERS.values(), *LENGTH_READERS.values()})
+EVERY = frozenset(
+    {
+        EARLIEST,
+        BUNDLE_READER,
+        *READERS.values(),
+        *START_READERS.values(),
+        *LENGTH_READERS.values(),
+    }
+)
 
 
 class Hub:
@@ -397,7 +407,7 @@ def test_an_entry_and_its_checkpoint_stored_during_the_read_are_no_lost_entry() 
 
         def list(self, prefix, after):
             found = super().list(prefix, after)
-            if self.armed and "checkpoints" not in prefix:
+            if self.armed and prefix.startswith("journal") and "checkpoints" not in prefix:
                 put(self, checkpoint_key("shadow1", 500), b"{}")
             return found
 
@@ -426,6 +436,45 @@ def test_a_digest_that_cannot_read_a_kind_the_journal_holds_is_refused(kind: str
     entry(store, kind)
     said = f"{NEW}, built from commit c{{12}}, does not contain .*#{READERS[kind]}, and shadow1's"
     refused(store, said, hub=Hub(EVERY - {READERS[kind]}))
+
+
+@pytest.mark.parametrize("held", [{"strategies": "a" * 64}, {"strategies": "none"}, b"{"])
+def test_no_release_that_cannot_read_a_bundle_runs_while_the_pin_names_one(held: object) -> None:
+    store = stocked()
+    put(store, bundle_pin_key(), held)
+    before_it = Hub(EVERY - {BUNDLE_READER})
+    refused(store, f"#{BUNDLE_READER}, and shadow's strategies' pin names a bundle", hub=before_it)
+    # Moving that pin back is no way past it, since the command records what it replaced.
+    put(store, bundle_pin_key(), {"strategies": "image"})
+    change = {"strategies": "image", "replaced_strategies": "a" * 64}
+    put(store, pin_change_key(NOW - timedelta(hours=1)), change)
+    refused(store, f"#{BUNDLE_READER}, and .* records that shadow's", hub=before_it)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"strategies": "a" * 64, "replaced_strategies": "image"},
+        {"strategies": "image", "replaced_strategies": "a" * 64},
+        b"{",
+        [],
+    ],
+)
+def test_no_such_release_runs_once_a_session_may_have_run_a_bundle(change: object) -> None:
+    """It cannot read the plan of such a session, which a start, a report and a sample may need."""
+    store = stocked()
+    put(store, bundle_pin_key(), {"strategies": "image"})
+    # The image's own first pin, and a move of the image, say nothing about a bundle.
+    first = {"digest": OLD, "strategies": "image", "replaced_strategies": None}
+    put(store, pin_change_key(NOW - timedelta(days=1)), first)
+    put(store, pin_change_key(NOW - timedelta(days=3)), {"digest": OLD, "replaced": NEW})
+    key = pin_change_key(NOW - timedelta(days=2))
+    put(store, key, change)
+    before_it = Hub(EVERY - {BUNDLE_READER})
+    refused(store, f"#{BUNDLE_READER}, and {key} records that shadow's", hub=before_it)
+    del store.blobs[key]
+    store._keys = sorted(store.blobs)
+    assert move(store, hub=before_it)[0] == ithildin.DONE
 
 
 def test_a_reader_no_entry_asks_for_refuses_nothing() -> None:
@@ -1090,9 +1139,13 @@ FORMATS = {
     "core/bundle.py BUNDLE_FORMAT": 1,
     "core/clock.py CLOCK_FORMAT": 3,
     "core/drills.py DRILL_RECORD_FORMAT": 1,
+    # Only the owner's tool reads a drill's record, from a checkout of `main`.
+    "core/drills.py BUNDLE_DRILL_RECORD_FORMAT": 2,
     "core/drills.py MOVE_DRILL_FORMAT": 1,
     "core/limits.py _FORMAT": 1,
     "core/names.py RECOVER_SETTINGS_FORMAT": 3,
+    # `core.readers.BUNDLE_READER` keeps an environment that has run a bundle past its first reader.
+    "core/plan.py BUNDLE_PLAN_FORMAT": 3,
     "core/plan.py PLAN_FORMAT": 2,
     "core/records.py HEARTBEAT_FORMAT": 2,
     # A registration ships in the image, so each release reads the files it holds itself.
