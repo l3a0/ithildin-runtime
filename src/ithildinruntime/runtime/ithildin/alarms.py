@@ -4,9 +4,11 @@ A page carries no alarm's reason, because a reason can name orders and
 positions, and a page leaves the platform for a third-party channel. A halt's
 reason is stored, and `ithildin halt explain` prints it. Every other alarm's
 reason is one `ALARM` line, or one `MONITORING` line of monitoring's, in the
-VM's journal. The host's log shipper copies each of those lines to the
-environment's group, `/ithildin/<environment>/host`, so this command reads them
-there without a sign-in to the VM.
+VM's journal. An `ALARM` line too long for one journal entry has its reason cut
+in the middle, and the `WHOLE ALARM` line after it holds the alarm whole. The
+host's log shipper copies each of those lines to the environment's group,
+`/ithildin/<environment>/host`, so this command reads them there without a
+sign-in to the VM.
 
 1. **One action on one group.** The account's role is assumed under `policy`,
    which allows `logs:FilterLogEvents` on the account's host group and denies
@@ -80,9 +82,11 @@ MARGIN = timedelta(minutes=5)
 # The most events one account reads before it stops and names where to go on from.
 LIMIT = 500
 # The shipper's events are JSON objects, whose `message` is the journal line. CloudWatch matches
-# these two prefixes, and the command checks each line's prefix again with its space.
-PATTERN = '{ ($.message = "ALARM*") || ($.message = "MONITORING*") }'
-_PREFIXES = ("ALARM ", "MONITORING ")
+# these three prefixes, and the command checks each line's prefix again with its space.
+PATTERN = (
+    '{ ($.message = "ALARM*") || ($.message = "WHOLE ALARM*") || ($.message = "MONITORING*") }'
+)
+_PREFIXES = ("ALARM ", "WHOLE ALARM ", "MONITORING ")
 _ACTION = "logs:FilterLogEvents"
 # Where a person reads a line the group does not hold.
 FALLBACK = "docs/what-a-person-runs.md's `#### Where an alarm's reason is read`"
@@ -161,7 +165,7 @@ def _line(place: Account, event: LogEvent) -> tuple[str | None, str | None]:
 
 
 def alarm_explain(lines: Lines, place: Account, since: datetime, say: Callable[[str], None]) -> int:
-    """Print each `ALARM` and `MONITORING` line of `place`'s host group from `since`. Returns 0.
+    """Print each line of `place`'s host group from `since` that `PATTERN` matches. Returns 0.
 
     The read starts `MARGIN` before `since`. `LogsUnread` from the reader passes
     to the caller, which says it in a line.
