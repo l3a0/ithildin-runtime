@@ -911,7 +911,7 @@ A create-only write that S3 refuses, whose stored SHA-256 differs from the write
 
 | Store | Key |
 | --- | --- |
-| A run's plan, which only the supervisor's role may create | `runs/<deployment>/<run>/plan.json` |
+| A run's plan, which only the supervisor's role may create. Its format is 2 for a run on the image's strategies, and 3 for one on a strategy bundle, which adds the bundle's SHA-256 as `bundle` | `runs/<deployment>/<run>/plan.json` |
 | The session-start comparison's result, holding the sequence number and hash it compared | `runs/<deployment>/<run>/comparison.json` |
 | A halt of the run, such as the supervisor's on an order in doubt or a cancel unsettled past its deadline, and the run's stop | `runs/<deployment>/<run>/halt.json`, `runs/<deployment>/<run>/stop.json` |
 | The faults a drill hands shadow's simulated broker for one run, which the owner writes and execution reads at each build of the broker, as [Drill the late cancel under a pulled switch](../what-a-person-runs.md#drill-the-late-cancel-under-a-pulled-switch), [Drill the day order's window on shadow](../what-a-person-runs.md#drill-the-day-orders-window-on-shadow), [Drill the sync thread's alarm on shadow](../what-a-person-runs.md#drill-the-sync-threads-alarm-on-shadow) and [Drill an order given up as lost on shadow](../what-a-person-runs.md#drill-an-order-given-up-as-lost-on-shadow) say | `runs/<deployment>/<run>/drills/faults.json` |
@@ -973,9 +973,9 @@ A create-only write that S3 refuses, whose stored SHA-256 differs from the write
 | Log lines the log store refused, one object a batch, named by the UTC time of its oldest line and eight random hex digits. It is empty once its lines are sent | `heartbeats/<deployment>/shipper/<UTC time>-<random>.jsonl` |
 | A restart record | `restarts/<deployment>/<run>/<worker>/<boot>/<count>.json`, with the count padded to six digits |
 | The release pin, deploy records, block records, promotion records and pin changes | `release/pin.json`, `release/deploys/<digest>.json`, `release/blocked/<digest>.json`, `release/promotions/<digest>.json`, `release/changes/<UTC time>.json`. A block names the `digest` blocked, the one that `replaced_by` it, and `at`, `by` and `why`. A pin change is written before the pin and names the `digest` a person asked the pin to move to, the one it `replaced`, the same three, and in `replay_owed` each registered sample that was open, which the digest owes a replay |
-| The strategies' pin and the strategy bundles | `release/bundle.json` holds one field, `strategies`, which is `image` or a bundle's SHA-256. `release/bundles/<sha256>` is a bundle, written once. A change of this pin is recorded under `release/changes/` too, as the `digest` running then, the new `strategies`, the `replaced_strategies`, and `at`, `by` and `why`. `ithildin bundle set` writes all three, and nothing reads the pin until [#954](https://github.com/l3a0/ithildin-runtime/issues/954)'s second pull request |
+| The strategies' pin and the strategy bundles | `release/bundle.json` holds one field, `strategies`, which is `image` or a bundle's SHA-256. `release/bundles/<sha256>` is a bundle, written once. A change of this pin is recorded under `release/changes/` too, as the `digest` running then, the new `strategies`, the `replaced_strategies`, and `at`, `by` and `why`. `ithildin bundle set` writes all three, and the host reads the pin and the bundle |
 | A registered sample's two records | `accounts/<account>/samples/<registration>/opened.json`, `accounts/<account>/samples/<registration>/ended.json` |
-| A drill's record, which `ithildin drill record` writes create-only, one for each run of a drill | `drills/<drill>/<UTC time>.json` |
+| A drill's record, which `ithildin drill record` writes create-only, one for each run of a drill. Its format is 1, and 2 where the session ran a strategy bundle, which it then names | `drills/<drill>/<UTC time>.json` |
 
 #### What each part of a key stands for
 

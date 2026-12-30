@@ -484,7 +484,7 @@ def test_9_a_backtest_halts_on_a_recorded_fault_through_the_loop(
             return handler(item, report)
 
     plan = Plan(
-        format=1,
+        format=2,
         deployment=DEPLOYMENT,
         run=RUN,
         mode=Mode.BACKTEST,

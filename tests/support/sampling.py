@@ -18,6 +18,8 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from ithildinruntime.core import (
+    BUNDLE_PLAN_FORMAT,
+    BundlePlan,
     HardCaps,
     Mode,
     Plan,
@@ -111,8 +113,17 @@ class Sampled:
         entry = SampleEndedEntry(opened or self.opened, cause, "a test ended it")
         add(Journal(self.store, trading.ACCOUNT, WRITER), entry, at)
 
-    def session(self, n: int, release: str = A, caps: HardCaps | None = None) -> ReplayResult:
-        """Run the session `n` after the first on `release`, with its in-session comparison."""
+    def session(
+        self,
+        n: int,
+        release: str = A,
+        caps: HardCaps | None = None,
+        bundle: str | None = None,
+    ) -> ReplayResult:
+        """Run the session `n` after the first on `release`, with its in-session comparison.
+
+        `bundle` is the name its plan gives the strategies, which stay the same here.
+        """
         day = self.days[n]
         for module in (trading, replaying):
             self.patch.setattr(module, "RUN", day.isoformat())
@@ -131,12 +142,14 @@ class Sampled:
         }
         run.replayer._run, run.replayer._release = day.isoformat(), release
         at = run.decide(n, caps)
-        self.plan(day, release, at)
+        self.plan(day, release, at, bundle=bundle)
         return run.compare(at, stored=True)
 
-    def plan(self, day: date, release: str, *times: datetime) -> None:
+    def plan(self, day: date, release: str, *times: datetime, bundle: str | None = None) -> None:
         decisions = tuple(PlanDecision(at, (trading.NAME,)) for at in times)
-        plan = Plan(1, trading.DEPLOYMENT, day.isoformat(), Mode.PAPER, release, decisions, ())
+        plan = Plan(2, trading.DEPLOYMENT, day.isoformat(), Mode.PAPER, release, decisions, ())
+        if bundle is not None:
+            plan = BundlePlan(**vars(plan) | {"format": BUNDLE_PLAN_FORMAT, "bundle": bundle})
         data = encode(plan)
         self.store.create(plan_key(trading.DEPLOYMENT, day.isoformat()), data, sha256_of(data))
 

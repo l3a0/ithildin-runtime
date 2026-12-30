@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import copy
 import dataclasses
+import datetime as dt
 import hashlib
 import importlib.util
 import json
@@ -957,23 +958,29 @@ def test_the_pin_step_installs_the_layer_before_it_writes_the_pin(
     monkeypatch.setattr(provision, "install_layer", install)
     (tmp_path / "pin").mkdir()
     machine = provision.Machine("ci", "ci", "b", "g", "h", "/p", "lake", "prefix")
-    provision.write_pin(machine, None, None, tmp_path, counts=_vm_counts())  # type: ignore[arg-type]
+    provision.write_pin(machine, _Hook(False), None, tmp_path, counts=_vm_counts())  # type: ignore[arg-type]
     assert order == [f"{provision.IMAGE}@{DIGEST}"]
     assert (tmp_path / "pin" / "pin").read_text() == DIGEST + "\n"
     # A VM whose caps name no counts installs nothing from the image.
-    provision.write_pin(machine, None, None, tmp_path, counts=None)  # type: ignore[arg-type]
+    provision.write_pin(machine, _Hook(False), None, tmp_path, counts=None)  # type: ignore[arg-type]
     assert len(order) == 1
     # A refused layer writes no pin.
     (tmp_path / "pin" / "pin").unlink()
     monkeypatch.setattr(provision, "checked", lambda *_: (OTHER, "the pin", "deploy"))
     with pytest.raises(provision.LayerRefused):
-        provision.write_pin(machine, None, None, tmp_path, counts=_vm_counts())  # type: ignore[arg-type]
+        provision.write_pin(machine, _Hook(False), None, tmp_path, counts=_vm_counts())  # type: ignore[arg-type]
     assert not (tmp_path / "pin" / "pin").exists()
 
 
 class _Hook:
     def __init__(self, waits: bool) -> None:
         self.waits, self.results = waits, []
+
+    def clock(self) -> dt.datetime:
+        return dt.datetime(2026, 12, 30, 15, tzinfo=dt.UTC)
+
+    def get_object(self, bucket, key, *, most=None):  # type: ignore[no-untyped-def]
+        return b'{"strategies": "image"}' if key == "release/bundle.json" else None
 
     def complete_hook(self, group, hook, instance, result="CONTINUE"):  # type: ignore[no-untyped-def]
         self.results.append(result)

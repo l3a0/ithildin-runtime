@@ -32,10 +32,10 @@ bundle just built, to one already stored, or to the image's strategies. docs/des
    leaves a pin that names what it named before or a stored bundle, and a second run finishes it.
    A stored bundle is never written over. The pin is written on the tag it was read with, or
    created where none was stored.
-
-Until `core.BUNDLE_READER` names the pull request that first reads the pin, no release would run
-a bundle the pin named, so the command takes the image's strategies alone. It does not yet ask
-whether shadow has run a bundle well before paper takes it, which that pull request adds.
+6. **Paper takes only a bundle shadow has run well**, as the promotion job asks of an image. A
+   finished session of shadow's names the bundle in its plan, a decision of it ran with no stage
+   halted, and its comparison with a replay matched every decision. Shadow's bucket is read
+   through a login that can only read. Shadow is where a bundle first runs, so it is asked nothing.
 
 Of a bundle it cannot judge two things. It says so before the person answers, the second only
 where the choice changes.
@@ -51,7 +51,6 @@ where the choice changes.
 
 from __future__ import annotations
 
-import json
 import tempfile
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -63,15 +62,20 @@ from pathlib import Path
 
 from ithildinruntime.core import (
     ACCOUNTS,
-    BUNDLE_READER,
+    BUNDLE_STRATEGIES,
     IMAGE_SCHEDULES,
+    IMAGE_STRATEGIES,
+    SEND_STAGE,
     SUITE,
     Account,
     BlobMissing,
     Bundle,
+    CodecError,
     Constraints,
+    DecisionResult,
     Halt,
     KeyExists,
+    Plan,
     ScheduleTime,
     StoreError,
     StrategyConfig,
@@ -81,18 +85,24 @@ from ithildinruntime.core import (
     bundle_pin_key,
     caps_key,
     check_cron,
+    decode,
     hold_to_record,
     is_sha256,
     load_sessions,
     parse_caps,
+    pinned_strategies,
     plan_key,
     read_bundle,
+    read_plan,
     read_records,
+    read_result_key,
     refused_by,
+    run_stop_key,
     sha256_of,
     to_utc,
     written_limits,
 )
+from ithildinruntime.core.comparison import NoComparison, matched, stored_comparison
 
 from .clears import Tools, _caller, _view
 from .pins import _BOTH, _bytes, _pin, _record, _said, _utc
@@ -102,8 +112,7 @@ from .samples import _HERE, _PACKAGE, _RUN_STARTS, _same
 __all__ = ["IMAGE", "CHANGE_FORMAT", "bundle_set"]
 
 CHANGE_FORMAT = 1
-# The word the pin holds for the image's own strategies.
-IMAGE = "image"
+IMAGE = IMAGE_STRATEGIES
 # What this command's answers rest on, which the release has to hold as this checkout does: the
 # whole of `core`, the journal's fold, the image's strategies, registrations and reference rows,
 # and the names of its models, which no bundle's model may take.
@@ -122,6 +131,8 @@ _MOVED = "moved"
 _AHEAD = timedelta(minutes=15)
 # How many files a refusal names.
 _SHOWN = 5
+# How many of shadow's latest sessions are read for one that ran a bundle well.
+_LOOK_BACK = 60
 
 Say = Callable[[str], None]
 
@@ -179,9 +190,8 @@ class _Choice:
 class _Held:
     """What the pin names now, and the tag it was read with.
 
-    `name` is `None` where the pin's bytes name nothing, and `choice` where what it names cannot
-    be read, so what the environment runs is not known. An environment with no pin stored has
-    only ever run the image's strategies, until a release reads the pin and halts without one.
+    `name` is `None` where no pin is stored or its bytes name nothing, and `choice` where what it
+    names cannot be read, so what the environment runs is not known.
     """
 
     name: str | None
@@ -197,8 +207,13 @@ def bundle_set(
     why: str,
     ask: Callable[[str], str],
     say: Say,
+    shadow: Callable[[], Tools],
 ) -> None:
-    """Move the pin to the bundle built of `folder` or stored as `sha256`, or to the image's."""
+    """Move the pin to the bundle built of `folder` or stored as `sha256`, or to the image's.
+
+    `shadow` gives a session that can only read shadow's bucket, which paper's rule on a bundle
+    asks for.
+    """
     places = [a for a in ACCOUNTS.values() if a.environment == environment]
     held = _held(tools)
     choice = _asked(tools, folder, sha256)
@@ -208,11 +223,6 @@ def bundle_set(
             cron = _crons(None, choice, place)[1]
             say(f"{place.name}'s dead-man check has to be set to `{cron}`, in New York time")
         return
-    if choice.bundle is not None and BUNDLE_READER is None:
-        raise Refused(
-            "no release reads the pin yet, so a bundle it named would not run. Give --image, "
-            "which is what every release runs today"
-        )
     by = _caller(tools)
     digest = _release(tools, environment)
     if held.name == choice.name:
@@ -222,18 +232,23 @@ def bundle_set(
     crons = [_crons(held.choice, choice, place) for place in places]
     _checked(tools, places, held, choice)
     takes = _taken_by(tools, places, held, changes)
+    if choice.bundle is not None and environment != "shadow" and held.name != choice.name:
+        say(_shadow_ran(shadow(), choice.name))
     if choice.bundle is not None:
         say(_UNJUDGED)
         # The image's strategies share no name with a bundle's, so a move to them strands whatever
         # one held. A bundle stored again is one choice, so neither has two to compare.
         if held.name != choice.name:
             say(_AT_ITS_PRICES)
-    # Until a release reads the pin, a run that has started runs the image's whatever it holds.
-    unread = BUNDLE_READER is None
-    was = _said_of(held.name) if held.name else "what this command cannot read"
+    if held.name:
+        was = _said_of(held.name)
+    elif held.tag is None:
+        was = "nothing, since no pin says which strategies are its own,"
+    else:
+        was = "what this command cannot read"
     say(
         f"{environment} runs {was} now, and will run {_said_of(choice.name)} from the session of "
-        f"{takes.day}{'' if unread or takes.sure else ', if its start runs again'}, because {why}"
+        f"{takes.day}{'' if takes.sure else ', if its start runs again'}, because {why}"
     )
     if ask(f"Type {environment} to go on: ").strip() != environment:
         raise Refused(f"{environment} was not typed, so nothing was written")
@@ -275,12 +290,13 @@ def bundle_set(
             "names now, which gives the times its dead-man check needs. Then agree which stands"
         )
     done = f"{environment}'s pin names {_said_of(choice.name)}. "
-    if unread or tools.now() < to_utc(takes.day, _RUN_STARTS, load_sessions()):
+    if tools.now() < to_utc(takes.day, _RUN_STARTS, load_sessions()):
         say(f"{done}The session of {takes.day} takes it")
         return
     say(
         f"{done}The run of {takes.day} may have started already, so it takes this choice only if "
-        "its start runs again"
+        "its start runs again. Its plan says which it runs, by the bundle it names, or by naming "
+        "none where it runs the image's"
     )
 
 
@@ -305,9 +321,9 @@ def _held(tools: Tools) -> _Held:
     try:
         # The tag is read first, so a pin moved between the two reads fails the write on it.
         tag = tools.store.head(key).etag
-        name = _named(tools.store.get(key))
+        name = pinned_strategies(tools.store.get(key))
     except BlobMissing:
-        return _Held(IMAGE, None, _Choice()) if BUNDLE_READER is None else _Held(None, None, None)
+        return _Held(None, None, None)
     except StoreError as error:
         raise _said(error, f"the pin at {key} could not be read") from None
     if name is None or name == IMAGE:
@@ -324,26 +340,23 @@ def _held_name(tools: Tools) -> str | None:
     """What the pin names after the write, or a line that says the write landed."""
     key = bundle_pin_key()
     try:
-        return _named(tools.store.get(key))
+        return pinned_strategies(tools.store.get(key))
     except StoreError as error:
         raise Unreachable(
             f"the pin moved, but reading it back failed ({error.answer}). {_AGAIN}"
         ) from None
 
 
-def _named(data: bytes) -> str | None:
-    """`image` or a bundle's hash, or `None` where the pin's bytes say neither."""
-    try:
-        name = json.loads(data)["strategies"]
-    except (ValueError, KeyError, TypeError):
-        return None
-    return name if name == IMAGE or is_sha256(name) else None
-
-
 def _asked(tools: Tools, folder: Path | None, sha256: str | None) -> _Choice:
     if folder is not None:
+        real = folder.resolve()
+        if any((place / _PACKAGE).is_dir() for place in (real, *real.parents)):
+            raise Refused(
+                "that folder is inside a checkout of this repository, whose files are one commit "
+                "away from public, so move it out"
+            )
         try:
-            data = build_bundle(folder)
+            data = build_bundle(real)
         except Halt as halt:
             raise Refused(f"no bundle could be built of that folder: {halt.reason}") from None
         except OSError as error:
@@ -573,6 +586,9 @@ def _journal(tools: Tools, place: Account, choice: _Choice) -> None:
     with _halted("the choice"):
         trades = choice.limits(place)
     for strategy, sizes in sorted(legs.items()):
+        if strategy not in {*trades, *place.strategies, *BUNDLE_STRATEGIES}:
+            # One the image retired, which no choice runs, so this choice strands nothing new.
+            continue
         allowed = trades[strategy].max_order_qty if strategy in trades else {}
         if strategy not in trades:
             lacks = f"does not run {strategy}"
@@ -651,6 +667,80 @@ def _planned(tools: Tools, place: Account, day: date) -> bool:
     return True
 
 
+# What shadow showed
+
+
+def _shadow_ran(shadow: Tools, sha256: str) -> str:
+    """Which session of shadow's ran the bundle well, or a refusal saying what each one lacked."""
+    (place,) = (a for a in ACCOUNTS.values() if a.environment == "shadow")
+    table, now = load_sessions(), shadow.now()
+    closed = [day for day, session in table.sessions.items() if session.close <= now]
+    lacked = []
+
+    def read(key: str, what: str) -> bytes | None:
+        try:
+            return shadow.store.get(key)
+        except BlobMissing:
+            return None
+        except StoreError as error:
+            raise _said(error, f"{what} could not be read") from None
+
+    for day in sorted(closed)[: -_LOOK_BACK - 1 : -1]:
+        run = day.isoformat()
+        data = read(plan_key(place.deployment, run), f"shadow's plan of {run}")
+        try:
+            plan = None if data is None else read_plan(data)
+            if plan is None or plan.bundle != sha256:
+                continue
+            why = _lacks(shadow, place, plan, read)
+        except CodecError:
+            why = "it holds a record this checkout does not read"
+        except NoComparison:
+            why = "it stored no comparison with a replay"
+        if why is None:
+            return f"shadow ran {_said_of(sha256)} well in its session of {run}"
+        lacked.append(f"{run}: {why}")
+    raise Refused(
+        "paper takes only a bundle shadow has run well, and "
+        + (
+            f"none of shadow's sessions on this one did. {'. '.join(lacked[:_SHOWN])}"
+            if lacked
+            else f"none of shadow's last {_LOOK_BACK} sessions ran this one. Give it to shadow "
+            "first"
+        )
+    )
+
+
+def _lacks(
+    shadow: Tools, place: Account, plan: Plan, read: Callable[[str, str], bytes | None]
+) -> str | None:
+    """What a session lacks to say its bundle ran well, or `None` where it lacks nothing."""
+    run = plan.run
+    if read(run_stop_key(place.deployment, run), f"shadow's stop of {run}") is None:
+        return "it never finished"
+    if not plan.decisions:
+        return "it held no decision"
+    prefix = f"runs/{place.deployment}/{run}/"
+    try:
+        named = [(key, read_result_key(key)) for key in shadow.store.list(prefix, None)]
+    except StoreError as error:
+        raise _said(error, f"shadow's run of {run} could not be listed") from None
+    halted: dict[str, set[bool]] = defaultdict(set)
+    sent = set()
+    for key, found in named:
+        if found is not None:
+            decision, stage = found
+            data = read(key, f"shadow's result of {stage} in {run}")
+            halted[decision].add(data is None or decode(data, DecisionResult).halt is not None)
+            if stage == SEND_STAGE:
+                sent.add(decision)
+    if not any(halted[decision] == {False} for decision in sent):
+        return "no decision of it ran with no stage halted"
+    if not matched(plan, stored_comparison(read, place.deployment, plan)):
+        return "its comparison with a replay does not match on every decision"
+    return None
+
+
 # What writes
 
 
@@ -688,7 +778,7 @@ def _move(tools: Tools, held: _Held, choice: _Choice) -> str:
         failed = error.answer
     # A write with no answer may have landed, so the pin itself says whether it moved.
     try:
-        now = _named(tools.store.get(key))
+        now = pinned_strategies(tools.store.get(key))
     except BlobMissing:
         now = None
     except StoreError as unread:
@@ -696,7 +786,6 @@ def _move(tools: Tools, held: _Held, choice: _Choice) -> str:
             f"the pin may not have moved ({failed}), and reading it back failed too "
             f"({unread.answer}). {_AGAIN}"
         ) from None
-    # The first pin names what a missing one reads as, so the choice itself counts as moved.
     if now is not None and (now == choice.name or now != held.name):
         return now
     if failed.startswith("403"):

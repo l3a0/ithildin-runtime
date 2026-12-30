@@ -50,6 +50,7 @@ from ithildinruntime.core import (
 from ithildinruntime.data import Mirror, load_master
 from ithildinruntime.data.sealed_rows import NotYet, read_sealed_rows
 from ithildinruntime.runtime import sealed_rows as command
+from ithildinruntime.runtime.deployment import ENVIRONMENTS, FROM_IMAGE
 from tests.support import lake as lakes
 from tests.support.quotes import NONE_READ, quote
 from tests.support.sealed import part_key, partition, row
@@ -64,6 +65,10 @@ NOTHING_OWED = (
     f"{plan_key(DEPLOYMENT, RUN)}: holds no provisional snapshot, so the session is owed nothing"
 )
 HASHES = {"pair": "a" * 64}
+# A machine of its own, as CI's units check runs one, on the image's strategies.
+ON_IMAGE = replace(
+    next(e for e in ENVIRONMENTS.values() if e.machine is not None), strategies_from=FROM_IMAGE
+)
 SECOND = timedelta(seconds=1)
 CUT = AT - timedelta(seconds=15)
 # The quote's own minute, and the instant its cycle landed.
@@ -193,6 +198,7 @@ class World:
         days: tuple[date, ...] = (DAY,),
         end: date | None = None,
         release: str = "r2",
+        bundle: str | None = None,
     ) -> tuple[int, list[str]]:
         out = io.StringIO()
         code = command.store_sealed_rows(
@@ -201,6 +207,7 @@ class World:
             deployment=DEPLOYMENT,
             mode=Mode.PAPER,
             release=release,
+            bundle=bundle,
             sessions=TABLE,
             master=load_master(),
             days=days,
@@ -318,6 +325,25 @@ def test_data_s_result_does_not_decide_which_snapshot_is_read(world: World, resu
         made = encode(DecisionResult(header, (), halt))
         world.store.create(result_key(DEPLOYMENT, RUN, AT, DATA_STAGE), made, sha256_of(made))
     assert world.run() == (0, [f"{SNAP}: stored {FIRST}"])
+
+
+def test_a_session_that_ran_other_strategies_stays_owed_and_its_record_is_left_alone(
+    world: World,
+) -> None:
+    """The step's security master is its own choice's, which may give a leg another contract."""
+    both(world.lake)
+    world.plan()
+    world.snapshot(provisional("GLD", "USO"))
+    assert world.run()[0] == command.OK
+    kept, bundle = world.store.get(FIRST), "b" * 64
+    code, lines = world.run(bundle=bundle)
+    assert code == command.FAILED
+    assert lines == [
+        f"{plan_key(DEPLOYMENT, DAY.isoformat())}: stays owed until a step holds the strategies "
+        f"it ran, because the plan of {DAY.isoformat()} names the image's strategies, and this "
+        f"process holds bundle {bundle[:12]}"
+    ]
+    assert world.store.get(FIRST) == kept
 
 
 def test_a_session_with_no_plan_and_a_decision_with_no_snapshot_are_owed_nothing(
@@ -835,6 +861,8 @@ def test_a_date_that_is_no_session_halts_the_choice() -> None:
 
 def test_a_session_table_that_cannot_load_exits_2(monkeypatch: pytest.MonkeyPatch) -> None:
     class Settings:
+        environment = ON_IMAGE
+
         def release(self) -> str:
             return "r1"
 
@@ -851,6 +879,8 @@ def test_a_session_table_that_cannot_load_exits_2(monkeypatch: pytest.MonkeyPatc
 
 def test_a_date_that_is_no_session_exits_2(monkeypatch: pytest.MonkeyPatch) -> None:
     class Settings:
+        environment = ON_IMAGE
+
         def release(self) -> str:
             return "r1"
 
@@ -1111,9 +1141,8 @@ def test_on_one_machine_the_command_wires_folders(tmp_path: Path) -> None:
     from types import SimpleNamespace
 
     from ithildinruntime.adapters import FolderBucket
-    from ithildinruntime.runtime.deployment import ENVIRONMENTS
 
-    place = next(e for e in ENVIRONMENTS.values() if e.machine is not None)
+    place = ON_IMAGE
     settings = SimpleNamespace(
         environment=place, store=str(tmp_path / "store"), lake=str(tmp_path / "lake")
     )
@@ -1124,14 +1153,16 @@ def test_on_one_machine_the_command_wires_folders(tmp_path: Path) -> None:
 
 def test_a_security_master_that_cannot_load_exits_2(monkeypatch: pytest.MonkeyPatch) -> None:
     class Settings:
+        environment = ON_IMAGE
+
         def release(self) -> str:
             return "r1"
 
-    def refused() -> None:
+    def refused(reference: object, sessions: object) -> None:
         raise Halt("the security master holds a bad row")
 
     monkeypatch.setattr(command, "read_settings", Settings)
-    monkeypatch.setattr(command, "load_master", refused)
+    monkeypatch.setattr(command, "load_reference", refused)
     out, err = io.StringIO(), io.StringIO()
     assert command.main([], out=out, err=err) == 2
     assert out.getvalue() == ""
@@ -1143,9 +1174,7 @@ def test_a_mirror_folder_that_cannot_be_made_exits_2(
 ) -> None:
     from types import SimpleNamespace
 
-    from ithildinruntime.runtime.deployment import ENVIRONMENTS
-
-    place = next(e for e in ENVIRONMENTS.values() if e.machine is not None)
+    place = ON_IMAGE
     blocked = tmp_path / "a file"
     blocked.write_text("")
     settings = SimpleNamespace(

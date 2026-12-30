@@ -27,10 +27,15 @@ from pathlib import Path
 import pytest
 
 from ithildinruntime.core import (
+    BUNDLE_DRILL_RECORD_FORMAT,
+    BUNDLE_PLAN_FORMAT,
     DRILLS,
     MONITORING_STAGE,
+    PLAN_FORMAT,
     BlobHeader,
     BlobRef,
+    BundleDrillRecord,
+    BundlePlan,
     CapReached,
     DecisionResult,
     DrillRecord,
@@ -38,7 +43,9 @@ from ithildinruntime.core import (
     Heartbeat,
     Lease,
     LossReading,
+    Mode,
     OutputFile,
+    Plan,
     RunHalt,
     StopBlob,
     StrategyHalt,
@@ -46,6 +53,7 @@ from ithildinruntime.core import (
     account,
     account_halts_prefix,
     account_lease_key,
+    bundle_pin_key,
     caps_key,
     clock_key,
     drill_record_key,
@@ -118,6 +126,7 @@ from tests.test_ithildin_reads import (
     result,
     run_on,
 )
+from tests.test_ithildin_reads import run as command
 
 PAPER = account("paper1")
 HEADER = BlobHeader(
@@ -131,6 +140,14 @@ HEADER = BlobHeader(
     DIGEST,
     {"drill_rest": "c" * 64},
 )
+
+
+def stored_plan(run: str, bundle: str | None = None) -> bytes:
+    """A run's plan with no decision, naming the bundle it ran or, with none, the image's."""
+    plan = Plan(PLAN_FORMAT, "shadow", run, Mode.SHADOW, DIGEST, (), ())
+    if bundle is None:
+        return encode(plan)
+    return encode(BundlePlan(**{**vars(plan), "format": BUNDLE_PLAN_FORMAT, "bundle": bundle}))
 
 
 def shown(store: Memory, now: datetime = NOW, **kept: object) -> dict:
@@ -166,7 +183,7 @@ def monitored(
 
 def a_run(store: Memory) -> None:
     """A run with two stages of one decision, monitoring's status of it, a page and a drill."""
-    put(store, plan_key("shadow", RUN), b"{}")
+    put(store, plan_key("shadow", RUN), stored_plan(RUN))
     put(store, result_key("shadow", RUN, DECISION, "data"), result("data", None))
     put(store, result_key("shadow", RUN, DECISION, "risk"), result("risk", record("too large")))
     monitored(store, MonitoringStatus(DECISION, False, None, ("risk",)))
@@ -282,12 +299,43 @@ def test_the_newest_run_of_the_last_week_shows_with_its_own_date() -> None:
     assert shown(store, NOW + timedelta(days=9))["run"] is None
 
 
+def test_the_page_and_status_name_the_strategies_that_run_and_that_will() -> None:
+    store, _ = base()
+    a_run(store)
+    ours, theirs = "b" * 64, "c" * 64
+    put(store, plan_key("shadow", RUN), stored_plan(RUN, ours))
+    put(store, bundle_pin_key(), json.dumps({"strategies": theirs}).encode())
+    at = NOW - timedelta(days=1)
+    named = vars(drill(at)) | {"format": BUNDLE_DRILL_RECORD_FORMAT, "bundle": ours}
+    put(store, drill_record_key("stored-halt", at), encode(BundleDrillRecord(**named)))
+    got = shown(store)
+    assert got["strategies_pin"] == {"state": "stored", "said": f"bundle {theirs[:12]}"}
+    assert got["run"]["strategies"] == f"bundle {ours[:12]}"
+    assert got["drills"]["items"][0]["strategies"] == f"bundle {ours[:12]}"
+    lines = "\n".join(command(store, "status")[1])
+    assert f"strategies' pin: bundle {theirs[:12]}, which the next session takes" in lines
+    assert f"Its plan names bundle {ours[:12]}" in lines
+
+
+@pytest.mark.parametrize("held", [None, b"{", b'{"strategies": "a-planted-name"}'])
+def test_a_strategies_pin_that_names_nothing_needs_a_look(held: bytes | None) -> None:
+    store, _ = base()
+    del store.blobs[bundle_pin_key()]
+    if held is not None:
+        put(store, bundle_pin_key(), held)
+    got = shown(store)
+    (need,) = [n for n in got["needs"] if "strategies' pin names no choice" in n["what"]]
+    assert need["sev"] == "warn" and "the next session starts nothing" in need["what"]
+    said = json.dumps(got) + "\n".join(command(store, "status")[1])
+    assert "a-planted-name" not in said and "strategies' pin" in said
+
+
 def test_a_weekday_market_holiday_shows_its_own_run_with_no_decision() -> None:
     store, _ = base()
     a_run(store)
     # The holiday's run stores a plan of ping-only entries and no decision's result.
     holiday = (date.fromisoformat(RUN) + timedelta(days=1)).isoformat()
-    put(store, plan_key("shadow", holiday), b"{}")
+    put(store, plan_key("shadow", holiday), stored_plan(holiday))
     beat = NOW + timedelta(days=1, seconds=-30)
     put(
         store,
@@ -2010,7 +2058,7 @@ def test_only_the_newest_decision_halting_names_its_stages() -> None:
 
 def test_a_halt_whose_status_names_no_stage_says_so() -> None:
     store, _ = base()
-    put(store, plan_key("shadow", RUN), b"{}")
+    put(store, plan_key("shadow", RUN), stored_plan(RUN))
     put(store, result_key("shadow", RUN, DECISION, "data"), result("data", None))
     monitored(store, MonitoringStatus(DECISION, False, None, ()))
     got = shown(store)

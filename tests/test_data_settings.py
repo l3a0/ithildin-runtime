@@ -667,7 +667,7 @@ def test_7_a_refused_section_halts_each_decision_through_the_loop(
     )
     names = tuple(s.name for s in strategies)
     plan = Plan(
-        format=1,
+        format=2,
         deployment=DEPLOYMENT,
         run=RUN,
         mode=Mode.PAPER,

@@ -12,6 +12,7 @@ handler's pipe, and once not at all, where the process must still exit.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import select
@@ -23,6 +24,7 @@ import time
 import types
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from importlib.metadata import entry_points
 from pathlib import Path
@@ -105,8 +107,9 @@ def test_good_settings_read_the_environment_from_the_release_table(
 ) -> None:
     pin = tmp_path / "pin"
     pin.write_text("sha256:abc\n")
+    pin.with_name("strategies").write_text("image\n")
     settings = read_settings(_write(tmp_path, GOOD | {"pin": str(pin)}), boot)
-    assert settings.environment is ENVIRONMENTS["shadow"]
+    assert settings.environment == replace(ENVIRONMENTS["shadow"], strategies_from="image")
     assert settings.environment.mode is Mode.SHADOW
     assert settings.boot == "0f3c9b8e-1d2a-4c5b-9e6f-7a8b9c0d1e2f"
     assert settings.release() == "sha256:abc"
@@ -571,7 +574,7 @@ def _store_plan(worker: entry.Worker, mode: Mode) -> None:
 
     at = to_utc(date(2026, 11, 30), BeforeClose(20), load_sessions())
     plan = Plan(
-        1, "ci", "2026-11-30", mode, "sha256:r", (PlanDecision(at, ("chan_bollinger",)),), ()
+        2, "ci", "2026-11-30", mode, "sha256:r", (PlanDecision(at, ("chan_bollinger",)),), ()
     )
     data = encode(plan)
     worker.store.create(plan_key("ci", "2026-11-30"), data, sha256_of(data))
@@ -588,7 +591,21 @@ def test_a_plan_of_another_mode_halts_the_worker(tmp_path: Path) -> None:
     assert entry.run_alpha(worker) == entry.EXIT_PLAN
     (alarm,) = worker.alerts.reasons  # type: ignore[attr-defined]
     assert "a plan for paper, and this worker runs shadow, so it runs nothing" in alarm
-    assert "Correct the plan or the settings' environment, then start the unit again" in alarm
+    assert f"Correct the plan or {entry._ITS_SETTINGS}, then start the unit again" in alarm
+
+
+def test_a_worker_that_holds_other_strategies_than_its_plan_runs_nothing(tmp_path: Path) -> None:
+    worker = _idle_worker(tmp_path, Mode.SHADOW)
+    _store_plan(worker, Mode.SHADOW)
+    held = dataclasses.replace(worker, bundle="b" * 64)
+    assert entry.run_alpha(held) == entry.EXIT_PLAN
+    (alarm,) = held.alerts.reasons  # type: ignore[attr-defined]
+    assert (
+        "the plan of 2026-11-30 names the image's strategies, and this process holds bundle "
+        "bbbbbbbbbbbb, so it runs nothing"
+    ) in alarm
+    assert "the strategies the host's pin step gave it from the plan" in alarm
+    assert entry.wait_for_plan(worker) is not None
 
 
 def test_a_stop_asked_while_the_loop_runs_ends_it_with_code_0(tmp_path: Path) -> None:
@@ -706,8 +723,11 @@ class FixedTimer:
 
 
 def _settings_of(tmp_path: Path, boot: Path):
-    pin = tmp_path / "pin"
+    # A folder of its own, because a test may hold a folder of strategy files named `strategies`.
+    pin = tmp_path / "release" / "pin"
+    pin.parent.mkdir(exist_ok=True)
     pin.write_text("sha256:pinned\n")
+    pin.with_name("strategies").write_text("image\n")
     values = GOOD | {
         "pin": str(pin),
         "heartbeat": str(tmp_path / "beat"),
@@ -756,11 +776,11 @@ def test_each_command_wires_its_environments_adapters(
     if component == "monitoring":
         # Monitoring alone reads the VM's own load and the load the release fixes.
         from ithildinruntime.adapters import ProcHost
-        from ithildinruntime.runtime.deployment import ENVIRONMENTS, release_load
+        from ithildinruntime.runtime.deployment import release_load
 
         assert isinstance(parts.host, ProcHost)
         assert worker.load.func is release_load  # type: ignore[union-attr]
-        assert worker.load.args == (ENVIRONMENTS["shadow"],)  # type: ignore[union-attr]
+        assert worker.load.args == (settings.environment,)  # type: ignore[union-attr]
     else:
         assert (parts.host, worker.load) == (None, None)
     if component == "data":
@@ -798,7 +818,8 @@ def test_paper_hands_execution_alone_a_reader_of_its_broker_key(
     from ithildinruntime.runtime.deployment import ENVIRONMENTS
 
     settings = _settings_of(tmp_path, boot)
-    settings = dataclasses.replace(settings, environment=ENVIRONMENTS["paper"])
+    place = dataclasses.replace(ENVIRONMENTS["paper"], strategies_from="image")
+    settings = dataclasses.replace(settings, environment=place)
     timer = FixedTimer(datetime(2026, 12, 1, 15, 0, tzinfo=UTC))
     parts = entry.parts_for(
         settings, component, threading.Event(), clients=StandInClients(), timer=timer
@@ -1040,9 +1061,11 @@ def _settings_in(tmp_path: Path, boot: Path, name: str):
 
     place = ENVIRONMENTS[name]
     if place.machine is None:
+        place = dataclasses.replace(place, strategies_from="image")
         return dataclasses.replace(_settings_of(tmp_path, boot), environment=place)
     pin = tmp_path / "pin"
     pin.write_text("sha256:pinned\n")
+    pin.with_name("strategies").write_text("image\n")
     values = ON_ONE_MACHINE | {
         "environment": name,
         "pin": str(pin),
@@ -1097,7 +1120,8 @@ def test_an_environment_on_one_machine_reads_folders_and_no_credential(
     tmp_path: Path, boot: Path
 ) -> None:
     settings = read_settings(_write(tmp_path, ON_ONE_MACHINE), boot)
-    assert settings.environment is ENVIRONMENTS["ci"]
+    # No pin step ran, so nothing says what this machine runs and its row stands as it is.
+    assert settings.environment == ENVIRONMENTS["ci"]
     assert (settings.store, settings.pipes, settings.lake) == (
         Path("/m/store"),
         Path("/m/pipes"),
@@ -1135,6 +1159,7 @@ def test_a_command_on_one_machine_builds_a_folder_pipes_and_its_rows_time_server
 
     pin = tmp_path / "pin"
     pin.write_text("sha256:pinned\n")
+    pin.with_name("strategies").write_text("image\n")
     values = ON_ONE_MACHINE | {
         "pin": str(pin),
         "store": str(tmp_path / "store"),
@@ -1181,6 +1206,7 @@ def test_a_write_on_one_machine_reaches_each_reader_its_routes_name(
 
     pin = tmp_path / "pin"
     pin.write_text("sha256:pinned\n")
+    pin.with_name("strategies").write_text("image\n")
     values = ON_ONE_MACHINE | {
         "pin": str(pin),
         "store": str(tmp_path / "store"),
@@ -1221,7 +1247,7 @@ def test_monitoring_on_one_machine_reads_its_folders_beside_its_own_keys(
         "forwarder_state": str(forwarder),
     }
     read = read_monitoring_settings(_write(tmp_path, values), boot)
-    assert read.worker.environment is ENVIRONMENTS["ci"]
+    assert read.worker.environment == ENVIRONMENTS["ci"]
     assert (read.worker.store, read.worker.pipes, read.worker.lake) == (
         Path("/m/store"),
         Path("/m/pipes"),
@@ -1240,6 +1266,7 @@ def test_the_supervisor_on_one_machine_writes_to_the_folder_and_reports_no_ready
 
     pin = tmp_path / "pin"
     pin.write_text("sha256:pinned\n")
+    pin.with_name("strategies").write_text("image\n")
     values = ON_ONE_MACHINE | {
         "pin": str(pin),
         "store": str(tmp_path / "store"),
@@ -1499,6 +1526,7 @@ def test_each_command_ends_with_the_code_its_core_returns(command: str, monkeypa
 def test_a_machine_file_that_is_not_utf_8_is_named(tmp_path: Path, boot: Path, which: str) -> None:
     pin = tmp_path / "pin"
     pin.write_text("sha256:r\n")
+    pin.with_name("strategies").write_text("image\n")
     values = _write(tmp_path, GOOD | {"pin": str(pin)})
     if which == "settings":
         Path(values["ITHILDIN_SETTINGS"]).write_bytes(b"\xff\xfe")
@@ -1586,7 +1614,8 @@ def test_serve_hands_execution_whether_it_measures_its_clock(measured: bool, mon
     parts = dataclasses.replace(parts, key=lambda: "the key")
     monkeypatch.setattr(entry, "parts_for", lambda *a, **k: parts)
     monkeypatch.setattr(entry, "run_execution", lambda worker, **given: handed.update(given) or 0)
-    settings = types.SimpleNamespace(unit_started=None, environment=ENVIRONMENTS["shadow"])
+    place = dataclasses.replace(ENVIRONMENTS["shadow"], strategies_from="image")
+    settings = types.SimpleNamespace(unit_started=None, environment=place)
     assert entry.serve(settings, "execution", threading.Event()) == 0  # type: ignore[arg-type]
     assert handed["measured"] is measured
     assert handed["key"] is parts.key
@@ -1605,7 +1634,8 @@ def test_serve_hands_execution_its_runner_and_the_stop_records(monkeypatch) -> N
     from datetime import UTC, datetime
 
     began = datetime(2026, 11, 30, 14, 31, tzinfo=UTC)
-    settings = types.SimpleNamespace(unit_started=began, environment=ENVIRONMENTS["shadow"])
+    place = dataclasses.replace(ENVIRONMENTS["shadow"], strategies_from="image")
+    settings = types.SimpleNamespace(unit_started=began, environment=place)
     assert entry.serve(settings, "execution", threading.Event()) == 0  # type: ignore[arg-type]
     assert (handed["runner"], handed["stops"], handed["ended"]) == (runner, STOPS, ENDED)
     # The time the unit started this start, which the start's record is timed from.
@@ -1752,6 +1782,7 @@ def test_a_command_whose_credential_file_cannot_be_read_names_itself(
 
     pin = tmp_path / "pin"
     pin.write_text("sha256:r\n")
+    pin.with_name("strategies").write_text("image\n")
     values = GOOD | {"credentials": str(tmp_path / "none"), "pin": str(pin)}
     settings = read_settings(_write(tmp_path, values), boot)
     with pytest.raises(SystemExit) as ended:
@@ -1783,7 +1814,7 @@ def test_monitorings_settings_hold_a_workers_and_its_two_addresses(
 
     values = _monitoring_values(tmp_path)
     read = read_monitoring_settings(_write(tmp_path, values), boot)
-    assert read.worker.environment is ENVIRONMENTS["shadow"]
+    assert read.worker.environment == ENVIRONMENTS["shadow"]
     assert read.push_address == "https://ntfy.example/secret-topic"
     assert read.dead_man_address == "https://hc-ping.example/secret-uuid"
     assert (read.state, read.forwarder_state) == (tmp_path / "state", tmp_path / "forwarder")

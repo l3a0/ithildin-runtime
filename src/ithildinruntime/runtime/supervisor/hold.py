@@ -104,7 +104,6 @@ from ithildinruntime.core import (
     Halt,
     Kind,
     Mode,
-    Plan,
     ReleaseTest,
     RunStop,
     SessionTable,
@@ -115,6 +114,7 @@ from ithildinruntime.core import (
     encode,
     firing_of,
     plan_key,
+    read_plan,
     run_part,
     run_stop_key,
     sha256_of,
@@ -598,7 +598,7 @@ def _judged(
     if decided:
         return Unclean(run, reason, max(decided), max(decided), boots, count)
     data = storage.read_blob(plan_key(deployment, run))
-    plan = decode(data, Plan)
+    plan = read_plan(data)
     entries = [d.at for d in plan.decisions] + list(plan.pings)
     if not entries:
         raise Halt(f"the plan of {run} holds no entry, so no halt can name one")

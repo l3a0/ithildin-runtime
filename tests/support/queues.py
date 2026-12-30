@@ -110,7 +110,7 @@ class Value(_Record):
 
 def plan(decisions: int, run: str = RUN, first: datetime = FIRST) -> Plan:
     return Plan(
-        format=1,
+        format=2,
         deployment=DEPLOYMENT,
         run=run,
         mode=Mode.PAPER,

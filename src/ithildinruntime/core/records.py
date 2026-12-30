@@ -18,12 +18,12 @@ import dataclasses
 import hashlib
 import re
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Annotated, NewType
+from typing import Annotated, ClassVar, NewType
 
 from .codec import CodecError, Places, decode, encode
 from .exact import rounded, worth
@@ -86,6 +86,7 @@ __all__ = [
     "OrdersRead",
     "Outcome",
     "PastLimit",
+    "BundlePlan",
     "Plan",
     "PlannedClose",
     "PingEntry",
@@ -1929,7 +1930,14 @@ class Plan(_Record):
     A ping-only entry is a UTC time at which monitoring pings with no decision
     behind it, as `core/plan.py` says, and the run's stop waits for monitoring's
     record of each.
+
+    `bundle` is the SHA-256 of the strategy bundle the run runs, and `None` here, because this
+    is the plan of a run on the image's own strategies. A run on a bundle has a `BundlePlan`.
     """
+
+    # On the class, so a plan of the image's strategies holds no such field in its bytes and a
+    # release from before bundles still reads it.
+    bundle: ClassVar[str | None] = None
 
     format: int
     deployment: str
@@ -1938,6 +1946,14 @@ class Plan(_Record):
     release: str
     decisions: tuple[PlanDecision, ...]
     pings: tuple[datetime, ...]
+
+
+@dataclass(frozen=True)
+class BundlePlan(Plan):
+    """The plan of a run on a strategy bundle, which it names by its SHA-256."""
+
+    # By name alone, because `Plan` names `bundle` first, so it would come first by position too.
+    bundle: str = field(kw_only=True)  # type: ignore[misc]
 
 
 @dataclass(frozen=True)

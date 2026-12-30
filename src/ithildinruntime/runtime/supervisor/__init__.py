@@ -150,7 +150,9 @@ from ithildinruntime.core import (
     ping_times,
     plan_key,
     read_kill_switch,
+    read_plan,
     read_start,
+    release_said,
     result_key,
     run_halt_key,
     run_part,
@@ -159,6 +161,7 @@ from ithildinruntime.core import (
     starts_prefix,
     strategy_halts_prefix,
     supervisor_start_key,
+    what_ran,
 )
 from ithildinruntime.core.broker_step import leg_name, site_step
 from ithildinruntime.core.switch import clear_step, pull_step
@@ -310,6 +313,7 @@ class Supervisor:
         switches_every: float = SWITCHES_EVERY,
         costs: Callable[[str], CostSchedule] = _no_costs,
         registrations: Path | RegistrationFiles = REGISTRATIONS,
+        bundle: str | None = None,
     ) -> None:
         self._mode = Mode(mode)
         if (self._mode is Mode.BACKTEST) != (span is not None):
@@ -357,6 +361,7 @@ class Supervisor:
         # not import the cost model.
         self._costs = costs
         self._registrations = registrations
+        self._bundle = bundle
         self._switches_every = switches_every
         self._switches_last: float | None = None
         self._positions: tuple[SwitchPosition, ...] | None = None
@@ -680,6 +685,7 @@ class Supervisor:
             first=first,
             last=last,
             table=self._sessions,
+            bundle=self._bundle,
         )
         plan, key = built.plan, plan_key(self._deployment, built.plan.run)
         if not plan.decisions and not plan.pings:
@@ -687,7 +693,7 @@ class Supervisor:
         if self._storage.claim(key, encode(plan)):
             return plan
         try:
-            stored = decode(self._storage.read_blob(key), Plan)
+            stored = read_plan(self._storage.read_blob(key))
         except CodecError as error:
             raise Halt(f"{key} holds no plan the codec reads: {error}") from None
         if stored.mode is not self._mode:
@@ -696,8 +702,9 @@ class Supervisor:
                 f"runs {self._mode.value}"
             )
         raise Halt(
-            f"another plan of {plan.run} is stored, on release {stored.release}, so this start, on "
-            f"{plan.release}, writes none"
+            f"another plan of {plan.run} is stored, on release "
+            f"{release_said(what_ran(stored.release, stored.bundle))}, so this start, on "
+            f"{release_said(what_ran(plan.release, plan.bundle))}, writes none"
         )
 
     def _write_release_file(self, release: str, run: str) -> None:

@@ -188,6 +188,7 @@ ROWS = [
     (core.promotion_record_key(f"sha256:{SHA}"), f"release/promotions/sha256:{SHA}.json"),
     (core.promotion_pause_key(), "release/promotion-pause.json"),
     (core.pin_change_key(HELD), "release/changes/20261102T204001.123456Z.json"),
+    (core.pin_changes_prefix(), "release/changes/"),
     (core.drill_record_key("push-topic", HELD), "drills/push-topic/20261102T204001.123456Z.json"),
 ]
 

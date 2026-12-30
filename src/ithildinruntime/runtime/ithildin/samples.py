@@ -49,6 +49,7 @@ from typing import NamedTuple
 
 from ithildinruntime.core import (
     ACCOUNTS,
+    BUNDLE_DRILL_RECORD_FORMAT,
     DRILL_RECORD_FORMAT,
     LIVE_GAPS,
     NEVER_OPENED,
@@ -87,6 +88,7 @@ from ithildinruntime.core import (
     open_samples,
     page_route_changes,
     parse_caps,
+    read_drill_record,
     read_kill_switch,
     release_pin_key,
     sample_ended_key,
@@ -900,11 +902,12 @@ def _passed(
         raise Refused(f"no drill has shown {says}. {again}")
     key, data = max(records, key=lambda one: one[0].rpartition("/")[2])
     try:
-        record = decode(data, DrillRecord)
+        record = read_drill_record(data)
     except CodecError:
         raise Refused(f"its newest record, {key}, is not one this checkout reads") from None
+    expected = DRILL_RECORD_FORMAT if record.bundle is None else BUNDLE_DRILL_RECORD_FORMAT
     if (record.format, record.drill, record.environment, record.deployment) != (
-        DRILL_RECORD_FORMAT,
+        expected,
         key.split("/")[1],
         place.environment,
         place.deployment,

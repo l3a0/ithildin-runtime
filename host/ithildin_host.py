@@ -442,6 +442,9 @@ CONSOLE = (
 )
 # The exit with which an execution start that could not confirm its image's digest ends.
 NO_DIGEST = "2"
+# The exit with which one ends that found no plan or strategies it can run, runtime/entry.py's
+# EXIT_PLAN, which tests/test_host_script.py pins it to.
+NO_PLAN = "6"
 # The exit with which a capped container's restart ends where its restart switch does not read
 # on, runtime/units.py's RESTART_REFUSED, which tests/test_host_script.py pins it to.
 REFUSED = "8"
@@ -472,9 +475,10 @@ def execution_step(
     """The broker step an execution unit's page adds, or "" where its start served cancels.
 
     A start that ends with 2 could not confirm its image's digest, so it ran
-    nothing and served neither a cancel nor the kill switch. A start past
+    nothing and served neither a cancel nor the kill switch. One that ends with 6 has no plan or
+    strategies it can run, and served neither as well. A start past
     `execution_halted_past` restarts of its own instance had come up halted, sending no new order,
-    and fails too. Both leave no instance's cancel to count on, so the page
+    and fails too. Each leaves no instance's cancel to count on, so the page
     gives the step at the broker, which caps.toml words for this environment.
     Where caps.toml cannot be read, the count is not judged, and the step is
     the VM's own where its part reads on a VM that runs the release's layer,
@@ -489,6 +493,11 @@ def execution_step(
     if state.get("ExecMainStatus") == NO_DIGEST:
         return (
             " This start could not confirm its image's digest, so it ran nothing and served "
+            f"neither a cancel nor the kill switch. {step}."
+        )
+    if state.get("ExecMainStatus") == NO_PLAN:
+        return (
+            " This start found no plan or strategies it can run, so it ran nothing and served "
             f"neither a cancel nor the kill switch. {step}."
         )
     count = failed_count(state)

@@ -48,7 +48,9 @@ from datetime import UTC, datetime
 
 from ithildinruntime.core import (
     ACCOUNTS,
+    BUNDLE_READER,
     EARLIEST,
+    IMAGE_STRATEGIES,
     LENGTH_READERS,
     READERS,
     REPOSITORY,
@@ -60,8 +62,11 @@ from ithildinruntime.core import (
     StaleTag,
     StoreError,
     blocked_record_key,
+    bundle_pin_key,
     open_samples,
     pin_change_key,
+    pin_changes_prefix,
+    pinned_strategies,
     release_pin_key,
     replays_owed,
     sha256_of,
@@ -190,6 +195,17 @@ def pin_unblock(tools: Tools, environment: str, digest: str, say: Say) -> None:
 def _readable(tools: Tools, environment: str, digest: str, commit: str, say: Say) -> None:
     """Refuse unless `commit` contains the first reader of all the environment's store holds."""
     needed = {EARLIEST: "no environment goes back past option 2's first release"}
+    if _strategies(tools) != IMAGE_STRATEGIES:
+        needed[BUNDLE_READER] = (
+            f"{environment}'s strategies' pin names a bundle, which an earlier release never "
+            "reads, so it would run the image's strategies. Move that pin to the image's first, "
+            "with `ithildin bundle set --image`"
+        )
+    elif (key := _ran_a_bundle(tools)) is not None:
+        needed[BUNDLE_READER] = (
+            f"{key} records that {environment}'s strategies' pin has named a bundle or a choice "
+            "nothing can read. An earlier release halts on the plan of a session that ran one"
+        )
     for place in (a for a in ACCOUNTS.values() if a.environment == environment):
         count = _journal(tools, place, needed)
         say(f"{place.name}'s journal holds {count} entries")
@@ -205,6 +221,42 @@ def _readable(tools: Tools, environment: str, digest: str, commit: str, say: Say
                 f"{digest}, built from commit {commit[:12]}, does not contain pull request "
                 f"#{pull_request}, and {because}. Pick a later digest, or fix forward"
             )
+
+
+def _strategies(tools: Tools) -> str | None:
+    """What the strategies' pin names, `None` where its bytes name nothing.
+
+    An environment with none stored yet has only ever run the image's.
+    """
+    key = bundle_pin_key()
+    try:
+        return pinned_strategies(tools.store.get(key))
+    except BlobMissing:
+        return IMAGE_STRATEGIES
+    except StoreError as error:
+        raise _said(error, f"the strategies' pin at {key} could not be read") from None
+
+
+def _ran_a_bundle(tools: Tools) -> str | None:
+    """The newest record of a move to or from anything but the image's strategies, or `None`.
+
+    `ithildin bundle set` alone moves that pin, and records each move before it writes. A record
+    that cannot be read as one counts, since nothing then says no session ran a bundle.
+    """
+    try:
+        keys = tools.store.list(pin_changes_prefix(), None)
+        for key in sorted(keys, reverse=True):
+            try:
+                change = json.loads(tools.store.get(key))
+                names = {change.get(name) for name in ("strategies", "replaced_strategies")}
+            except (ValueError, AttributeError, TypeError, RecursionError):
+                return key
+            # `pin set`'s records name neither, and a first pin replaces none.
+            if names - {None, IMAGE_STRATEGIES}:
+                return key
+    except StoreError as error:
+        raise _said(error, f"{pin_changes_prefix()} could not be read") from None
+    return None
 
 
 def _journal(tools: Tools, place: Account, needed: dict[int, str]) -> int:

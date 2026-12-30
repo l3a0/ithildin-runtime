@@ -642,7 +642,7 @@ def test_8_a_read_the_loop_swallowed_still_shows(folder: World, tmp_path: Path) 
     names = tuple(s.name for s in strategies)
     run = run_part(Mode.BACKTEST, WINDOW[0], WINDOW[20])
     plan = Plan(
-        1,
+        2,
         "ci",
         run,
         Mode.BACKTEST,

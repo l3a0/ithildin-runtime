@@ -442,7 +442,7 @@ def test_execution_builds_its_loop_with_the_kill_switch_kept(tmp_path, monkeypat
     at = datetime(2027, 1, 29, 20, 40, tzinfo=UTC)
     first = datetime(2027, 1, 28, 20, 40, tzinfo=UTC)
     plan = Plan(
-        format=1,
+        format=2,
         deployment=DEPLOYMENT,
         run=RUN,
         mode=Mode.BACKTEST,
@@ -496,7 +496,7 @@ def test_every_other_loop_keeps_the_default_stop_timeout(tmp_path, monkeypatch, 
     run = Run(tmp_path, tmp_path / "lake")
     at = datetime(2027, 1, 29, 20, 40, tzinfo=UTC)
     plan = Plan(
-        format=1,
+        format=2,
         deployment=DEPLOYMENT,
         run=RUN,
         mode=Mode.BACKTEST,
@@ -528,7 +528,7 @@ def test_execution_tells_its_kill_switch_a_holidays_run_holds_no_session(
 
     run = Run(tmp_path, tmp_path / "lake")
     plan = Plan(
-        format=1,
+        format=2,
         deployment=DEPLOYMENT,
         run="2026-11-26",
         mode=Mode.SHADOW,
@@ -571,7 +571,7 @@ def test_a_runs_day_is_closed_only_where_it_holds_no_session(mode, run, closed) 
     from ithildinruntime.core import Plan
 
     plan = Plan(
-        format=1,
+        format=2,
         deployment=DEPLOYMENT,
         run=run,
         mode=mode,
@@ -590,7 +590,7 @@ def test_execution_on_a_day_the_session_table_cannot_place_pages_and_builds_noth
 
     run = Run(tmp_path, tmp_path / "lake")
     plan = Plan(
-        format=1,
+        format=2,
         deployment=DEPLOYMENT,
         run="2026-11-28",
         mode=Mode.SHADOW,
@@ -620,7 +620,7 @@ def test_a_runs_day_the_session_table_cannot_place_halts_rather_than_reading_clo
     from ithildinruntime.core import Halt, Plan
 
     plan = Plan(
-        format=1,
+        format=2,
         deployment=DEPLOYMENT,
         run=run,
         mode=Mode.SHADOW,

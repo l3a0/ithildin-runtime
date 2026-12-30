@@ -56,15 +56,16 @@ from ithildinruntime.core import (
     StopState,
     SwitchUnreadable,
     account_halts_prefix,
-    decode,
     is_name,
     loss_stop_key,
     output_key,
     page_sent_key,
     pages_prefix,
     plan_key,
+    read_drill_record,
     read_kill_switch,
     sha256_of,
+    strategies_said,
 )
 from ithildinruntime.journal import Journal, View
 from ithildinruntime.journal.initial_risk import WORKING
@@ -92,9 +93,11 @@ from .reads import (
     _recent_runs,
     _releases,
     _results_by_stage,
+    _run_strategies,
     _since,
     _stop_firing,
     _stop_state,
+    _strategies_pin,
     _supervisor_beat,
     _switch_entries,
     _time,
@@ -169,6 +172,7 @@ def account_health(
         "lease": _lease(read, account),
         "halts": _halts(read, account, view),
         "pin": _pinned(read),
+        "strategies_pin": _strategies_pinned(read),
         "run": run,
         "beats": _beats(read, account, now),
         "orders": _orders(view, account, run),
@@ -312,6 +316,16 @@ def _pinned(read: _Reader) -> Json:
     return {"state": "stored", "digest": digest if is_digest(digest) else None}
 
 
+def _strategies_pinned(read: _Reader) -> Json:
+    """Whose strategies the environment is told to run, in words, `None` where it names none."""
+    pin = _strategies_pin(read)
+    if pin is None:
+        return {"state": "none"}
+    if isinstance(pin, _Unread):
+        return {"state": "unread"}
+    return {"state": "stored", "said": pin or None}
+
+
 def _newest_run(read: _Reader, account: Account, now: datetime) -> Json | None:
     """The newest run of the last week: how it ended, its plan, and each decision by stage."""
     runs = _recent_runs(read, account, now, _RUN_WINDOW)
@@ -369,6 +383,7 @@ def _newest_run(read: _Reader, account: Account, now: datetime) -> Json | None:
         ],
         "releases": _releases(read, account, run, keys),
         "plan": plan_key(account.deployment, run) in keys,
+        "strategies": _run_strategies(read, account, run, keys),
         "stages": stages,
         "decisions": shown,
         "counts": [
@@ -551,6 +566,7 @@ def _drills(read: _Reader, account: Account) -> Json:
                 "gate": record.gate,
                 "session": record.session,
                 "digest": record.digest,
+                "strategies": strategies_said(record.bundle),
                 "at": iso(record.at),
                 "held": record.held,
                 "push": record.push,
@@ -568,7 +584,7 @@ def _newest_drill(
         if not isinstance(data, bytes):
             return None
         try:
-            record = decode(data, DrillRecord)
+            record = read_drill_record(data)
         except CodecError as error:
             read.failed(f"drill {drill}'s record {key}", error)
             return None
@@ -750,6 +766,12 @@ def _needs(shown: Mapping[str, Any]) -> list[Json]:
         # `status` only repeats the value, and the warning's own words say what to do, so this
         # copies nothing.
         warn.append(_need(refused))
+    if shown["strategies_pin"] in ({"state": "none"}, {"state": "stored", "said": None}):
+        what = (
+            "The strategies' pin names no choice, so the next session starts nothing. The owner "
+            "stores one with `ithildin bundle set`"
+        )
+        warn.append(_need(what, status))
     for s in shown["strategies"]:
         if s["state"] == "off":
             warn.append(_need(f"Strategy {s['strategy']} is switched off", status))

@@ -928,7 +928,7 @@ def test_the_loop_stores_each_strategys_schedule_and_one_bad_files_halt(tmp_path
     ).ref
     storage.put_result(DATA_RESULT, DecisionResult(header, (ref,), None))
     plan = Plan(
-        format=1,
+        format=2,
         deployment=DEPLOYMENT,
         run=RUN,
         mode=Mode.PAPER,

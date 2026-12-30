@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from ithildinruntime.runtime import units
+from ithildinruntime.runtime import entry, units
 from ithildinruntime.runtime.deployment import ENVIRONMENTS, SESSION_STOP, SESSION_TIMER
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1497,6 +1497,7 @@ def test_the_host_scripts_step_at_the_broker_is_cores() -> None:
     ("state", "named"),
     [
         ({"ExecMainStatus": "2", "SubState": "auto-restart", "NRestarts": "0"}, "digest"),
+        ({"ExecMainStatus": "6", "SubState": "auto-restart", "NRestarts": "5"}, "plan"),
         ({"ExecMainStatus": "1", "SubState": "auto-restart", "NRestarts": "4"}, "halted"),
         ({"ExecMainStatus": "1", "SubState": "auto-restart-queued", "NRestarts": "5"}, "halted"),
         ({"ExecMainStatus": "1", "SubState": "running", "NRestarts": "5"}, "halted"),
@@ -1506,6 +1507,7 @@ def test_the_host_scripts_step_at_the_broker_is_cores() -> None:
     ],
     ids=[
         "no-digest",
+        "no-plan",
         "past-waiting",
         "past-queued",
         "past-running-again",
@@ -1524,7 +1526,9 @@ def test_an_execution_page_names_the_broker_where_its_start_served_no_cancel(
         return
     assert body.endswith(step) and step.endswith("Cancel at the broker's own site.")
     assert ("could not confirm its image's digest" in step) is (named == "digest")
+    assert ("no plan or strategies it can run" in step) is (named == "plan")
     assert ("past its limit of 3 restarts" in step) is (named == "halted")
+    assert host.NO_PLAN == str(entry.EXIT_PLAN)
 
 
 def test_after_the_sessions_end_a_count_past_the_limit_names_no_broker() -> None:

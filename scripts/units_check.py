@@ -17,8 +17,8 @@ It uses the standard library alone, as the host does.
 It stands in for three things the VM has and the runner lacks.
 
 1. **The provisioning step**, #323's, which writes each component's settings
-   file, the host's settings and the pin. Here they name the `ci` row's folder,
-   pipes and lake.
+   file, the host's settings, the pin and whose strategies run. Here they name
+   the `ci` row's folder, pipes and lake.
 2. **The registry and the pin check.** A local registry holds the image, so each
    unit runs it by digest with `--pull never`, as the VM does.
 3. **The time servers and the push topic.** Two stand-in time servers answer
@@ -106,12 +106,17 @@ Then it checks, in order, and stops at the first that fails.
     unit restarts on 7 only after a SIGTERM from outside systemd, so the handler reads it
     as down, stores the run's halt and a cap record whose last exit is 7, and pages once
     that trading halts.
+15. The runner's clock moves to the next session, and the pin's folder says the session runs
+    an example strategy bundle, which the image builds from the tests' own example. Every
+    unit starts and keeps running, and the day's plan names the bundle. The session before it
+    ran the image's strategies, so step 1 finds a plan that names none.
 
 Usage: sudo python3 scripts/units_check.py
 """
 
 from __future__ import annotations
 
+import hashlib
 import http.server
 import importlib.util
 import json
@@ -349,14 +354,18 @@ from datetime import UTC, datetime, timedelta
 from ithildinruntime.core import load_sessions
 table = load_sessions()
 today = datetime.now(UTC).date()
-day = max(d for d in table.sessions if d <= today)
+days = [d for d in sorted(table.sessions) if WHICH]
+day = PICK(days)
 print(int((table.sessions[day].open + timedelta(minutes=30)).timestamp()))
 """
 
 
-def set_clock() -> None:
-    """Move the runner's clock to half an hour after the open of the latest session so far."""
-    at = sh("docker", "run", "--rm", "--network", "none", BUILT, "python", "-c", _MORNING).stdout
+def set_clock(following: bool = False) -> None:
+    """Move the runner's clock to half an hour after the open of the latest session so far, or
+    of the session after the one the clock is in."""
+    which, pick = ("d > today", "min") if following else ("d <= today", "max")
+    morning = _MORNING.replace("WHICH", which).replace("PICK", pick)
+    at = sh("docker", "run", "--rm", "--network", "none", BUILT, "python", "-c", morning).stdout
     # The host's own time service would steer the clock back while the check runs.
     sh("timedatectl", "set-ntp", "false")
     sh("systemctl", "stop", "chrony.service", "systemd-timesyncd.service", check=False)
@@ -406,6 +415,34 @@ def toml(values: dict[str, str]) -> str:
     return "".join(f"{key} = {json.dumps(value)}\n" for key, value in values.items())
 
 
+# The example bundle tests/support/bundles.py makes, built by the image's own `build_bundle`.
+_EXAMPLE = """
+import sys, tempfile
+from pathlib import Path
+from tests.support.bundles import made
+sys.stdout.buffer.write(made(Path(tempfile.mkdtemp())))
+"""
+
+
+def example_bundle() -> bytes:
+    mount = f"{ROOT / 'tests'}:/checkout/tests:ro"
+    run = ("docker", "run", "--rm", "--network", "none", "--env", "PYTHONPATH=/checkout")
+    done = sh(*run, "--volume", mount, BUILT, "python", "-c", _EXAMPLE)
+    return done.stdout.encode()
+
+
+def strategies(bundle: bytes | None = None) -> str:
+    """Leave the pin step's answer of whose strategies run, the image's or `bundle`'s, and give
+    what the day's plan then names."""
+    name = "image" if bundle is None else hashlib.sha256(bundle).hexdigest()
+    folder = RUN / "pin"
+    (folder / "strategies").unlink(missing_ok=True)
+    if bundle is not None:
+        (folder / name).write_bytes(bundle)
+    (folder / "strategies").write_text(name + "\n")
+    return name
+
+
 def worker_settings() -> dict[str, str]:
     return {
         "environment": "ci",
@@ -429,6 +466,7 @@ def provision(release: str) -> None:
         toml({"environment": "ci", "push_topic": str(host / "push_topic")})
     )
     (RUN / "pin" / "pin").write_text(release + "\n")
+    strategies()
     for component, uid in USERS.items():
         own = RUN / "own" / component
         if component == "forwarder":
@@ -612,7 +650,16 @@ def every_unit_starts(release: str) -> None:
         ),
         120,
     )
+    the_plan_names(None)
     say(f"1. every unit started from its real file: {len(units)} units")
+
+
+def the_plan_names(bundle: str | None) -> None:
+    """The run's plan is of the format that names no bundle, or names `bundle`."""
+    plan = json.loads((STORE / "runs" / "ci" / the_run() / "plan.json").read_text())
+    want = (2, None) if bundle is None else (3, bundle)
+    if (plan["format"], plan.get("bundle")) != want:
+        raise CheckFailed(f"the plan of {the_run()} is of format {plan['format']}, not {want[0]}")
 
 
 def fenced() -> None:
@@ -1442,6 +1489,26 @@ def the_stop_leaves_nothing_and_the_next_morning_starts_again(push: PushServer) 
     )
 
 
+def the_next_session_runs_a_bundle() -> None:
+    """The next session day, whose pin step answered with a bundle in place of the image's."""
+    ran = the_run()
+    sh("systemctl", "start", "ithildin-stop.service")
+    set_clock(following=True)
+    name = strategies(example_bundle())
+    sh("systemctl", "start", "ithildin-start.service")
+    wait("the next run's release file", lambda: (RUN / "release" / "release").exists(), 120)
+    if the_run() <= ran:
+        raise CheckFailed(f"the run after {ran} is {the_run()}")
+    wait("every unit to run on the bundle", lambda: all(active(u) for u in UNITS), 180)
+    # A worker that held other strategies than the plan's would end on its own by now.
+    time.sleep(30)
+    down = [u for u in UNITS if not active(u) or state(u)["NRestarts"] != "0"]
+    if down or halt_of().exists():
+        raise CheckFailed(f"the session on a bundle did not keep every unit running: {down}")
+    the_plan_names(name)
+    say(f"15. the session of {the_run()} ran bundle {name[:12]}, which its plan names")
+
+
 def main() -> int:
     if os.geteuid() != 0:
         raise SystemExit("run it as root, as ci.yml's units job does")
@@ -1477,6 +1544,7 @@ def main() -> int:
         lambda: a_component_past_its_cap_halts_the_run(push),
         the_supervisor_down_halts_the_run,
         lambda: a_persons_stop_of_the_supervisor_halts_the_run(push),
+        the_next_session_runs_a_bundle,
     ]
     try:
         for check in checks:

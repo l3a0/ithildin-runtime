@@ -52,7 +52,7 @@ OWN = {
 
 def _plan(*deciding: tuple[str, ...]) -> Plan:
     return Plan(
-        format=1,
+        format=2,
         deployment=DEPLOYMENT,
         run=RUN,
         mode=Mode.PAPER,

@@ -91,16 +91,19 @@ from ithildinruntime.core import (
     page_claim_key,
     pages_prefix,
     plan_key,
+    read_plan,
     release_differs_key,
     release_differs_prefix,
     release_replay_prefix,
     release_replays_prefix,
+    release_said,
     replay_settled_key,
     replays_settled_prefix,
     result_key,
     run_part,
     session_replayed_key,
     session_unread_key,
+    what_ran,
 )
 from ithildinruntime.journal import Journal, SampleOpenedEntry, View, decided_since, record_of
 
@@ -156,6 +159,7 @@ class SampleOwed:
 class Run:
     """One session's run, as its plan and its comparison's result name it.
 
+    `release` is `core.what_ran`'s name for the release and its bundle.
     `strategies` are the ones the plan ran, in its order, and `config_hashes` the hash each
     stored file of the run names a strategy's configuration by.
     """
@@ -221,6 +225,10 @@ def samples_owed(
 
 class ReleaseReplay:
     """One try of the job, which replays what `release` owes until it is done or told to stop.
+
+    `release` names the release and the strategy bundle it runs together, as `core.what_ran` does,
+    in every record, key and comparison here, because a bundle that moves under one image can
+    change an order as a new image can.
 
     `night` names the night the try belongs to, so a session that could not be read is run again
     the next one. `settings` builds a run's replayer from this release, `stop` says whether the
@@ -353,7 +361,7 @@ class ReleaseReplay:
             run = run_part(self._mode, day, day)
             data = self._storage.find_blob(plan_key(self._deployment, run))
             try:
-                plan = None if data is None else decode(data, Plan)
+                plan = None if data is None else read_plan(data)
             except CodecError as error:
                 raise Halt(f"the plan of {run} is none this release reads: {error}") from None
             if plan is None or not plan.decisions:
@@ -369,12 +377,13 @@ class ReleaseReplay:
         """The session as its plan and its own comparison left it, or `None` where it is empty."""
         times = tuple(one.at for one in plan.decisions)
         names = tuple(dict.fromkeys(name for one in plan.decisions for name in one.strategies))
-        if plan.release == self._release:
+        ran = what_ran(plan.release, plan.bundle)
+        if ran == self._release:
             # This release's own session, which stands as it is.
-            run = Run(plan.run, plan.release, times, names, {})
+            run = Run(plan.run, ran, times, names, {})
             return _Session(day, run, "", decided) if decided else None
         emitted, hashes = self._emitted(plan.run, times[-1])
-        run = Run(plan.run, plan.release, times, names, hashes)
+        run = Run(plan.run, ran, times, names, hashes)
         if isinstance(emitted, str):
             return _Session(day, run, emitted, decided) if decided else None
         if all(one.end is Emitted.HALTED for one in emitted.decisions) and not decided:
@@ -562,14 +571,15 @@ class ReleaseReplay:
             )
         elif traded:
             then = (
-                f"Paper has run a decision on {traded[-1]}, whose replay changes an order, so the "
-                "supervisor ends the sample at its next start, and no rollback brings it back"
+                f"Paper has run a decision on {release_said(traded[-1])}, whose replay changes an "
+                "order, so the supervisor ends the sample at its next start, and no rollback "
+                "brings it back"
             )
         else:
             back = ran[-1].run.release
             then = (
                 "Paper has run no decision on it yet. Rolled back before the next session's first "
-                f"decision, to {back}, paper keeps the sample open"
+                f"decision, to {release_said(back)}, paper keeps the sample open"
             )
             if not self._explains(sample, back, ran):
                 then += (
@@ -579,10 +589,10 @@ class ReleaseReplay:
         self._page(
             sample,
             RELEASE_DIFFERS(
-                f"the release {self._release} changes {opened.strategy}'s orders at {wrong} of "
-                f"{len(made.decisions)} decisions of {made.session.isoformat()}, which ran on "
-                f"{made.ran}, in the sample {name}. {then}. Read "
-                f"{self._keys(sample, made.session)[0]}",
+                f"the release {release_said(self._release)} changes {opened.strategy}'s "
+                f"orders at {wrong} of {len(made.decisions)} decisions of "
+                f"{made.session.isoformat()}, which ran on {release_said(made.ran)}, in "
+                f"the sample {name}. {then}. Read {self._keys(sample, made.session)[0]}",
                 scope=f"{name}:{self._release}",
             ),
             f"differs-{_short(self._release)}",
@@ -645,8 +655,8 @@ class ReleaseReplay:
         self._page(
             sample,
             RELEASE_UNREAD(
-                f"the replay of the sample {name} under {self._release} could not read "
-                f"{len(missed)} decisions, the first in the session of {day.isoformat()}. "
+                f"the replay of the sample {name} under {release_said(self._release)} could "
+                f"not read {len(missed)} decisions, the first in the session of {day.isoformat()}. "
                 f"{never} of them have no recorded orders, which no later release can mend. "
                 "The replay stays owed, and the sample's verdict waits. Read "
                 f"{release_replays_prefix(self._deployment, self._home(sample), name)}",
@@ -682,9 +692,9 @@ class ReleaseReplay:
         self._page(
             sample,
             RELEASE_REPLAY_TIME(
-                f"the replay of the sample {name} under {self._release} has taken {spent} "
-                f"seconds of the {self._limit.total_seconds():.0f} it may take, with {done} of "
-                f"{len(results)} sessions replayed. {then}",
+                f"the replay of the sample {name} under {release_said(self._release)} has taken "
+                f"{spent} seconds of the {self._limit.total_seconds():.0f} it may take, with "
+                f"{done} of {len(results)} sessions replayed. {then}",
                 scope=f"{name}:{level}",
             ),
             f"{level}-{_short(self._release)}",
@@ -796,5 +806,6 @@ def _differing(ours: Sequence[OrderIntent], theirs: Sequence[OrderIntent]) -> li
 
 
 def _short(release: str) -> str:
-    """The part of a digest a page's claim names it by."""
-    return release.rpartition(":")[2][:16]
+    """The part of a release's name a page's claim holds, with the start of its bundle's hash."""
+    digest, _, bundle = release.rpartition(":")[2].partition("-")
+    return digest[:16] + (f"-{bundle[:16]}" if bundle else "")

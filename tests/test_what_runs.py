@@ -63,9 +63,13 @@ def boot(tmp_path: Path) -> Path:
 
 
 @pytest.mark.parametrize("name", sorted(ENVIRONMENTS))
-def test_every_environment_runs_the_image_s_strategies_as_before(name: str) -> None:
+def test_no_row_says_whose_strategies_run_and_the_image_s_are_the_row_s(name: str) -> None:
+    """The host's answer alone says it, so a row on its own halts."""
     place = ENVIRONMENTS[name]
-    assert place.strategies_from == FROM_IMAGE
+    assert place.strategies_from is None
+    with pytest.raises(Halt, match=f"nothing says whether {name} runs the image's strategies"):
+        what_runs(place)
+    place = replace(place, strategies_from=FROM_IMAGE)
     runs = what_runs(place)
     assert runs.schedules == place.deployment.schedules
     assert runs.table() == deployment_table(place.deployment)
@@ -133,7 +137,6 @@ ALLOWED = {
     "given_bundle.py": "it resolves what a research command measures, which no deployment runs",
     "held_out.py": "a research command over a checkout",
     "held_out_load.py": "a research command over a checkout",
-    "sealed_rows.py": "marketlake's rows by the image's master, which #954 moves",
     "ithildin/": "the tool, which #955 moves",
 }
 # A default that a caller of a real process always replaces, which the next test holds.
@@ -338,8 +341,8 @@ def test_every_worker_halts_and_builds_no_adapter(
     assert alarm.cause == f"{STRATEGIES_UNKNOWN.cause}:{component}@shadow"
     assert "or serves a cancel or the kill switch" in alarm.reason
     pulls_first(alarm.reason)
-    # The answer ships in the release, so a start in this session changes nothing.
-    assert "a start of this unit alone reads the same release again" in alarm.reason
+    # The session's start read the answer, so a start in this session changes nothing.
+    assert "a start of this unit alone reads the same answer again" in alarm.reason
     again = "The unit starts execution again on its own"
     assert (again in alarm.reason) is (component == "execution")
     assert clients.asked == []
@@ -362,7 +365,7 @@ def test_the_supervisor_writes_no_plan_and_pages(
     assert "writes no plan and no local release file" in alarm.reason
     pulls_first(alarm.reason)
     assert "workers this machine released earlier" in alarm.reason.lower()
-    assert "a start of this unit alone reads the same release again" in alarm.reason
+    assert "a start of this unit alone reads the same answer again" in alarm.reason
 
 
 def test_the_page_pulls_before_it_sends_a_person_to_the_broker() -> None:
@@ -493,8 +496,8 @@ def evening(tmp_path, monkeypatch):
     """The evening step on one machine, whose environment runs a bundle with a registration."""
     from tests.test_after_sweep import FIRST, _machine, _run, _stored_close
 
-    settings, store = _machine(tmp_path)
     chosen = answer(registered(tmp_path / "bundle"))
+    settings, store = _machine(tmp_path, bundle=chosen.sha256)
     settings = replace(settings, environment=replace(settings.environment, strategies_from=chosen))
 
     def ran(component: str, at=FIRST, stored: bool = False) -> int:

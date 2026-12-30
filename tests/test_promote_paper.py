@@ -27,12 +27,15 @@ import yaml
 from ithildinruntime.adapters import FolderStore
 from ithildinruntime.core import (
     BOOK_DIFFERS,
+    BUNDLE_PLAN_FORMAT,
     REPLAY_OUTPUT,
     REPLAY_STAGE,
     SAMPLE_FORMAT,
+    SEND_STAGE,
     BlobHeader,
     BlobMissing,
     BlobRef,
+    BundlePlan,
     DecisionResult,
     ExchangeTime,
     HaltRecord,
@@ -135,22 +138,27 @@ def write_session(
     lost_run: bool = False,
     no_replay: bool = False,
     no_plan: bool = False,
+    bundle: str | None = None,
+    sent: bool | None = None,
 ) -> None:
     """One finished shadow session, as shadow's runtime stores it.
 
     `halted_run` stores a run halt in place of the stop, as the supervisor does, and
     `lost_run` stores neither, as a machine lost mid-session leaves it. `no_replay`
-    and `no_plan` leave the comparison's result, or the plan, unstored.
+    and `no_plan` leave the comparison's result, or the plan, unstored. `bundle` names the
+    strategy bundle the plan ran on, and `sent` stores the send stage's result, halted where false.
 
     Its last decision is at `at`, with a data result and the comparison. `earlier` adds
     decisions before it with no result of their own.
     """
     decisions = () if no_decisions else (*earlier, at)
     plan = Plan(
-        format=1, deployment="shadow", run=run, mode=Mode.SHADOW,
+        format=2, deployment="shadow", run=run, mode=Mode.SHADOW,
         release=plan_release or release,
         decisions=tuple(PlanDecision(t, ("chan_bollinger",)) for t in decisions), pings=(),
     )  # fmt: skip
+    if bundle is not None:
+        plan = BundlePlan(**vars(plan) | {"format": BUNDLE_PLAN_FORMAT, "bundle": bundle})
     if not no_plan:
         _put(shadow, plan_key("shadow", run), encode(plan))
     halt = HaltRecord(
@@ -160,6 +168,11 @@ def write_session(
         header=_header("data", at, run, release), outputs=(), halt=halt if halted else None
     )
     _put(shadow, result_key("shadow", run, at, "data"), encode(data))
+    if sent is not None:
+        send = DecisionResult(
+            header=_header(SEND_STAGE, at, run, release), outputs=(), halt=None if sent else halt
+        )
+        _put(shadow, result_key("shadow", run, at, SEND_STAGE), encode(send))
     replay = ReplayResult(
         session=at.date(), release=replay_release or release, started_at=at, ended_at=at,
         seconds=1, replayed=1,

@@ -14,10 +14,12 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 
 from ithildinruntime.core import (
+    BUNDLE_PLAN_FORMAT,
     CLOSE_STAGE,
     DATA_STAGE,
     SNAPSHOT_OUTPUT,
     BlobHeader,
+    BundlePlan,
     DecisionResult,
     Fill,
     Halt,
@@ -376,7 +378,7 @@ def test_the_kind_test_reads_only_orders_on_the_close() -> None:
 # The step as the unit runs it, on CI's one machine, which runs shadow on folders
 
 
-def _machine(tmp_path, release: str = "sha256:pinned"):
+def _machine(tmp_path, release: str = "sha256:pinned", bundle: str | None = None):
     from ithildinruntime.adapters import FolderStore
     from ithildinruntime.core import PlanDecision, plan_key, sha256_of
     from ithildinruntime.runtime.settings import read_settings
@@ -386,6 +388,7 @@ def _machine(tmp_path, release: str = "sha256:pinned"):
     boot.write_text("0f3c9b8e-1d2a-4c5b-9e6f-7a8b9c0d1e2f\n")
     pin = tmp_path / "pin"
     pin.write_text("sha256:pinned\n")
+    pin.with_name("strategies").write_text("image\n")
     values = ON_ONE_MACHINE | {
         "pin": str(pin),
         "store": str(tmp_path / "store"),
@@ -396,7 +399,7 @@ def _machine(tmp_path, release: str = "sha256:pinned"):
     settings = read_settings(_write(tmp_path, values), boot)
     decided = close_of(DAYS[1]) - timedelta(minutes=20)
     plan = Plan(
-        format=1,
+        format=2,
         deployment="ci",
         run=DAYS[1].isoformat(),
         mode=Mode.SHADOW,
@@ -404,6 +407,8 @@ def _machine(tmp_path, release: str = "sha256:pinned"):
         decisions=(PlanDecision(decided, ("chan_bollinger",)),),
         pings=(),
     )
+    if bundle is not None:
+        plan = BundlePlan(**{**vars(plan), "format": BUNDLE_PLAN_FORMAT, "bundle": bundle})
     store = FolderStore(tmp_path / "store", bucket="ithildin-runtime-ci")
     blob = encode(plan)
     store.create(plan_key("ci", plan.run), blob, sha256_of(blob))
@@ -470,6 +475,18 @@ def test_a_pin_on_another_release_than_the_runs_reads_nothing(tmp_path, capsys, 
     assert _run(settings, component, FIRST) == 0
     assert "the pin names sha256:pinned" in capsys.readouterr().err
     assert sorted(p for p in (tmp_path / "store").rglob("*") if p.is_file()) == before
+
+
+@pytest.mark.parametrize("component", ["data", "execution", "supervisor"])
+def test_a_run_on_other_strategies_than_the_step_holds_reads_nothing(
+    tmp_path, capsys, component
+) -> None:
+    settings, _ = _machine(tmp_path, bundle="b" * 64)
+    before = _files(tmp_path)
+    assert _run(settings, component, FIRST) == 6
+    said = "names bundle bbbbbbbbbbbb, and this process holds the image's strategies"
+    assert f"{said}, so nothing runs" in capsys.readouterr().err
+    assert _files(tmp_path) == before
 
 
 @pytest.mark.parametrize("component", ["data", "execution", "supervisor"])

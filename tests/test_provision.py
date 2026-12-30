@@ -99,6 +99,7 @@ class Fake:
     def __init__(self) -> None:
         self.objects: dict[str, tuple[int, bytes]] = {
             "release/pin.json": (200, json.dumps({"digest": DIGEST}).encode()),
+            "release/bundle.json": (200, b'{"strategies": "image"}\n'),
             f"release/deploys/{DIGEST}.json": (200, json.dumps({"digest": DIGEST}).encode()),
         }
         self.parameters = {
@@ -770,7 +771,7 @@ def test_a_link_where_the_file_goes_is_replaced_and_never_followed(tmp_path: Pat
 
 def plan_of(release: str) -> bytes:
     plan = Plan(
-        format=1,
+        format=2,
         deployment="shadow-a",
         run="2026-12-02",
         mode=Mode.SHADOW,
@@ -794,7 +795,12 @@ def test_with_no_plan_today_the_run_starts_on_the_pin(tmp_path: Path) -> None:
         keys.release_pin_key(),
         keys.blocked_record_key(DIGEST),
         keys.deploy_record_key(DIGEST),
+        # And whose strategies it runs, from the plan or else the strategies' pin.
+        PLAN,
+        keys.bundle_pin_key(),
     ]
+    assert (root / "pin" / "strategies").read_text() == "image\n"
+    assert (root / "pin" / "strategies").stat().st_mode & 0o777 == 0o444
     verify, env = commands.ran[0]
     assert verify == [
         "/usr/bin/gh",
@@ -2093,9 +2099,11 @@ def test_the_replay_runs_on_the_pin_and_never_on_the_days_plan(
     # The same records and attestation as the run's own pin, and the image pulled.
     assert fake.keys() == [
         keys.release_pin_key(),
+        keys.bundle_pin_key(),
         keys.blocked_record_key(DIGEST),
         keys.deploy_record_key(DIGEST),
     ]
+    assert (root / "release-replay" / "strategies").read_text() == "image\n"
     programs = [argv[:3] for argv, _ in commands.ran]
     assert programs[:2] == [
         ["/usr/bin/gh", "attestation", "verify"],

@@ -200,7 +200,7 @@ class Case:
             worker="execution-1",
             component="execution",
             table=table,
-            plan=Plan(1, DEPLOYMENT, RUN, Mode.BACKTEST, RELEASE, deciding, ()),
+            plan=Plan(2, DEPLOYMENT, RUN, Mode.BACKTEST, RELEASE, deciding, ()),
             queue=self.queue,
             storage=self.storage,
             bucket="folder",

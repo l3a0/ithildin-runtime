@@ -37,10 +37,11 @@ price is that a message nothing ever deletes reaches the dead-letter queue only 
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 from ithildinruntime.core import EventKind, Route
-from ithildinruntime.runtime.deployment import ENVIRONMENTS, listed_routes, what_runs
+from ithildinruntime.runtime.deployment import ENVIRONMENTS, FROM_IMAGE, listed_routes, what_runs
 from ithildinruntime.runtime.loop import QueueSettings, routes, routes_file
 
 # Every environment on AWS, whose apply makes the queues and rules its routes file lists.
@@ -90,8 +91,10 @@ def text(environment: str, committed: str | None = None) -> str:
     if committed is None:
         written = path(environment)
         committed = written.read_text() if written.exists() else '{"rules": []}'
+    # The rules carry the routes of the image's strategies, and #955 decides a bundle's.
+    image = what_runs(replace(place, strategies_from=FROM_IMAGE))
     rules = (
-        *routes(what_runs(place).table(), place.deployment.name),
+        *routes(image.table(), place.deployment.name),
         *listed_routes(place.deployment.name),
         *kept(committed),
     )

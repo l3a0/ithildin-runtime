@@ -44,23 +44,27 @@ from collections.abc import Callable
 from datetime import date
 
 from ithildinruntime.core import (
+    BUNDLE_DRILL_RECORD_FORMAT,
     DRILL_RECORD_FORMAT,
     DRILLS,
     Account,
     BlobMissing,
+    BundleDrillRecord,
     CodecError,
     DrillRecord,
     KeyExists,
     Plan,
     StoreError,
     SupervisorStart,
-    decode,
     drill_record_key,
     encode,
     plan_key,
+    read_plan,
     read_start,
+    release_said,
     sha256_of,
     starts_prefix,
+    what_ran,
 )
 
 from .clears import Tools
@@ -113,18 +117,18 @@ def drill_record(
     if not note.strip():
         raise Refused("--note says nothing. Say what the drill showed, with no address or id")
     try:
-        under = _session_digest(made, place, session)
+        plan = _session_plan(made, place, session)
     except (Refused, Unreachable):
         # A refused session's note goes on a public issue, so it is checked all the same, and
         # so is one whose plan could not be read.
         _check_note(note)
         raise
+    under = plan.release
     _check_note(note.replace(under, "_"))
     _started_on(made, place, session, under)
     by = made.caller()
     at = made.now()
-    record = DrillRecord(
-        DRILL_RECORD_FORMAT,
+    named = (
         drill,
         row.row,
         row.gate,
@@ -138,6 +142,11 @@ def drill_record(
         email,
         by,
         note.strip(),
+    )
+    record = (
+        DrillRecord(DRILL_RECORD_FORMAT, *named)
+        if plan.bundle is None
+        else BundleDrillRecord(BUNDLE_DRILL_RECORD_FORMAT, *named, bundle=plan.bundle)
     )
     data = encode(record)
     key = drill_record_key(drill, at)
@@ -155,7 +164,7 @@ def drill_record(
     )
     say(
         f"recorded {row.row!r} on {place.environment} at {key}: the outcome {outcome}{pages}, "
-        f"in the session of {session} on {under}"
+        f"in the session of {session} on {release_said(what_ran(under, plan.bundle))}"
     )
 
 
@@ -170,8 +179,8 @@ def _check_note(text: str) -> None:
         )
 
 
-def _session_digest(made: Tools, place: Account, session: str) -> str:
-    """The digest the session's plan names, which is the release the drill tested."""
+def _session_plan(made: Tools, place: Account, session: str) -> Plan:
+    """The session's plan, whose release and strategies are what the drill tested."""
     try:
         valid = is_run(session) and date.fromisoformat(session).isoformat() == session
     except ValueError:
@@ -180,7 +189,7 @@ def _session_digest(made: Tools, place: Account, session: str) -> str:
         raise Refused(f"--session {session!r} is no session date of the form YYYY-MM-DD")
     key = plan_key(place.deployment, session)
     try:
-        plan = decode(made.store.get(key), Plan)
+        plan = read_plan(made.store.get(key))
     except BlobMissing:
         raise Refused(
             f"{key} is not stored, so no session ran on {session} for the drill to test. "
@@ -197,7 +206,7 @@ def _session_digest(made: Tools, place: Account, session: str) -> str:
         )
     if not is_digest(plan.release):
         raise Refused(f"{key} names no digest as its release, so nothing was written")
-    return plan.release
+    return plan
 
 
 def _started_on(made: Tools, place: Account, session: str, release: str) -> None:
