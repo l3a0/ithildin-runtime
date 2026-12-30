@@ -236,8 +236,10 @@ def bundle_set(
     crons = [_crons(held.choice, choice, place) for place in places]
     _checked(tools, places, held, choice)
     takes = _taken_by(tools, places, held, changes)
-    if choice.bundle is not None and environment != "shadow" and held.name != choice.name:
-        _shadow_ran(shadow(), choice.name, digest, say)
+    asked = choice.bundle is not None and environment != "shadow" and held.name != choice.name
+    shadows = shadow() if asked else None
+    if shadows is not None:
+        _shadow_ran(shadows, choice.name, digest, say)
     if choice.bundle is not None:
         say(_UNJUDGED)
         # The image's strategies share no name with a bundle's, so a move to them strands whatever
@@ -264,6 +266,9 @@ def bundle_set(
             for place, old, new in moved:
                 _check_moved(place, old, new, ask, say)
             _checked(tools, places, held, choice)
+            if shadows is not None:
+                # Shadow may have started a session on it since. What it showed is said already.
+                _shadow_ran(shadows, choice.name, digest, lambda _: None)
             takes = _still(tools, places, held, changes, takes)
             if _pin(tools)[0] != digest:
                 raise Refused(

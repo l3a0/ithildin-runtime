@@ -1418,6 +1418,43 @@ def test_a_session_under_way_decides_before_an_older_good_one(
     )
 
 
+def test_a_session_of_shadows_that_starts_while_the_person_types_is_read(
+    drill: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixed = drilled(tmp_path, **corrected())
+    sha, store, shadow = sha256_of(fixed), papers(fixed), Memory()
+    put(store, bundle_key(sha256_of(drill)), drill)
+    put(store, PIN, {"strategies": sha256_of(drill)})
+    at = RAN - timedelta(days=4)
+    write_session(shadow, at.date().isoformat(), at, bundle=sha, sent=True)  # type: ignore[arg-type]
+
+    live = ReadOnly(shadow.blobs)
+    monkeypatch.setitem(globals(), "_only", lambda *_: live)
+
+    def types(prompt: str) -> str:
+        live.blobs.update(shadowed(fixed, {"lost_run": True}).blobs)
+        return "paper"
+
+    midday = RAN.replace(hour=17)
+    refused(
+        store, "2026-12-28: it has not finished", "--bundle", sha,
+        environment="paper", shadow=shadow, typed=types, now=midday,
+    )  # fmt: skip
+
+
+def test_the_count_said_is_of_the_decisions_that_ran_with_no_stage_halted(drill: bytes) -> None:
+    sha, shadow = sha256_of(drill), Memory()
+    run_, first = RAN.date().isoformat(), RAN - timedelta(minutes=40)
+    write_session(shadow, run_, first, bundle=sha, sent=False)  # type: ignore[arg-type]
+    halted = dict(shadow.blobs)
+    shadow = shadowed(drill, {"earlier": (first,)})
+    for key, held in halted.items():
+        shadow.blobs.setdefault(key, held)
+    shadow._keys = sorted(shadow.blobs)
+    code, out, _ = run(papers(drill), "--bundle", sha, environment="paper", shadow=shadow)
+    assert code == ithildin.DONE and "where 1 of 2 decisions ran with no stage halted" in out
+
+
 def test_the_release_shadow_ran_it_on_is_said_where_it_is_not_papers(drill: bytes) -> None:
     sha = sha256_of(drill)
     for release, differs in ((DIGEST, False), (OTHER, True)):
@@ -1481,7 +1518,8 @@ def test_paper_refuses_a_bundle_shadow_has_not_run_well(drill: bytes, how: dict,
 def test_a_plan_of_shadows_this_checkout_cannot_read_refuses_what_it_may_hide(
     drill: bytes,
 ) -> None:
-    sha, said = sha256_of(drill), "does not read shadow's plan of 2026-12-28, which may name this"
+    sha = sha256_of(drill)
+    said = "read shadow's plan of 2026-12-28, which may name this one. Paper takes a bundle again"
     for sessions in (({}, {}), ({},)):
         shadow = shadowed(drill, *sessions)
         put(shadow, plan_key("shadow", RAN.date().isoformat()), b"{}")

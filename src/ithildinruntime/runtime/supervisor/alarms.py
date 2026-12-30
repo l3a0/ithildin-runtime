@@ -150,8 +150,8 @@ def run_again_for_the_plans(mode: Mode | str | None) -> str:
         return f"{RUN_AGAIN}, {gives}"
     return (
         f"{_STOP}. That ends execution too, so cancel each order still open in the account on the "
-        f"broker's own site, because nothing else serves a cancel until execution runs again. "
-        f"Then run {_START}, {gives}"
+        "broker's own site, because nothing else serves a cancel or the kill switch until "
+        f"execution runs again. Then run {_START}, {gives}"
     )
 
 

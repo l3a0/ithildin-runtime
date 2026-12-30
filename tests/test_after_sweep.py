@@ -485,7 +485,8 @@ def test_a_run_on_other_strategies_than_the_step_holds_reads_nothing(
     before = _files(tmp_path)
     assert _run(settings, component, FIRST) == 6
     said = "names bundle bbbbbbbbbbbb, and this process holds the image's strategies"
-    assert f"{said}, so nothing runs" in capsys.readouterr().err
+    then = "so nothing runs and the next session's first recover reads the fills"
+    assert f"{said}, {then}" in capsys.readouterr().err
     assert _files(tmp_path) == before
 
 
