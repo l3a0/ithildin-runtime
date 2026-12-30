@@ -30,7 +30,8 @@ holdings.
 6. **How its own holdings are worked out**, for a strategy whose file sets `reads_holdings`
    and no other: `core/own_holdings.py`, which adds the entry prices and the opening times,
    and what `_HOLDINGS_NAMED` lists of the arithmetic it calls and of what a price and a
-   share count declare.
+   share count declare. Which fills are the strategy's, in which order, is the journal's to
+   say, in `journal/book.py`, and recover's stage hands them on. Both are outside the path.
 
 Code is compared as Python parses it, with comments, docstrings and layout left out, so
 nobody closes a sample by editing a comment. The rest of the platform is outside the path:

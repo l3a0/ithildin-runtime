@@ -2,7 +2,7 @@
 
 Test 1 of #4 runs here. Each of the 1,461 decisions of
 `tests/support/replication.py` has its snapshot cut and stored as data's result,
-and then the alpha, cost, recover, risk, portfolio and send handlers run in the
+and then the recover, alpha, cost, risk, portfolio and send handlers run in the
 order `TABLE` lists them over one folder store, the history clock and the simulated broker. Each
 handler's result is stored as the receive loop stores it. One more recover runs
 at the close−20 of 2012-04-10, the session after the last, over a snapshot whose

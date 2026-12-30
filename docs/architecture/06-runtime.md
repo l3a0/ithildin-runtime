@@ -401,7 +401,7 @@ sequenceDiagram
     Note over V,P: Phase 2, decide
     par
         F-->>A: sends an event for data's result
-        Note over A,F: A strategy that reads its holdings<br/>waits for execution's recover result too,<br/>which #35;993 builds
+        Note over A,F: A strategy that reads its holdings<br/>waits for execution's recover result too
         A->>F: stores the forecast, then the signals<br/>behind it, then alpha's result
     and
         F-->>C: sends an event for data's result
@@ -601,7 +601,7 @@ A crash, or a second instance, can run one decision's recover twice. A second at
 1. A read that differs is stored at the capture's next attempt number, with an alarm that says what differs. The first capture is the one that counts. Where the account moved between the two, in its positions, its open orders compared by the broker's id, its cash or a fill the first lacks, the attempt halts, because files made from the first would be stale. So does a later read that did not come whole, or that lacks a fill the first held without asking from after that fill's time. Such a halt first journals a `read` entry for each capture, the later one under `execution/unjudged`, and nothing else from either. A read whose pages alone came later, or whose fills from a later time leave out one the first held, goes on. Where an order is in doubt then, the later capture is named under `execution/unjudged` all the same.
 2. A fill or an end another attempt journaled is seen on a new reading of the journal and not repeated.
 3. `caps.json`, `book.json`, `valuation.json` and, where a strategy asks for it, `holdings.json` are each read back where they are stored, and only a missing one is built. The holdings are always those of the stored book, even where the journal has grown since. So the owner can rewrite the caps and the journal can grow between two attempts, and both attempts end in the same files. The caps' key and SHA-256 come from the stored file's header. An attempt that read its caps before a second instance stored `caps.json` from a rewritten blob halts and holds the account, since those caps did not judge its settings.
-4. Where `book.json` is stored, the valuation is of that book and never of a new replay, unless an earlier decision of the session stored V, which the attempt then copies. A stored book that differs from this attempt's in anything but the journal entry it replayed through halts, and so does a stored valuation other than the one the attempt built from that book or copied.
+4. Where `book.json` is stored, the valuation is of that book and never of a new replay, unless an earlier decision of the session stored V, which the attempt then copies. A stored book that differs from this attempt's in anything but the journal entry it replayed through halts, and so does a stored valuation other than the one the attempt built from that book or copied, and stored holdings other than that book and its fills give.
 
 A file of another release, format or configuration halts, because this release did not write its fields.
 

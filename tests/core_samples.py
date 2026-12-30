@@ -29,6 +29,10 @@ PROTOCOLS = (
 
 RECORDS = [getattr(core, name) for name in DATA_TYPES if name != "Halt"] + [
     core.PlanDecision,
+    core.HeldLeg,
+    core.WorkingOrder,
+    core.Holdings,
+    core.HoldingsRead,
     core.CostTerm,
     core.Correction,
     core.OrderEntry,

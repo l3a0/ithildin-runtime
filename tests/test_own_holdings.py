@@ -7,6 +7,7 @@ the rules. Every price, fill and strategy here is made up.
 from __future__ import annotations
 
 import ast
+import functools
 import shutil
 from collections.abc import Iterable
 from dataclasses import replace
@@ -48,6 +49,7 @@ from ithildinruntime.core import (
     decision_path,
     decision_path_version,
     decode_output,
+    encode,
     encode_output,
     held_legs,
     order_id,
@@ -58,7 +60,15 @@ from ithildinruntime.core import (
 from ithildinruntime.core.comparison import Compared
 from ithildinruntime.core.decision_path import decision_path_files
 from ithildinruntime.execution.brokers.faults import Faults, FillPart
-from ithildinruntime.journal import DecisionEntry, Journal, StrategyOffEntry, View, record_of
+from ithildinruntime.journal import (
+    DecisionEntry,
+    HoldEntry,
+    Journal,
+    StrategyOffEntry,
+    View,
+    record_of,
+)
+from ithildinruntime.monitoring.replay import Replayed, ReplayInputs
 from ithildinruntime.runtime.alpha_worker import alpha_rows
 from ithildinruntime.runtime.deployment import stage_table
 from ithildinruntime.runtime.loop import Item, Table, routes
@@ -67,7 +77,8 @@ from tests.support.journals import AT, BY, GLD, USO, fill
 from tests.support.recover_world import RecoverWorld, Waits
 from tests.support.replaying import Replaying
 from tests.support.replication import FIRST_DECISION
-from tests.support.sim_world import close_of
+from tests.support.send_world import SendWorld, strategy
+from tests.support.sim_world import FULL, after, close_of
 from tests.support.spreads import DAYS as SESSIONS
 from tests.support.spreads import made as series
 from tests.support.spreads import snapshot
@@ -81,8 +92,9 @@ from tests.test_alpha import (
     store,
     write_data,
 )
-from tests.test_outside_fill import _sold
+from tests.test_outside_fill import _sold, confirmed
 from tests.test_recover import DAYS, flat_prices
+from tests.test_replay import Changed, journaled
 
 D = Decimal
 HOUR = timedelta(hours=1)
@@ -220,6 +232,15 @@ class Takes:
     class NoneAtAll:
         def forecast(self): ...
 
+    class Wrapped:
+        """Its wrapper gives the holdings a default that the function it names does not show."""
+
+        def forecast(self, snapshot, holdings=None): ...
+
+        def _plain(self, snapshot): ...
+
+        functools.update_wrapper(forecast, _plain)
+
 
 @pytest.mark.parametrize("reads", [True, False])
 @pytest.mark.parametrize("kind", [k for k in vars(Takes).values() if isinstance(k, type)])
@@ -292,6 +313,42 @@ def test_3_a_working_order_is_there_with_its_unfilled_shares() -> None:
     assert [(o.instrument, o.qty) for o in working] == [(GLD, D(5))]
 
 
+def test_3_each_strategy_gets_its_own_fills_and_working_orders_alone() -> None:
+    """`two` buys GLD at 110 and sells it at 120 while `chan` holds 3 bought at 100.
+
+    That round trip leaves no shares, so counting it as `chan`'s changes only the price.
+    """
+    days = [FULL, *(after(FULL, n) for n in range(1, 4))]
+    closes = {GLD: {d: 100 + 10 * n for n, d in enumerate(days)}, USO: dict.fromkeys(days, 20)}
+    world = SendWorld(
+        closes,
+        strategies=(strategy(), strategy("two")),
+        others=(gates.constraints(strategy="two"),),
+    )
+    targets = [((3, 0), (0, 0)), ((3, 0), (3, -2)), ((3, 0), (0, -2)), ((1, 0), (1, -2))]
+    for day, wanted in zip(days, targets, strict=True):
+        # The last day's orders still work at a second decision before the same close.
+        at = close_of(day) - timedelta(minutes=40 if day == days[-1] else 0)
+        named = zip((gates.CHAN, "two"), wanted, strict=True)
+        world.ready(at, {name: {GLD: gld, USO: uso} for name, (gld, uso) in named})
+        sent = world.send_stage()
+        assert sent.halt is None, sent.halt.reason
+    world.prepare(close_of(days[-1]) - timedelta(minutes=20))
+    assert recovered(world, gates.CHAN, "two") == {
+        gates.CHAN: Holdings(
+            gates.CHAN,
+            {GLD: HeldLeg(D(3), D(100), close_of(days[0]))},
+            # Two of the three on their way out.
+            (WorkingOrder(GLD, D(-2)),),
+        ),
+        "two": Holdings(
+            "two",
+            {USO: HeldLeg(D(-2), D(20), close_of(days[1]))},
+            (WorkingOrder(GLD, D(1)),),
+        ),
+    }
+
+
 def test_3_a_flat_strategy_is_in_the_file_with_no_leg() -> None:
     world = RecoverWorld(flat_prices())
     world.prepare(close_of(DAYS[1]))
@@ -314,19 +371,22 @@ def test_3_with_no_strategy_asking_no_file_is_stored_and_no_other_byte_moves() -
     assert {name: data for name, data in asked.items() if name != "holdings.json"} == plain
 
 
-def test_3_shares_the_fills_do_not_give_halt_with_no_book_stored(monkeypatch) -> None:
+@pytest.mark.parametrize("found", [0, 3, 5])
+def test_3_shares_the_fills_do_not_give_halt_with_no_book_stored(monkeypatch, found) -> None:
     world = RecoverWorld(flat_prices())
     world.day(DAYS[1], [(10, GLD), (4, USO)])
     world.prepare(close_of(DAYS[2]))
     whole = held_legs
 
     def short(made: Iterable[Fill]) -> dict:
-        return whole([one for one in made if one.instrument != USO])
+        legs = whole(made)
+        uso = legs.pop(USO)
+        return legs | ({USO: replace(uso, qty=D(found))} if found else {})
 
     monkeypatch.setattr("ithildinruntime.execution.recover.held_legs", short)
     result = world.recover(world.stage(readers=[gates.CHAN]))
     assert result.halt is not None
-    assert "USO is 0 by its fills and 4 in the book" in result.halt.reason
+    assert f"USO is {found} by its fills and 4 in the book" in result.halt.reason
     assert "GLD is" not in result.halt.reason
     assert not {"book.json", "valuation.json", "holdings.json"} & set(world.stored())
     # The same journal recovers where no strategy asks.
@@ -339,6 +399,22 @@ def test_3_a_brokers_own_sale_is_the_strategys_that_its_confirmation_names() -> 
     held = recovered(world, gates.CHAN)[gates.CHAN]
     # 60 of the 100 bought at 50 went at 45, and the rest keep their price.
     assert held.legs == {USO: HeldLeg(D(40), D(50), close_of(DAYS[1]))}
+
+
+def test_3_a_sale_confirmed_after_a_newer_fill_counts_where_the_journal_moved_the_book() -> None:
+    """The broker's sale of 4 is dated between the two buys, and confirmed after both.
+
+    10 at 50 and 10 at 80 average 65, which the sale leaves. In the order of the broker's own
+    times it would be 6 at 50 and 10 at 80, which is 68.75 over the same 16 shares.
+    """
+    world = RecoverWorld(flat_prices() | {GLD: {d: 80 if d >= DAYS[2] else 50 for d in DAYS}})
+    world.day(DAYS[1], [(10, GLD)])
+    world.day(DAYS[2], [(10, GLD)])
+    world.day(DAYS[3], [])
+    world.prepare(close_of(DAYS[4]))
+    confirmed(world, -4, 45, GLD, close_of(DAYS[1]) + timedelta(hours=16))
+    held = recovered(world, gates.CHAN)[gates.CHAN]
+    assert held.legs == {GLD: HeldLeg(D(16), D(65), close_of(DAYS[1]))}
 
 
 def test_3_a_second_attempt_stores_the_same_bytes_and_takes_the_first_books_fills() -> None:
@@ -590,8 +666,8 @@ def _leg(trading: Replaying, at: datetime) -> HeldLeg | None:
     return read.by_strategy["chan_bollinger"].legs.get(GLD)
 
 
-def _matched(trading: Replaying, at: datetime) -> None:
-    (one,) = trading.compare(at).decisions
+def _matched(trading: Replaying, at: datetime, replayer: Changed | None = None) -> None:
+    (one,) = trading.compare(at, replayer).decisions
     assert one.end is Compared.MATCHED, one.why
 
 
@@ -603,12 +679,19 @@ def _planned(trading: Replaying, at: datetime) -> list[Decimal]:
 
 
 def test_5_a_forecast_follows_the_entry_price_and_a_replay_gives_the_same(trading) -> None:
-    held, directions = [], []
+    held, directions, replayed = [], [], []
+
+    def look(inputs: ReplayInputs, made: Replayed) -> None:
+        key = output_key(DEPLOYMENT, RUN, inputs.decision_at, RECOVER_STAGE, HOLDINGS_OUTPUT)
+        (read,) = decode_output(made.store.get(key), HoldingsRead).entries
+        replayed.append(read.by_strategy["chan_bollinger"].legs.get(GLD))
+
     for n in range(len(CLOSES)):
         at = trading.decide(n)
         held.append(_leg(trading, at))
         directions.append(_direction(trading, at))
-        _matched(trading, at)
+        _matched(trading, at, Changed(trading.replayer, look=look))
+    assert replayed == held
     # Bought at 100, held at 102, sold at 104, and bought again at 101.
     assert directions == [1, 1, 0, 1, 1]
     assert [leg is None for leg in held] == [True, False, False, True, False]
@@ -700,6 +783,25 @@ def test_6_the_comparison_is_told_which_model_stages_read_holdings(tmp_path, ask
         assert made.handlers[REPLAY_STAGE]._reads.holders == holders
 
 
+@pytest.mark.parametrize("held", [True, False])
+def test_6_a_hold_explains_an_asking_models_halt_on_shadow_alone(
+    trading: Replaying, held: bool
+) -> None:
+    """Shadow's model halted and the rest of its decision went on, as where a missing forecast
+    reads as no change."""
+    at = trading.decide(0)
+    key = result_key(DEPLOYMENT, RUN, at, "alpha/chan_bollinger")
+    stored = trading.made.storage.read_result(key, at)
+    halted = replace(stored, outputs=(), halt=HaltRecord("recover halted", None, (), (), ()))
+    (trading.store_root / key).write_bytes(encode(halted))
+    if held:
+        firing = f"execution-book_differs-{at:%Y%m%dT%H%M%SZ}-1"
+        journaled(trading, HoldEntry(firing, "the book differs"), at)
+    (one,) = trading.compare(at).decisions
+    assert one.end is (Compared.EXPLAINED if held else Compared.DIFFERS), one.why
+    assert "alpha/chan_bollinger stored a halt on shadow alone" in one.why
+
+
 PACKAGE = Path(decision_path.__file__).parents[1]
 TRADED = parse_strategy("chan_bollinger", (STRATEGIES / "chan_bollinger.toml").read_bytes())
 ASKS = replace(TRADED, reads_holdings=True)
@@ -719,6 +821,8 @@ def package(tmp_path: Path) -> Path:
         ("core/own_holdings.py", "paid / Fraction(left)", "was.average"),
         ("core/own_holdings.py", "entry_price: Price", "entry_price: Quantity"),
         ("core/exact.py", "round(value * 10**n)", "int(value * 10**n)"),
+        ("core/exact.py", "def _rounding(", "def _rounding(more=0, *, "),
+        ("core/exact.py", "def rounded(", "def rounded(more=0, *, "),
         (
             "core/records.py",
             "Price = Annotated[Decimal, Places(4)]",

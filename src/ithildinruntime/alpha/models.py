@@ -38,7 +38,8 @@ def build_model(strategy: StrategyConfig) -> AlphaModel | HoldingsModel:
     model = _built(strategy)
     wanted = 2 if strategy.reads_holdings else 1
     try:
-        takes = list(inspect.signature(model.forecast).parameters.values())
+        # What a wrapper itself takes, since a wrapped signature can hide an optional argument.
+        takes = list(inspect.signature(model.forecast, follow_wrapped=False).parameters.values())
     except (TypeError, ValueError):
         takes = []
     if len(takes) != wanted or any(one.kind not in _PLAIN or not _bare(one) for one in takes):

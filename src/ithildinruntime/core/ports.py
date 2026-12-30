@@ -213,7 +213,11 @@ class Broker(Protocol):
     def lookup(self, broker_order_id: str) -> Ack: ...
 
     def fills(self, since: datetime) -> FillsRead:
-        """Every fill whose `at` is at or after `since`, which recover's bound relies on."""
+        """Every fill whose `at` is at or after `since`, oldest first.
+
+        Recover's bound relies on the first, and the journal takes a read's fills in its
+        order. An entry price is worked out in that order.
+        """
         ...
 
     def positions(self) -> PositionsRead: ...
