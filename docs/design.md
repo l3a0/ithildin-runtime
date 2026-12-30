@@ -2324,16 +2324,6 @@ A bundle that passes can still put its text in a log. A later halt can quote a s
 
 **What a review of a bundle checks.** A bundle's settings and its reference rows set the strategy's size, its limits and which prices its decisions accept, and no merge here shows them. This doc proposes, for [#955](https://github.com/l3a0/ithildin-runtime/issues/955), that every one of them is reviewed as a change to a limit is, before the owner approves the bundle, and that the review also reads each model for the mistakes that the head of `core/model_code.py` lists as ones its check lets through, each of which can make a replay decide otherwise.
 
-#### How a bundle's registration is approved
-
-A sample judges a strategy only if its plan was fixed before it opened, and the owner's merge is what fixes one. For a strategy of this repository that merge is on this `main`. A bundle's files are merged in another repository, and no file here may name it. So the owner's laptop names it, in `~/.config/ithildin-runtime/approving.toml`, and `ithildin sample open` reads that repository's `main` with the owner's own GitHub login. With none named, the command refuses.
-
-**The whole bundle has to be approved, and not the registration alone.** The command builds the bundle that `main` makes and compares its hash with the one paper's pin names. Comparing the files one by one would miss the table, which says what each account runs and at which times, and those times are in no file of the strategy.
-
-**No line names that repository.** A person may paste what a command prints into a public issue, so a refusal says "the approving repository". It refuses a linked comment in any third repository, and says so without naming that one either.
-
-`runtime/ithildin/approving.py` reads the setting and builds the bundle. The price is that whoever can write that file on the laptop chooses whose merge counts. They hold the owner's AWS login already, which can write the pins themselves.
-
 **Which process runs a bundle's code.** Execution holds the broker key, so its process never runs a bundle's model. Every process holds the text, and `alpha/bundled.py` alone compiles it, when alpha's stage builds the model for a decision, or when [monitoring's replay](architecture/06-runtime.md#a-new-release-over-an-open-sample-on-paper) does. A model may import `core`, other model files of its bundle, and a short list of standard modules. It may not open a file, read a clock, draw a random number or change how the process rounds decimals, because a replay of its decision would then differ. `core/model_code.py` holds those rules. They catch a mistake and not an attack, so the owner's approval of the bundle is what guards the code. An error in loading a model halts the decision and names the model's file.
 
 **A drill strategy never runs on live.** `s00` is one, and so is `drill_rest`. `what_runs` checks its own answer, so the refusal holds wherever the table came from.
@@ -2344,6 +2334,16 @@ The price is in four parts.
 2. An error that only running a model finds halts at the decision and not at the start.
 3. A model that needs a standard module the list lacks waits for a release that adds it.
 4. The neutral ids and their rules are public, so a reader sees how many strategies the list allows, though not what any of them does.
+
+#### How a bundle's registration is approved
+
+A sample judges a strategy only if its plan was fixed before it opened, and the owner's merge is what fixes one. For a strategy of this repository that merge is on this `main`. A bundle's files are merged in another repository, and no file here may name it. So the owner's laptop names it, in `~/.config/ithildin-runtime/approving.toml`, and `ithildin sample open` reads that repository's `main` with the owner's own GitHub login. With none named, the command refuses.
+
+**The whole bundle has to be approved, and not the registration alone.** The command builds the bundle that `main` makes and compares its hash with the one paper's pin names. Comparing the files one by one would miss the table, which says what each account runs and at which times, and those times are in no file of the strategy.
+
+**No line names that repository.** A person may paste what a command prints into a public issue, so a refusal says "the approving repository". It refuses a linked comment in any third repository, and says so without naming that one either.
+
+`runtime/ithildin/approving.py` reads the setting and builds the bundle. The price is that whoever can write that file on the laptop chooses whose merge counts. They hold the owner's AWS login already, which can write the pins themselves.
 
 #### What a strategy file that does not load stops
 
