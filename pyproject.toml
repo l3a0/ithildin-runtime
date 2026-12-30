@@ -26,7 +26,7 @@ dependencies = [
     # one commit. It installs as `marketlake` and imports as `lake`. Raising
     # this commit is a pull request of its own, and the contract tests in
     # tests/test_lake_contract.py fail first on a name it changed.
-    "marketlake @ git+https://github.com/l3a0/marketlake@2d41793ab92028cf3b746a681394bb3df6db4ee0",
+    "marketlake @ git+https://github.com/l3a0/marketlake@6ee29a0e5a9c1315ce3febe85405f47ed1567935",
     # The library that reads and writes marketlake's files. This is the version
     # marketlake's uv.lock holds at the commit above, which its capture host
     # installs, and a row read before the seal equals the seal's only while the
@@ -58,8 +58,7 @@ dev = [
     # the `server` extra pulls in every service moto imitates.
     "moto[s3]>=5.2.5",
     # Makes the throwaway certificate tests/test_alpaca.py serves TLS with, so
-    # Alpaca's transport is tested over `https` as paper runs it. uv.lock
-    # already held it through authlib.
+    # Alpaca's transport is tested over `https` as paper runs it.
     "cryptography>=50.0.2",
     "flask>=3",
     "flask-cors>=5",

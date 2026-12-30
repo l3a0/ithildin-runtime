@@ -32,12 +32,11 @@ beyond these cases.
    by their docstrings, beside `captured_by`. l3a0/marketlake#1050 asks for
    `tagged_gaps` to be published, and for the rule that no row tagged
    `spot_close` is written before the equity close, which the read relies on
-   from marketlake's code, read at `8565362` with its writers unchanged since
-   the pin. A raise of the pin re-reads it, as
-   docs/architecture/07-deployment.md's `#### What says the marketlake pin is
-   due a raise` says, and `scripts/check_lake_pin.py` prints that step
-   wherever it says to raise the pin or to wait for a deploy. A writer change
-   deployed before a raise goes unseen until then.
+   from marketlake's code, read at `6ee29a0`, the pinned commit. A raise of
+   the pin re-reads it, as docs/architecture/07-deployment.md's `#### What says
+   the marketlake pin is due a raise` says, and `scripts/check_lake_pin.py`
+   prints that step wherever it says to raise the pin or to wait for a deploy.
+   A writer change deployed before a raise goes unseen until then.
 10. pyarrow's version. The check of the pin, `scripts/check_lake_pin.py`, is what
    compares it with the one marketlake's `uv.lock` holds at the pinned commit.
 """
@@ -590,8 +589,8 @@ def test_unsealed_the_pinned_reader_reads_up_to_version_2() -> None:
 
 
 def test_unsealed_the_installed_pyarrow_is_the_pinned_one() -> None:
-    """marketlake's uv.lock holds it at 2d41793, the pinned commit, and the two move together."""
-    assert pa.__version__ == "25.0.1"
+    """marketlake's uv.lock holds it at 6ee29a0, the pinned commit, and the two move together."""
+    assert pa.__version__ == "26.0.1"
 
 
 # The sealed day, which #132's read relies on through `load_quotes`, `SnapAbsent`
