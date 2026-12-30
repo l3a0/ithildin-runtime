@@ -832,6 +832,15 @@ def test_a_sample_that_ended_binds_only_a_choice_that_still_runs_its_strategy(
     assert run(store, "--image")[0] == ithildin.DONE
 
 
+def test_a_sample_that_ended_holds_no_decision_path(drill: bytes, tmp_path: Path) -> None:
+    """The choice runs its strategy and holds its registration, and the path it opened on moved."""
+    store = running(drill)
+    add(journal(store), SampleEndedEntry(sampled(store), "declared", "the owner's"), NOW)
+    drilled(tmp_path, **corrected(), **{"registrations/mine.toml": REGISTERED.decode()})
+    code, _, err = run(store, "--folder", str(tmp_path))
+    assert (code, err) == (ithildin.DONE, "")
+
+
 # The hard caps
 
 
