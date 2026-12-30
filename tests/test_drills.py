@@ -450,9 +450,10 @@ def test_each_field_the_runbook_reads_from_a_drill_record_is_one_the_record_hold
 
 @pytest.mark.parametrize("drill", sorted(DRILLS))
 def test_a_drill_records_a_push_exactly_where_its_row_raises_an_alarm(drill: str) -> None:
-    # The push topic's row has no alarm of its own, and its steps send three pushes.
-    row = DRILLS[drill]
-    assert row.push == (_tables()[(row.row, row.gate)] == "Alarm" or drill == "push-topic")
+    # The push topic's row has no alarm of its own, and its steps send three pushes. The strategy
+    # bundle's row has none either, and its steps expect the page of another row.
+    row, own_steps = DRILLS[drill], {"push-topic", "strategy-bundle"}
+    assert row.push == (_tables()[(row.row, row.gate)] == "Alarm" or drill in own_steps)
 
 
 def test_no_drill_the_tool_records_asks_for_an_email() -> None:
@@ -1329,7 +1330,7 @@ def test_the_lost_order_drills_steps_name_what_the_code_reads_raises_and_writes(
     from ithildinruntime.runtime.supervisor.hold import CAUSE
 
     section = RUNBOOK.read_text().split("#### Drill an order given up as lost on shadow\n", 1)[1]
-    section = section.split("\n### ", 1)[0]
+    section = section.split("\n#### ", 1)[0]
     decided = datetime(2026, 12, 29, 20, 20, tzinfo=UTC)
     decision = f"{decided:%Y%m%dT%H%M%SZ}"
     # Step 2's file is a blob shadow takes, and it loses one order's request.
