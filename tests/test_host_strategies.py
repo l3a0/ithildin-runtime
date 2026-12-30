@@ -344,6 +344,18 @@ def test_a_new_vm_with_no_strategies_pin_to_read_never_enters_service(
     assert PLANTED not in out
 
 
+def test_a_new_vm_whose_pin_names_a_bundle_nobody_stored_enters_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The launch reads the pin's form alone, which the strategy bundle's drill rests on."""
+    machine_files(tmp_path, monkeypatch)
+    fake = Fake()
+    store(fake, PIN, {"strategies": "0" * 64})
+    assert hook(fake) == 0
+    asked = [one.data for one in fake.asked if one.full_url.startswith("https://autoscaling.")]
+    assert asked and not any(b"ABANDON" in data for data in asked)
+
+
 def test_a_reboot_with_no_strategies_pin_passes_the_hook_and_leaves_the_page_to_the_units(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
