@@ -12,7 +12,7 @@ from __future__ import annotations
 import copy
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -85,6 +85,7 @@ from ithildinruntime.core import (
     retiring_text,
     sample_ended_key,
     sample_opened_key,
+    samples_prefix,
     session_replayed_key,
     sha256_of,
     strategy_halt_key,
@@ -169,6 +170,14 @@ class _Refusing(Memory):
     """A store that refuses to create the next key holding `refused`, as a kill there would."""
 
     refused: str | None = None
+    # A prefix whose next list is dropped once, as S3 closing a connection does.
+    dropped: str | None = None
+
+    def list(self, prefix: str, after: str | None) -> Sequence[str]:
+        if self.dropped == prefix:
+            self.dropped = None
+            raise StoreUnavailable(prefix, "no answer: ConnectionClosedError")
+        return super().list(prefix, after)
 
     def create(self, key: str, data: bytes, sha256: str) -> str:
         if self.refused is not None and self.refused in key:
@@ -2110,6 +2119,14 @@ def test_a_lost_opening_record_pages_once_a_run(tmp_path: Path) -> None:
     assert NAME in page
     made.start(DAYS[1])
     assert len(made.paged(SAMPLE_RECORDS)) == 2
+
+
+def test_one_dropped_list_of_the_records_pages_nothing(sample: Sample, capsys) -> None:
+    """The comparison runs once a run, so a refusal it did not try again would stand."""
+    sample.store.dropped = samples_prefix(ACCOUNT)
+    sample.start(DAYS[0]).run()
+    assert sample.store.dropped is None and sample.paged(SAMPLE_RECORDS) == []
+    assert "ithildin-supervisor: S3 did not answer a read of" in capsys.readouterr().err
 
 
 def test_an_opening_record_with_no_entry_pages_where_no_sample_was_ever_journaled(

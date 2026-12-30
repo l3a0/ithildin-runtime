@@ -15,11 +15,17 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from ithildinruntime.adapters import SystemTimer
+from ithildinruntime.adapters.alerts import RecordedAlerts
 from ithildinruntime.core import (
     AT_ONCE,
     BlobMissing,
+    BlobStore,
     Halt,
     JournalEntry,
+    Patient,
+    Retry,
+    Storage,
     StoreUnavailable,
     encode,
     journal_entry_key,
@@ -81,6 +87,60 @@ def test_a_cold_read_has_sixteen_reads_under_way_at_once_and_never_more(store: M
     assert Journal(met, ACCOUNT).view().through.seq == LONG
     assert met.meeting.most == AT_ONCE
     assert met.meeting.met == 4
+
+
+class _Dropped(Failing):
+    """A store that drops the first read of each key, as S3 closing its connections does."""
+
+    def get(self, key: str) -> bytes:
+        with self._lock:
+            self.asked.append(key)
+            first = self.asked.count(key) == 1
+        if first:
+            raise StoreUnavailable(key, "no answer: ConnectionClosedError")
+        return self._store.get(key)
+
+
+def _patient(store: BlobStore) -> Patient:
+    return Storage(
+        store,
+        timer=SystemTimer(),
+        pause=lambda seconds: None,
+        retry=Retry(timedelta(seconds=20), 0.5, 4.0),
+        alerts=RecordedAlerts(),
+        owner_step="nothing to do: a test",
+    ).patient()
+
+
+def test_a_cold_read_whose_every_first_try_is_dropped_still_reads_each_entry(
+    store: Memory,
+) -> None:
+    """#984: the read S3 dropped was one of sixteen under way, on a VM's first read."""
+    dropped = _Dropped(store, {})
+    assert Journal(_patient(dropped), ACCOUNT).view().through.seq == LONG
+    assert sorted(dropped.asked) == sorted(2 * [key(n) for n in range(1, LONG + 1)])
+
+
+class _DropsThenMeets(MeetingStore):
+    """Drops each of `meet`'s keys once, and meets on its second read."""
+
+    def __init__(self, store: BlobStore, meeting: Meeting, meet: frozenset[str]) -> None:
+        super().__init__(store, meeting, meet)
+        self._due = set(meet)
+
+    def get(self, key: str) -> bytes:
+        if key in self._due:
+            self._due.discard(key)
+            raise StoreUnavailable(key, "dropped")
+        return super().get(key)
+
+
+def test_a_cold_read_that_tries_again_keeps_sixteen_reads_under_way(store: Memory) -> None:
+    """The sixteen meet on their second tries, so no second try waits for another."""
+    meet = frozenset(key(n) for n in range(2, 2 + 4 * AT_ONCE))
+    met = _DropsThenMeets(store, Meeting(AT_ONCE), meet)
+    assert Journal(_patient(met), ACCOUNT).view().through.seq == LONG
+    assert (met.meeting.most, met.meeting.met) == (AT_ONCE, 4)
 
 
 def test_a_cold_read_gives_the_view_and_the_chain_of_one_entry_at_a_time(store: Memory) -> None:
