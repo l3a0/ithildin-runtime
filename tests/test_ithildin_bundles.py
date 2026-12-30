@@ -1361,15 +1361,12 @@ def test_paper_takes_a_bundle_shadow_ran_well(drill: bytes) -> None:
     assert "passed over" not in out
 
 
-@pytest.mark.parametrize("how", [{"lost_run": True}, {"halted_run": True}])
-def test_a_session_of_shadows_that_never_finished_is_printed_and_passed_over(
-    drill: bytes, how: dict
-) -> None:
+def test_a_session_of_no_decision_says_nothing_of_a_bundle(drill: bytes) -> None:
+    """A market holiday's session holds none, and never stands between paper and a good one."""
     sha = sha256_of(drill)
-    shadow = shadowed(drill, how, {})
+    shadow = shadowed(drill, {"no_decisions": True}, {})
     code, out, _ = run(papers(drill), "--bundle", sha, environment="paper", shadow=shadow)
     assert code == ithildin.DONE and "well in its session of 2026-12-24" in out
-    assert "passed over a session of shadow's. 2026-12-28: it never finished" in out
 
 
 @pytest.mark.parametrize(
@@ -1379,10 +1376,13 @@ def test_a_session_of_shadows_that_never_finished_is_printed_and_passed_over(
         {"end": Compared.UNCOMPARED},
         {"no_replay": True},
         {"halted": True},
+        {"lost_run": True},
+        {"halted_run": True},
+        {"lost_run": True, "end": Compared.DIFFERS},
     ],
 )
 def test_an_older_good_session_never_hides_a_newer_bad_one(drill: bytes, how: dict) -> None:
-    said = "shadow's newest finished session on this one did not. 2026-12-28: "
+    said = "shadow's newest session on this one does not show that. 2026-12-28: "
     shadow = shadowed(drill, how, {})
     sha = sha256_of(drill)
     refused(papers(drill), said, "--bundle", sha, environment="paper", shadow=shadow, typed=never)
@@ -1407,15 +1407,15 @@ def test_paper_looks_back_60_sessions_of_shadows(drill: bytes) -> None:
         write_session(shadow, day.isoformat(), at, bundle=sha, sent=True)  # type: ignore[arg-type]
         code, _, err = run(papers(drill), "--bundle", sha, environment="paper", shadow=shadow)
         assert (code == ithildin.DONE) == taken
-        assert taken or "none of shadow's last 60 sessions ran this one" in err
+        assert taken or "none of shadow's last 60 sessions ran a decision on this one" in err
 
 
 @pytest.mark.parametrize(
     ("how", "said"),
     [
-        ({"lost_run": True}, "2026-12-28: it never finished"),
-        ({"halted_run": True}, "2026-12-28: it never finished"),
-        ({"no_decisions": True}, "2026-12-28: it held no decision"),
+        ({"lost_run": True}, "2026-12-28: it has not finished"),
+        ({"halted_run": True}, "2026-12-28: it has not finished"),
+        ({"no_decisions": True}, "none of shadow's last 60 sessions ran a decision on this one"),
         ({"sent": None}, "2026-12-28: no decision of it ran with no stage halted"),
         ({"sent": False}, "2026-12-28: no decision of it ran with no stage halted"),
         ({"halted": True}, "2026-12-28: no decision of it ran with no stage halted"),
@@ -1425,9 +1425,15 @@ def test_paper_looks_back_60_sessions_of_shadows(drill: bytes) -> None:
         ({"end": Compared.DIFFERS}, "does not match on every decision"),
         ({"end": Compared.UNCOMPARED}, "does not match on every decision"),
         # The image's strategies, or another bundle, say nothing of this one.
-        ({"bundle": None}, "none of shadow's last 60 sessions ran this one. Give it to shadow"),
-        ({"bundle": "e" * 64}, "none of shadow's last 60 sessions ran this one. Give it to"),
-        ({"no_plan": True}, "none of shadow's last 60 sessions ran this one"),
+        (
+            {"bundle": None},
+            "none of shadow's last 60 sessions ran a decision on this one. Give it to shadow",
+        ),
+        (
+            {"bundle": "e" * 64},
+            "none of shadow's last 60 sessions ran a decision on this one. Give it to",
+        ),
+        ({"no_plan": True}, "none of shadow's last 60 sessions ran a decision on this one"),
     ],
 )
 def test_paper_refuses_a_bundle_shadow_has_not_run_well(drill: bytes, how: dict, said: str) -> None:
@@ -1442,15 +1448,21 @@ def test_paper_refuses_a_bundle_shadow_has_not_run_well(drill: bytes, how: dict,
     )
 
 
-def test_a_plan_of_shadows_this_checkout_cannot_read_is_said_and_passed_over(drill: bytes) -> None:
-    shadow, sha = shadowed(drill, {}, {}), sha256_of(drill)
-    put(shadow, plan_key("shadow", RAN.date().isoformat()), b"{}")
+def test_a_plan_of_shadows_this_checkout_cannot_read_refuses_what_it_may_hide(
+    drill: bytes,
+) -> None:
+    sha, said = sha256_of(drill), "does not read shadow's plan of 2026-12-28, which may name this"
+    for sessions in (({}, {}), ({},)):
+        shadow = shadowed(drill, *sessions)
+        put(shadow, plan_key("shadow", RAN.date().isoformat()), b"{}")
+        refused(
+            papers(drill), said, "--bundle", sha, environment="paper", shadow=shadow, typed=never
+        )
+    # One older than the session that decides hides nothing.
+    shadow = shadowed(drill, {}, {})
+    put(shadow, plan_key("shadow", "2026-12-24"), b"{}")
     code, out, _ = run(papers(drill), "--bundle", sha, environment="paper", shadow=shadow)
-    assert code == ithildin.DONE and "well in its session of 2026-12-24" in out
-    alone = shadowed(drill, {})
-    put(alone, plan_key("shadow", RAN.date().isoformat()), b"{}")
-    said = "2026-12-28: its plan is one this checkout does not read"
-    refused(papers(drill), said, "--bundle", sha, environment="paper", shadow=alone, typed=never)
+    assert code == ithildin.DONE and "well in its session of 2026-12-28" in out
 
 
 def test_a_store_of_shadows_that_does_not_answer_moves_nothing(drill: bytes) -> None:

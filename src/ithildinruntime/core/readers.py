@@ -27,8 +27,8 @@ Four more limits on that second question are not kinds.
   because an earlier release runs the image's strategies whatever the pin says.
   Nor does one whose pin has ever named a bundle, because an earlier release
   cannot read the stored plan of a session that ran one. It would halt on it as
-  it starts after a run that ended badly, in the next daily report, and in the
-  check of an open sample.
+  it starts after a run that ended badly with no decision journaled, in the next
+  daily report, and in the check of an open sample.
 - `EARLIEST` is option 2's first release, the first whose image carries the
   host's files. No environment goes back past it. Every other stored format
   that moved after the first recorded digest moved before it, apart from the

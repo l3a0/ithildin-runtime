@@ -115,7 +115,7 @@ from ithildinruntime.runtime.supervisor import (
     SWITCHES_EVERY,
     Supervisor,
 )
-from ithildinruntime.runtime.supervisor.alarms import RESTART_SWITCH
+from ithildinruntime.runtime.supervisor.alarms import RESTART_SWITCH, run_again_for_the_plans
 from ithildinruntime.runtime.supervisor.deadline import (
     CANCEL_LIMIT,
     DAY_ORDER_WINDOW,
@@ -1064,7 +1064,7 @@ def test_a_run_on_other_strategies_ends_the_start_and_starts_no_worker(
         said = RELEASE if name is None else f"{RELEASE} with bundle {name[:12]}"
         assert f"on release {said}," in outcome.line or f"on {said}, writes none" in outcome.line
     (alarm,) = [a for a in world.alarms() if "could not store the plan" in a]
-    assert "ithildin-stop.service` on the VM and then" in alarm and "takes the plan's" in alarm
+    assert "ithildin-stop.service` on the VM and then" in alarm and "each unit the plan's" in alarm
     assert world.blob(key) == first and not released.exists()
 
 
@@ -5036,3 +5036,11 @@ def test_a_format_one_beat_still_reads_with_no_positions() -> None:
     old = b'{"at":"2026-12-16T15:00:00.000000Z","format":1,"writer":"supervisor@boot-a"}'
     beat = read_heartbeat(old)
     assert (beat.format, beat.writer, beat.restarts) == (1, "supervisor@boot-a", None)
+
+
+@pytest.mark.parametrize("mode", [Mode.SHADOW, Mode.PAPER])
+def test_the_step_for_a_plan_of_other_strategies_looks_at_the_broker_first(mode: Mode) -> None:
+    """The stop in it ends execution, and with it every cancel the platform could send."""
+    step = run_again_for_the_plans(mode)
+    look, stop = step.find("cancel each order still open"), step.find("ithildin-stop.service")
+    assert stop > 0 and (look == -1 if mode is Mode.SHADOW else 0 < look < stop)

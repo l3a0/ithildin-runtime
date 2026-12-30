@@ -11,7 +11,7 @@ unrecorded, are two kinds, so a pager never holds the outcome as a repeat.
 
 from __future__ import annotations
 
-from ithildinruntime.core import EXPLAIN, STATUS, Alarm, Clears, Kind, pull_step
+from ithildinruntime.core import EXPLAIN, STATUS, Alarm, Clears, Kind, Mode, pull_step
 from ithildinruntime.core.broker_step import (
     BUT_A_CLOSES,
     CANCEL_NOW,
@@ -138,6 +138,22 @@ RUN_AGAIN = (
     "run `sudo systemctl start ithildin-stop.service` on the VM and then `sudo systemctl start "
     "ithildin-start.service`"
 )
+
+
+def run_again_for_the_plans(mode: Mode | str | None) -> str:
+    """The step where the day's plan names other strategies than a machine holds.
+
+    The stop ends execution too, so the look at the broker comes before it.
+    """
+    look = "cancel each order still open in the account on the broker's own site"
+    return (
+        f"first {look}, because nothing serves a cancel or the kill switch from the next step "
+        f"until execution runs again. Then {RUN_AGAIN}, which gives each unit the plan's"
+        if mode != Mode.SHADOW
+        else f"{RUN_AGAIN}, which gives each unit the plan's"
+    )
+
+
 PLAN_UNSTORED = Kind("supervisor.plan-unstored", _SUPERVISOR, "A plan that could not be stored")
 RELEASE_UNWRITTEN = Kind(
     "supervisor.release-unwritten", _SUPERVISOR, "A release file that could not be written"

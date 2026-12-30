@@ -32,10 +32,10 @@ bundle just built, to one already stored, or to the image's strategies. docs/des
    leaves a pin that names what it named before or a stored bundle, and a second run finishes it.
    A stored bundle is never written over. The pin is written on the tag it was read with, or
    created where none was stored.
-6. **Paper takes only a bundle shadow has run well.** The newest session shadow finished on the
-   bundle decides. A decision of it ran with no stage halted, and its comparison with a replay
-   matched every decision, by the test the promotion job gives an image's. A session on the bundle
-   that never finished is printed and passed over, since its halt or its silence pages by itself.
+6. **Paper takes only a bundle shadow has run well.** The newest session on the bundle that held a
+   decision decides. It finished, a decision of it ran with
+   no stage halted, and its comparison with a replay matched every decision, by the test the
+   promotion job gives an image's. A newer plan of shadow's this checkout cannot read refuses too.
    Which release shadow ran the bundle on is printed too, since paper's may be another. Shadow's
    bucket is read through a login that can only read. Shadow is where a bundle first runs, so it
    is asked nothing.
@@ -677,14 +677,16 @@ def _planned(tools: Tools, place: Account, day: date) -> bool:
 def _shadow_ran(shadow: Tools, sha256: str, digest: str, say: Callable[[str], None]) -> None:
     """Say which session of shadow's ran the bundle well, or refuse and say what it lacked.
 
-    The newest one that finished decides, so a fault a later release mended holds no bundle, and
-    a good session never hides a newer one whose comparison differed. `digest` is the release
-    paper's pin names.
+    The newest one on it that held a decision decides alone, so a fault a later release mended
+    holds no bundle, and a good session never hides a newer one that differed, never finished or
+    cannot be read. A session of no decision, such as a market holiday's, says nothing of a
+    bundle. `digest` is the release paper's pin names.
     """
     (place,) = (a for a in ACCOUNTS.values() if a.environment == "shadow")
     table, now = load_sessions(), shadow.now()
     closed = [day for day, session in table.sessions.items() if session.close <= now]
-    passed_over = []
+    bad = "paper takes only a bundle shadow has run well, and"
+    unread = ""
 
     def read(key: str, what: str) -> bytes | None:
         try:
@@ -700,16 +702,15 @@ def _shadow_ran(shadow: Tools, sha256: str, digest: str, say: Callable[[str], No
         try:
             plan = None if data is None else read_plan(data)
         except CodecError:
-            passed_over.append(f"{run}: its plan is one this checkout does not read")
+            unread = unread or (
+                f"this checkout does not read shadow's plan of {run}, which may name this one. "
+                "Run this from a checkout of the release shadow runs"
+            )
             continue
-        if plan is None or plan.bundle != sha256:
+        if plan is None or plan.bundle != sha256 or not plan.decisions:
             continue
-        if read(run_stop_key(place.deployment, run), f"shadow's stop of {run}") is None:
-            passed_over.append(f"{run}: it never finished")
-            continue
-        if not plan.decisions:
-            passed_over.append(f"{run}: it held no decision")
-            continue
+        if unread:
+            raise Refused(f"{bad} {unread}")
         try:
             why = _lacks(shadow, place, plan, read)
         except CodecError:
@@ -718,11 +719,8 @@ def _shadow_ran(shadow: Tools, sha256: str, digest: str, say: Callable[[str], No
             why = "it stored no comparison with a replay"
         if why is not None:
             raise Refused(
-                "paper takes only a bundle shadow has run well, and shadow's newest finished "
-                f"session on this one did not. {run}: {why}"
+                f"{bad} shadow's newest session on this one does not show that. {run}: {why}"
             )
-        for one in passed_over[:_SHOWN]:
-            say(f"passed over a session of shadow's. {one}")
         say(f"shadow ran {_said_of(sha256)} well in its session of {run}")
         if plan.release != digest:
             say(
@@ -730,22 +728,21 @@ def _shadow_ran(shadow: Tools, sha256: str, digest: str, say: Callable[[str], No
                 "has not shown the two together"
             )
         return
-    raise Refused(
-        "paper takes only a bundle shadow has run well, and "
-        + (
-            f"none of shadow's sessions on this one finished. {'. '.join(passed_over[:_SHOWN])}"
-            if passed_over
-            else f"none of shadow's last {_LOOK_BACK} sessions ran this one. Give it to shadow "
-            "first"
-        )
-    )
+    none = f"none of shadow's last {_LOOK_BACK} sessions ran a decision on this one"
+    raise Refused(f"{bad} {unread or f'{none}. Give it to shadow first'}")
 
 
 def _lacks(
     shadow: Tools, place: Account, plan: Plan, read: Callable[[str, str], bytes | None]
 ) -> str | None:
-    """What a finished session lacks to say its bundle ran well, or `None` where nothing."""
+    """What a session lacks to say its bundle ran well, or `None` where it lacks nothing."""
     run = plan.run
+    if read(run_stop_key(place.deployment, run), f"shadow's stop of {run}") is None:
+        # Shadow stores a session's stop about half an hour after its close.
+        return (
+            "it has not finished. Where it ran today, try again once `ithildin status` shows its "
+            "stop. Otherwise shadow has to run this one again"
+        )
     prefix = f"runs/{place.deployment}/{run}/"
     try:
         named = [(key, read_result_key(key)) for key in shadow.store.list(prefix, None)]

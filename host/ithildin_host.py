@@ -374,7 +374,6 @@ RUN_ENTRY = frozenset(
 # The pin step, which the morning start runs before the run's target, on AWS and as CI's
 # stand-in, which installs the release's layer.
 PIN_UNIT = "ithildin-pin.service"
-SUPERVISOR_UNIT = "ithildin-supervisor.service"
 HOOK_UNIT = "ithildin-hook.service"
 STOP_UNIT = "ithildin-stop.service"
 # A unit its own timer starts again, whose failure repeats each run while its cause lasts.
@@ -519,6 +518,11 @@ LAYER_REFUSED = "release layer refused: "
 LAUNCH_GIVEN_UP = "the launch hook was abandoned"
 
 
+def abandoned(unit: str, said: str) -> bool:
+    """Whether the launch hook's step gave the launch up, so its VM never enters service."""
+    return unit == HOOK_UNIT and said.endswith(LAUNCH_GIVEN_UP)
+
+
 def pin_step(unit: str, said: str, caps: Mapping[str, object] | None) -> str:
     """The broker step every page of the pin step's unit adds, or "" for another unit.
 
@@ -533,7 +537,7 @@ def pin_step(unit: str, said: str, caps: Mapping[str, object] | None) -> str:
     stands on every page, one of a pin step a person restarted beside a running instance
     included, because it asks only for cancels and a pull that stands.
     """
-    gave_up = unit == HOOK_UNIT and said.endswith(LAUNCH_GIVEN_UP)
+    gave_up = abandoned(unit, said)
     if unit != PIN_UNIT and not gave_up:
         return ""
     console = caps.get("console") if caps is not None else None
@@ -606,14 +610,8 @@ def alarm_text(
         )
     why = f" It said: {said}" if said else ""
     again = f"run `systemctl reset-failed {unit}` and start it again."
-    if unit in RUN_ENTRY and (
-        unit == PIN_UNIT
-        or happened == "unstarted"
-        or (unit == SUPERVISOR_UNIT and happened == "down" and status == NO_PLAN)
-    ):
-        # The run's units require the pin check, and starting it alone starts none of them. A
-        # supervisor that found no plan or strategies to run reads the same answer again if it
-        # alone starts.
+    if unit in RUN_ENTRY and (unit == PIN_UNIT or happened == "unstarted"):
+        # The run's units require the pin check, and starting it alone starts none of them.
         again = (
             "run `systemctl start ithildin-stop.service`, then `systemctl start "
             "ithildin-start.service`, which checks the pin again and starts the run."
@@ -622,6 +620,17 @@ def alarm_text(
         again = f"run `systemctl start {unit}`."
     elif happened in ("timer unstarted", "night unstarted"):
         again = "let its timer run it again."
+    elif status == NO_PLAN and happened in ("down", "restarts"):
+        # Its causes ask for different steps, and only the process knows which it met.
+        again = (
+            "take the step the unit's own `ALARM` line in that journal names, since a start of "
+            "this unit alone may read the same answer again."
+        )
+    elif abandoned(unit, said):
+        again = (
+            "start nothing on this VM, which its group ends. The group's next VM runs the same "
+            "checks again."
+        )
     elif unit == "ithildin-clock.service":
         # The launch hook requires the clock step, and starting the step alone starts no hook.
         again = (
@@ -713,7 +722,9 @@ def provision_said(unit: str, runner: Run = run) -> str:
         return "no line of its own was found for its last run"
     if unit in NIGHT and mine[-1].startswith(PROVISION_SAYS + REPLAY_PICKED):
         return ""
-    return mine[-1].removeprefix(PROVISION_SAYS)[:300]
+    last = mine[-1].removeprefix(PROVISION_SAYS)
+    # A long line keeps its end, which says what the step did about the cause.
+    return last if len(last) <= 300 else f"{last[:250]} ... {last[-45:]}"
 
 
 def host_settings(path: Path = HOST_SETTINGS) -> tuple[str, str]:

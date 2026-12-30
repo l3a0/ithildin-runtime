@@ -592,7 +592,10 @@ def test_a_plan_of_another_mode_halts_the_worker(tmp_path: Path) -> None:
     (alarm,) = worker.alerts.reasons  # type: ignore[attr-defined]
     assert "a plan for paper, and this worker runs shadow, so it runs nothing" in alarm
     assert f"Correct the plan or {entry._ITS_SETTINGS}, then start the unit again" in alarm
-    assert "Where the plan names other strategies than this machine holds, run `sudo " in alarm
+    # Shadow has no broker's site to look at first.
+    assert (
+        "than this machine holds, do this instead: run `sudo systemctl start ithildin-stop" in alarm
+    )
 
 
 def test_a_worker_that_holds_other_strategies_than_its_plan_runs_nothing(tmp_path: Path) -> None:

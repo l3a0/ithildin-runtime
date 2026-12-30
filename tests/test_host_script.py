@@ -1376,21 +1376,15 @@ def test_a_failed_pin_check_pages_its_own_reason_and_the_remedy_that_starts_the_
     assert "reset-failed ithildin-pin.service" not in body
 
 
-@pytest.mark.parametrize(
-    ("unit", "status", "whole"),
-    [
-        ("ithildin-supervisor.service", host.NO_PLAN, True),
-        ("ithildin-supervisor.service", "1", False),
-        ("ithildin-data@1.service", host.NO_PLAN, False),
-    ],
-)
-def test_a_supervisor_with_nothing_to_run_pages_the_steps_that_read_the_pin_again(
-    unit: str, status: str, whole: bool
-) -> None:
-    state = {"ActiveState": "failed", "Result": "exit-code", "ExecMainStatus": status}
-    _, body = host.alarm_text(unit, "shadow", state)
-    assert ("`systemctl start ithildin-stop.service`, then" in body) == whole
-    assert (f"reset-failed {unit}" in body) != whole
+@pytest.mark.parametrize("unit", ["ithildin-supervisor.service", "ithildin-data@1.service"])
+def test_a_unit_that_ended_with_6_sends_a_person_to_its_own_alarm(unit: str) -> None:
+    """Its causes ask for different steps, and a stop of the run ends execution's cancels."""
+    for status, sent in ((host.NO_PLAN, True), ("1", False)):
+        state = {"ActiveState": "failed", "Result": "exit-code", "ExecMainStatus": status}
+        _, body = host.alarm_text(unit, "shadow", state)
+        assert ("take the step the unit's own `ALARM` line in that journal names" in body) == sent
+        assert (f"reset-failed {unit}" in body) != sent
+        assert "ithildin-stop.service" not in body
 
 
 def test_a_launch_given_up_pages_the_step_at_the_broker(tmp_path: Path) -> None:
@@ -1399,11 +1393,20 @@ def test_a_launch_given_up_pages_the_step_at_the_broker(tmp_path: Path) -> None:
     hook = "ithildin-hook.service"
     (body,) = provisioning_page(tmp_path, hook, {"run2": f"ithildin-provision: {said}\n"})
     assert "Where that VM is gone, nothing serves either until a new VM enters service. " in body
+    assert "start nothing on this VM" in body and "reset-failed" not in body
     assert body.rstrip().endswith(f"{host.CONSOLE}.")
     (tmp_path / "w").mkdir()
     another = {"run2": "ithildin-provision: chrony is not synchronised\n"}
     (body,) = provisioning_page(tmp_path / "w", hook, another)
     assert "never enters service" not in body and host.CONSOLE not in body
+
+
+def test_a_long_refusal_of_a_launch_keeps_the_step_at_the_broker(tmp_path: Path) -> None:
+    said = f"{'the layer is refused ' * 30}so {host.LAUNCH_GIVEN_UP}"
+    runs = {"run2": f"ithildin-provision: {said}\n"}
+    (body,) = provisioning_page(tmp_path, "ithildin-hook.service", runs)
+    assert said[:250] in body and said not in body
+    assert body.rstrip().endswith(f"{host.CONSOLE}.")
 
 
 def test_a_failed_clock_step_pages_the_remedy_that_runs_it_before_the_hook(
