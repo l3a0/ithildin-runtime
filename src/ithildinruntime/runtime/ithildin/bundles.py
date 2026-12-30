@@ -26,8 +26,8 @@ bundle just built, to one already stored, or to the image's strategies. docs/des
    position the check looks for, and the dead-man check would watch times the session does not
    keep. The hours are read once more just before the pin is written, so that write has the
    quarter of an hour to land in before a run reads the pin. A corrected model for the same ones
-   is not refused, and neither is a repair, before a plan is stored, of a pin whose choice nothing
-   can read, since a run almost always halts on that.
+   is not refused, unless a sample is open on the old one. Neither is a repair, before a plan is
+   stored, of a pin whose choice nothing can read, since a run almost always halts on that.
 5. **It writes in one order: the change record, the bundle, the pin.** A run that stopped part way
    leaves a pin that names what it named before or a stored bundle, and a second run finishes it.
    A stored bundle is never written over. The pin is written on the tag it was read with, or

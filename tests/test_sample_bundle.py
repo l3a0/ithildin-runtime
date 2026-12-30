@@ -11,6 +11,7 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -38,7 +39,7 @@ from ithildinruntime.runtime import ithildin
 from ithildinruntime.runtime.ithildin import samples
 from ithildinruntime.runtime.ithildin.approving import Approving, approving
 from ithildinruntime.runtime.ithildin.clears import Tools
-from ithildinruntime.runtime.ithildin.release_check import Refused, Unreachable
+from ithildinruntime.runtime.ithildin.release_check import GhCli, Refused, Unreachable
 from tests.support.bundles import files_of, folder_of, read
 from tests.support.journals import BY, CHAN, Memory, add
 from tests.test_registration import COMMENT, COMPLETE, toml
@@ -142,9 +143,10 @@ def pair(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pair:  
     monkeypatch.setattr(
         samples, "OPENING_ALARMS", tuple(replace(one, waits_on=None) for one in OPENING_ALARMS)
     )
-    for name in ("copies", "kept"):
+    for name in ("copies", KEPT.replace("/", "-")):
         (tmp_path / name).mkdir()
-    kept = Kept(tmp_path / "kept")
+    # GitHub names an archive's top folder after the owner and the repository.
+    kept = Kept(tmp_path / KEPT.replace("/", "-"))
     world = World(tmp_path / "copies", Hub(base))
     world.approver = lambda: Approving(KEPT, FOLDER, kept)
     made = Pair(world, kept, files_of(CHAN))
@@ -192,6 +194,48 @@ def test_a_gap_accepted_in_neither_repository_refuses_and_names_none(pair: Pair)
     assert code == ithildin.REFUSED and OPENED_KEY not in pair.world.paper.blobs
     (line,) = refusals(out)
     assert "is in neither this repository nor the approving one" in line
+    assert sum("a comment in the approving repository" in one for one in out.splitlines()) == (
+        len({*PAPER_GAPS}) - 1
+    )
+
+
+def _another_path(pair: Pair) -> dict[str, str]:
+    return {FILE: toml(document("a" * 64)).decode()}
+
+
+def _not_on_paper(pair: Pair) -> dict[str, str]:
+    """Paper's account runs another strategy of the bundle's, and live's runs the sampled one."""
+    drill = files_of("drill_rest")
+    table = pair.files["table.toml"].replace(f"[accounts.{PAPER}]", "[accounts.live1]")
+    table += f"\n[accounts.{PAPER}]\ns00 = ['close-20']\n"
+    table += '[models.every_other]\nfile = "models/alternate.py"\nclass = "Alternate"\n'
+    more = {path: drill[path] for path in ("strategies/s00.toml", "models/alternate.py")}
+    return {**more, "table.toml": table}
+
+
+def _already_ended(pair: Pair) -> dict[str, str]:
+    end = {
+        "format": 1, "registration": sha256_of(pair.files[FILE].encode()), "cause": "owner_ended",
+        "reason": "its model changes", "declared_on": date(2026, 12, 28),
+    }  # fmt: skip
+    return {f"registrations/{NAME}.end.toml": toml(end).decode()}
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        (_another_path, "has the decision path"),
+        (_not_on_paper, f"in paper's bundle, and not {BANDS}"),
+        (_already_ended, "declares the end of"),
+    ],
+)
+def test_an_approved_bundle_that_does_not_run_the_registered_sample_opens_nothing(
+    change: Callable[[Pair], dict[str, str]], said: str, pair: Pair
+) -> None:
+    pair.pin(pair.merge(**change(pair)))
+    code, out, _ = pair.open()
+    assert code == ithildin.REFUSED and OPENED_KEY not in pair.world.paper.blobs
+    assert any(said in line for line in refusals(out))
 
 
 def _unmerged(pair: Pair) -> None:
@@ -405,6 +449,37 @@ def test_an_opening_neither_main_registers_is_not_withdrawn(pair: Pair) -> None:
     assert f"the approving repository's main gives no registration {NAME}" in err
 
 
+def test_an_opening_whose_file_changed_on_the_approving_main_is_not_withdrawn(pair: Pair) -> None:
+    begun(pair)
+    pair.world.now = LATE
+    pair.merge(**{FILE: pair.files[FILE] + "# a word more\n"})
+    code, _, err = pair.withdraw()
+    assert code == ithildin.REFUSED and ENDED_KEY not in pair.world.paper.blobs
+    assert "names another file than" in err
+
+
+def test_an_approving_repository_that_gives_no_answer_is_told_apart_from_a_refusal(
+    pair: Pair,
+) -> None:
+    class Silent(Kept):
+        def tree(self, ref: str, into: Path) -> Path:
+            raise Unreachable("GitHub gave no archive of the repository")
+
+    begun(pair)
+    pair.world.now = LATE
+    pair.world.approver = lambda: Approving(KEPT, FOLDER, Silent(pair.kept.root))
+    code, _, err = pair.withdraw()
+    assert code == ithildin.UNREACHABLE and "the approving repository could not be read" in err
+
+
+def test_an_approving_folder_that_cannot_be_read_is_said_without_its_path(pair: Pair) -> None:
+    begun(pair)
+    pair.world.now = LATE
+    pair.world.approver = lambda: Approving(KEPT, "f" * 300, pair.kept)
+    code, _, err = pair.withdraw()
+    assert code == ithildin.REFUSED and "could not be read on the approving repository" in err
+
+
 # Whether paper's pins keep an open sample.
 
 
@@ -434,6 +509,7 @@ def test_a_pair_that_keeps_the_path_says_so_and_writes_nothing(pair: Pair) -> No
     code, out, err = pair.verify()
     assert (code, err) == (ithildin.DONE, "") and pair.world.paper.blobs == before
     assert f"gives {BANDS} the decision path the sample {NAME} opened on" in out
+    assert f"with the release {PINNED}, so run this again" in out
 
 
 def test_a_verify_runs_in_a_session_that_can_only_read(pair: Pair) -> None:
@@ -453,7 +529,38 @@ def test_a_release_that_moves_the_path_is_caught_before_the_session(pair: Pair) 
     model.write_bytes(model.read_bytes() + b"MORE = 1\n")
     code, _, err = pair.verify()
     assert code == ithildin.REFUSED and f"and the sample {NAME} opened on" in err
-    assert "would end that sample for good, or halt" in err and "before 09:00 New York time" in err
+    assert "would end that sample for good, or halt" in err and "the release's before 09:00" in err
+
+
+def test_a_stored_bundle_this_checkout_refuses_is_told_in_plain_words(pair: Pair) -> None:
+    opened(pair)
+    put(pair.world.paper, bundle_key(sha256_of(pair.merge())), b"{}")
+    code, _, err = pair.verify()
+    assert code == ithildin.REFUSED and "this checkout refuses the bundle" in err
+
+
+def test_a_release_whose_registration_names_another_batch_is_caught(pair: Pair) -> None:
+    """The session reads the image's registrations with the bundle's, and halts on the two."""
+    opened(pair)
+    files = pair.world.copy(RELEASE) / FILES
+    looser = {**COMPLETE["batch"], "rate": Decimal("0.5")}
+    other = toml(document("a" * 64, COMMENT, batch=looser)).decode()
+    (files / "other.toml").write_text(other)
+    code, _, err = pair.verify()
+    assert code == ithildin.REFUSED and "different batches" in err and "or halt" in err
+
+
+@pytest.mark.parametrize("file", ["alpha/models.py", "core/drills.py"])
+def test_a_release_with_other_rules_is_told_apart_from_one_that_ends_the_sample(
+    file: str, pair: Pair
+) -> None:
+    opened(pair)
+    rules = pair.world.copy(RELEASE) / PACKAGE / file
+    rules.write_bytes(rules.read_bytes() + b"# more\n")
+    code, _, err = pair.verify()
+    assert code == ithildin.REFUSED and f"this checkout's {file} is not the release's" in err
+    assert f"Run the command from a checkout of commit {RELEASE}" in err
+    assert "end that sample" not in err
 
 
 def test_a_bundle_that_moves_the_path_is_caught_before_the_session(pair: Pair) -> None:
@@ -537,3 +644,4 @@ def test_the_setting_names_the_repository_and_the_folder(tmp_path: Path) -> None
     setting.write_text(f'repository = "{KEPT}"\nfolder = "{FOLDER}"\n')
     found = approving(setting)
     assert (found.repository, found.folder) == (KEPT, FOLDER)
+    assert isinstance(found.github, GhCli) and found.github._repository == KEPT

@@ -27,7 +27,8 @@ command's own checks are what stand between a merged file and a counted run.
    journal and the account's stops are read last, after every download. Paper's two pins and the
    caps are read again just before the entry, since a promotion that listed the samples before
    the first write owes no replay. That leaves the moment between the job's listing and its
-   write of the pin.
+   write of the pin, and the one between `bundle set`'s last read of the journal and its write.
+   `sample verify` finds what either lets through.
 5. **An opening is journaled before its session's run starts, or never.** A command that stopped
    between the two writes and was not run again in time leaves `opened.json` alone, which
    holds nothing back and has each release owe a replay of a sample that never opened.
@@ -123,9 +124,10 @@ __all__ = ["sample_open", "sample_verify", "sample_withdraw"]
 _PACKAGE = "src/ithildinruntime"
 _HERE = Path(__file__).parents[2]
 # The files this command's answers rest on, which the release has to hold as this checkout does.
-# What reads a bundle is among them, but not `core/accounts.py`, whose table is read from the
-# release itself.
+# What reads a bundle is among them, and so are the image's models, whose names a bundle's may not
+# take. `core/accounts.py` is not, since the table is read from the release itself.
 _RULES = (
+    "alpha/models.py",
     "core/bundle.py",
     "core/decision_path.py",
     "core/drills.py",
@@ -402,6 +404,8 @@ def sample_verify(tools: Tools, account: Account, say: Say) -> None:
             _release(tools.store, _Files(tools.github, Path(folder))), *_strategies(tools.store)
         )
         try:
+            # As the session does, which halts where two registrations name different batches.
+            load_registrations(pair.registrations)
             held = load_registration(pair.registrations, name)
             if held.sha256 != entry.registration_sha256:
                 raise Refused(
@@ -429,14 +433,16 @@ def sample_verify(tools: Tools, account: Account, say: Say) -> None:
         )
     say(
         f"the pair paper's pins name gives {strategy} the decision path the sample {name} opened "
-        f"on, {version}"
+        f"on, {version}. That is with the release {pair.release.digest}, so run this again once "
+        "paper's pin names another"
     )
 
 
 _ENDS = (
     "So paper's next session would end that sample for good, or halt. To keep the sample, move "
-    "back the pin that changed before 09:00 New York time, as docs/what-a-person-runs.md's "
-    "`#### Check that paper's pins keep an open sample` says"
+    "back the pin that changed, the strategies' before 08:45 New York time or the release's "
+    "before 09:00, as docs/what-a-person-runs.md's `#### Check that paper's pins keep an open "
+    "sample` says"
 )
 
 
@@ -683,7 +689,8 @@ def _approved(
         answers.refuses(
             f"the {strategies_said(pinned.sha256)} paper's pin names is not what the approving "
             f"repository's main makes, which is the {strategies_said(made.sha256)}. Shadow runs "
-            "that one first, and `ithildin bundle set` then moves paper's pin to it"
+            "that one first, and `ithildin bundle set` then moves paper's pin to it. Where a later "
+            "merge there made the difference, undoing that merge makes paper's bundle again"
         )
     return _Approved(made, where.repository)
 
@@ -1040,13 +1047,14 @@ def _gaps(answers: _Answers, registration: Registration, approved: _Approved | N
         repository = comment_repository(one.accepted)
         if repository == REPOSITORY:
             accepted[one.gap] = one.accepted
-        else:
+        elif repository == private:
             accepted[one.gap] = "a comment in the approving repository"
-            if repository != private:
-                answers.refuses(
-                    f"the comment linked for the gap {one.gap!r} is in neither this repository "
-                    "nor the approving one"
-                )
+        else:
+            accepted[one.gap] = "a comment that does not count"
+            answers.refuses(
+                f"the comment linked for the gap {one.gap!r} is in neither this repository nor "
+                "the approving one"
+            )
     for gap, why in PAPER_GAPS.items():
         if gap in accepted:
             answers.holds(f"the registration links {accepted[gap]} for the gap {gap!r}")

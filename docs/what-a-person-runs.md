@@ -271,9 +271,9 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
 
    The page only reads. Every step it names is an `ithildin` command to copy and run, so a person still acts only through the tool. Its session can only read and list the account's bucket, because the page stays open for hours. Only the person who started it reads it: the server answers only a request whose `Host` header names `127.0.0.1` and its port and that carries the token, and every answer carries a `Content-Security-Policy` of `default-src 'self'`, so the page loads nothing from any other address. An account whose profile is missing or not signed in shows "not reached" in its own tab while the other tabs still show, and the next refresh opens its session again. The command refuses at start, with exit code 1 and one line, only where it cannot serve, such as a port already taken. The page leaves out what [#676](https://github.com/l3a0/ithildin-runtime/issues/676) keeps as its remainder: a tab for test, which reads GitHub, panels for risk at the last close and for reconciliation, the session's phase and the time of the next decision, the clears that released nothing, the last 7 sessions side by side, each execution instance's newest start record, with its restart count and why a halted start came up halted, each drill a deployment has never run, which needs `DRILLS` to name the environments that run each drill's steps, and a planned decision past its time with no result stored, which needs the page to read the plan's decision times.
 
-5. **`ithildin sample verify`** says whether paper's next session still keeps the sample open there. A sample ends for good once its strategy's decision path changes, meaning its settings, its model's code, the cost model or the arithmetic of a cost and a daily result. A merge here can change the shared part for a strategy this repository does not hold, and no public check can name the sample it would end. So this compares the path that the release and the strategies paper's pins name give with the one the sample opened on. It takes no arguments and writes nothing.
+5. **`ithildin sample verify`** says whether paper's pins still give the open sample's strategy the decision path it opened on. A sample ends for good once its strategy's decision path changes, meaning its settings, its model's code, the cost model or the arithmetic of a cost and a daily result. A merge here can change the shared part for a strategy this repository does not hold, and no public check can name the sample it would end. So this compares the path that the release and the strategies paper's pins name give with the one the sample opened on. It takes no arguments and writes nothing.
 
-   It exits with 0 where the path is unchanged, where no sample is open, or where what the pins name declares that sample's end. It exits with 1 where the path moved, the strategy or its registration is gone, or a file cannot be judged, and with 3 where a store or GitHub did not answer. [Check that paper's pins keep an open sample](#check-that-papers-pins-keep-an-open-sample) says when to run it and what to do.
+   It exits with 0 where the path is unchanged, where no sample is open, or where what the pins name declares that sample's end. It exits with 1 where the path moved, the strategy or its registration is gone, a file cannot be judged, or this checkout's rules are not the release's, and with 3 where a store or GitHub did not answer. [Check that paper's pins keep an open sample](#check-that-papers-pins-keep-an-open-sample) says when to run it and what to do.
 
 #### The commands that write
 
@@ -622,8 +622,8 @@ It checks these things first, and writes nothing where one fails.
 2. This release accepts the bundle. A refusal names the file and the rule, and quotes none of the bundle's text. The command also prints what only a worker judges, as it starts. A bundle whose decision times fit no single cron expression is refused here too, because one dead-man check could not watch them.
 3. Each account's hard caps fit each strategy, its stress record above all. Otherwise every decision would halt. The line names the fields of the caps to move. The journals below are read first, so no caps move for a choice they refuse.
 4. No account holds a position or a live order that the choice would leave with nothing to close it, because the choice does not run the strategy, drops the instrument, or sets a `max_order_qty` below the size held, or the size its live orders could bring it to. One order closes a position, and the gate refuses an order over `max_order_qty`. The line names the strategy alone. Move to a choice that still runs it, at that size or more, until it holds nothing.
-5. The choice keeps each sample the account's journal opened. It holds the sample's registration, with the bytes it opened on, and a sample that has ended needs that only while the choice still runs its strategy. A sample still open also needs the choice to run its strategy with the decision path it opened on, because a changed path ends it for good. A choice that declares that sample's end is taken.
-6. No session is using the strategies the choice would change. The day's run starts at 09:00 New York time. From 08:45 until the close, a change of strategy, instruments or decision times waits. So does a smaller `max_order_qty`, because a later decision on the old choice could open more than the new one can close. The quarter of an hour lets the pin's write land before the run reads it. A corrected model or any other setting passes at any hour, where check 7 passes too. So does a repair of a pin whose choice nothing can read, until the day's plan is stored, because a run almost always halts on one.
+5. The choice keeps each sample the account's journal opened. It holds the sample's registration, with the bytes it opened on, and a sample that has ended needs that only while the choice still runs its strategy. A sample still open also needs the choice to run its strategy with the decision path it opened on, because a changed path ends it for good. A choice that declares that sample's end is taken. The path holds no decision times, so a choice that changes them passes this check.
+6. No session is using the strategies the choice would change. The day's run starts at 09:00 New York time. From 08:45 until the close, a change of strategy, instruments or decision times waits. So does a smaller `max_order_qty`, because a later decision on the old choice could open more than the new one can close. The quarter of an hour lets the pin's write land before the run reads it. A corrected model or any other setting passes at any hour, where checks 5 and 7 pass too. So does a repair of a pin whose choice nothing can read, until the day's plan is stored, because a run almost always halts on one.
 7. On paper, shadow has run the bundle well. The newest session on it that held a decision, among shadow's last 60, decides, and one still running counts. So wait for shadow's stop, about half an hour after the close, where shadow runs the bundle today. That session finished, at least one decision of it ran with no stage halted, and its comparison with a replay matched every decision. The command prints that session and how many of its decisions ran, and both releases where shadow ran the bundle on another than paper's pin names. A refusal says what the session lacked. It refuses too where this checkout cannot read a newer plan of shadow's, which may name the bundle. The image's strategies ask nothing of shadow.
 
 A choice that names what the pin names already, such as the image's strategies the first time, skips checks 4 and 5, because it strands nothing new.
@@ -732,7 +732,7 @@ It refuses unless all of these hold.
 6. The strategy holds no position and has no working order, and no other sample is open on the account.
 7. The release's decision path is the version the registration names, and none of the strategy's cost terms is a placeholder.
 8. Every alarm the sample needs is built, and each route to the phone has a passing drill, as [What a sample's opening asks of the drills](halts-and-drills.md#what-a-samples-opening-asks-of-the-drills) says.
-9. The registration links the owner's acceptance of each gap an opening needs one for, which `PAPER_GAPS` in `core/registration.py` lists. Each link is to a comment in this repository or, for a bundle's, in the approving one.
+9. The registration links the owner's acceptance of each gap an opening needs one for, which `PAPER_GAPS` in `core/registration.py` lists. Each link is to a comment in this repository or, for a bundle's, in the approving one, where a private strategy's comments go.
 10. Every release still running reads `sample_opened`.
 11. `main` holds the registration of every sample the journal opened, byte for byte, and calls none of them `never_opened`. For a sample of a bundle's strategy, that is the approving repository's `main`, whichever strategies paper runs now.
 
@@ -901,14 +901,15 @@ In every case, **read what differs** with `aws s3 cp s3://ithildin-runtime-paper
 
 #### Check that paper's pins keep an open sample
 
-The owner runs this after each night's promotion while paper has a sample open, and after moving either of paper's pins by hand. The promotion job runs between 23:00 and 12:45 UTC and paper's next session starts at 09:00 New York time, so what is left between them is the time to put a pin back.
+The owner runs this after each night's promotion while paper has a sample open, and after moving either of paper's pins by hand. The promotion job can run at any time from 23:00 to 12:45 UTC, and more than once. Its last start leaves 15 minutes in summer, and 75 in winter, before paper's next session at 09:00 New York time. An answer holds only for the release it names, so run this again whenever `ithildin status` shows that paper's pin names another.
 
 ```bash
 uv run --locked --extra ithildin ithildin sample verify
 ```
 
 - **It says the path is unchanged**, that no sample is open, or that the end is declared. No step follows.
-- **It refuses.** Paper's next session would end the sample for good, or halt its strategy. Where the change was meant, let it run, and declare the end beside the registration. To keep the sample, put back the pin that moved before 09:00.
+- **It names a commit to run from.** This checkout's rules are not the release's, so nothing is known of the sample. Check out that commit and run it again.
+- **It refuses for any other reason.** Paper's next session would end the sample for good, or halt its strategy. Where the change was meant, let it run, and declare the end beside the registration. To keep the sample, put back the pin that moved, the strategies' before 08:45 or the release's before 09:00. From 08:45 `bundle set` can refuse until the close.
    1. Where the release moved, pause promotion and run `ithildin pin set` for the release of paper's last session, as [To keep the sample open](#when-a-release-changes-an-order-of-an-open-sample) says in case 3 there.
    2. Where the strategies moved, run [`ithildin bundle set`](#ithildin-bundle-set---environment-e---image--bundle-sha256--folder-path---reason-why) for the choice paper's last session ran.
    3. Run `ithildin sample verify` again, which now says the path is unchanged.
@@ -1456,7 +1457,7 @@ An answer about an instrument that only a [strategy bundle](design.md#where-a-st
 2. Read the file's SHA-256 with `shasum -a 256 <file>`.
 3. Add a row to the folder's `reference/split_answers.csv`, under the header line of `src/ithildinruntime/data/split_answers.csv`. It gives the UTC date the fetch started, the file's name, the address, the two fetch times in UTC and the SHA-256, in the form that file's own rows show. An address holds no key, token or password.
 4. Cite the answer in the `read_from` of each row it supports in the folder's `reference/splits.csv`, as step 3 above says.
-5. Run any research command with `--bundle <the folder>`, or `ithildin bundle set`, which refuse a folder whose rows cite an answer it does not list.
+5. Run any research command with `--bundle <the folder>`, which refuses a folder whose rows cite an answer it does not list. `ithildin bundle set` does not check that.
 
 #### Write a split row
 
@@ -5705,10 +5706,10 @@ No tracked file here names that repository, and no line these commands print doe
 
 **It takes two evenings**, because paper takes only a bundle that a finished shadow session ran.
 
-1. **Before the first evening**, the owner merges the registration into that folder on the approving `main`. Its comments accepting each gap go in that repository, or on [#46](https://github.com/l3a0/ithildin-runtime/issues/46) where they say nothing of the strategy. It names the session after the second evening. Merge nothing else into the folder until the sample is open, because the opening asks for the exact bundle that `main` makes.
-2. **On the first evening**, build the bundle from an up to date checkout of that `main` and give it to shadow, with `ithildin bundle set --environment shadow --folder <path>`. It prints the bundle's name.
-3. **On the second evening**, once shadow's session has run the bundle and stopped, give the same bundle to paper with `ithildin bundle set --environment paper --bundle <sha256>`.
-4. **Check and open it** with `ithildin sample open`, as the steps above say.
+1. **Before the first evening**, the owner merges the registration into that folder on the approving `main`. Its comments accepting each gap go in that repository, since one here would show that a sample is planned. It names the session after the second evening. Merge nothing else into the folder until the sample is open, because the opening asks for the exact bundle that `main` makes.
+2. **On the first evening**, build the bundle from an up to date checkout of that `main` and give it to shadow, with `ithildin bundle set --environment shadow --folder <path> --reason "<why>"`. It prints the bundle's name.
+3. **On the second evening**, once shadow's session has run the bundle and stopped, give the same bundle to paper with `ithildin bundle set --environment paper --bundle <sha256> --reason "<why>"`.
+4. **Check and open it** with `ithildin sample open`, as the steps above say. `--check` can judge the registration only from here on, because paper's pin has to name the bundle that carries it. Run no `bundle set` or `pin set` for paper until the sample is open.
 
 An opening that was missed needs a new registration, so a new bundle, and the two evenings again. The registration's end is declared the same way, by a file in the folder that a new bundle carries to shadow and then to paper.
 

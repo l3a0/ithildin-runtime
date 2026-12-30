@@ -22,7 +22,7 @@ from ithildinruntime.core import ModelCode, StrategyConfig, decision_path_versio
 
 FIXTURES = Path(__file__).parent / "fixtures" / "decision_path"
 PACKAGE = Path(__file__).resolve().parents[1] / "src" / "ithildinruntime"
-PINNED = "068f272ac6a9ca1287b3a1b108cc52e486df9aeb50346d16e766be071b07b46d"
+PINNED = "25941a8dfe36de363a7f29554222392e9c898f1f3d2636054b1323f0ed927a57"
 MOVED = (
     "This change moves the decision path of a strategy that shares this repository's code, so it "
     "ends any open sample of one, for good. Putting new code in a file of its own avoids that, "

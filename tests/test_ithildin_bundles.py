@@ -451,7 +451,7 @@ def test_a_copy_of_the_same_files_is_the_release(tmp_path: Path) -> None:
     [
         "core/bundle.py", "core/sessions-xnys.csv", "core/stress_moves.toml",
         "strategies/drill_rest.toml", "data/splits.csv", "alpha/models.py",
-        "runtime/ithildin/bundles.py", "journal/book.py",
+        "alpha/bollinger.py", "cost/model.py", "runtime/ithildin/bundles.py", "journal/book.py",
     ],
 )  # fmt: skip
 def test_a_checkout_that_is_not_the_release_names_the_commit_to_run_from(
