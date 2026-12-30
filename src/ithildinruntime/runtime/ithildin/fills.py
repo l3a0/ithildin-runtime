@@ -36,7 +36,6 @@ from ithildinruntime.core import (
     BOOK_DIFFERS,
     LOSS_UNREAD,
     NO_CLEAR,
-    STRATEGIES,
     SUITE,
     Account,
     BlobMissing,
@@ -54,7 +53,6 @@ from ithildinruntime.core import (
     clear_step,
     decode_output,
     kill_switch_key,
-    load_strategies,
     off_switch_key,
     pull_name,
     release_key,
@@ -88,7 +86,8 @@ from .clears import (
     confirm_step,
 )
 from .release_check import Refused, Unreachable, check
-from .switches import _named, _read, _stored, strategy_off
+from .running import in_force_on, instruments_of
+from .switches import _read, _stored, none_runs, not_next, strategy_off
 
 __all__ = ["fill_confirm"]
 
@@ -118,9 +117,13 @@ def fill_confirm(
     """Bring the unmatched fills at `entries` into `strategy`'s book, as the owner confirms them.
 
     `entries` is sorted and names each once. `source` is `broker` for the
-    broker's own trade and `other` for any other.
+    broker's own trade and `other` for any other. It refuses until it has read
+    what the account runs, since the strategy's own settings say what it trades.
     """
-    _named(account, strategy, stopping=False)
+    runs = in_force_on(tools, account, strategy)
+    if not runs.by:
+        raise Refused(f"{none_runs(account, strategy, runs)}, so no book takes the fill")
+    trades = instruments_of(tools, runs.by, strategy)
     by = _caller(tools)
     journal = tools.journal(account)
     data = _record(account, entries, strategy, source)
@@ -135,7 +138,7 @@ def fill_confirm(
                 _left(tools, account, held, say)
                 return
             with _leaving(wrote):
-                _refuse(tools, view, entries, strategy)
+                _refuse(tools, view, entries, strategy, trades)
         except _Kept as error:
             raise Refused(f"{error}. {wrote}") from None
         with _leaving(wrote):
@@ -155,7 +158,7 @@ def fill_confirm(
             checked = True
         if off is None:
             try:
-                strategy_off(tools, account, strategy, reason, say)
+                strategy_off(tools, account, strategy, reason, say, runs.by[0].where)
             except (Refused, Unreachable) as error:
                 raise type(error)(
                     f"{error}. No fill was confirmed and no book moved, so once that is dealt "
@@ -186,6 +189,8 @@ def fill_confirm(
                 f"the confirmation may not have been journaled, {before}",
                 f"the confirmation was not journaled, {before}",
             ) from None
+        if not runs.next:
+            say(not_next(strategy))
         say(
             f"entry {ack.seq} brings the {_fills(entries)} into {strategy}'s book as "
             f"{_whose(source)}, by {_who(by)}"
@@ -350,8 +355,13 @@ def _listed_as(tools: Tools, view: View, broker_order_id: str) -> dict[str, str]
     return stamped(names)
 
 
-def _refuse(tools: Tools, view: View, entries: tuple[int, ...], strategy: str) -> None:
-    """Refuse a fill the strategy's book cannot take, naming its entry and why."""
+def _refuse(
+    tools: Tools, view: View, entries: tuple[int, ...], strategy: str, trades: tuple[str, ...]
+) -> None:
+    """Refuse a fill the strategy's book cannot take, naming its entry and why.
+
+    `trades` are the instruments the strategy trades wherever the account runs it.
+    """
     kept = {one.seq: one.name for one in view.unmatched if one.kind == "fill"}
     for number in entries:
         twins = [seq for seq, name in kept.items() if name == kept.get(number) and seq != number]
@@ -366,7 +376,6 @@ def _refuse(tools: Tools, view: View, entries: tuple[int, ...], strategy: str) -
         orders = {fill.broker_order_id for fill in fills}
         listed = {order: _listed_as(tools, view, order) for order in orders}
         taken_in(view, strategy, entries, "this confirmation", listed)
-        trades = load_strategies(STRATEGIES, [strategy])[0].instruments
     except Halt as halt:
         raise _Kept(halt.reason) from None
     for number, fill in zip(entries, fills, strict=True):

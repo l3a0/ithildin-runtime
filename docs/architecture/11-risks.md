@@ -202,4 +202,5 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [2026-12-27](../design.md#2026-12-27)
 - [2026-12-28](../design.md#2026-12-28)
 - [2026-12-29](../design.md#2026-12-29)
+- [2026-12-30](../design.md#2026-12-30)
 - [Considered and rejected](../design.md#considered-and-rejected)

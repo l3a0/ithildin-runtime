@@ -11,6 +11,7 @@ import json
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,7 @@ from ithildinruntime.core import (
     OutputFile,
     ReceivedPage,
     StoreUnavailable,
+    StrategySource,
     SwitchEntry,
     SwitchPull,
     TimeInForce,
@@ -61,7 +63,7 @@ from ithildinruntime.journal import (
     SuiteEntry,
 )
 from ithildinruntime.runtime import ithildin
-from ithildinruntime.runtime.ithildin import fills
+from ithildinruntime.runtime.ithildin import fills, running
 from ithildinruntime.runtime.ithildin.clears import Tools
 from tests.support import gates
 from tests.support.journals import (
@@ -398,7 +400,8 @@ def test_a_second_run_after_a_switch_on_leaves_the_strategy_on() -> None:
 def test_a_second_run_that_asks_for_another_book_or_source_is_refused(
     asked: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(fills, "_named", lambda *_, **__: None)
+    ran = running.Runs((running.Answer("the next session", (DRILL, CHAN)),), (DRILL, CHAN), True)
+    monkeypatch.setattr(fills, "in_force_on", lambda *_: ran)
     store, journal = world()
     seq = kept(journal)
     assert confirm(store, seq)[0] == ithildin.DONE
@@ -698,7 +701,7 @@ def test_the_read_the_real_kill_switch_stores_says_whose_the_fill_is(
     """The pass itself stores the read here, so the command reads the format it writes."""
     # The world's strategy has no tracked file, so it gets one that trades what the world does.
     (tmp_path / f"{gates.CHAN}.toml").write_text('instruments = ["GLD", "USO"]\n')
-    monkeypatch.setattr(fills, "STRATEGIES", tmp_path)
+    monkeypatch.setattr(running, "StrategySource", partial(StrategySource, folder=tmp_path))
     made = resting()
     (order,) = planted(made, ForeignOrder(USO, D(3), name))
     pull(made)
@@ -963,7 +966,7 @@ def test_an_entry_that_keeps_no_unmatched_fill_is_refused() -> None:
 
 def test_a_strategy_the_account_does_not_run_is_refused() -> None:
     store, journal = world()
-    refused(store, f"names no strategy '{CHAN}' on {NAME}", kept(journal), strategy=CHAN)
+    refused(store, f"nothing {NAME} runs is named '{CHAN}'", kept(journal), strategy=CHAN)
 
 
 def test_a_release_that_does_not_read_the_kind_is_refused_before_the_strategy_is_off() -> None:
@@ -1798,7 +1801,7 @@ def test_only_a_confirmation_makes_an_account_the_broker_traded_in_agree_with_it
     """100 USO held at 50, sold by the broker at 45. A `clear` alone leaves recover halting."""
     # The world's strategy has no tracked file, so it gets one that trades what the world does.
     (tmp_path / f"{gates.CHAN}.toml").write_text('instruments = ["GLD", "USO"]\n')
-    monkeypatch.setattr(fills, "STRATEGIES", tmp_path)
+    monkeypatch.setattr(running, "StrategySource", partial(StrategySource, folder=tmp_path))
     made = RecoverWorld(flat_prices())
     made.day(DAYS[1], [(D(100), USO)])
     made.day(DAYS[2], [])

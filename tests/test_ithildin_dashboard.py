@@ -156,6 +156,11 @@ def shown(store: Memory, now: datetime = NOW, **kept: object) -> dict:
     return account_health(frozen, SHADOW, now, **kept)  # type: ignore[arg-type]
 
 
+def row(state: str, strategy: str = "drill_rest", runs: str | None = None) -> dict:
+    """What the page's data holds of one strategy that something runs or holds."""
+    return {"strategy": strategy, "state": state, "runs": runs, "idle": False}
+
+
 def monitored(
     store: Memory,
     status: MonitoringStatus,
@@ -213,7 +218,7 @@ def test_a_quiet_account_shows_every_panel_with_nothing_read_failed() -> None:
     got = shown(store)
     assert (got["code"], got["unread"]) == (0, [])
     assert got["switch"] == {"state": "not pulled"}
-    assert got["strategies"] == [{"strategy": "drill_rest", "state": "on"}]
+    assert got["strategies"] == [row("on")]
     assert got["stop"] == {"state": "not fired", "known": True}
     assert got["halts"] == {"open": [], "missed": [], "counted_clears": True}
     assert got["pin"] == {"state": "stored", "digest": DIGEST}
@@ -635,12 +640,12 @@ def test_a_strategys_off_switch_reads_as_off_or_not_read() -> None:
     store, _ = base()
     put(store, off_switch_key(NAME, "drill_rest"), b"")
     got = shown(store)
-    assert got["strategies"] == [{"strategy": "drill_rest", "state": "off"}]
+    assert got["strategies"] == [row("off")]
     assert got["verdict"] == {"state": "warn", "words": "A strategy is switched off"}
     quiet, _ = base()
     key = off_switch_key(NAME, "drill_rest")
     got = account_health(Failing(quiet.blobs, "503 SlowDown", gets={key}), SHADOW, NOW)
-    assert got["strategies"] == [{"strategy": "drill_rest", "state": "unread"}]
+    assert got["strategies"] == [row("unread")]
     assert got["verdict"] == {
         "state": "warn",
         "words": "A strategy's off switch was not read, so it halts",
@@ -825,7 +830,7 @@ def test_the_verdict_names_the_worst_of_two(worse: str, better: str) -> None:
             elif case == "stop unread":
                 state["stop"] = {"state": "unread"}
             elif case == "strategy unread":
-                unread = {"strategy": "other", "state": "unread"}
+                unread = row("unread", "other")
                 state["strategies"] = [*state["strategies"], unread]
             elif case == "no run":
                 state["run"] = None
@@ -845,7 +850,7 @@ def test_the_verdict_names_the_worst_of_two(worse: str, better: str) -> None:
             elif case == "unpinned":
                 state["pin"] = {"state": "none"}
             elif case == "strategy":
-                state["strategies"] = [{"strategy": "drill_rest", "state": "off"}]
+                state["strategies"] = [row("off")]
             elif case == "unread":
                 state["unread"] = ["a line"]
         return health._verdict(state)

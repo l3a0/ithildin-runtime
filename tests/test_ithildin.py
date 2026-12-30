@@ -38,6 +38,7 @@ from ithildinruntime.core import (
     SupervisorStart,
     account,
     account_halt_key,
+    bundle_pin_key,
     caps_key,
     decode,
     deploy_record_key,
@@ -138,6 +139,7 @@ class Hub:
 def released(store: Memory, digest: str = DIGEST, commit: str = COMMIT) -> None:
     """A store whose pin names `digest`, with its deploy record naming `commit`."""
     store.blobs[release_pin_key()] = json.dumps({"digest": digest}).encode()
+    store.blobs[bundle_pin_key()] = b'{"strategies": "image"}'
     record = {"format": 1, "digest": digest, "commit": commit, "pull_request": 1, "run": 1}
     store.blobs[deploy_record_key(digest)] = json.dumps(record).encode()
     store._keys = sorted(store.blobs)
@@ -150,6 +152,7 @@ def promoted(store: Memory, digest: str = DIGEST, commit: str = PROMOTED) -> Non
     job writes, and the store holds no deploy record, as paper's bucket holds none.
     """
     store.blobs[release_pin_key()] = json.dumps({"digest": digest}).encode()
+    store.blobs[bundle_pin_key()] = b'{"strategies": "image"}'
     store._keys = sorted(store.blobs)
     assert promotion.promotion_record(store, digest, commit, "1", NOW)
     store._keys = sorted(store.blobs)

@@ -229,7 +229,7 @@ function stops(a) {
   const s = a.switch, st = a.stop, l = a.lease;
   const rows = [
     ['Kill switch', s.state === 'pulled' ? state('halt', 'Pulled') : s.state === 'unread' ? state('unread', 'Not read, read as pulled') : state('ok', 'Not pulled')],
-    ...a.strategies.map(x => [`Strategy ${x.strategy}`, x.state === 'on' ? state('ok', 'On') : x.state === 'off' ? state('halt', 'Switched off') : state('unread', 'Not read, read as halting')]),
+    ...a.strategies.map(x => [`Strategy ${x.strategy}`, (x.idle ? state('warn', 'Off switch stored, stops nothing') : x.state === 'on' ? state('ok', 'On') : x.state === 'off' ? state('halt', 'Switched off') : state('unread', 'Not read, read as halting')) + (x.runs ? ` ${esc(x.runs)}` : '')]),
     ['Loss stop', st.state === 'fired' ? state('halt', 'Fired') : st.state === 'unread' ? state('unread', 'Not read, so no order is sent') : st.known ? state('ok', 'Not fired') : state('warn', 'No blob stored, and whether a firing stands is not known')],
     ['Lease', l.state === 'held' ? esc(`held, run ${l.run}, restart count ${l.restart_count}`) : l.state === 'unread' ? state('unread', 'Not read') : esc(l.state)],
   ];

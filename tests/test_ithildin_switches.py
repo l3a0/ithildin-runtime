@@ -1374,17 +1374,17 @@ def test_a_strategy_off_the_release_check_refuses_stays_off_unjournaled() -> Non
     assert f"{CHAN} is off and stays off, but it is not journaled" in err
 
 
-def test_a_strategy_the_table_does_not_name_is_refused_before_any_write() -> None:
+def test_a_name_of_the_wrong_form_is_refused_before_any_write() -> None:
     store = ready()
+    before = dict(store.blobs)
     for command in ("off", "on"):
         code, _, err = run(
-            store, "strategy", command, "--account", NAME, "--strategy", "other", "--reason", "r"
+            store, "strategy", command, "--account", NAME, "--strategy", "a/b", "--reason", "r"
         )
-        assert code == ithildin.REFUSED and "table names no strategy 'other'" in err
+        assert code == ithildin.REFUSED and "'a/b'" in err
         # Only a stop points at the kill switch, never a person resuming a strategy.
-        pull = f"ithildin switch pull --account {NAME}"
-        assert (pull in err) == (command == "off") and "stops nothing" not in err
-    assert off_switch_key(NAME, "other") not in store.blobs and persons(store) == []
+        assert (f"ithildin switch pull --account {NAME}" in err) == (command == "off")
+    assert store.blobs == before
 
 
 # strategy on
