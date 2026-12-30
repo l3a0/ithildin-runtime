@@ -15,9 +15,10 @@ absent, not finite or of the wrong sign is a missing input (hard limit 3).
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import ROUND_DOWN, Decimal
@@ -47,10 +48,11 @@ __all__ = [
     "setting_text",
     "smaller_stop",
     "tighten",
+    "written_limits",
     "written_loss_stop",
 ]
 
-# The section of a strategy's configuration that holds its limits, which `risk.model` reads
+# The section of a strategy's configuration that holds its limits, which `written_limits` reads
 # whole and `written_loss_stop` reads one field of.
 RISK_SECTION = "risk"
 
@@ -81,6 +83,8 @@ _FIELDS = frozenset(
     {*_SHARES, *_MAXIMA, *_COUNTS, *_STRESS, "loss_stop"}
     | {"stress_vintage", "stress_through", "stress_max_age_days", "share_step"}
 )
+# Each field a strategy's `[risk]` section writes, in the order a halt lists them.
+_WRITTEN = tuple(f.name for f in dataclasses.fields(Constraints) if f.name != "strategy")
 # The ten forms a share step is written in, 1 and 0.1 down to 0.000000001, which is the
 # places a quantity declares. One written with a spare place, such as 1.0, is refused,
 # because a share count rounded to it would store a fraction.
@@ -267,6 +271,59 @@ def setting_text(value: object) -> str:
     raise TypeError(f"{type(value).__name__} is no JSON value")
 
 
+def written_limits(strategy: StrategyConfig) -> Constraints:
+    """A strategy's `[risk]` section as `Constraints`, checked.
+
+    `risk/model.py` holds the section's form and what this refuses. Each halt
+    names the strategy, the file and the field.
+    """
+    section = strategy.section(RISK_SECTION)
+
+    def refuse(what: str) -> Halt:
+        return Halt(
+            f"strategy {strategy.name}'s configuration {strategy.source} has a "
+            f"[{RISK_SECTION}] section that {what}"
+        )
+
+    if missing := [name for name in _WRITTEN if name not in section]:
+        raise refuse(f"states no {', '.join(missing)}")
+    if unknown := sorted(set(section) - set(_WRITTEN)):
+        raise refuse(f"holds {', '.join(unknown)}, which this form does not have")
+    fields = {
+        name: _written_shares(name, section[name], strategy, refuse)
+        if name in _SHARES
+        else section[name]
+        if name in _COUNTS
+        else _as_written(section[name])
+        for name in _WRITTEN
+    }
+    written = Constraints(strategy=strategy.name, **fields)  # type: ignore[arg-type]
+    try:
+        check_constraints(written)
+    except Halt as halt:
+        raise refuse(f"core refuses: {halt.reason}") from None
+    return written
+
+
+def _written_shares(
+    name: str, table: object, strategy: StrategyConfig, refuse: Callable[[str], Halt]
+) -> dict[object, object]:
+    if not isinstance(table, Mapping):
+        raise refuse(f"has {name} = {table!r}, which is not a table of instruments")
+    traded = strategy.instruments
+    if missing := [i for i in traded if i not in table]:
+        raise refuse(f"states no {name} for {', '.join(missing)}")
+    if extra := sorted(set(table) - set(traded)):
+        raise refuse(f"holds a {name} for {', '.join(extra)}, which the strategy does not trade")
+    return {i: _as_written(table[i]) for i in traded}
+
+
+def _as_written(value: object) -> object:
+    """An integer as the decimal it writes. `check_constraints` refuses what is no decimal."""
+    # A bool is an int to Python, and no figure.
+    return Decimal(value) if type(value) is int else value
+
+
 def written_loss_stop(strategy: StrategyConfig) -> Decimal:
     """The `loss_stop` of a strategy's `[risk]` section alone, checked as the risk model checks it.
 
@@ -282,10 +339,8 @@ def written_loss_stop(strategy: StrategyConfig) -> Decimal:
     if "loss_stop" not in section:
         raise Halt(f"{where} states no loss_stop")
     value = section["loss_stop"]
-    # A bool is an int to Python, and no figure.
-    value = Decimal(value) if type(value) is int else value
     try:
-        return _stop("the strategy's", value)
+        return _stop("the strategy's", _as_written(value))
     except Halt as halt:
         raise Halt(f"{where} core refuses: {halt.reason}") from None
 

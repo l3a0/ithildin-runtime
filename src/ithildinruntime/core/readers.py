@@ -16,12 +16,16 @@ halts on a kind it does not read. So two questions read this table.
    every kind in `journal.KINDS`, a worker's included, and a test fails when a
    kind has no row.
 
-Three more limits on that second question are not kinds.
+Four more limits on that second question are not kinds.
 
 - `START_READERS` names the first reader of each format of a supervisor's start
   record above 1, which a release reads back for each run still open.
 - `LENGTH_READERS` names, for a journal of more than so many entries, the first
   release that reads one that long before the host's watchdog kills it.
+- `BUNDLE_READER` names the first release that reads the pin naming a strategy
+  bundle, and is `None` until one does. `ithildin bundle set` takes no bundle
+  while it is `None`, because a release before it runs the image's strategies
+  whatever that pin says.
 - `EARLIEST` is option 2's first release, the first whose image carries the
   host's files. No environment goes back past it. Every other stored format
   that moved after the first recorded digest moved before it, apart from the
@@ -54,7 +58,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from types import MappingProxyType
 
-__all__ = ["EARLIEST", "LENGTH_READERS", "READERS", "REPOSITORY", "START_READERS"]
+__all__ = [
+    "BUNDLE_READER",
+    "EARLIEST",
+    "LENGTH_READERS",
+    "READERS",
+    "REPOSITORY",
+    "START_READERS",
+]
 
 # The repository whose pull requests the table names.
 REPOSITORY = "l3a0/ithildin-runtime"
@@ -144,6 +155,10 @@ START_READERS: Mapping[int, int] = MappingProxyType({2: 754})
 
 # #845 reads a journal 16 entries at a time, and #868 starts from its checkpoints.
 LENGTH_READERS: Mapping[int, int] = MappingProxyType({2000: 845, 5000: 868})
+
+# #954's second pull request sets it, and makes `ithildin bundle set` refuse paper a bundle that
+# shadow has not run well in the same change, since nothing else asks that of one.
+BUNDLE_READER: int | None = None
 
 # #726's pull request.
 EARLIEST = 737
