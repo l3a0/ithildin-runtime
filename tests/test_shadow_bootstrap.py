@@ -369,6 +369,14 @@ ROWS = [
         (role, "autoscaling:DescribeScalingActivities", "*", False)
         for role in ("deploy", "image", *PROCESSES)
     ],
+    # The strategies' pin and the bundles it names (#954): the host alone reads them, and only
+    # the owner writes them.
+    *[
+        (role, action, obj(key), (role, action) == ("vm", "s3:GetObject"))
+        for role in EVERY_ROLE
+        for action in ("s3:GetObject", "s3:PutObject", "s3:DeleteObject")
+        for key in (keys.bundle_pin_key(), keys.bundle_key(SHA))
+    ],
     ("vm", "s3:GetObject", obj(keys.release_pin_key()), True),
     ("vm", "s3:GetObject", obj(keys.blocked_record_key("sha256:" + SHA)), True),
     ("vm", "s3:PutObject", obj(keys.blocked_record_key("sha256:" + SHA)), False),

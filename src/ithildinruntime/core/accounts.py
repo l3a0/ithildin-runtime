@@ -28,6 +28,9 @@ edits the table.
    The refusal is checked before the first rule's, so it still holds once #11
    admits a live account.
 
+`IMAGE_SCHEDULES` lives here for the same reason. `ithildin bundle set` compares the times the
+image's strategies decide at with a bundle's, so the tool has to read them too.
+
 Shadow1 and paper1 each run `drill_rest` alone. chan_bollinger, which they ran
 before it, is retired, and the risk stage halts on two strategies until #11
 lifts that. design.md's `## Decisions` records both, under 2026-12-07 and
@@ -38,11 +41,20 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import time
 from types import MappingProxyType
 
 from .records import Mode
+from .sessions import ExchangeTime, ScheduleTime
 
-__all__ = ["ACCOUNTS", "BUNDLE_STRATEGIES", "DRILL_STRATEGIES", "Account", "account"]
+__all__ = [
+    "ACCOUNTS",
+    "BUNDLE_STRATEGIES",
+    "DRILL_STRATEGIES",
+    "IMAGE_SCHEDULES",
+    "Account",
+    "account",
+]
 
 # Each strategy that trades no edge and exists for drills, which no live account may run.
 DRILL_STRATEGIES = frozenset({"drill_rest", "s00"})
@@ -99,6 +111,20 @@ ACCOUNTS: Mapping[str, Account] = MappingProxyType(
             bucket="ithildin-runtime-paper",
             strategies=("drill_rest",),
         ),
+    }
+)
+
+# When each strategy the image holds for an account decides, on the exchange's clock. Paper runs
+# shadow's strategies on shadow's schedules, to confirm the release shadow ran, so both rows of
+# `runtime/deployment.py` read this one table and cannot drift apart. The drill decides every 20
+# minutes from 10:00 to 15:40 New York time, 18 times on a full day. A half day drops the times at
+# and after its 13:00 close and keeps 9, as `core.plan.decision_on` says. The drill's `[alpha]`
+# section states the same grid, which `tests/test_drill_strategy.py` holds equal to this one.
+IMAGE_SCHEDULES: Mapping[str, tuple[ScheduleTime, ...]] = MappingProxyType(
+    {
+        "drill_rest": tuple(
+            ExchangeTime(time(hour, minute)) for hour in range(10, 16) for minute in (0, 20, 40)
+        )
     }
 )
 

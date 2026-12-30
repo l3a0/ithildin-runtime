@@ -20,6 +20,8 @@
         "arn:aws:s3:::ithildin-runtime-paper/release/deploys/*",
         "arn:aws:s3:::ithildin-runtime-paper/release/promotions/*",
         "arn:aws:s3:::ithildin-runtime-paper/release/blocked/*",
+        "arn:aws:s3:::ithildin-runtime-paper/release/bundle.json",
+        "arn:aws:s3:::ithildin-runtime-paper/release/bundles/*",
         "arn:aws:s3:::ithildin-runtime-paper/runs/paper/*/plan.json"
       ],
       "Sid": "ReadThePinItsRecordsAndEachRunsPlan"

@@ -1,6 +1,8 @@
 """The risk model: a strategy's `[risk]` section, tightened by the owner's hard caps.
 
 The section holds each field of `core.Constraints` but the strategy's name.
+`core.written_limits` reads it, so `ithildin bundle set` holds a new strategy to
+the account's caps with the same reader.
 A section looks like this, and its figures are made up.
 
     [risk]
@@ -43,34 +45,26 @@ finite first, when the file is loaded.
 
 from __future__ import annotations
 
-import dataclasses
-from collections.abc import Callable, Mapping
-from decimal import Decimal
-
 from ithildinruntime.core import (
     RISK_SECTION,
     Book,
     Constraints,
-    Halt,
     HardCaps,
     Snapshot,
     StrategyConfig,
     StressRecords,
     Valuation,
-    check_constraints,
     held,
     hold_to_record,
     mark,
     require_current,
     tighten,
+    written_limits,
 )
 
 __all__ = ["SECTION", "LimitRisk"]
 
 SECTION = RISK_SECTION
-_FIELDS = tuple(f.name for f in dataclasses.fields(Constraints) if f.name != "strategy")
-_SHARES = ("max_order_qty", "max_position")
-_COUNTS = ("max_open_orders", "moc_cutoff")
 
 
 class LimitRisk:
@@ -90,60 +84,10 @@ class LimitRisk:
         cannot mark, because no limit in dollars can be read for a position or
         an open order with no price.
         """
-        written = self._written()
+        written = written_limits(self._strategy)
         owners = hold_to_record(written, caps, self._records)
         tightened = tighten(written, owners, valuation)
         require_current(owners, valuation, snapshot.decision_at)
         for instrument in held(book):
             mark(snapshot, instrument, valuation.session, snapshot.decision_at)
         return tightened
-
-    def _written(self) -> Constraints:
-        """The section as `Constraints`, checked."""
-        strategy = self._strategy
-        section = strategy.section(SECTION)
-
-        def refuse(what: str) -> Halt:
-            return Halt(
-                f"strategy {strategy.name}'s configuration {strategy.source} has a "
-                f"[{SECTION}] section that {what}"
-            )
-
-        if missing := [name for name in _FIELDS if name not in section]:
-            raise refuse(f"states no {', '.join(missing)}")
-        if unknown := sorted(set(section) - set(_FIELDS)):
-            raise refuse(f"holds {', '.join(unknown)}, which this form does not have")
-        fields = {
-            name: self._shares(name, section[name], refuse)
-            if name in _SHARES
-            else section[name]
-            if name in _COUNTS
-            else _exact(section[name])
-            for name in _FIELDS
-        }
-        written = Constraints(strategy=strategy.name, **fields)  # type: ignore[arg-type]
-        try:
-            check_constraints(written)
-        except Halt as halt:
-            raise refuse(f"core refuses: {halt.reason}") from None
-        return written
-
-    def _shares(
-        self, name: str, table: object, refuse: Callable[[str], Halt]
-    ) -> dict[object, object]:
-        if not isinstance(table, Mapping):
-            raise refuse(f"has {name} = {table!r}, which is not a table of instruments")
-        traded = self._strategy.instruments
-        if missing := [i for i in traded if i not in table]:
-            raise refuse(f"states no {name} for {', '.join(missing)}")
-        if extra := sorted(set(table) - set(traded)):
-            raise refuse(
-                f"holds a {name} for {', '.join(extra)}, which the strategy does not trade"
-            )
-        return {i: _exact(table[i]) for i in traded}
-
-
-def _exact(value: object) -> object:
-    """An integer as the decimal it writes. `core`'s check refuses what is no decimal."""
-    # A bool is an int to Python, and no figure.
-    return Decimal(value) if type(value) is int else value

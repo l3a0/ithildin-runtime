@@ -20,6 +20,8 @@
         "arn:aws:s3:::ithildin-runtime-shadow/release/deploys/*",
         "arn:aws:s3:::ithildin-runtime-shadow/release/promotions/*",
         "arn:aws:s3:::ithildin-runtime-shadow/release/blocked/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/release/bundle.json",
+        "arn:aws:s3:::ithildin-runtime-shadow/release/bundles/*",
         "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/plan.json"
       ],
       "Sid": "ReadThePinItsRecordsAndEachRunsPlan"

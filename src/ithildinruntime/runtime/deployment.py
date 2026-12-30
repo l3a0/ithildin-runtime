@@ -38,10 +38,11 @@ an alert channel and never the environment's name.
    monitoring's worker is built, and a computation that fails must page from the
    watch rather than stop the worker. Monitoring never reads which environment it
    is in.
-4. **Schedules live here.** design.md's `### Strategies, schedules and
-   decisions` leaves where schedules live to #11. A schedule here stays outside
-   its strategy's hash, so changing one moves no hash, until #11 folds the
-   schedule into the strategy's file.
+4. **Each deployment names its schedules here.** The two on AWS take the image's
+   from `core.IMAGE_SCHEDULES`, which the `ithildin` tool reads too. design.md's
+   `### Strategies, schedules and decisions` leaves where schedules live to
+   #11. A schedule stays outside its strategy's hash, so changing one moves no
+   hash, until #11 folds the schedule into the strategy's file.
 4. **So do the schedules that resolve New York time on their own.** Each
    deployment pins its dead-man check's cron expression, which the owner sets
    by hand on healthchecks.io, and `tests/test_schedules.py` fails a release
@@ -74,6 +75,7 @@ from ithildinruntime.core import (
     ACCOUNTS,
     BUNDLE_STRATEGIES,
     DRILL_STRATEGIES,
+    IMAGE_SCHEDULES,
     NO_BYTES,
     STRATEGIES,
     BeforeClose,
@@ -307,18 +309,9 @@ class Environment:
 # holds, so the `ithildin` tool, which cannot import this module, reads the same copy.
 _SHADOW = ACCOUNTS["shadow1"]
 _PAPER = ACCOUNTS["paper1"]
-# Paper runs shadow's strategies on shadow's schedules, to confirm the release shadow ran, so
-# both rows read these two values and cannot drift apart. Both run the drill strategy alone,
-# as `core.accounts` says. The drill decides every 20 minutes from 10:00 to 15:40 New York time,
-# 18 times on a full day. A half day drops the times at and after its 13:00 close and keeps 9, as
-# `core.plan.decision_on` says. The drill's `[alpha]` section states the same grid, which
-# `tests/test_drill_strategy.py` holds equal to this one. The cron names each minute and each
-# hour, because `tests/test_schedules.py` reads only that form.
-_SHADOWS_SCHEDULES = {
-    "drill_rest": tuple(
-        ExchangeTime(time(hour, minute)) for hour in range(10, 16) for minute in (0, 20, 40)
-    )
-}
+# Both rows run the drill strategy alone, as `core.accounts` says, on `core.IMAGE_SCHEDULES`, so
+# they cannot drift apart. The cron names each minute and each hour, because
+# `tests/test_schedules.py` reads only that form.
 _SHADOWS_CHECK_CRON = "0,20,40 10,11,12,13,14,15 * * 1-5"
 
 ENVIRONMENTS: Mapping[str, Environment] = MappingProxyType(
@@ -332,7 +325,7 @@ ENVIRONMENTS: Mapping[str, Environment] = MappingProxyType(
             deployment=Deployment(
                 _SHADOW.deployment,
                 _SHADOW.name,
-                dict(_SHADOWS_SCHEDULES),
+                dict(IMAGE_SCHEDULES),
                 check_cron=_SHADOWS_CHECK_CRON,
             ),
             strategies_from=FROM_IMAGE,
@@ -348,7 +341,7 @@ ENVIRONMENTS: Mapping[str, Environment] = MappingProxyType(
             deployment=Deployment(
                 _PAPER.deployment,
                 _PAPER.name,
-                dict(_SHADOWS_SCHEDULES),
+                dict(IMAGE_SCHEDULES),
                 check_cron=_SHADOWS_CHECK_CRON,
             ),
             # Paper takes the release's layer from the image, and before shadow does, as

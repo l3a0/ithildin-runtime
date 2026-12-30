@@ -38,6 +38,8 @@ __all__ = [
     "account_lease_key",
     "attempt_key",
     "blocked_record_key",
+    "bundle_key",
+    "bundle_pin_key",
     "book_snapshot_key",
     "broker_read_key",
     "drill_faults_key",
@@ -863,6 +865,18 @@ def restart_key(deployment: str, run: str, worker: str, boot: str, count: int) -
 
 def release_pin_key() -> str:
     return "release/pin.json"
+
+
+def bundle_pin_key() -> str:
+    """The pin that says which strategies the next session runs: the image's, or one bundle's."""
+    return "release/bundle.json"
+
+
+def bundle_key(sha256: str) -> str:
+    """A strategy bundle, by the SHA-256 of its bytes."""
+    if not is_sha256(sha256):
+        raise Halt(f"a bundle's key needs a SHA-256 in lowercase hex, not {sha256!r}")
+    return f"release/bundles/{sha256}"
 
 
 def deploy_record_key(digest: str) -> str:

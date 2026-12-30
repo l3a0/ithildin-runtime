@@ -81,7 +81,7 @@ variable "off_switch_clearer_arns" {
 }
 
 variable "caps_writer_arns" {
-  description = "The principals that may write or delete an account's hard caps, accounts/<account>/caps.json, and write or plainly delete its releases, accounts/<account>/releases/, since no principal deletes a release's version. The owner's alone, by 07-deployment.md's Rule 4. An empty list refuses everyone."
+  description = "The principals that may write or delete an account's hard caps, accounts/<account>/caps.json, and write or plainly delete its releases, accounts/<account>/releases/, since no principal deletes a release's version. They alone may also write or delete the strategies' pin, release/bundle.json, and the bundles under release/bundles/, which say what code an environment runs. The owner's alone, by 07-deployment.md's Rule 4 and its section on how the strategies' pin is checked and written. An empty list refuses everyone."
   type        = list(string)
   nullable    = false
 }
