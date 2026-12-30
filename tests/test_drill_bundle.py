@@ -56,7 +56,19 @@ from tests.support.bundles import files_of, read
 from tests.test_alarms import every_kind
 from tests.test_host_script import host
 from tests.test_host_strategies import provision
-from tests.test_ithildin_bundles import PIN, ROOT, STARTS, names, never, put, run, stocked
+from tests.test_ithildin_bundles import (
+    NOW,
+    PIN,
+    ROOT,
+    STARTS,
+    holding,
+    names,
+    never,
+    put,
+    run,
+    running,
+    stocked,
+)
 from tests.test_ithildin_running import pin, world
 from tests.test_ithildin_running import plan as planned
 from tests.test_ithildin_switches import run as switched
@@ -223,8 +235,22 @@ def test_the_drills_times_fall_between_the_decisions_they_name() -> None:
     assert "After the decision at 10:40" in section
     assert f"Switch both back on by {end}" in section
     assert "Expect the decision at 11:20 to buy" in section
-    assert "Wait for the decision at 11:00 to sell" in section
-    assert "on the decisions at 11:20 and 12:00" in section
+    assert "wait for the decision at 11:00 to sell" in section
+
+
+def test_the_undo_with_nothing_typed_says_whether_the_drill_is_flat(
+    folder: tuple[Path, str],
+) -> None:
+    data, evening, session = build_bundle(folder[0]), NOW, STARTS + timedelta(hours=2)
+    for held in (False, True):
+        store = holding(running(data), "s00") if held else running(data)
+        planned(store, "s00", bundle=data, run=f"{session:%Y-%m-%d}")
+        before = dict(store.blobs)
+        for now, flat in ((evening, "shadow was not typed"), (session, "waits until the close")):
+            code, _, err = run(store, "--image", typed=lambda prompt: "", now=now)
+            assert code == ithildin.REFUSED == 1 and store.blobs == before
+            assert ("holds a position or a live order of s00" in err) == held
+            assert (flat in err) != held
 
 
 def test_the_drills_commands_end_as_its_steps_say(folder: tuple[Path, str]) -> None:
