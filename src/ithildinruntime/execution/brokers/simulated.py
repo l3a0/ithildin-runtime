@@ -47,8 +47,8 @@ the log the store does not answer is tried again until 20 seconds after the call
 began. A submit over such a log stores nothing once those 20 seconds, or the
 order's last moment, have passed, whatever it waited for, and is `not_sent`,
 since its checks were read before the wait. No such test stops a cancel or a
-read. A log whose reads are sent once waits for nothing, and a late order there
-is answered by its own rules, which may reject it.
+read. Only a test loads a log whose reads are sent once. A late order there is
+answered by the account's own rules, which may reject it.
 
 Where shadow hands it the process's request budget, each call takes one token
 before it does anything, since the simulated account answers each list in one
@@ -466,7 +466,7 @@ class SimulatedBroker:
 
         The order path read the switches, the halts and the quote's age before this call,
         and nothing reads them again. Any wait counts, for the log, for a call that holds
-        it or for a price. A log whose reads are sent once has no such wait to judge.
+        it or for a price. A log whose reads are sent once, which only a test loads, is not judged.
         """
         if began is None:
             return False

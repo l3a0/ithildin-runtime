@@ -1686,15 +1686,21 @@ def test_a_dropped_read_of_the_call_that_took_a_number_ends_as_one_with_none_dro
 
 
 def submitted(
-    made: SimWorld, wanted: OrderIntent, sent: bool, broker: object | None = None
+    made: SimWorld,
+    wanted: OrderIntent,
+    sent: bool,
+    broker: object | None = None,
+    others: int = 0,
 ) -> None:
-    """Send `wanted`, which lands, or is abandoned with nothing stored in the account's log."""
+    """Send `wanted`, which lands, or is abandoned with only `others`' calls stored in the log."""
+    held = made.blobs()
     if sent:
         assert made.send(wanted, broker) is OrderState.ACKNOWLEDGED
     else:
         with pytest.raises(Halt, match="could not be sent to the broker"):
             made.send(wanted, broker)
         assert made.view().orders[wanted.client_order_id].state is OrderState.ABANDONED
+        assert len(made.blobs()) == len(held) + others
     assert len(again(made).orders) == sent
 
 
@@ -1718,7 +1724,7 @@ def quoted(seconds: float) -> tuple[SimWorld, OrderIntent, datetime]:
     return made, wanted, last
 
 
-@pytest.mark.parametrize(("late", "sent"), [(0.0, True), (0.5, False)])
+@pytest.mark.parametrize(("late", "sent"), [(0.0, True), (0.000001, False)])
 def test_a_submit_that_waited_past_its_last_moment_places_no_order(late: float, sent: bool) -> None:
     """The order path judged the quote's age before the wait, and nothing reads it again."""
     # Two reads refused wait 1.5 seconds between them.
@@ -1751,14 +1757,24 @@ class Behind:
         return None
 
 
+@pytest.mark.parametrize("raced", [True, False], ids=["raced", "taken"])
 @pytest.mark.parametrize(("early", "sent"), [(3, True), (2.5, False)])
 def test_a_submit_that_starts_over_past_its_last_moment_places_no_order(
-    early: float, sent: bool
+    early: float, sent: bool, raced: bool
 ) -> None:
+    """Whether its create raced another, or another process's call holds its number."""
     made, wanted, _ = quoted(early)
-    lost = losing(made, 3)
-    submitted(made, wanted, sent)
-    assert lost
+    at = key(made.log.number + 1)
+
+    def theirs() -> None:
+        again(made).append(SimEvents(), made.clock.at, None)
+
+    if raced:
+        lost = losing(made, 3)
+    else:
+        lost = losing(made, 3, theirs, KeyExists(at, "the key already holds a blob"))
+    submitted(made, wanted, sent, others=0 if raced else 1)
+    assert lost == [at]
 
 
 def test_a_submit_past_its_last_moment_behind_another_call_places_no_order() -> None:
@@ -1766,6 +1782,16 @@ def test_a_submit_past_its_last_moment_behind_another_call_places_no_order() -> 
     made.log.lock = Behind(lambda: made.clock.wait(1.5))  # type: ignore[assignment]
     submitted(made, wanted, sent=False)
     assert made.clock.at == last + timedelta(seconds=0.5)
+
+
+@pytest.mark.parametrize(("seconds", "sent"), [(20, True), (20.5, False)])
+def test_a_submit_past_its_calls_time_behind_another_call_places_no_order(
+    seconds: float, sent: bool
+) -> None:
+    """The 20 seconds count from the call's start, and not from when it first held the log."""
+    made = patient("submit")
+    made.log.lock = Behind(lambda: made.clock.wait(seconds))  # type: ignore[assignment]
+    submitted(made, order(1, 4, at=made.at), sent)
 
 
 @pytest.mark.parametrize(

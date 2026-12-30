@@ -682,7 +682,9 @@ final too. [#988](https://github.com/l3a0/ithildin-runtime/issues/988) lists the
    waiting behind it would otherwise wait for its own 20 seconds after that. The order path
    checked the switches, the halts and the quote's age before that wait. So a submit sends
    no write once its order's last moment has passed, or once its 20 seconds have, whatever
-   it waited for, and it answers that nothing was sent. No such test stops a cancel.
+   it waited for, and it answers that nothing was sent. Where S3 still refuses the log at the
+   20 seconds, the call raises instead, and the journal shows the order in doubt. No such
+   test stops a cancel.
 
 Each of the three prints a line as its fault starts, so the wait can be seen. An outage now
 ends the first two, and shadow's recover, about 20 seconds later, and a backtest over a
