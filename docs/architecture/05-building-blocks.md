@@ -1520,20 +1520,21 @@ classDiagram
 | `entry_price` | The average price of the shares held, as [How the entry price is worked out](#how-the-entry-price-is-worked-out) says |
 | `opened_at` | The broker's time of the fill that took the instrument from zero, or across it, so a rule can tell how long it has held |
 | `working` | A `WorkingOrder` for each order of the strategy that has not ended, so a model can tell a flat strategy from one whose first order is still working |
+| `instrument` | The instrument the working order trades |
 | `unfilled_qty` | What may still fill, negative for a sale |
 
 Holdings carry no cash, no other strategy's rows, and no order or broker id.
 
-A forecast still states the whole position the strategy wants, never the change. Execution subtracts what is held and what is working, so a model that wants a working order to stand forecasts the same position again. A direction of 0 asks for flat. Where the model asks for flat, or the size comes out different, while an order still works, execution halts the decision until [#272](https://github.com/l3a0/ithildin-runtime/issues/272) can cancel and replace one.
+A forecast still states the whole position the strategy wants, never the change. Execution subtracts what is held and what is working, so a model that wants a working order to stand forecasts the same position again. A direction of 0 asks for flat. Where what it asks for needs any order beyond one still working in that instrument, execution halts the decision until [#272](https://github.com/l3a0/ithildin-runtime/issues/272) can cancel and replace one.
 
 ##### How the entry price is worked out
 
 1. It counts fills in the order they moved the journal's book, never by the broker's time. A trade a person confirms late counts at its confirmation.
 2. A fill that adds moves the average, and one that reduces leaves it. A fill that crosses zero starts again at its own price and time.
-3. It takes the price each fill records, before fees and dividends. A simulated order at the close fills at the close itself, which a live order may not get, so a result quoted from such fills says so.
-4. The average is kept exact and rounded once, half to even, to the places a price declares, as it is stored.
+3. It takes the price each fill records, before fees and dividends.
+4. The average is kept exact. The function rounds it once, half to even, to the places a price declares, in what it returns. So recover, a replay and research read one number.
 
-A leg is one instrument, so its bounds are not those of a position as [a result counts it](../design.md#a-backtest-is-judged-against-its-position-bias-and-a-significance-test-is-built-where-its-null-holds), from flat to flat across every leg. A fill that crosses zero starts a new entry price here and ends no position there.
+Holdings follow each instrument alone. [A result counts a position](../design.md#a-backtest-is-judged-against-its-position-bias-and-a-significance-test-is-built-where-its-null-holds) from the time it leaves flat until every leg is flat again. So a fill that crosses zero starts a new entry price, and does not end the position a result counts.
 
 A split also has to restate the entry price, which [#191](https://github.com/l3a0/ithildin-runtime/issues/191) owns. Until then a split halts the decision, except the three kinds that [read as a move of the market](06-runtime.md#what-each-difference-leads-to). A model that reads its entry price sees one of those as a gain or a loss. A correction that moves shares with no fill has no price, and [#227](https://github.com/l3a0/ithildin-runtime/issues/227) decides what it gives.
 
@@ -1551,7 +1552,7 @@ A split also has to restate the entry price, which [#191](https://github.com/l3a
 
 A price added to `book.json` would change the stored book of every run, asking or not.
 
-Alpha's role gains no permission, because it already reads what a run stores. Alpha's queue does need one more event rule, for recover's result. Every environment on AWS that runs a deployment holds that rule, whether or not a strategy there asks, before a release relies on it.
+Alpha's role gains no permission, because it already reads what a run stores. Alpha's queue does need one more event rule, for recover's result. Every environment on AWS that runs a deployment holds that rule, whether or not a strategy there asks, before a release or a strategies' bundle relies on it.
 
 ##### What halts a model that reads holdings
 
@@ -1562,30 +1563,23 @@ Alpha's role gains no permission, because it already reads what a run stores. Al
 
 A decision that never ran leaves no gap in the holdings, because the next recover works them out from the whole journal. It can still leave a gap in what the strategy did. A price that crossed a threshold only at the missed decision is not acted on.
 
-##### What limits a rule that reads its entry price
+##### Reading holdings adds no limit
 
-Nothing new bounds such a rule.
+The caps on size, the [daily loss stop](06-runtime.md#the-daily-loss-stop) and [the retiring check](06-runtime.md#the-retiring-check) apply as they do to every strategy, and a halt holds a strategy's exits too.
 
-- The caps on size bound what it holds.
-- The daily loss stop refuses new orders once the account's loss passes it. It sells nothing, and it refuses the rule's own exit too until a person clears it, so a held position can go on losing.
-- The retiring check halts a strategy whose registered sample has fallen too far.
-
-Three things follow for whoever writes the rule.
-
-1. **The gate does not yet count a loss the rule itself fixes.** Its worst loss reads the stress move alone. So a strategy whose rule fixes a larger loss is not to be put on any account, shadow included, until [#33](https://github.com/l3a0/ithildin-runtime/issues/33) builds that. No code refuses one, so the review of its file has to.
-2. **An average moves as a position grows.** A loss measured from the average is larger, measured from the first fill, once the strategy has added at worse prices. Its registration states the loss with additions counted.
-3. **A flat strategy does not know it has just left.** Holdings are empty after an exit, so a rule whose entry still holds would enter again at the next decision. The strategy's rule says what prevents that.
+The gate's [worst loss](#what-each-limit-compares) does not count a loss that a strategy's own rule fixes, which [#33](https://github.com/l3a0/ithildin-runtime/issues/33) builds. Every strategy's worst loss has to be known before an order adds to its position, as [the rules for a sample](../design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) say, and reading holdings does not change that.
 
 ##### What reading holdings costs
 
-Reading holdings costs six things.
+Reading holdings costs seven things.
 
 1. The forecast starts only after recover ends, where today the two run side by side. The risk model already waits for recover, so a decision grows by at most the time the model takes. In a backtest, such a model can no longer run ahead of the decisions before it.
 2. A decision recover halts has no stored forecast for the strategy, where today the forecast is stored and only the order is lost.
 3. Any fill whose price, size or time differs can change later forecasts, even when every order fills whole. So paper and a backtest can part and stay apart, and a person comparing them starts at the first order that differs.
 4. The strategy's [decision path](../design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it), the code whose change closes its sample, also covers the function that adds the entry price and the arithmetic it uses.
 5. Research on the strategy keeps its own fills and hands them to that function, where a price-only model needs closes alone.
-6. A decision scored by replay, as after a switch-off, has to read the holdings the strategy would have had by its own trades, not what the account did meanwhile. [#919](https://github.com/l3a0/ithildin-runtime/issues/919) builds that scoring and says what it starts from.
+6. A decision scored by replay, as after a switch-off, has to read the holdings the strategy would have had by its own trades, not what the account did meanwhile. [#919](https://github.com/l3a0/ithildin-runtime/issues/919) builds that scoring, and is to decide what it starts from.
+7. Recover stores one result for the whole deployment. So its halt on shares that differ from the book stops every strategy's decision, not only the one that asked.
 
 #### A bar carries where it came from
 
