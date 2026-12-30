@@ -12,7 +12,7 @@ This page is section 5 of [the architecture](00-README.md), in the order of the 
 - [Types and interfaces](#types-and-interfaces)
   - [The data the workers pass](#the-data-the-workers-pass)
   - [The interfaces](#the-interfaces)
-  - [Ten choices for a reviewer to check](#ten-choices-for-a-reviewer-to-check)
+  - [Eleven choices for a reviewer to check](#eleven-choices-for-a-reviewer-to-check)
 - [Package layout and the import rule](#package-layout-and-the-import-rule)
   - [Which module may import which](#which-module-may-import-which)
   - [How tests hold the rule](#how-tests-hold-the-rule)
@@ -1431,20 +1431,21 @@ classDiagram
     Monitoring ..> core
 ```
 
-### Ten choices for a reviewer to check
+### Eleven choices for a reviewer to check
 
-The two diagrams above make ten choices for a reviewer to check. Several are proposals for the issue that owns the piece, and each says so where it is one.
+The two diagrams above, and the one in the second item, make eleven choices for a reviewer to check. Several are proposals for the issue that owns the piece, and each says so where it is one.
 
 1. [A forecast is about a basket, not an instrument](#a-forecast-is-about-a-basket-not-an-instrument).
-2. [A bar carries where it came from](#a-bar-carries-where-it-came-from).
-3. [`Snapshot.require_fresh()` is how a module refuses a gap](#snapshotrequire_fresh-is-how-a-module-refuses-a-gap).
-4. [Only `OrderPath` holds a `Broker`](#only-orderpath-holds-a-broker).
-5. [The risk gate holds no state of its own](#the-risk-gate-holds-no-state-of-its-own).
-6. [The risk model writes each decision's limits](#the-risk-model-writes-each-decisions-limits).
-7. [The book comes from the journal](#the-book-comes-from-the-journal).
-8. [The cost model writes a schedule rather than answering calls](#the-cost-model-writes-a-schedule-rather-than-answering-calls).
-9. [How a target is sized](#how-a-target-is-sized).
-10. [Every type that crosses between workers has a file form](#every-type-that-crosses-between-workers-has-a-file-form).
+2. [A model may read its own strategy's holdings](#a-model-may-read-its-own-strategys-holdings).
+3. [A bar carries where it came from](#a-bar-carries-where-it-came-from).
+4. [`Snapshot.require_fresh()` is how a module refuses a gap](#snapshotrequire_fresh-is-how-a-module-refuses-a-gap).
+5. [Only `OrderPath` holds a `Broker`](#only-orderpath-holds-a-broker).
+6. [The risk gate holds no state of its own](#the-risk-gate-holds-no-state-of-its-own).
+7. [The risk model writes each decision's limits](#the-risk-model-writes-each-decisions-limits).
+8. [The book comes from the journal](#the-book-comes-from-the-journal).
+9. [The cost model writes a schedule rather than answering calls](#the-cost-model-writes-a-schedule-rather-than-answering-calls).
+10. [How a target is sized](#how-a-target-is-sized).
+11. [Every type that crosses between workers has a file form](#every-type-that-crosses-between-workers-has-a-file-form).
 
 #### A forecast is about a basket, not an instrument
 
@@ -1464,6 +1465,91 @@ The Bollinger strategy forecasts a spread, which is two legs in a fixed ratio fo
 The model returns a `ForecastSet`, its forecasts and the signals behind them, because both come from one calculation. A `Signal` is one value the model fitted, with the first and last session whose prices it read. The six this strategy writes are the hedge ratio, the spread, the spread's mean and standard deviation, the z-score and the unit. The types refuse a basket with no leg, a forecast out of its bounds, and a set with no forecast, no signal or two signals of one name.
 
 Each strategy's alpha stage stores the forecasts in `forecast.json` and the signals in `signals.json`. Any halt the handler meets becomes the stage's result, whose header names each result and file it had read and storage had accepted, so the halt says what it was judged from.
+
+#### A model may read its own strategy's holdings
+
+Some rules ask what was paid. A rule that ends a position at a set gain from its entry price is one. Prices alone cannot answer it, because two runs with the same prices can hold positions bought at different ones. So a strategy may ask for its own **holdings**: its open positions with their entry prices, and its orders still working. [#993](https://github.com/l3a0/ithildin-runtime/issues/993) builds this, and until then every model reads the snapshot alone.
+
+A strategy whose position the prices settle does not ask. Its model works the position out again at every decision, as [How the model knows which unit it holds](01-introduction-and-goals.md#how-the-model-knows-which-unit-it-holds) says, and what it wants never depends on what filled.
+
+##### How holdings reach a model
+
+1. The strategy's file sets `reads_holdings = true` in its `[alpha]` section. The stage table then gives that strategy's alpha stage a second input, execution's recover stage.
+2. Recover brings the journal up to date and compares its book with the broker, as at every decision.
+3. Recover works out the holdings of each strategy that asks, from the journal through the entry `book.json` names, so the two files never disagree.
+4. Recover stores them in one file, `holdings.json`, with an entry for each strategy that asks. Where none asks, it stores no such file.
+5. The strategy's alpha stage reads its own entry and hands it to the model beside the snapshot. The forecast's header names the file by its key and SHA-256.
+
+The figure below is a C4 code diagram, of what such a model is handed. A model that does not ask keeps `forecast(Snapshot)`.
+
+```mermaid
+classDiagram
+    class HoldingsModel {
+        <<Protocol>>
+        +forecast(Snapshot, Holdings) ForecastSet
+    }
+    class Holdings {
+        +str strategy
+        +dict positions
+        +list working
+    }
+    class HeldPosition {
+        +Decimal qty
+        +Decimal entry_price
+        +datetime opened_at
+    }
+    class WorkingOrder {
+        +InstrumentId instrument
+        +Decimal unfilled_qty
+    }
+    HoldingsModel ..> Holdings
+    HoldingsModel ..> ForecastSet
+    Holdings o-- HeldPosition
+    Holdings o-- WorkingOrder
+```
+
+**Table:** What each field of `Holdings` says
+
+| Field | What it says |
+| --- | --- |
+| `positions` | Each instrument the strategy holds. A flat strategy has an entry with none |
+| `qty` | The signed quantity, negative for a short |
+| `entry_price` | The average price of the fills that built the position. A fill that adds moves it, and one that reduces leaves it. It is worked out exactly and rounded once, as it is stored |
+| `opened_at` | The time of the fill that took the position from zero. A fill that crosses zero opens a new position, at its own price and time |
+| `working` | Each order of the strategy that has not ended, at its unfilled quantity, so a model does not ask twice for what is already on its way |
+
+It holds no cash, no other strategy's rows, and no order or broker id. It lists no order in doubt, because recover halts on one it cannot settle.
+
+##### Why the model does not read the journal itself
+
+**Table:** What each way of reading holdings gives
+
+| Question | A file recover stores | The journal, read by the model |
+| --- | --- | --- |
+| Do the forecast, the limits and the size start from one book? | Yes. Risk and portfolio construction read the same recover's `book.json` | Not always. The journal can grow between two reads |
+| Can a replay repeat the forecast? | Yes. The replay runs recover on the journal as it stood at the decision, then the model | Only if each forecast also stores which entry it read to |
+| Who decides what a partial fill or a broker's own trade means? | One function in `core`, for every strategy | Each model's own code |
+| What can a model see? | Its own strategy's entry | The whole account, with order ids and cash |
+
+Alpha's role gains no permission, because it already reads what a run stores.
+
+##### What halts a model that reads holdings
+
+1. A halt of recover is passed on, so the strategy makes no forecast at that decision.
+2. A `holdings.json` that is missing or cannot be read halts the strategy's stage.
+3. So does one with no entry for the strategy. None of these reads as flat, because a model told it holds nothing could buy the position again.
+
+A decision that never ran leaves no gap. The next recover works the holdings out from the whole journal, which holds every fill since the account opened.
+
+##### What reading holdings costs
+
+The price is five things.
+
+1. The forecast waits for recover, where it ran beside it. Portfolio construction already waits for both, so a decision grows by about the time the model takes.
+2. A decision recover halts has no stored forecast for the strategy, where today the forecast is stored and only the order is lost.
+3. A missed or partial fill changes later forecasts. Paper and a backtest can part at one fill and stay apart, so a comparison of the two has to look for the first fill that differs.
+4. The strategy's [decision path](../design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it), the code whose change closes its sample, also covers the function that works out holdings.
+5. Research on the strategy has to keep its own fills and hand them to that function, where a price-only model needs closes alone.
 
 #### A bar carries where it came from
 

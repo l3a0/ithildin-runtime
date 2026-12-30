@@ -655,8 +655,10 @@ fresh read that differs from the stored one is stored too, under its own
 attempt number, and named in the decision result rather than discarded.
 Recover's capture is the broker's positions, open orders, cash, records and
 fills, in one file, and it reads the hard caps as well. So a resumed recover also reads
-back each of the three files it derives, the caps it parsed, the book and the
-valuation, and builds only one that is missing
+back each of the files it derives, the caps it parsed, the book, the
+valuation and, where a strategy asks for them, the
+[holdings](architecture/05-building-blocks.md#a-model-may-read-its-own-strategys-holdings),
+and builds only one that is missing
 ([What a second attempt goes on from](architecture/06-runtime.md#what-a-second-attempt-goes-on-from)).
 The table also names the stages a stage **follows**, whose result for the
 decision before must be stored before it starts, a halt included. Recover
@@ -2260,7 +2262,9 @@ beside the workers' inputs.
 1. The instruments it trades.
 2. Its schedule, a list of decision times on each trading day.
 3. The data it reads: the kinds, the bar length and the lookback, which is one
-   value for every strategy of a deployment.
+   value for every strategy of a deployment. A strategy whose rule asks what was
+   paid also [reads its own
+   holdings](architecture/05-building-blocks.md#a-model-may-read-its-own-strategys-holdings).
 4. Its alpha model, run as a stage of its own named for the strategy, so two
    strategies' forecasts never share a key. Its cost terms run as a stage of
    their own the same way, so a cost schedule's header names one strategy's hash.
@@ -5529,6 +5533,7 @@ This section lists every decision made on the project, oldest first, one heading
 
 1. Settled in the plan of [#955](https://github.com/l3a0/ithildin-runtime/issues/955): `ithildin strategy off` writes the switch for any name of the right form, and looks up afterwards whether the account runs or holds it. The metric was how many reads stand between a person and a stop, which is none. Turned down: refusing an unknown name first, which would make a stop wait for the pin, the bundle, the journal and GitHub, and refuse one while any of them is unreadable. The price is that a mistyped name stores a switch that stops nothing. So that ending has an exit code of its own, a second one covers a name nothing could confirm, and `ithildin status` lists the switch. Governs: [`ithildin strategy off`](what-a-person-runs.md#ithildin-strategy-off---account-a---strategy-s).
 2. Settled in the build of [#955](https://github.com/l3a0/ithildin-runtime/issues/955): a switch-off under a name nothing has is journaled like any other. The metric was whether a stored switch can always be traced to who stored it and why. Turned down: leaving it out of the journal, after which `ithildin status` could say only that a switch stands. The price is an entry about a strategy that never was, which moves no book and no order, and which the comparison of shadow with its replay reads past. Governs: [`ithildin strategy off`](what-a-person-runs.md#ithildin-strategy-off---account-a---strategy-s).
+3. The owner ruled that a strategy may read its own holdings, answering "Yes, draft it" to "Add holdings as an opt-in input for strategies?" The metric was whether prices alone settle what a strategy holds. Where they do, the model still works the unit out from closes, as entry 4 of [2026-11-24](#2026-11-24) has it. Where the rule asks what was paid, only the fills can answer. So execution's recover stage stores each asking strategy's holdings, and its forecast reads them. Turned down: a model that reads the journal itself, because the journal can grow during a decision and each model would decide for itself what a partial fill means. The price is that such a forecast waits for recover, and that a missed fill changes later forecasts, so paper and a backtest can part and stay apart. [#993](https://github.com/l3a0/ithildin-runtime/issues/993) builds it. Governs: [A model may read its own strategy's holdings](architecture/05-building-blocks.md#a-model-may-read-its-own-strategys-holdings).
 
 ## Considered and rejected
 
@@ -5575,7 +5580,8 @@ once rather than re-argued.
 | Scaling each share cap by a recorded split automatically | A cap is the owner's, and a cap scaled by code would let a wrong ratio raise what it allows. [#190](https://github.com/l3a0/ithildin-runtime/issues/190) halts every order on the instrument until the owner writes caps on the new scale |
 | marketlake refusing to import an instrument's second series | Each row is right on its own series' scale, and the lake cannot rescale them |
 | Remembering the unit a strategy holds from the forecast of the decision before | It needs an input from another run, a rule for a day that halted and a seed for the first day, and after a day with no decision it finds nothing to read. The owner ruled that the alpha model recomputes it from closes, as `## Decisions` records for 2026-11-24 |
-| Reading the unit a strategy holds from the journal's book | The book holds whole shares after caps, refusals and partial fills, so it says what is held rather than what the rule wants |
+| Reading the unit a strategy holds from the journal's book, where prices alone settle it | The book holds whole shares after caps, refusals and partial fills, so it says what is held rather than what the rule wants. A strategy whose rule asks what was paid reads its holdings, as `## Decisions` records for 2026-12-30 |
+| A model that reads the journal itself | The journal can grow during a decision, so the forecast could start from another book than the limits and the size do. Each model would also decide for itself what a partial fill or a broker's own trade means. Recover stores each asking strategy's holdings instead, as `## Decisions` records for 2026-12-30 |
 | Chan's linear rule on GLD and USO, or the Kalman-filter hedge on EWA and EWC, as test 1's strategy | The first is always in the market with continuous units, so no day is checked as a whole number, and the second adds a model to verify first. The owner accepted the Bollinger band, as `## Decisions` records for 2026-11-24 |
 | Recomputing a run's signals whenever two runs are compared | With the record, a comparison is a lookup rather than a recomputation. The owner accepted that each run records them, as `## Decisions` records for 2026-11-24 |
 | The 15-second cut on a backtest alone | Live would read the newest quote captured by its own time, and a strategy that decides off the minute would be tested on older quotes than it trades on. The owner ruled that live takes the cut too, as `## Decisions` records for 2026-11-25 |

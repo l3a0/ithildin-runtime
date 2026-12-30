@@ -211,7 +211,10 @@ one decision to the next except blobs. So the alpha model remembers no unit.
 It works the unit out again at every decision, from a window of prices of each
 leg in that decision's snapshot. Every price but the newest is the close of an
 earlier session's bar. The newest is [the decision price](#which-price-a-decision-reads),
-which stands for the decision's own session. The model then takes four steps.
+which stands for the decision's own session. A rule whose position depends on what
+was paid cannot be worked out this way, and [reads its holdings
+instead](05-building-blocks.md#a-model-may-read-its-own-strategys-holdings). The model
+then takes four steps.
 
 1. Start at the decision's own session, whose price is the decision price, and
    walk back, working out each session's z-score only when the walk reaches it.
