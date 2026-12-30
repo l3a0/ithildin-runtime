@@ -80,7 +80,8 @@ from tests.support.journals import (
 from tests.test_ithildin import Hub, caps, released
 
 RUN = "2026-12-01"
-NOW = datetime(2026, 12, 1, 14, 50, tzinfo=UTC)
+# A real clock's reading, which holds a fraction of a second.
+NOW = datetime(2026, 12, 1, 14, 50, 0, 123456, tzinfo=UTC)
 FIRST = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
 DECISIONS = [FIRST + timedelta(minutes=20 * n) for n in range(4)]
 STAGES = ("data", "alpha/drill_rest", "execution/send", "monitoring", "monitoring/replay")
@@ -169,6 +170,7 @@ class Vm:
         self.restart: tuple[bool, str] | Exception = (True, "")
         self.on_start: Callable[[], None] = lambda: None
         self.on_restart: Callable[[], None] = lambda: None
+        self.state_takes = timedelta()
         self.beats = True
         self.now = NOW
 
@@ -188,6 +190,7 @@ class Vm:
     def run(self, script: str, limit: int) -> tuple[bool, str]:
         self.scripts.append(script)
         if script == unhalts.STATE:
+            self.now += self.state_takes
             return True, "".join(f"{self.row(unit)}\n" for unit in reversed(UNITS))
         made = self.start if script == unhalts.START else self.restart
         if isinstance(made, Exception):
@@ -724,11 +727,23 @@ def test_a_rerun_sees_a_second_halt_through_what_the_first_run_removed(
 
 
 @pytest.mark.parametrize("when", ["as it starts", "as the halt goes"])
-@pytest.mark.parametrize("near", [False, True], ids=["none", "one too near"])
-def test_a_second_halt_shows_where_the_first_was_cut_short(shadow, when: str, near: bool) -> None:
+@pytest.mark.parametrize(
+    "now, stored, takes",
+    [
+        (NOW, 0, 0),
+        (NOW + timedelta(minutes=5), 1, 0),
+        # Far enough ahead when the command starts, and not once its first look at the VM is back.
+        (DECISIONS[-1] - unhalts.LEAD - timedelta(seconds=10), 3, 30),
+    ],
+    ids=["none", "one too near", "the last one near once the checks end"],
+)
+def test_a_second_halt_shows_where_the_first_was_cut_short(
+    shadow, when: str, now: datetime, stored: int, takes: int
+) -> None:
     """A supervisor whose store failed stored `halt.json` and no result for a decision ahead."""
     store, vm = world(shadow)
-    for at in DECISIONS[1 if near else 0 :]:
+    vm.state_takes = timedelta(seconds=takes)
+    for at in DECISIONS[stored:]:
         for stage in STAGES:
             key = result_key("shadow", RUN, at, stage)
             store.delete_if_match(key, store.head(key).etag)
@@ -738,9 +753,18 @@ def test_a_second_halt_shows_where_the_first_was_cut_short(shadow, when: str, ne
         vm.on_start = lambda: store.put(back, data)
     else:
         at_the_halts_removal(store, lambda: store.put(back, data))
-    code, out, err = run(shadow, store, vm, now=NOW + timedelta(minutes=5 if near else 0))
+    code, out, err = run(shadow, store, vm, now=now)
     assert code == ithildin.REFUSED and "ORDER X IS IN DOUBT" in err and "is lifted" not in out
     assert run_halt_key("shadow", RUN) in store.blobs and unhalts.RESTART not in vm.scripts
+
+
+def test_a_decision_too_near_by_part_of_a_second_is_no_second_halt(shadow) -> None:
+    """Its results stay as the first halt left them, and the key holds no part of a second."""
+    store, vm = world(shadow)
+    now = DECISIONS[0] - unhalts.LEAD + timedelta(microseconds=123456)
+    code, out, err = run(shadow, store, vm, now=now)
+    assert code == 0 and "is lifted" in out, err
+    assert results_left(shadow, store) == {DECISIONS[0]}
 
 
 def test_a_rerun_names_a_decision_the_first_run_freed_that_came_due(shadow) -> None:

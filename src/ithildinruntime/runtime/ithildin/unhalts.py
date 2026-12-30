@@ -293,8 +293,7 @@ def run_unhalt(
         return
 
     by = _caller(tools)
-    began_at = tools.now()
-    if ahead[0] < began_at + _LEFT:
+    if ahead[0] < tools.now() + _LEFT:
         raise Refused(
             f"the checks took so long that the decision at {ahead[0]:%H:%M}Z is too near. Run the "
             "command again"
@@ -308,10 +307,10 @@ def run_unhalt(
         tuple(others),
         reason,
         by,
-        began_at,
+        now,
         (*(BlobRef(b.ref.key, b.ref.sha256) for b in [*owed, halt_blob]), *before),
     )
-    _create(tools, unhalt_key(deployment, run, began_at), encode(lifting))
+    _create(tools, unhalt_key(deployment, run, now), encode(lifting))
     with ThreadPoolExecutor(_AT_ONCE) as pool:
         list(pool.map(lambda blob: _remove(tools, blob), owed))
     say(f"removed the {len(owed)} records")
@@ -826,7 +825,9 @@ def _halted_since(tools: Tools, keys: Sequence[str], lifting: RunUnhalt) -> str 
     first halt may have been cut short before it stored a result to remove.
     """
     removed = {ref.key for ref in lifting.removed}
-    ahead = decision_part(lifting.began_at + LEAD)
+    # Rounded up to the whole second a decision's key holds, so none too near counts.
+    first = lifting.began_at + LEAD + timedelta(seconds=1, microseconds=-1)
+    ahead = decision_part(first.replace(microsecond=0))
     for key in keys:
         read = read_result_key(key)
         if read is None or (key not in removed and read[0] < ahead):
