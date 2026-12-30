@@ -18,7 +18,7 @@ command's own checks are what stand between a merged file and a counted run.
 3. **The release's own rules apply.** A checkout older or newer than the release could hold
    another list of alarms, routes or gaps than the code the sample runs. So the files that hold
    those rules, `_RULES`, have to match the release's byte for byte, and the refusal names the
-   commit to run from.
+   commit to run from. Where paper runs a bundle, `_BUNDLE_RULES` do too.
 4. **Two writes, in an order a kill cannot spoil.** `opened.json` goes first, which tells the
    promotion job that each release from then on owes the sample a replay, and the journal's
    `sample_opened` second, which is the opening. A second run finds the first write and
@@ -123,11 +123,8 @@ __all__ = ["sample_open", "sample_verify", "sample_withdraw"]
 _PACKAGE = "src/ithildinruntime"
 _HERE = Path(__file__).parents[2]
 # The files this command's answers rest on, which the release has to hold as this checkout does.
-# What reads a bundle is among them, and so are the image's models, whose names a bundle's may not
-# take. `_strategies` holds `_BESIDE_A_BUNDLE` and every registration to the release too, where
-# paper runs a bundle. The image's own table is read from the release, so it needs neither.
+# What reads a bundle is among them. The account table is not, since it is read from the release.
 _RULES = (
-    "alpha/models.py",
     "core/bundle.py",
     "core/decision_path.py",
     "core/drills.py",
@@ -145,7 +142,12 @@ _RULES = (
     "runtime/ithildin/approving.py",
     "runtime/ithildin/samples.py",
 )
-_BESIDE_A_BUNDLE = "core/accounts.py"
+# What judging a bundle rests on: the whole of `core`, which imports nothing else of the package,
+# and what it reads outside itself, the image's registrations and the names of the image's models.
+# A changed cost or model is not here, so `sample verify` says at once that it moves the path.
+_BUNDLE_RULES = ("core/**/*", "registrations/*", "alpha/models.py")
+# How many files a refusal names.
+_SHOWN = 5
 _PLACEHOLDER = "placeholder"
 _ASSUMED = "assumed"
 _TOPIC = "push-topic"
@@ -164,6 +166,10 @@ class _Release(NamedTuple):
     commit: str
     root: Path
 
+    @property
+    def package(self) -> Path:
+        return self.root / _PACKAGE
+
 
 class _Pair(NamedTuple):
     """What paper runs next: its release, and whose strategies the strategies' pin names."""
@@ -174,7 +180,7 @@ class _Pair(NamedTuple):
 
     @property
     def package(self) -> Path:
-        return self.release.root / _PACKAGE
+        return self.release.package
 
     @property
     def registrations(self) -> RegistrationFiles:
@@ -631,44 +637,57 @@ def _release(store: BlobStore, files: _Files) -> _Release:
     digest = _pin(store)
     commit = commit_of(store, digest, "paper's pin")
     root = files.at(commit)
-    release = _Release(digest, commit, root)
-    _hold(release, _RULES)
-    return release
+    _hold(root / _PACKAGE, commit, _RULES)
+    return _Release(digest, commit, root)
 
 
-def _hold(release: _Release, files: Iterable[str]) -> None:
-    """Refuse where one of `files` is not the same in this checkout and in the release."""
-    theirs = release.root / _PACKAGE
-    other = [one for one in files if not _same(_HERE / one, theirs / one)]
+def _hold(theirs: Path, commit: str, rules: Iterable[str]) -> None:
+    """Refuse where a file `rules` names is not the same in this checkout and in the release.
+
+    Both are listed, so one that either lacks is seen. A hidden file counts only among the
+    registrations, whose reader takes no other file.
+    """
+    named = {
+        path.relative_to(package)
+        for package in (_HERE, theirs)
+        for rule in rules
+        for path in package.glob(rule)
+        if path.is_file() and "__pycache__" not in path.parts
+    }
+    other = sorted(
+        one.as_posix()
+        for one in named
+        if not one.name.startswith(".") or one.parts[0] == "registrations"
+        if not _same(_HERE / one, theirs / one)
+    )
     if other:
+        shown = ", ".join(other[:_SHOWN]) + (", and more" if len(other) > _SHOWN else "")
         raise Refused(
-            f"this checkout's {', '.join(other)} is not the release's, so its answers could be "
-            f"another release's. Run the command from a checkout of commit {release.commit}"
+            f"this checkout's {shown} is not the release's, so its answers could be another "
+            f"release's. Run the command from a checkout of commit {commit}"
         )
 
 
 def _strategies(store: BlobStore, release: _Release | None) -> tuple[str, Bundle | None]:
     """The choice the strategies' pin names, and the bundle where it names one.
 
-    `read_bundle` judges a bundle by this checkout's ids and registrations, so both have to be
-    the release's. A release that was not read has refused already.
+    A bundle is judged by this checkout, so what that rests on has to be the release's. A release
+    that was not read has refused already. This halts where the session would.
     """
     key = bundle_pin_key()
     data = _read(store, key)
     if data is None:
-        raise Refused(f"no strategies' pin is stored at {key}")
+        raise Halt(f"no strategies' pin is stored at {key}")
     name = pinned_strategies(data)
     if name is None:
-        raise Refused(f"{key} names neither the image's strategies nor a bundle")
+        raise Halt(f"{key} names neither the image's strategies nor a bundle")
     if name == IMAGE_STRATEGIES:
         return name, None
     held = _read(store, bundle_key(name))
     if held is None:
-        raise Refused(f"no bundle is stored at {bundle_key(name)}")
+        raise Halt(f"no bundle is stored at {bundle_key(name)}")
     if release is not None:
-        packages = (_HERE, release.root / _PACKAGE)
-        merged = {one.name for each in packages for one in (each / "registrations").glob("*.toml")}
-        _hold(release, [_BESIDE_A_BUNDLE, *(f"registrations/{one}" for one in sorted(merged))])
+        _hold(release.package, release.commit, _BUNDLE_RULES)
     return name, read_bundle(held, name)
 
 
@@ -757,13 +776,12 @@ def _registration(
                 )
         found = next((one for one in every if one.name == name), None)
         if found is None:
-            image = pair is not None and pair.bundle is None
             raise Refused(
                 f"main holds no registration {name}. The owner's merge is the approval"
                 + (
-                    ". Paper's strategies' pin names the image's strategies, so a registration of "
-                    "a bundle's was not looked for"
-                    if image and approved is None
+                    ". The approving main was not read, so a registration of a bundle's was not "
+                    "looked for"
+                    if approved is None
                     else ""
                 )
             )

@@ -329,7 +329,7 @@ def test_a_strategies_pin_that_names_nothing_stored_opens_and_verifies_nothing(
     assert any(said in line for line in refusals(out)), refusals(out)
     opened(pair)
     code, _, err = pair.verify()
-    assert code == ithildin.REFUSED and said in err
+    assert code == ithildin.REFUSED and said in err and "or halt" in err
 
 
 def test_a_strategies_pin_nothing_answers_for_opens_nothing(pair: Pair) -> None:
@@ -540,7 +540,10 @@ def test_a_stored_bundle_the_session_would_refuse_is_caught(pair: Pair) -> None:
     assert code == ithildin.REFUSED and "cannot be judged" in err and "or halt" in err
 
 
-RULES = ["alpha/models.py", "core/accounts.py", "core/drills.py", f"registrations/{CHAN}.toml"]
+RULES = [
+    "alpha/models.py", "core/accounts.py", "core/codec.py", "core/more.py",
+    "registrations/.hidden", "registrations/more.toml",
+]  # fmt: skip
 
 
 @pytest.mark.parametrize("file", RULES)
@@ -552,6 +555,8 @@ def test_no_sample_opens_on_a_bundle_the_release_could_judge_otherwise(
     code, out, _ = pair.open()
     assert code == ithildin.REFUSED and OPENED_KEY not in pair.world.paper.blobs
     assert any(f"this checkout's {file} is not the release's" in one for one in refusals(out))
+    unread = [one for one in refusals(out) if "main holds no registration" in one]
+    assert all("a registration of a bundle's was not looked for" in one for one in unread)
 
 
 @pytest.mark.parametrize("file", RULES)
@@ -565,6 +570,20 @@ def test_a_release_with_other_rules_is_told_apart_from_one_that_ends_the_sample(
     assert code == ithildin.REFUSED and f"this checkout's {file} is not the release's" in err
     assert f"Run the command from a checkout of commit {RELEASE}" in err
     assert "end that sample" not in err
+
+
+def test_a_hidden_file_among_the_rules_is_no_difference(pair: Pair) -> None:
+    opened(pair)
+    (pair.world.copy(RELEASE) / PACKAGE / "core/.hidden").write_bytes(b"")
+    assert pair.verify()[0] == ithildin.DONE
+
+
+def test_a_registration_neither_main_holds_is_said_without_a_hint(pair: Pair) -> None:
+    pair.merge(**{FILE: None})
+    code, out, _ = pair.open()
+    assert code == ithildin.REFUSED
+    (line,) = [one for one in refusals(out) if "holds no registration" in one]
+    assert line.endswith(f"main holds no registration {NAME}. The owner's merge is the approval")
 
 
 def test_a_registration_the_release_lacks_names_the_commit_to_run_from(pair: Pair) -> None:

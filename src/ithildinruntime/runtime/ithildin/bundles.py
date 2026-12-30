@@ -114,22 +114,20 @@ from ithildinruntime.core.comparison import NoComparison, matched, stored_compar
 from .clears import Tools, _caller, _view
 from .pins import _BOTH, _bytes, _pin, _record, _said, _utc
 from .release_check import Refused, Unreachable, commit_of
-from .samples import _HERE, _PACKAGE, _RUN_STARTS, _same
+from .samples import _BUNDLE_RULES, _PACKAGE, _RUN_STARTS, _hold
 
 __all__ = ["IMAGE", "CHANGE_FORMAT", "bundle_set"]
 
 CHANGE_FORMAT = 1
 IMAGE = IMAGE_STRATEGIES
-# What this command's answers rest on, which the release has to hold as this checkout does: the
-# whole of `core`, the journal's fold, the image's strategies, registrations and reference rows,
-# and the models and cost code a strategy's decision path is worked out from. The names of its
-# models are among those, which no bundle's model may take.
+# What this command's answers rest on, which the release has to hold as this checkout does: what
+# judging a bundle rests on, the journal's fold, the image's strategies and reference rows, and the
+# models and cost code a strategy's decision path is worked out from.
 _COMMAND = "runtime/ithildin/bundles.py"
 _RULES = (
-    "core/**/*",
+    *_BUNDLE_RULES,
     "journal/**/*",
     "strategies/*",
-    "registrations/*",
     "data/*.csv",
     "alpha/**/*",
     "cost/**/*",
@@ -138,8 +136,6 @@ _RULES = (
 _MOVED = "moved"
 # How long before a run starts a change stops, so its writes land before that run reads the pin.
 _AHEAD = timedelta(minutes=15)
-# How many files a refusal names.
-_SHOWN = 5
 # How many of shadow's latest sessions are read for one that ran a bundle well.
 _LOOK_BACK = 60
 
@@ -423,27 +419,8 @@ def _release(tools: Tools, environment: str) -> str:
                 f"the release {environment} runs, built from commit {commit}, is from before this "
                 "command. Wait until a release that holds it reaches that environment"
             )
-        other = [one for one in _rules(_HERE, root) if not _same(_HERE / one, root / one)]
-    if other:
-        shown = ", ".join(other[:_SHOWN]) + (", and more" if len(other) > _SHOWN else "")
-        raise Refused(
-            f"this checkout's {shown} is not the release's, so its answers could be another "
-            f"release's. Run the command from a checkout of commit {commit}"
-        )
+        _hold(root, commit, _RULES)
     return digest
-
-
-def _rules(*roots: Path) -> list[str]:
-    """Every file `_RULES` names in either package, so one the other lacks is seen too."""
-    return sorted(
-        {
-            path.relative_to(root).as_posix()
-            for root in roots
-            for rule in _RULES
-            for path in root.glob(rule)
-            if path.is_file() and "__pycache__" not in path.parts and not path.name.startswith(".")
-        }
-    )
 
 
 def _still(
