@@ -216,7 +216,7 @@ class Broker(Protocol):
         """Every fill whose `at` is at or after `since`, which recover's bound relies on.
 
         The journal takes a read's fills in the order they are listed here, and that order
-        decides an entry price where one read holds a buy and a sale of one instrument.
+        can decide an entry price.
         """
         ...
 

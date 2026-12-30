@@ -34,8 +34,6 @@ MOVED = (
     "below, and say in the pull request that the change ends any open sample."
 )
 
-ALONE = " Only a strategy that reads its own holdings is moved, since PINNED still holds."
-
 
 def example() -> StrategyConfig:
     model = "models/held.py"
@@ -52,8 +50,8 @@ def test_no_change_here_moves_the_decision_path_of_a_strategy_kept_elsewhere() -
     found = decision_path_version(example())
     assert found == PINNED, f"{MOVED}\nPINNED = {found}"
     found = decision_path_version(asking())
-    # Where this pin moves alone, only the sample of a strategy that reads its holdings ends.
-    assert found == ASKS_PINNED, f"{MOVED}{ALONE}\nASKS_PINNED = {found}"
+    # A change that moves this pin and not PINNED ends only samples that read their holdings.
+    assert found == ASKS_PINNED, f"{MOVED}\nASKS_PINNED = {found}"
 
 
 @pytest.mark.parametrize(
