@@ -8,6 +8,7 @@ the code a real opening reads.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import io
 import json
@@ -65,6 +66,7 @@ from ithildinruntime.journal import (
 from ithildinruntime.runtime import ithildin
 from ithildinruntime.runtime.deployment import SESSION_TIMER
 from ithildinruntime.runtime.ithildin import samples
+from ithildinruntime.runtime.ithildin.approving import Approving
 from ithildinruntime.runtime.ithildin.clears import Tools
 from ithildinruntime.runtime.ithildin.release_check import Unreachable
 from tests import test_retiring_check as retiring
@@ -175,6 +177,8 @@ class World:
     paper: Memory = field(default_factory=Memory)
     shadow: Memory = field(default_factory=Memory)
     writes: list[str] = field(default_factory=list)
+    # The repository that approves a bundle, which no opening of the image's asks about.
+    approver: Callable[[], Approving] = lambda: pytest.fail("the approving repository was asked")
 
     def __post_init__(self) -> None:
         put(self.paper, release_pin_key(), json.dumps({"digest": PINNED}).encode())
@@ -236,6 +240,7 @@ class World:
             list(argv),
             tools=lambda place: self.tools(stores[place.name]),
             readers=lambda place: self.tools(stores[place.name]),
+            approver=self.approver,
             out=out,
             err=err,
         )
@@ -655,6 +660,9 @@ def test_no_line_holds_the_account_number_of_the_login(world: World) -> None:
     [
         "core/decision_path.py", "core/drills.py", "core/page_routes.py", "core/registration.py",
         "core/retiring.py", "core/samples.py", "runtime/ithildin/samples.py",
+        "core/bundle.py", "core/model_code.py", "core/names.py", "core/plan.py",
+        "core/sessions.py", "core/strategy.py", "core/strategy_source.py", "core/stress.py",
+        "runtime/ithildin/approving.py",
     ],
 )  # fmt: skip
 def test_1_a_checkout_that_is_not_the_releases_names_the_commit_to_run_from(
@@ -667,6 +675,19 @@ def test_1_a_checkout_that_is_not_the_releases_names_the_commit_to_run_from(
     assert f"Run the command from a checkout of commit {RELEASE}" in refusals(out)[0]
     # Without the release, no change to a route can be seen, so both routes refuse as well.
     assert len(refusals(out)) == 3
+
+
+def test_1_what_reads_a_bundle_is_among_the_files_held_to_the_releases() -> None:
+    """All but the halt's class and the account table, which a pinned bundle holds with `core`."""
+    held = set()
+    for name in ("bundle", "strategy_source"):
+        tree = ast.parse((ROOT / PACKAGE / f"core/{name}.py").read_bytes())
+        held |= {
+            f"core/{one.module}.py"
+            for one in tree.body
+            if isinstance(one, ast.ImportFrom) and one.level
+        }
+    assert held - set(samples._RULES) == {"core/accounts.py", "core/halt.py"}
 
 
 def test_1_every_refusal_is_said_in_one_run(world: World) -> None:
@@ -1379,7 +1400,7 @@ def _another_file(world: World) -> None:
             LATE,
             "is stored and is no withdrawal, so the sample chan-1 ended another way",
         ),
-        (_another_file, LATE, "names another file than main's registration chan-1"),
+        (_another_file, LATE, "names another file than the registration chan-1 on main"),
     ],
 )
 def test_a_withdrawal_that_would_hide_a_sample_is_refused(

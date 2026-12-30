@@ -15,8 +15,8 @@ docs/design.md's `#### Where a strategy comes from` holds the reasoning.
 Neither place asks GitHub anything, so a person whose `gh` is signed out can still read both.
 
 `Answer` holds one place's answer, or why it could not be read. A command that starts something
-refuses on an answer it could not read, one that stops something goes on, and one that reads says
-so and shows the rest.
+refuses on an answer it needs and could not read, one that stops something goes on, and one that
+reads says so and shows the rest.
 """
 
 from __future__ import annotations
