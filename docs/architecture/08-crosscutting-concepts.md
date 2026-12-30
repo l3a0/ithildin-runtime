@@ -388,7 +388,7 @@ Format 1 stays readable in every later release, because a shadow account's log o
 
 Every call first reads the log forward from the newest call it knows, and takes in each blob that follows from the one before it, whoever wrote it. So two instances take turns on one account as they would on a broker's. A process's first call lists the whole log.
 
-A read of the log that the store does not answer is tried again until 20 seconds after the call began, and the call then raises. A blob that is not there is an answer, so the read for the next number is not tried again. [Rule 1](../design.md#rule-1-a-write-s3-refuses-or-does-not-answer) says why the time counts from the call's start, and what a read left hanging costs.
+A read of the log that the store does not answer is tried again until 20 seconds after the call began, and the call then raises. A submit sends no write once those 20 seconds, or its order's last moment, have passed, and answers that nothing was sent. A blob that is not there is an answer, so the read for the next number is not tried again. [Rule 1](../design.md#rule-1-a-write-s3-refuses-or-does-not-answer) says why the time counts from the call's start, and what a read left hanging costs.
 
 **Table:** What a call does with what it finds in the log
 

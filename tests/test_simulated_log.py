@@ -25,14 +25,18 @@ from ithildinruntime.core import (
     Conflict,
     Halt,
     KeyExists,
+    OrderIntent,
     OrderState,
+    OrderType,
     Outcome,
     Retry,
     Storage,
     StoreUnavailable,
+    TimeInForce,
     account_lease_key,
     decode,
     encode,
+    readable_until,
     sha256_of,
     sim_account_key,
 )
@@ -56,7 +60,7 @@ from ithildinruntime.execution.brokers.log import (
     SimulatedAccount,
 )
 from ithildinruntime.execution.brokers.log import after as applied
-from ithildinruntime.execution.brokers.simulated import SimulatedBroker
+from ithildinruntime.execution.brokers.simulated import CALL_TIME, SimulatedBroker
 from ithildinruntime.execution.lease import MARGIN, PERIOD, free_lease
 from ithildinruntime.runtime.units import STALE_AFTER
 from tests.support.order_world import Kill, Wired, order
@@ -1565,3 +1569,180 @@ def test_8_a_state_holds_no_order_that_ended() -> None:
     made = long_run(30)
     sizes = [len(b) for k, b in made.blobs().items()]
     assert max(sizes[-6:]) <= max(sizes[2:8]) + 40
+
+
+@pytest.mark.parametrize("call", DEAD)
+def test_a_calls_time_counts_from_before_its_wait_for_a_token(call: str) -> None:
+    """A wait for the request budget's token is part of the call's 20 seconds, not before them."""
+    made, asked = dead(call)
+    real = made.broker
+
+    class Slow:
+        def take(self, name: str, left: float, *, moves: bool) -> None:
+            # The order path's own read of the broker's clock, just before a submit, is no part of
+            # the submit.
+            if name != "clock":
+                made.clock.wait(15)
+
+    def budgeted() -> SimulatedBroker:
+        broker = real()
+        broker._budget = Slow()  # type: ignore[assignment]
+        return broker
+
+    made.broker = budgeted  # type: ignore[method-assign]
+    began = made.clock.elapsed
+    fails(made, call)
+    assert len(asked) > 1 and 20 <= made.clock.elapsed - began <= 24
+
+
+def losing(made: SimWorld, seconds: float, then: Callable[[], None] = lambda: None) -> list[str]:
+    """Lose the next call's number once, `seconds` into the call."""
+    lost: list[str] = []
+    before = made.sim.before  # type: ignore[attr-defined]
+
+    def hook(count: int, op: str, at: str) -> None:
+        if op == "create" and not lost:
+            lost.append(at)
+            made.clock.wait(seconds)
+            then()
+            raise Conflict(at, "409 ConditionalRequestConflict")
+        before(count, op, at)
+
+    made.sim.before = hook  # type: ignore[attr-defined]
+    return lost
+
+
+def patient(call: str) -> SimWorld:
+    """The world of `dead`, whose store answers again."""
+    made, _ = dead(call)
+    quiet(made)
+    return made
+
+
+@pytest.mark.parametrize("call", ["submit", "cancel"])
+def test_a_call_that_starts_over_keeps_its_first_deadline(call: str) -> None:
+    made, asked = dead(call)
+    refused = made.sim.before  # type: ignore[attr-defined]
+    quiet(made)
+
+    def dies() -> None:
+        made.sim.before = refused  # type: ignore[attr-defined]
+
+    lost, began = losing(made, 15, dies), made.clock.elapsed
+    fails(made, call)
+    assert lost and len(asked) > 1 and 20 <= made.clock.elapsed - began <= 24
+
+
+def test_each_call_on_one_log_has_a_deadline_of_its_own() -> None:
+    """One log serves a worker all day, so an early dropped read may not use up a later call's."""
+    made = patient("positions")
+    for _ in range(3):
+        dropped: list[str] = []
+
+        def once(count: int, op: str, at: str, dropped: list[str] = dropped) -> None:
+            if op in ("get", "list") and not dropped:
+                dropped.append(at)
+                raise StoreUnavailable(at, "no answer: ConnectionClosedError")
+
+        made.sim.before = once  # type: ignore[attr-defined]
+        assert made.broker().positions().positions == {}
+        assert len(dropped) == 1
+        made.clock.elapsed += 100
+
+
+def test_a_dropped_read_of_the_call_that_took_a_number_ends_as_one_with_none_dropped() -> None:
+    """The read that tells this create's own bytes from another call's is tried again too."""
+    made = patient("submit")
+    other = again(made)
+    taken: list[str] = []
+    dropped: list[str] = []
+
+    def hook(count: int, op: str, at: str) -> None:
+        if op == "create" and not taken:
+            taken.append(at)
+            assert other.append(SimEvents(), made.clock.now(), made.clock.now()) is None
+        elif op == "get" and taken == [at] and not dropped:
+            dropped.append(at)
+            raise StoreUnavailable(at, "no answer: ConnectionClosedError")
+
+    made.sim.before = hook  # type: ignore[attr-defined]
+    assert made.send(order(1, 4, at=made.at)) is OrderState.ACKNOWLEDGED
+    assert dropped == taken
+    assert len(again(made).orders) == 1
+
+
+def submitted(made: SimWorld, wanted: OrderIntent, sent: bool) -> None:
+    """Send `wanted`, which lands, or is abandoned with nothing stored in the account's log."""
+    if sent:
+        assert made.send(wanted) is OrderState.ACKNOWLEDGED
+    else:
+        with pytest.raises(Halt, match="could not be sent to the broker"):
+            made.send(wanted)
+        assert made.view().orders[wanted.client_order_id].state is OrderState.ABANDONED
+    assert len(again(made).orders) == sent
+
+
+@pytest.mark.parametrize(("late", "sent"), [(0.0, True), (0.5, False)])
+def test_a_submit_that_waited_past_its_last_moment_places_no_order(late: float, sent: bool) -> None:
+    """The order path judged the quote's age before the wait, and nothing reads it again."""
+    made = world()
+    at = close_of(FULL) - timedelta(minutes=20)
+    wanted = order(1, 4, at=at, kind=OrderType.MARKET, tif=TimeInForce.DAY)
+    made.decide(at, [wanted])
+    storage = Storage(
+        made.sim,
+        timer=made.clock,  # type: ignore[arg-type]
+        pause=made.clock.wait,
+        retry=WITHIN,
+        alerts=made.alarms,
+        owner_step="nothing to do: a test",
+    )
+    made.log.patient = storage.patient()
+    # Two reads refused wait 1.5 seconds between them.
+    last = readable_until(made.snapshot(at).quotes[GLD])
+    made.clock.at, made.clock.moves = last - timedelta(seconds=1.5 - late), True
+    refused: list[str] = []
+
+    def hook(count: int, op: str, key: str) -> None:
+        if op in ("get", "list") and len(refused) < 2:
+            refused.append(key)
+            raise StoreUnavailable(key, "no answer: ConnectionClosedError")
+
+    made.sim.before = hook  # type: ignore[attr-defined]
+    submitted(made, wanted, sent)
+    assert len(refused) == 2 and made.clock.at == last + timedelta(seconds=late)
+    assert made.alarms.sent == []
+
+
+@pytest.mark.parametrize(("seconds", "sent"), [(20, True), (20.5, False)])
+def test_a_submit_places_no_order_past_its_calls_time(seconds: float, sent: bool) -> None:
+    """A switch pulled, or a lease lost, during a longer wait would otherwise not stop it."""
+    made = patient("submit")
+    lost = losing(made, seconds)
+    submitted(made, order(1, 4, at=made.at), sent)
+    assert lost
+
+
+def test_a_cancel_past_its_calls_time_still_lands() -> None:
+    """The charter lets no check stop a cancel."""
+    made = patient("cancel")
+    lost = losing(made, 60)
+    ack = made.broker().cancel("sim-o-1")
+    assert lost and ack.outcome is Outcome.ACCEPTED
+    assert again(made).orders["sim-o-1"].state is BrokerState.CANCELLED
+
+
+def test_a_read_past_its_calls_time_still_answers() -> None:
+    """A list is no order, so one the store answers late is still an answer."""
+    made = patient("positions")
+    refused: list[str] = []
+
+    def hook(count: int, op: str, at: str) -> None:
+        if len(refused) < 8:
+            refused.append(at)
+            raise StoreUnavailable(at, "no answer: ConnectionClosedError")
+
+    made.sim.before = hook  # type: ignore[attr-defined]
+    began = made.clock.elapsed
+    assert made.broker().positions().positions == {}
+    assert len(refused) == 8 and made.clock.elapsed - began > CALL_TIME

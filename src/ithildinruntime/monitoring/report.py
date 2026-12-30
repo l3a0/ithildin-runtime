@@ -80,7 +80,7 @@ leaves each figure that needs the book missing, which pages.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
@@ -383,6 +383,7 @@ class ReportStage:
     decision from the others. An empty one makes every decision its session's
     last. `storage` and `account` give the journal the figures read, and
     `records` the tracked stress records the worst loss holds the caps to.
+    `tell` takes a line where a read of the journal is tried again.
     """
 
     def __init__(
@@ -400,8 +401,10 @@ class ReportStage:
         account: str | None,
         mode: Mode,
         records: StressRecords,
+        tell: Callable[[str], None] | None = None,
     ) -> None:
         self._storage = storage
+        self._tell = tell
         self._pages = pages
         self._decisions = tuple(decisions)
         self._deployment = deployment
@@ -426,7 +429,7 @@ class ReportStage:
         account = self._account
         # One store for every read of the journal, whose deadline they share, since a report that
         # a dropped read left short is stored for good.
-        reads = self._storage.patient()
+        reads = self._storage.patient(tell=self._tell)
         read = None if account is None else Comparison(Journal(reads, account))
         try:
             sessions = load_sessions()
@@ -909,6 +912,9 @@ class _Figures:
     def _positions(self, journal: Journal, view: View, through: int, previous: _Previous) -> None:
         """The positions past the window and the closed results, from one read of the positions."""
         assert self._comparison is not None
+        # A read the session's window met refused is answered by now, so this read starts its own
+        # deadline, and one more dropped in it is tried again too.
+        self._reads.renew()
         try:
             # The one full read a day, which the comparison of the checkpoints shares and finishes.
             entries = _up_to(through, self._comparison.entries, self._report)

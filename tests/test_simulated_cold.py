@@ -209,9 +209,17 @@ def patient(store: object, clock: Clock) -> SimulatedAccount:
     return SimulatedAccount.load(store, ACCOUNT, "c" * 32, storage.patient())  # type: ignore[arg-type]
 
 
-def test_no_one_dropped_read_fails_a_cold_read() -> None:
+class _Misses(Memory):
+    """A store whose list leaves out one call, as one taken while another process adds can."""
+
+    def list(self, prefix: str, after: str | None) -> list[str]:
+        return [k for k in super().list(prefix, after) if k != sim_account_key(ACCOUNT, 3)]
+
+
+@pytest.mark.parametrize("kind", [Memory, _Misses])
+def test_no_one_dropped_read_fails_a_cold_read(kind: type[Memory]) -> None:
     """Each read is dropped in turn, one a restart, until a restart makes fewer reads."""
-    made = Memory()
+    made = kind()
     SimulatedAccount.open(made, ACCOUNT, Decimal(1))
     log = SimulatedAccount.load(made, ACCOUNT, WRITER)
     log.catch_up()

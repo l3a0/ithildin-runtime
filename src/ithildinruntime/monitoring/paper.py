@@ -376,7 +376,7 @@ class _PaperComparing(_Comparing):
         stage = self._stage
         key = result_key(stage.deployment, stage.plan_run, at, stage.send)
         try:
-            stored_at = stage.storage.patient().head(key).stored_at
+            stored_at = stage.storage.patient(tell=stage.tell).head(key).stored_at
         except StoreError as error:
             why = f"the time {key} was stored could not be read: {type(error).__name__}"
             raise ReplayUnreadable(why) from None

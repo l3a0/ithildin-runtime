@@ -1248,7 +1248,8 @@ def _simulated(
     budget: Budget | None = None,
 ) -> Callable[[datetime, Faults], Broker]:
     """The simulated broker over one log, built afresh for each decision with its faults."""
-    log = SimulatedAccount.load(store, account, secrets.token_hex(16), storage.patient())
+    reads = storage.patient(tell=lambda line: _tell(f"ithildin-execution: {line}\n"))
+    log = SimulatedAccount.load(store, account, secrets.token_hex(16), reads)
 
     def broker(at: datetime, faults: Faults) -> Broker:
         prices = StoredPrices(storage, deployment, run, at)

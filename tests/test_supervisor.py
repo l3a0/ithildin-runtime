@@ -2065,13 +2065,19 @@ def test_a_dropped_write_of_the_pause_ends_as_one_with_none_dropped(
     world.ran(stopped=False)
     world.results()
     store = _dropping_the_pause(world, drops=2, lands=lands)
-    outcome = world.supervisor().run(TODAY)
+    said: list[str] = []
+    outcome = world.supervisor(say=said.append).run(TODAY)
     assert outcome.code == EXIT_STOPPED, outcome.line
     (pause,) = world.pauses()
     assert (pause.run, pause.strategies) == (YESTERDAY.isoformat(), (CHAN,))
     assert len(world.held()) == 1 and len(world.alarms()) == 1
     # The clock moved between the tries, and each still sent the bytes of the first.
     assert len(store.sent) == 3 and len(set(store.sent)) == 1
+    # The one line the runbook has a person wait 90 seconds after, before a kill.
+    (line,) = [one for one in said if "a write" in one]
+    seq = int(store.key.rpartition("/")[2].removesuffix(".json"))
+    assert line.startswith(f"S3 did not answer a write of entry {seq} of")
+    assert "so it is tried again" in line
 
 
 def test_a_pause_the_store_never_takes_ends_the_start_held_at_the_deadline(world: World) -> None:

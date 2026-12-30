@@ -21,6 +21,7 @@ from ithildinruntime.core import (
     RECOVER_STAGE,
     REPLAY_OUTPUT,
     REPLAY_STAGE,
+    REPORT_STAGE,
     SEND_STAGE,
     BeforeClose,
     BlobHeader,
@@ -491,6 +492,12 @@ def test_the_worker_builds_a_replayer_on_shadow_and_paper_with_an_account_and_a_
             patched.setattr(world.store, "get", dropping)
             assert handler._reads.replayer._source.get("runs/one.json") == b"one"  # noqa: SLF001
         assert len(asked) == 2
+        # A wait nobody can see reads as a hang, so the host's journal has a line for it.
+        (line,) = world.lines
+        assert line.startswith("ithildin-monitoring: S3 did not answer a read of runs/one.json")
+        for tell in (handler._reads.tell, made.handlers[REPORT_STAGE]._tell):  # noqa: SLF001
+            tell("one line")
+        assert world.lines[1:] == ["ithildin-monitoring: one line"] * 2
     assert isinstance(handler, PaperReplayStage) is (mode is Mode.PAPER)
     ran = {d.at: d.strategies for d in day.plan.decisions}
     assert handler._reads.ran == ran and all(ran.values())  # noqa: SLF001

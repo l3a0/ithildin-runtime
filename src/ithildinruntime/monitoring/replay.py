@@ -396,6 +396,7 @@ class _Reads:
     account: str | None
     replayer: Replayer | None
     ran: Mapping[datetime, tuple[str, ...]]
+    tell: Callable[[str], None] | None = None
 
 
 class ReplayStage:
@@ -411,7 +412,7 @@ class ReplayStage:
     `compares` is true on shadow, and on paper, whose stage is `PaperReplayStage`.
     `account` names the account whose journal `storage` holds, and `replayer`
     runs a decision again. Without both, a decision whose send stage read every
-    input is not compared.
+    input is not compared. `tell` takes a line where a read is tried again.
     """
 
     def __init__(
@@ -435,6 +436,7 @@ class ReplayStage:
         compares: bool,
         account: str | None = None,
         replayer: Replayer | None = None,
+        tell: Callable[[str], None] | None = None,
     ) -> None:
         self._pages = pages
         self._decisions = tuple(decisions)
@@ -455,6 +457,7 @@ class ReplayStage:
             account,
             replayer,
             dict(ran),
+            tell,
         )
         self._run = StageRun(
             storage,
@@ -669,7 +672,7 @@ class _Comparing:
             account = stage.account
             try:
                 # Tried again as a result is, since a comparison is stored once and for good.
-                read = Journal(stage.storage.patient(), account).read()  # type: ignore[arg-type]
+                read = Journal(stage.storage.patient(tell=stage.tell), account).read()  # type: ignore[arg-type]
                 found = []
                 for entry in read:
                     found.append((entry, record_of(entry)))

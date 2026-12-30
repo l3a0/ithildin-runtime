@@ -85,6 +85,7 @@ from tests.support.order_world import caps_blob
 from tests.support.replaying import Replaying
 from tests.support.trading import ACCOUNT, DEPLOYMENT, RUN, STRATEGY, caps_on
 from tests.support.trading import TABLE as TEST_1_TABLE
+from tests.test_monitoring import Timer
 
 NAME = STRATEGY.name
 # The writer of the records a test journals on shadow's account, as a person's command would.
@@ -1397,10 +1398,12 @@ def test_a_read_of_the_runs_bucket_s3_drops_is_tried_again_by_the_replay(made: R
 
     at = made.decide(0)
     dropping = _FirstDropped(made.made.store)
+    # Each wait is longer than the deadline, which each read has to itself.
+    timer = Timer()
     storage = Storage(
         dropping,
-        timer=made.timer,
-        pause=lambda seconds: None,
+        timer=timer,
+        pause=lambda seconds: timer.move(21),
         retry=Retry(timedelta(seconds=20), 0.5, 4.0),
         alerts=made.channel,
         owner_step="nothing to do: a test",

@@ -257,7 +257,8 @@ class SimulatedAccount:
     account: str
     store: BlobStore = field(repr=False)
     writer: str = field(repr=False)
-    # The same store, whose reads are tried again, which only `catch_up` reads through.
+    # The same store, whose reads are tried again. `catch_up` starts each call's look on it, and
+    # `append` reads through the same look.
     patient: Patient | None = field(default=None, repr=False)
     # Held through a call's own part, because the receive loop runs its handlers in threads. No
     # price is read while it is held.
@@ -341,6 +342,12 @@ class SimulatedAccount:
         """When a call begins, which it reads before it waits for anything and hands `catch_up`."""
         return None if self.patient is None else self.patient.monotonic()
 
+    def lasted(self, began: float | None) -> float:
+        """The seconds since `began`, and zero for a log whose reads are sent once."""
+        if self.patient is None or began is None:
+            return 0.0
+        return self.patient.monotonic() - began
+
     def catch_up(self, began: float | None = None) -> None:
         """Take in every call stored since the newest one this process knows.
 
@@ -419,7 +426,7 @@ class SimulatedAccount:
                 self.store.create(key, data, sha256_of(data))
             except KeyExists:
                 # These same bytes are this create's own, whose first answer was lost.
-                if _get(self.store, key) != data:
+                if _get(self.store if self.patient is None else self.patient, key) != data:
                     return KeyExists
         except Conflict:
             # S3 says it raced another write and did not land.

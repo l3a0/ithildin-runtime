@@ -674,19 +674,32 @@ final too. [#988](https://github.com/l3a0/ithildin-runtime/issues/988) lists the
 2. **What monitoring reads for the daily report and the replay comparison**, which are the
    journal, the run's own files the replay copies, and when paper's send stage stored its
    result. Each report and each comparison is stored once, so one that a dropped read left
-   short stayed short.
+   short stayed short. One pass over the journal shares its 20 seconds, so a second read
+   dropped later than that in the same pass still leaves it short.
 3. **The simulated broker's reads of its own log**, which backtest and shadow trade through.
    Here the 20 seconds count from the start of the broker's call, as they do for Alpaca, and
    not from the first refused read. One call holds the log while it tries again, so a cancel
-   waiting behind it would otherwise wait for its own 20 seconds after that.
+   waiting behind it would otherwise wait for its own 20 seconds after that. The order path
+   checked the switches, the halts and the quote's age before that wait. So a submit places
+   no order once its order's last moment has passed, or once its 20 seconds have, and it
+   answers that nothing was sent. No such test stops a cancel.
 
-An outage now ends the first two, and shadow's recover, about 20 seconds later. A call to the
-simulated broker over a store that refuses every read at once ends within 24 seconds of its
-start. That is short of the 30 seconds without a report after which execution's heartbeat
-stops, and of the 35 seconds after which another worker may take the account's lease. A read
-S3 leaves hanging can pass both, as one could before, because the client waits 60 seconds.
-The simulated broker's own write of a call is sent once, since the next call finds whether
-it landed.
+Each of the three prints a line as its fault starts, so the wait can be seen. An outage now
+ends the first two, and shadow's recover, about 20 seconds later, and a backtest over a
+folder that refuses its reads ends as much later. A call to the simulated broker over a store
+that refuses every read at once ends within 24 seconds of its start. That is short of the 30
+seconds without a report after which execution's heartbeat stops, and of the 35 seconds after
+which another worker may take the account's lease. Two cases can pass both.
+
+1. A read S3 leaves hanging, as one could before, because the client waits 60 seconds.
+2. A call that also reads a price, where S3 refuses the log and then the price. A price is
+   two reads, each with 20 seconds of its own, so such a call can take about 70 seconds. A
+   submit that waited so long places no order.
+
+A submit does not see a switch pulled while it waits, so its order can still be placed until
+the 20 seconds end, as an order already sent to Alpaca can. A write sent before then can land
+later. The simulated broker's own write of a call is sent once, since the next call finds
+whether it landed.
 
 A capture is never dropped without a record when the process holding it dies, whether or not its worker fails. A halt over it outlives that process, even one that died before S3 stored the halt's blob, and refuses a `clear` until each capture the process held is stored with its own bytes at one of the keys it tried, or is journaled as lost, by the supervisor or by the step a person takes that [#11](https://github.com/l3a0/ithildin-runtime/issues/11) names. A key S3 will not read counts as neither. The guarantee covers every capture the process held, whether a planned decision took it or not, such as the send stage's broker read, a takeover's order list and the order list that maps an order in doubt, and every capture within one decision, including one the process never tried to write. [#79](https://github.com/l3a0/ithildin-runtime/issues/79) holds how a process keeps each capture and how its halt names it. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds how the supervisor learns that such a process died, which keys it tried, and how a person ends a halt whose captures cannot be read or worked out, by journaling the loss.
 

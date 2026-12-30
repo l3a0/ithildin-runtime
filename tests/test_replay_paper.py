@@ -272,29 +272,39 @@ def test_a_dropped_read_leaves_the_comparison_as_it_is_with_none_dropped(
         paper.emits(one)
         paper.sends(one)
         paper.stored()
-        store, reads = paper.world.store, 0
+        store, reads, tells = paper.world.store, 0, False
         wanted = {
             "journal": f"journal/{ACCOUNT}/",
             "send": result_key(DEPLOYMENT, paper.day.run, paper.at, SEND_STAGE),
         }[read]
 
-        def dropping(call: Callable) -> Callable:
+        def dropping(name: str) -> Callable:
+            call = getattr(store, name)
+
             def made(key: str, *rest: object) -> object:
-                nonlocal reads
+                nonlocal reads, tells
                 if key.startswith(wanted):
-                    # The journal is read side by side, in threads.
+                    # A longer journal is read side by side, in threads.
                     with counting:
                         reads += 1
                         dropped = reads == drop
                     if dropped:
+                        # `Storage` tries its own reads again and prints nothing.
+                        tells = read == "journal" or name == "head"
                         raise StoreUnavailable(key, "no answer: ConnectionClosedError")
                 return call(key, *rest)
 
             return made
 
         for call in ("get", "head", "list"):
-            setattr(store, call, dropping(getattr(store, call)))
-        return paper.judge(), reads, pages(paper)
+            setattr(store, call, dropping(call))
+        said: list[str] = []
+        stage = paper.stage()
+        stage._reads = replace(stage._reads, tell=said.append)  # noqa: SLF001
+        paper.stage = lambda: stage  # type: ignore[method-assign]
+        one = paper.judge()
+        assert len(said) == tells, said
+        return one, reads, pages(paper)
 
     want, made, paged = compared(0)
     assert want.end is Compared.MATCHED and made > 0

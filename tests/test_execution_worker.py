@@ -136,12 +136,15 @@ class Case:
         closes = {i: dict.fromkeys(DAYS, 100) for i in (gates.GLD, gates.USO)}
         self.world = SimWorld(closes)
 
+    # How long a read the store refuses is tried again, on the machine's own clock.
+    deadline = timedelta(seconds=2)
+
     def storage_over(self, store: FolderStore) -> Storage:
         return Storage(
             store,
             timer=SystemTimer(),
             pause=lambda s: None,
-            retry=Retry(timedelta(seconds=2), 0.05, 0.2),
+            retry=Retry(self.deadline, 0.05, 0.2),
             alerts=self.alarms,
             owner_step="the broker's site",
         )
@@ -282,8 +285,12 @@ def test_9_a_backtest_over_a_folder_recovers_through_the_loop(case: Case, monkey
 
 
 @pytest.mark.parametrize("call", ["list", "get"])
-def test_a_dropped_read_of_the_simulators_log_halts_no_recover(case: Case, call: str) -> None:
+def test_a_dropped_read_of_the_simulators_log_halts_no_recover(
+    case: Case, call: str, capsys: pytest.CaptureFixture[str]
+) -> None:
     """#988: after a restart recover reads the whole log, and one closed connection halted it."""
+    # The 20 seconds a worker has, so a stalled machine does not end the tries.
+    case.deadline = timedelta(seconds=20)
     case.opened()
     folder = sim_account_key(ACCOUNT, 1).rpartition("/")[0] + "/"
     dropped: list[str] = []
@@ -305,6 +312,9 @@ def test_a_dropped_read_of_the_simulators_log_halts_no_recover(case: Case, call:
         result = case.read(stage, 0)
         assert result.halt is None, result.halt
     assert case.alarms.reasons == []
+    said = [line for line in capsys.readouterr().err.splitlines() if "did not answer" in line]
+    assert len(said) == 1, said
+    assert said[0].startswith(f"ithildin-execution: S3 did not answer a read of {dropped[0]}")
 
 
 def s3_store() -> S3Store:
