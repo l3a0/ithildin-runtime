@@ -1656,6 +1656,74 @@ def test_a_journal_that_cannot_be_read_halts_the_run_on_the_first_tick(world: Wo
     assert world.ticks == 1
 
 
+def _dropped(which: str) -> tuple[str, str]:
+    """The call and the key of one read whose failure stops the session."""
+    return {
+        "an entry": ("get", journal_entry_key(ACCOUNT, 2)),
+        "the journal's list": ("list", journal_entry_key(ACCOUNT, 1).rpartition("/")[0] + "/"),
+        "the start records": ("list", starts_prefix(DEPLOYMENT, TODAY.isoformat())),
+        "the halts that may stand in": ("list", strategy_halts_prefix(ACCOUNT, CHAN)),
+    }[which]
+
+
+@pytest.mark.parametrize(
+    "which",
+    ["an entry", "the journal's list", "the start records", "the halts that may stand in"],
+)
+def test_no_one_dropped_read_stops_the_session(world: World, which: str) -> None:
+    """#984: on 2026-12-30 one closed connection to S3 halted shadow for the day.
+
+    Each read of the key is dropped in turn, one a start, until a start makes
+    fewer reads of it than that, so no place that reads it goes untried.
+    """
+    call, key = _dropped(which)
+    world.opened()
+    world.ran()
+    world.first_start(OPEN, boot="boot-0")
+    world.timer.at = OPEN
+    reads, drop = 0, 0
+
+    def refused(made: str, at: str) -> bool:
+        nonlocal reads
+        if (made, at) != (call, key):
+            return False
+        reads += 1
+        return reads == drop
+
+    _refusing(world, refused)
+    while True:
+        reads, drop = 0, drop + 1
+        world.ticks, world.most_ticks = 0, 2
+        outcome = world.supervisor().run(TODAY)
+        assert outcome.code == EXIT_ASKED, (drop, outcome.line)
+        assert world.held() == [] and world.blob(run_halt_key(DEPLOYMENT, "2026-10-02")) is None
+        if reads < drop:
+            break
+    assert drop > 1
+
+
+def test_a_dropped_list_of_the_start_records_keeps_an_earlier_orders_bound(world: World) -> None:
+    """#984: the bound execution's start has to look an order up survives one closed connection."""
+    _left(world)
+    world.first_start(OPEN)
+    prefix = starts_prefix(DEPLOYMENT, TODAY.isoformat())
+    starts = world.root / prefix
+    dropped: list[str] = []
+
+    def refused(call: str, key: str) -> bool:
+        # The first list once this start is recorded beside the other is the bound's.
+        if call != "list" or key != prefix or len(list(starts.rglob("*.json"))) < 2 or dropped:
+            return False
+        dropped.append(key)
+        return True
+
+    _refusing(world, refused)
+    world.timer.at = OPEN
+    world.most_ticks = 1
+    outcome = world.supervisor().run(TODAY)
+    assert dropped and outcome.code == EXIT_ASKED, outcome.line
+
+
 # The hold after an unclean stop
 
 

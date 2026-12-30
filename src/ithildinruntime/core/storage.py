@@ -30,7 +30,7 @@ from .alarms import EXPLAIN, Clears, Kind
 from .broker import error_name
 from .codec import CodecError, decode, encode
 from .halt import Halt, Outage
-from .ports import Alerts, BlobStore, Timer
+from .ports import Alerts, BlobStore, StoredBlob, Timer
 from .records import BlobHeader, BlobRef, DecisionResult, HaltRecord, RestartRecord, _Record
 
 __all__ = [
@@ -257,6 +257,35 @@ class _Deadline(Exception):
         self.answer = answer
 
 
+class _Patient:
+    """A store whose reads are tried again, as `Storage.patient` says."""
+
+    def __init__(self, store: BlobStore, storage: Storage) -> None:
+        self._store = store
+        self._storage = storage
+
+    def get(self, key: str) -> bytes:
+        return self._storage._patiently(key, lambda: self._store.get(key))
+
+    def head(self, key: str) -> StoredBlob:
+        return self._storage._patiently(key, lambda: self._store.head(key))
+
+    def list(self, prefix: str, after: str | None) -> Sequence[str]:
+        return self._storage._patiently(prefix, lambda: self._store.list(prefix, after))
+
+    def create(self, key: str, data: bytes, sha256: str) -> str:
+        return self._store.create(key, data, sha256)
+
+    def replace_if_match(self, key: str, data: bytes, sha256: str, etag: str) -> str:
+        return self._store.replace_if_match(key, data, sha256, etag)
+
+    def delete_if_match(self, key: str, etag: str) -> None:
+        raise NotImplementedError("only the ithildin tool deletes, and it takes no patient store")
+
+    def announce(self, key: str) -> None:
+        self._store.announce(key)
+
+
 class _Differs(Exception):
     pass
 
@@ -322,6 +351,26 @@ class Storage:
     def owner_step(self) -> str:
         """The step an outage gives the owner, the broker's interface."""
         return self._owner_step
+
+    def patient(self) -> BlobStore:
+        """The same store, whose reads are tried again as this one's own are.
+
+        It is for a reader that takes a store rather than a `Storage`, such as
+        a `Journal`, and that acts on a failure no later read can undo. A `get`,
+        a `head` or a `list` that S3 does not answer is tried again until the
+        deadline, counted for each call from its first try, and S3's last
+        refusal is then raised as it came. No breaker counts it. A missing blob
+        is an answer, and every write goes to the store once, unchanged.
+        """
+        return _Patient(self._store, self)
+
+    def _patiently[R](self, key: str, call: Callable[[], R]) -> R:
+        try:
+            return self._retrying(key, call, once=False, quiet=True)
+        except _Deadline as late:
+            refusal = late.__cause__
+        assert refusal is not None
+        raise refusal
 
     # Writing
 
@@ -801,7 +850,7 @@ class Storage:
             if once or self._timer.monotonic() - start >= deadline:
                 if count is not None and not isinstance(last, Conflict):
                     count(f"S3 gave up on {key}")
-                raise _Deadline(key, answer)
+                raise _Deadline(key, answer) from last
             self._pause(pause)
             pause = min(pause * 2, self._retry.longest_pause)
 

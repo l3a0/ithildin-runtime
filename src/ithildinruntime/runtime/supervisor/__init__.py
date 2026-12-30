@@ -38,7 +38,9 @@ One start runs in this order.
 6. It writes the local release file, naming the plan's release, the run and
    this boot.
 7. On each tick, outside a backtest, it checks the deadline of each order in
-   doubt, as `deadline` says, and halts the run past it. One an earlier session
+   doubt, as `deadline` says, and halts the run past it. A journal it cannot read
+   halts the run too, once `Storage.patient` has tried the read again for as long
+   as `core.Storage` tries its own. One an earlier session
    left halts only once `START_SETTLE_LIMIT` has passed since the run's earliest
    start record and it is still unsettled, so execution's start has had that
    long to look it up. It then stores its
@@ -323,6 +325,9 @@ class Supervisor:
         self._account = account
         self._store = store
         self._storage = storage
+        # The same store, for the reads outside `storage` that one refusal must not decide: one
+        # that fails halts the run, holds the strategies or ends this process for the session.
+        self._reads = storage.patient()
         self._table = table
         self._schedules = schedules
         self._release = release
@@ -433,7 +438,7 @@ class Supervisor:
             try:
                 found = hold_after_unclean_stops(
                     storage=self._storage,
-                    journal=Journal(self._store, self._account, secrets.token_hex(16)),
+                    journal=Journal(self._reads, self._account, secrets.token_hex(16)),
                     mode=self._mode,
                     deployment=self._deployment,
                     account=self._account,
@@ -604,7 +609,7 @@ class Supervisor:
         counts: dict[str, int] = {}
         unplanned: set[str] = set()
         instances: set[str] = set()
-        for key in self._store.list(prefix, None):
+        for key in self._reads.list(prefix, None):
             boot, _, name = key.removeprefix(prefix).partition("/")
             counts[boot] = max(counts.get(boot, 0), int(name.removesuffix(".json")))
             if boot == self._boot:
@@ -746,7 +751,7 @@ class Supervisor:
         first_open = dict.fromkeys(stages, 0)
         marks = Marks(self._storage, self._store, self._account, self._deployment, plan.run)
         unrecorded = list(plan.pings)
-        journal = Journal(self._store, self._account)
+        journal = Journal(self._reads, self._account)
         # Until when an earlier session's unsettled order waits for execution's start, or `None`.
         settles_until: datetime | None = None
         if self._trading:
@@ -1115,7 +1120,7 @@ class Supervisor:
         prefix = starts_prefix(self._deployment, run)
         try:
             starts = [
-                read_start(self._storage.read_blob(key)) for key in self._store.list(prefix, None)
+                read_start(self._storage.read_blob(key)) for key in self._reads.list(prefix, None)
             ]
         except Exception as error:
             # The halt that follows names the order, and this line says why it did not wait.
@@ -1341,7 +1346,7 @@ class Supervisor:
         mark = f"{HOLD_COMPONENT}-{RUN_HALT_CAUSE}-"
         for strategy in sorted(s.name for s in self._table.strategies):
             prefix = strategy_halts_prefix(self._account, strategy)
-            for key in sorted(self._store.list(prefix, None)):
+            for key in sorted(self._reads.list(prefix, None)):
                 if not key.removeprefix(prefix).startswith(mark):
                     continue
                 blob = self._storage.find_blob(key)

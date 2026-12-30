@@ -628,6 +628,16 @@ silently. The process holding the halt keeps each such capture and stores
 it once S3 answers, and a capture is journaled as lost only once no process
 still holds it.
 
+A read S3 does not answer is retried until the same deadline. That covers the
+supervisor's reads of the journal, of the run's start records and of the halts that may
+stand in for the run's own, because a failure of any of them can halt the run, hold
+the strategies or end the supervisor, and none of those ends on its own once the
+store answers. The deadline counts for each call from its first try. The price is that a real
+outage halts the run about 20 seconds later for each call that goes unanswered.
+A blob that is missing, or that does not decode, is an answer, so it halts at
+once. [#984](https://github.com/l3a0/ithildin-runtime/issues/984) holds the
+session one closed connection cost.
+
 A capture is never dropped without a record when the process holding it dies, whether or not its worker fails. A halt over it outlives that process, even one that died before S3 stored the halt's blob, and refuses a `clear` until each capture the process held is stored with its own bytes at one of the keys it tried, or is journaled as lost, by the supervisor or by the step a person takes that [#11](https://github.com/l3a0/ithildin-runtime/issues/11) names. A key S3 will not read counts as neither. The guarantee covers every capture the process held, whether a planned decision took it or not, such as the send stage's broker read, a takeover's order list and the order list that maps an order in doubt, and every capture within one decision, including one the process never tried to write. [#79](https://github.com/l3a0/ithildin-runtime/issues/79) holds how a process keeps each capture and how its halt names it. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds how the supervisor learns that such a process died, which keys it tried, and how a person ends a halt whose captures cannot be read or worked out, by journaling the loss.
 
 ### Rule 2: two kinds of stage, declared in one place
