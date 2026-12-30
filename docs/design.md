@@ -658,6 +658,7 @@ fills, in one file, and it reads the hard caps as well. So a resumed recover als
 back each of the files it derives, the caps it parsed, the book, the
 valuation and, where a strategy asks for them, the
 [holdings](architecture/05-building-blocks.md#a-model-may-read-its-own-strategys-holdings),
+which [#993](https://github.com/l3a0/ithildin-runtime/issues/993) builds,
 and builds only one that is missing
 ([What a second attempt goes on from](architecture/06-runtime.md#what-a-second-attempt-goes-on-from)).
 The table also names the stages a stage **follows**, whose result for the
@@ -1040,7 +1041,10 @@ Each supervisor instance writes a heartbeat of its own, and monitoring alarms wh
 that is gone does not leave the run unwatched in silence.
 Workers with no input between them
 run at the same time. Alpha and cost need only the snapshot, and risk needs
-the snapshot and what execution's recover stage stores.
+the snapshot and what execution's recover stage stores. The alpha stage of a
+strategy that [reads its
+holdings](architecture/05-building-blocks.md#a-model-may-read-its-own-strategys-holdings)
+waits for recover too, once [#993](https://github.com/l3a0/ithildin-runtime/issues/993) builds it.
 
 ### Rule 8: the journal is the one numbered log
 
@@ -2185,7 +2189,11 @@ of handlers, in the plan's order, and the exit rule is the same in both. A worke
 decision to the next except through blobs, so a long span runs the same steps
 as a span of one. The launch is paid once per worker, and the workers run as a
 pipeline. The alpha worker can run ahead through every decision's snapshot
-while portfolio construction waits on each decision's book.
+while portfolio construction waits on each decision's book. One whose strategy
+[reads its
+holdings](architecture/05-building-blocks.md#a-model-may-read-its-own-strategys-holdings)
+cannot, once [#993](https://github.com/l3a0/ithildin-runtime/issues/993) builds that, because each forecast waits for the
+decision before it.
 
 A backtest swaps S3 for the memory-backed folder, through the same storage
 port, so only the adapter differs by mode. The folder adapter keeps S3's
@@ -2262,9 +2270,10 @@ beside the workers' inputs.
 1. The instruments it trades.
 2. Its schedule, a list of decision times on each trading day.
 3. The data it reads: the kinds, the bar length and the lookback, which is one
-   value for every strategy of a deployment. A strategy whose rule asks what was
-   paid also [reads its own
-   holdings](architecture/05-building-blocks.md#a-model-may-read-its-own-strategys-holdings).
+   value for every strategy of a deployment. A strategy whose rule depends on what
+   was filled also [reads its own
+   holdings](architecture/05-building-blocks.md#a-model-may-read-its-own-strategys-holdings),
+   which [#993](https://github.com/l3a0/ithildin-runtime/issues/993) builds.
 4. Its alpha model, run as a stage of its own named for the strategy, so two
    strategies' forecasts never share a key. Its cost terms run as a stage of
    their own the same way, so a cost schedule's header names one strategy's hash.
@@ -4264,9 +4273,9 @@ Chan's earlier book supplies the rules in [A backtest uses nothing it could not 
 A figure about a strategy is worth having only if the strategy measured is the one that trades. So research calls the platform's code, and writes for itself the steps item 3 lists and the statistics worked out from the results, such as an interval or the test of a link.
 
 1. **Where it lives.** Code sits in `research/`, one folder for each study. No module under `src/` imports it, which a test checks, and no release ships it. Each study is an entry in [the research log](research-log.md). Where a registration will use a figure, its rule is committed before the figure is computed.
-2. **What it calls.** Each decision comes from the strategy's alpha model, on a snapshot of the closes. Each of the strategy's targets comes from portfolio construction's `size`, with every limit out of reach. Test helpers build the snapshot, the book and the limits. Each daily result comes from `strategy_result` in `core/results.py`, at the cost model's own schedule.
+2. **What it calls.** Each decision comes from the strategy's alpha model, on a snapshot of the closes. A strategy that [reads its holdings](architecture/05-building-blocks.md#a-model-may-read-its-own-strategys-holdings) also gets them, from the platform's own function over the study's fills, once [#993](https://github.com/l3a0/ithildin-runtime/issues/993) builds it. Each of the strategy's targets comes from portfolio construction's `size`, with every limit out of reach. Test helpers build the snapshot, the book and the limits. Each daily result comes from `strategy_result` in `core/results.py`, at the cost model's own schedule.
 3. **What it may do itself.** It may fill each target at the close. The platform's simulated broker does that too, but only inside a whole run, which takes minutes. It may alter a run where its entry's rules ask for one, such as by delaying its shares, raising its costs or holding a constant exposure. It may also simulate, by scrambling or rejoining results the platform's functions made.
-4. **What it may not do.** It writes no second copy of a forecast, a target, a cost or a daily result. It opens a held-out window only through [the step that records the load](#a-backtest-is-judged-against-its-position-bias-and-a-significance-test-is-built-where-its-null-holds).
+4. **What it may not do.** It writes no second copy of a forecast, a target, a cost, a daily result or a strategy's holdings. It opens a held-out window only through [the step that records the load](#a-backtest-is-judged-against-its-position-bias-and-a-significance-test-is-built-where-its-null-holds).
 
 The price is that a limit, a halt or a rounding to whole shares is not in these figures. So a run on a held-out window takes no such shortcut. It goes through every stage, from data to the simulated broker, and `research/` adds only what the run does after a halt and what it saves. A result quoted as evidence for a strategy still comes from the engine's backtest.
 
@@ -4578,7 +4587,7 @@ glossing it.
 | **receive sequence** | The gap-free number capture gives each record in the order it received it, used to order replay |
 | **knowable time** | The earliest moment the platform held a value: the receive time for live capture, and for history imported as a vintage, the end of the value's session, on the assumption that the vintage holds what was known then. The point-in-time interface reads by it |
 | **sort** | Execution's pass over one strategy's working and in-doubt orders, or every order in the account under a halt of all trading, for a switch-off or a halt that cancels this way: it cancels those that add to a position, keeps those that reduce one, and keeps a pair whole. [How a sort runs](halts-and-drills.md#how-a-sort-runs) proposes its steps |
-| **decision path** | A strategy's own code, parameters and configuration, the cost model, and the function that works out its daily result, by version. It stays fixed through a strategy's sample |
+| **decision path** | A strategy's own code, parameters and configuration, the cost model, and the function that works out its daily result, by version. For a strategy that [reads its holdings](architecture/05-building-blocks.md#a-model-may-read-its-own-strategys-holdings) it also covers the function that adds the entry price, which [#993](https://github.com/l3a0/ithildin-runtime/issues/993) builds. It stays fixed through a strategy's sample |
 | **request** | One change a strategy's decision asks of its target. A decision's id names its requests |
 | **worst loss** | For one strategy's position, or one contract-suite run's, the sum over its legs of each leg's size times the stress move the hard caps hold once they are held to the stress records, every leg moving against the position, with size counting every working and in-doubt order at its worst case, or a larger loss an exit rule fixes at a price level |
 | **initial risk** | For one strategy's position, the largest worst loss journaled on an order the gate passed and the platform sent or holds in doubt, from the order that takes the position off flat to the first point where every leg is flat by the derived position and no order is working or in doubt, or for a decision scored by replay the worst loss its replay's gate computed. A position has none where a fill the platform did not send opened it, once a person confirms that fill |
@@ -5547,7 +5556,8 @@ This section lists every decision made on the project, oldest first, one heading
 3. Settled in the plan of [#955](https://github.com/l3a0/ithildin-runtime/issues/955): a bundle's registration counts as approved where the whole bundle is the one the approving repository's `main` makes. The metric was what an opening can take without a merge, which is nothing. Turned down: comparing each file alone, which misses a changed decision time in the table. The price is that a merge to that folder between the two evenings of an opening makes the bundle again. Governs: [How a bundle's registration is approved](#how-a-bundles-registration-is-approved).
 4. Settled in the build of [#955](https://github.com/l3a0/ithildin-runtime/issues/955): a person runs `ithildin sample verify` after each night's promotion while a sample is open. The metric was whether a public page would show that a sample is open. Turned down: a check in the promotion job, whose log is public and whose refusal would show it. The price is that a night nobody runs it can end a sample. Governs: [Check that paper's pins keep an open sample](what-a-person-runs.md#check-that-papers-pins-keep-an-open-sample).
 5. Settled in the build of [#955](https://github.com/l3a0/ithildin-runtime/issues/955): a person lists a saved split answer of a bundle's instrument by hand. The metric was how many times the step has run, which is none. Turned down: a second mode of `runtime.save_answer`, whose copy and entry name the instrument in places this repository's own steps read. The price is that nothing locks the saved file. Governs: [List an answer for a bundle's instrument](what-a-person-runs.md#list-an-answer-for-a-bundles-instrument).
-6. The owner ruled that a strategy may read its own holdings, answering "Yes, draft it" to "Add holdings as an opt-in input for strategies?" The metric was whether prices alone settle what a strategy holds. Where they do, the model still works the unit out from closes, as entry 4 of [2026-11-24](#2026-11-24) has it. Where the rule asks what was paid, only the fills can answer. So execution's recover stage stores each asking strategy's holdings, and its forecast reads them. Turned down: a model that reads the journal itself, because the journal can grow during a decision and each model would decide for itself what a partial fill means. The price is that such a forecast waits for recover, and that a missed fill changes later forecasts, so paper and a backtest can part and stay apart. [#993](https://github.com/l3a0/ithildin-runtime/issues/993) builds it. Governs: [A model may read its own strategy's holdings](architecture/05-building-blocks.md#a-model-may-read-its-own-strategys-holdings).
+6. The owner ruled that a strategy may read its own holdings, as an input it asks for, [answering "Yes, draft it"](https://github.com/l3a0/ithildin-runtime/issues/993#issuecomment-8229867117) to "Add holdings as an opt-in input for strategies?" The metric was whether prices alone settle what a strategy holds. Where they do, the model still works the unit out from closes, as entry 4 of [2026-11-24](#2026-11-24) has it. The price is that any fill that differs can change later forecasts, so paper and a backtest can part and stay apart. [#993](https://github.com/l3a0/ithildin-runtime/issues/993) builds it. Governs: [A model may read its own strategy's holdings](architecture/05-building-blocks.md#a-model-may-read-its-own-strategys-holdings).
+7. Settled in the plan of [#993](https://github.com/l3a0/ithildin-runtime/issues/993): execution's recover stage stores the holdings, and the model reads that file. The metric was whether the forecast, the limits and the size start from one book. Turned down: a model that reads the journal itself, and an entry price added to the book, which would change the stored book of every run. The price is that such a forecast waits for recover. Governs: [Why the model reads neither the journal nor the book](architecture/05-building-blocks.md#why-the-model-reads-neither-the-journal-nor-the-book).
 
 ## Considered and rejected
 
@@ -5594,7 +5604,7 @@ once rather than re-argued.
 | Scaling each share cap by a recorded split automatically | A cap is the owner's, and a cap scaled by code would let a wrong ratio raise what it allows. [#190](https://github.com/l3a0/ithildin-runtime/issues/190) halts every order on the instrument until the owner writes caps on the new scale |
 | marketlake refusing to import an instrument's second series | Each row is right on its own series' scale, and the lake cannot rescale them |
 | Remembering the unit a strategy holds from the forecast of the decision before | It needs an input from another run, a rule for a day that halted and a seed for the first day, and after a day with no decision it finds nothing to read. The owner ruled that the alpha model recomputes it from closes, as `## Decisions` records for 2026-11-24 |
-| Reading the unit a strategy holds from the journal's book, where prices alone settle it | The book holds whole shares after caps, refusals and partial fills, so it says what is held rather than what the rule wants. A strategy whose rule asks what was paid reads its holdings, as `## Decisions` records for 2026-12-30 |
+| Reading the unit a strategy holds from the journal's book, where prices alone settle it | The book holds whole shares after caps, refusals and partial fills, so it says what is held rather than what the rule wants. A strategy whose rule depends on what was filled reads its holdings, as `## Decisions` records for 2026-12-30 |
 | A model that reads the journal itself | The journal can grow during a decision, so the forecast could start from another book than the limits and the size do. Each model would also decide for itself what a partial fill or a broker's own trade means. Recover stores each asking strategy's holdings instead, as `## Decisions` records for 2026-12-30 |
 | Chan's linear rule on GLD and USO, or the Kalman-filter hedge on EWA and EWC, as test 1's strategy | The first is always in the market with continuous units, so no day is checked as a whole number, and the second adds a model to verify first. The owner accepted the Bollinger band, as `## Decisions` records for 2026-11-24 |
 | Recomputing a run's signals whenever two runs are compared | With the record, a comparison is a lookup rather than a recomputation. The owner accepted that each run records them, as `## Decisions` records for 2026-11-24 |
