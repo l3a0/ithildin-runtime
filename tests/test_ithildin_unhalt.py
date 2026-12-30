@@ -175,7 +175,9 @@ class Vm:
         self.now = NOW
 
     def clock(self) -> datetime:
-        return self.now
+        """The time, which moves on between two reads as a real clock's does."""
+        read, self.now = self.now, self.now + timedelta(milliseconds=1)
+        return read
 
     def sleep(self, seconds: float) -> None:
         """Time passes, and a supervisor that is up stores a heartbeat each time it does."""
