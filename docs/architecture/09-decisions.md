@@ -76,16 +76,21 @@ Alpaca's order documentation says market-on-close orders "submitted after 3:50pm
 
 One simulator fills by order type in backtest and shadow, a market order at the decision quote as [#16](https://github.com/l3a0/ithildin-runtime/issues/16) says.
 
-Alpaca's paper account accepts market-on-close orders, and on a full day it keeps one working until just before the close. Two paper orders show it, each a different part.
+Alpaca's paper account accepts market-on-close orders. On a full day it keeps one working until just before the close, then fills it or lets it expire with nothing filled. Paper's own orders show three things.
 
 1. **Paper does not fill the order when it arrives.** [The order of 2026-12-18](https://github.com/l3a0/ithildin-runtime/issues/513#issuecomment-7853488323), which the contract suite sent to measure a cancel, was still working about six and a half minutes later, when its cancel at close−13 landed with nothing filled.
-2. **Paper fills the order just before the close.** [The last fill of 2026-12-17](https://github.com/l3a0/ithildin-runtime/issues/513#issuecomment-7917116813) came at 20:59:55 UTC, 5 seconds before the close. That record does not name its order. The order is inferred to be the market-on-close order that the drill strategy, `drill_rest`, sent at close−20, because the strategy sends market orders at every earlier decision and paper filled [the two market orders measured that day](https://github.com/l3a0/ithildin-runtime/issues/513#issuecomment-7815544530) within about a second of accepting them.
+2. **A fill comes just before the close.** By 2026-12-29 paper had filled three of these orders, all from the drill strategy, `drill_rest`. Each fill is stamped in the last five seconds before the close.
+3. **Some orders are never filled.** By the same day three more of that strategy's orders had expired with nothing filled, out of the six that ran to the close. Alpaca gave no reason. [#970](https://github.com/l3a0/ithildin-runtime/issues/970#issuecomment-8235608916) lists each order and what was compared, and keeps the count as it grows.
 
-No order has shown yet when paper fills one on a half day.
+The best-supported explanation is that paper holds no closing auction. It works these orders as market orders in the last seconds, and expires those it has not filled by the close. [A poster on Alpaca's forum](https://forum.alpaca.markets/t/paper-moc-orders-partially-fill-remainder-expires-same-setup-on-live-works/19155) whose name marks them as staff says much the same. Six orders cannot prove it, and none of this has been measured on live.
+
+An order that expires leaves the position as it was, and nothing sends it again. The next decision plans from what the account holds, so a strategy can keep a position overnight that it meant to leave.
+
+No order has shown yet what paper does with one on a half day.
 
 Two sources describe how paper prices the fill.
 
 1. Its [paper trading page](https://docs.alpaca.markets/docs/paper-trading) says it fills "based on the real-time quotes" and gives "partial fills for a random size 10% of the time".
-2. [Alpaca staff on its forum](https://forum.alpaca.markets/t/opening-and-closing-market-prices-in-paper-trading/11664) say paper fills every market order at the current quote and does not tell a market-on-close order from one. The two orders above show that it does tell them apart in when they fill.
+2. [Alpaca staff on its forum](https://forum.alpaca.markets/t/opening-and-closing-market-prices-in-paper-trading/11664) say paper fills every market order at the current quote and does not tell a market-on-close order from one. The orders above show that it does tell them apart in when they fill.
 
-So paper fills measure the quote near the close rather than the closing auction's price, and the random partial fills exercise the path that keeps a pair whole.
+So a paper fill measures the quote near the close rather than the closing auction's price, and the random partial fills exercise the path that keeps a pair whole.

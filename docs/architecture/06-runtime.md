@@ -332,7 +332,7 @@ as a strategy needs, so the time comes from the strategy's schedule, as
 design.md's `### Strategies, schedules and decisions` says. The
 skeleton trades the close, so the diagram draws its
 decision at close−20, 15:40 on a full day, on marketlake's segments read before sealing, with
-market-on-close orders that fill at the close. A strategy that decides
+market-on-close orders meant to fill at the close. A strategy that decides
 several times a day runs the same three phases once per decision, with the
 workers left running between. The notes split it into three phases and a stage after the close. The host
 keeps every worker running, the supervisor's plan starts the decision, and a
@@ -990,7 +990,7 @@ Besides the reasons the steps above give, these seven cases end a try having rea
 4. A try that is not after the run's last decision.
 5. A pin that names another release than the run's plan, as after a merge that evening, so the next session's first recover reads the fills on the release that made them.
 6. An order on the close that is no longer working, as at every try after the one that filled it.
-7. A deployment that is not shadow. Paper's and live's brokers fill at the close themselves, so their VMs install no timer, and the step refuses to run where it is started by hand. A shadow on one machine, as in CI, installs no timer either, so there the next session's first recover fills the order.
+7. A deployment that is not shadow. Paper's and live's brokers handle orders on the close themselves, so their VMs install no timer, and the step refuses to run where it is started by hand. A shadow on one machine, as in CI, installs no timer either, so there the next session's first recover fills the order.
 
 One more case reads nothing and does page. Where nothing says what the deployment runs, its [strategy bundle](../design.md#where-a-strategy-comes-from) is refused, or the run's plan names other strategies than the step holds, the step ends with 6, so its unit fails and the host pages it. A skipped fill at the close then never passes in silence.
 
