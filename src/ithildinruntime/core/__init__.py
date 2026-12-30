@@ -55,6 +55,7 @@ from .names import (
     DATA_STAGE,
     EMITTED_OUTPUT,
     FORECAST_OUTPUT,
+    HOLDINGS_OUTPUT,
     MONITORING_STAGE,
     PORTFOLIO_STAGE,
     RECOVER_SETTINGS_FORMAT,
@@ -86,6 +87,8 @@ from .names import (
     is_sha256,
     shows_instrument,
 )
+from .own_holdings import *  # noqa: F403
+from .own_holdings import __all__ as _own_holdings
 from .page_routes import *  # noqa: F403
 from .page_routes import __all__ as _page_routes
 from .plan import (
@@ -195,6 +198,7 @@ __all__ = [
     "DATA_STAGE",
     "EMITTED_OUTPUT",
     "FORECAST_OUTPUT",
+    "HOLDINGS_OUTPUT",
     "MONITORING_STAGE",
     "REPLAY_OUTPUT",
     "REPLAY_STAGE",
@@ -308,6 +312,7 @@ __all__ = [
     *_keys,
     *_limits,
     *_page_routes,
+    *_own_holdings,
     *_ports,
     *_queue,
     *_quotes,

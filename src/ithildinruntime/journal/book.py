@@ -651,6 +651,29 @@ class View:
         brought = {fill.fill_id for one in self.outside_fills.values() for fill in one.fills}
         return tuple(fill for name, fill in self.fills.items() if name not in brought)
 
+    def fills_by_strategy(self, through: int) -> Mapping[str, tuple[Fill, ...]]:
+        """Each strategy's fills up to entry `through`, in the order they moved its book.
+
+        A fill an `outside_fill` brought in counts there, at its confirmation, and is that
+        entry's strategy's, because its broker's order id can name no order of the platform's.
+        A contract-suite order's fills are under `core.SUITE`.
+        """
+        brought = {
+            fill.fill_id: one.entry.strategy
+            for one in self.outside_fills.values()
+            for fill in one.fills
+        }
+        found: dict[str, list[Fill]] = {}
+        kept = _Upto(self._shared.fills, min(through, self.through.seq))
+        for name, fill in kept.items():
+            strategy = brought.get(name)
+            if strategy is None:
+                order = self.acknowledged(fill.broker_order_id)
+                assert order is not None
+                strategy = order.intent.strategy
+            found.setdefault(strategy, []).append(fill)
+        return MappingProxyType({name: tuple(fills) for name, fills in found.items()})
+
     @property
     def brought_in(self) -> Mapping[int, int]:
         """The `outside_fill` that brought in each unmatched fill, by the fill's entry number."""

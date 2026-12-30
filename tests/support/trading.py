@@ -180,9 +180,9 @@ def table_of(strategy: StrategyConfig) -> Table:
     return Table(
         stages=(
             DATA_ROW,
+            RECOVER_ROW,
             *alpha_rows([strategy]),
             *cost_rows([strategy]),
-            RECOVER_ROW,
             RISK_ROW,
             portfolio_row([strategy]),
             SEND_ROW,

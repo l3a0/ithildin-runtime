@@ -7,7 +7,8 @@ change to it closes the strategy's sample, so a registration names the path's ve
 `tests/test_registration.py` runs `drifted` over the tracked files, so the pull request
 that changes the path fails until it declares the sample's end.
 
-The version is one SHA-256 over five parts.
+The version is one SHA-256 over five parts, and a sixth for a strategy that reads its own
+holdings.
 
 1. **The strategy's settings as read**: its instruments and every section of its file,
    with the type of each value. A comment, blank line or order of keys changes nothing,
@@ -26,6 +27,10 @@ The version is one SHA-256 over five parts.
    `core/exact.py`, the arithmetic it uses, and in `core/sessions.py`, which reads the
    calendar and says which session a fill counts in. A replay compares orders alone, so it
    can miss a change to any of them.
+6. **How its own holdings are worked out**, for a strategy whose file sets `reads_holdings`
+   and no other: `core/own_holdings.py`, which adds the entry prices and the opening times,
+   and what `_HOLDINGS_NAMED` lists of the arithmetic it calls and of what a price and a
+   share count declare.
 
 Code is compared as Python parses it, with comments, docstrings and layout left out, so
 nobody closes a sample by editing a comment. The rest of the platform is outside the path:
@@ -105,6 +110,12 @@ _NAMED = {
         "parse_sessions",
     ),
 }
+# What a strategy that reads its own holdings is handed, and what works it out, by name.
+_HOLDINGS = "core/own_holdings.py"
+_HOLDINGS_NAMED = {
+    "core/exact.py": ("_rounding", "nearest", "rounded"),
+    "core/records.py": ("Price", "Quantity"),
+}
 # What this module writes before the parts, so a later form never gives an earlier version.
 _FORM = "decision path 1"
 # Fields of a syntax tree that say where or how a thing was written and not what it does.
@@ -122,6 +133,11 @@ def decision_path_version(strategy: StrategyConfig, package: Path = _PACKAGE) ->
         "code": {name: _node(_read(package, name, strategy.code)) for name in files},
         "named": {name: _named(package, name, wanted) for name, wanted in _NAMED.items()},
     }
+    if strategy.reads_holdings:
+        # Its own key, so the version of a strategy that asks for none stays as it was.
+        parts["holdings"] = {
+            name: _named(package, name, wanted) for name, wanted in _HOLDINGS_NAMED.items()
+        }
     text = json.dumps(parts, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
     return hashlib.sha256(text.encode("ascii")).hexdigest()
 
@@ -131,10 +147,11 @@ def decision_path_files(strategy: StrategyConfig, package: Path = _PACKAGE) -> t
 
     Each is a file of the package, or a model file of the bundle the strategy came from.
     """
+    own = {_HOLDINGS} if strategy.reads_holdings else set()
     if strategy.code is not None:
         code = strategy.code
         shared = _followed(package, [_COST])
-        return code.name, sorted({*_beside(code), *shared, _RESULT})
+        return code.name, sorted({*_beside(code), *shared, _RESULT, *own})
     named = strategy.section("alpha").get("model")
     classes, imported = _models(package)
     if not isinstance(named, str) or named not in classes:
@@ -142,7 +159,7 @@ def decision_path_files(strategy: StrategyConfig, package: Path = _PACKAGE) -> t
     name = classes[named]
     if name not in imported:
         raise Halt(f"{_MODELS} imports no {name}, so its code cannot be found")
-    return name, sorted({*_followed(package, [imported[name], _COST]), _RESULT})
+    return name, sorted({*_followed(package, [imported[name], _COST]), _RESULT, *own})
 
 
 def image_models(package: Path = _PACKAGE) -> frozenset[str]:

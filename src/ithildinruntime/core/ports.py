@@ -19,6 +19,7 @@ from decimal import Decimal
 from typing import Protocol
 
 from .alarms import Alarm
+from .own_holdings import Holdings
 from .queue import Event
 from .records import (
     AccountSettings,
@@ -56,6 +57,7 @@ __all__ = [
     "Clock",
     "CostModel",
     "DataSource",
+    "HoldingsModel",
     "Host",
     "PingRefused",
     "Progress",
@@ -247,6 +249,12 @@ class Broker(Protocol):
 
 class AlphaModel(Protocol):
     def forecast(self, snapshot: Snapshot) -> ForecastSet: ...
+
+
+class HoldingsModel(Protocol):
+    """The model of a strategy whose file sets `reads_holdings`, handed its own holdings too."""
+
+    def forecast(self, snapshot: Snapshot, holdings: Holdings) -> ForecastSet: ...
 
 
 class RiskModel(Protocol):

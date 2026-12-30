@@ -29,6 +29,12 @@ or zero one (hard limit 3). The reader refuses these.
    because every time the platform holds is UTC, and a time that follows the
    close is written as minutes before it. A plain date is allowed.
 6. An empty table inside an array, which would read as nothing.
+7. A `reads_holdings` in the `[alpha]` section that is neither true nor false.
+
+`reads_holdings` says whether the model reads the strategy's own holdings, as
+docs/architecture/05-building-blocks.md's `#### A model may read its own
+strategy's holdings` says. The setting is the platform's and no model's, so it
+becomes `StrategyConfig.reads_holdings` and is left out of the section.
 
 An empty table at any depth reads as absent, so a blank `[cost]` or a
 `[cost]` holding only a blank `[cost.GLD]` never reads as terms present, and
@@ -70,6 +76,8 @@ __all__ = [
 STRATEGIES = Path(__file__).parents[1] / "strategies"
 # The SHA-256 of no bytes, which `file_hashes` names for a file it cannot read.
 NO_BYTES = hashlib.sha256(b"").hexdigest()
+# The section and the key a strategy asks for its own holdings with.
+_ALPHA, _READS_HOLDINGS = "alpha", "reads_holdings"
 
 
 @dataclass(frozen=True)
@@ -96,6 +104,8 @@ class StrategyConfig:
     read-only mapping, an array as a tuple, a float as a `Decimal`, an integer
     as an `int`, and a datetime in UTC. `code` is the model's code where the
     strategy came from a bundle, and `None` where the image holds both.
+    `reads_holdings` says whether the strategy's model reads its own holdings, and is
+    the one answer the stage table, recover, the alpha stage and the decision path go by.
     """
 
     name: str
@@ -104,6 +114,7 @@ class StrategyConfig:
     sections: Mapping[str, Mapping[str, object]]
     source: str
     code: ModelCode | None = None
+    reads_holdings: bool = False
 
     def section(self, name: str) -> Mapping[str, object]:
         """One section's settings, halting when the file holds none or an empty one."""
@@ -145,6 +156,7 @@ def parse_strategy(name: str, data: bytes, *, source: str | None = None) -> Stra
     except tomllib.TOMLDecodeError as error:
         raise refuse(f"is not TOML: {error}") from None
     instruments = _instruments(document.get("instruments"), refuse)
+    reads_holdings = _reads_holdings(document, refuse)
     sections: dict[str, Mapping[str, object]] = {}
     for key, value in document.items():
         if key == "instruments":
@@ -160,6 +172,7 @@ def parse_strategy(name: str, data: bytes, *, source: str | None = None) -> Stra
         instruments=instruments,
         sections=MappingProxyType(sections),
         source=where,
+        reads_holdings=reads_holdings,
     )
 
 
@@ -212,6 +225,18 @@ def file_hashes(folder: Path, names: Iterable[str]) -> dict[str, str]:
             data = b""
         found[name] = hashlib.sha256(data).hexdigest()
     return found
+
+
+def _reads_holdings(document: dict[str, object], refuse) -> bool:
+    """Whether the strategy asks for its own holdings, taken out of the document as it is read."""
+    alpha = document.get(_ALPHA)
+    if not isinstance(alpha, dict):
+        return False
+    # Read before an empty table is dropped, so one written here is refused rather than absent.
+    value = alpha.pop(_READS_HOLDINGS, False)
+    if not isinstance(value, bool):
+        raise refuse(f"holds {_ALPHA}.{_READS_HOLDINGS} = {value!r}, which is not true or false")
+    return value
 
 
 def _instruments(value: object, refuse) -> tuple[InstrumentId, ...]:

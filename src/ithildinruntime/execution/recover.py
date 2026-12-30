@@ -47,7 +47,8 @@ step` says why each comes where it does.
    both decisions' snapshots, with the close it holds. The reads come before the
    first file is kept.
 11. The hard caps, parsed from the blob step 9 read.
-12. `caps.json`, `book.json`, `valuation.json` and the result.
+12. `caps.json`, `book.json`, `valuation.json`, `holdings.json` where a strategy
+    of the run reads its own holdings, and the result.
 
 A second attempt at one decision reads the broker again, and goes on from the
 first attempt's capture and from each file it stored. So the owner can rewrite the
@@ -67,7 +68,7 @@ stage's alarm is the only page about an order a crash left.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -77,6 +78,7 @@ from ithildinruntime.core import (
     ACCOUNT_SETTINGS,
     BOOK_OUTPUT,
     CAPS_OUTPUT,
+    HOLDINGS_OUTPUT,
     PRICE_KIND_UNSTATED,
     QUOTE_FAULT,
     RECOVER_SETTINGS_FORMAT,
@@ -91,6 +93,8 @@ from ithildinruntime.core import (
     DecisionResult,
     Halt,
     HardCaps,
+    Holdings,
+    HoldingsRead,
     OrderRecord,
     OrderState,
     Progress,
@@ -100,10 +104,12 @@ from ithildinruntime.core import (
     StageRun,
     Storage,
     Valuation,
+    WorkingOrder,
     caps_key,
     exact_product,
     exact_total,
     held,
+    held_legs,
     load_sessions,
     names_quote_fault,
     names_unconfirmed_snapshot,
@@ -156,7 +162,8 @@ class RecoverStage:
     run has none, which every decision then ends in. `holds_settings` says
     whether the deployment's broker can hold a configuration, and
     `may_skip_whitelist` whether its caps may leave the whitelist unread, which
-    the account check reads.
+    the account check reads. `readers` names each strategy whose model reads its
+    own holdings, for which the stage stores `holdings.json`.
     """
 
     def __init__(
@@ -176,6 +183,7 @@ class RecoverStage:
         config_hashes: Mapping[str, str],
         holds_settings: bool,
         may_skip_whitelist: bool,
+        readers: Collection[str],
     ) -> None:
         if not release:
             raise ValueError("recover names its release, which a second attempt checks")
@@ -183,6 +191,7 @@ class RecoverStage:
         self._brokers = brokers
         self._holds_settings = holds_settings
         self._may_skip_whitelist = may_skip_whitelist
+        self._readers = tuple(sorted(readers))
         # Each alarm this process has sent, so a cause that stands pages once and not at
         # every decision. Monitoring alarms on the halts themselves, by its own rule.
         self._said: set[str] = set()
@@ -547,14 +556,17 @@ class RecoverStage:
         snapshot: Snapshot,
         at: datetime,
         copied: Valuation | None,
-    ) -> tuple[BlobRef, BlobRef]:
-        """`book.json` and `valuation.json`, each as first stored.
+    ) -> tuple[BlobRef, ...]:
+        """`book.json`, `valuation.json` and any `holdings.json`, each as first stored.
 
         V is the copy `copied` where an earlier decision of the session stored
-        it, and otherwise worked out from the stored book.
+        it, and otherwise worked out from the stored book. The holdings are of
+        the stored book too.
         """
-        # Worked out ahead of the book's own file, so a book nothing can value is not stored.
+        # Worked out ahead of the book's own file, so a book nothing can value, or whose shares
+        # its fills do not give, is not stored.
         made = _value(book, view, snapshot, at) if copied is None else copied
+        holdings = self._holdings(book, view)
         kept = decision.keep(BOOK_OUTPUT, Book, book)
         if kept.entry != book:
             # An earlier attempt's, which the journal may have grown past and nothing else.
@@ -562,10 +574,48 @@ class RecoverStage:
                 raise Halt(f"{kept.ref.key} holds another book than the journal's")
             if copied is None:
                 made = _value(kept.entry, view, snapshot, at)
+            holdings = self._holdings(kept.entry, view)
         value = decision.keep(VALUATION_OUTPUT, Valuation, made)
         if value.entry != made:
             raise Halt(f"{value.ref.key} holds another valuation than this attempt built or copied")
-        return kept.ref, value.ref
+        if holdings is None:
+            return kept.ref, value.ref
+        read = decision.keep(HOLDINGS_OUTPUT, HoldingsRead, holdings)
+        if read.entry != holdings:
+            raise Halt(f"{read.ref.key} holds other holdings than {kept.ref.key} and its fills")
+        return kept.ref, value.ref, read.ref
+
+    def _holdings(self, book: Book, view: View) -> HoldingsRead | None:
+        """The holdings of each strategy that reads them, or `None` where none does.
+
+        The shares and the working orders are `book`'s. The entry prices and the opening
+        times come from the fills up to the last entry `book` was replayed through, which
+        halts where those fills add up to other shares than the book's.
+        """
+        if not self._readers:
+            return None
+        fills = view.fills_by_strategy(book.replayed_through)
+        found: dict[str, Holdings] = {}
+        for name in self._readers:
+            shares = dict(book.positions_by_strategy.get(name, {}))
+            legs = held_legs(fills.get(name, ()))
+            if (filled := {i: leg.qty for i, leg in legs.items()}) != shares:
+                odd = [
+                    f"{i} is {filled.get(i, 0)} by its fills and {shares.get(i, 0)} in the book"
+                    for i in sorted({*filled, *shares})
+                    if filled.get(i) != shares.get(i)
+                ]
+                raise Halt(
+                    f"account {self._account.alias}: {name}'s fills do not add up to the shares "
+                    f"its book holds: {'; '.join(odd)}. Its entry prices would be of other shares"
+                )
+            working = book.open_orders_by_strategy.get(name, ())
+            found[name] = Holdings(
+                strategy=name,
+                legs={i: replace(leg, qty=shares[i]) for i, leg in legs.items()},
+                working=tuple(WorkingOrder(o.instrument, o.qty) for o in working),
+            )
+        return HoldingsRead(found)
 
 
 def fills_since(view: View) -> datetime:

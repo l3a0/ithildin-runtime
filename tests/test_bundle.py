@@ -6,6 +6,7 @@ the bundle's text. `tests/support/bundles.py` holds the examples.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 from datetime import time
@@ -420,6 +421,10 @@ def test_a_bundle_s_version_reads_the_image_s_cost_model_and_result(tmp_path: Pa
     assert name == "Alternate"
     assert {"models/alternate.py", "models/bollinger.py"} < set(files)
     assert {"cost/model.py", "core/results.py"} < set(files)
+    # And how its holdings are worked out, only where its file asks for them.
+    own = "core/own_holdings.py"
+    assert own not in files
+    assert own in decision_path_files(dataclasses.replace(strategy, reads_holdings=True))[1]
 
 
 def test_a_bundle_s_version_covers_its_settings_and_each_model_file_its_model_imports(

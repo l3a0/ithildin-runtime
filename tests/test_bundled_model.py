@@ -244,8 +244,8 @@ def test_a_model_that_leaves_a_decimal_context_changed_changes_no_later_decision
         assert left == (4, True), "the model does leave it changed"
     # A thread whose context something else changed gives the model a new one too.
     with localcontext(Context(prec=9, flags=[Inexact])):
-        stage._made(decision)
-        stage._made(decision)
+        stage._made(decision, None)
+        stage._made(decision, None)
         assert (getcontext().prec, getcontext().flags[Inexact]) == (9, True)
     # The first run and the two decisions, each of which starts as the first did.
     if where == "as it forecasts":

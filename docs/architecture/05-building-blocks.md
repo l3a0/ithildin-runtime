@@ -154,7 +154,7 @@ Two groups of workers run at the same time.
    decision's own time, and reconciles the book with the broker itself, halting on a difference. A monitoring stage that repeats the check is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s and not built yet.
 2. Alpha and cost need only the snapshot, apart from the alpha stage of a
    strategy that [reads its holdings](#a-model-may-read-its-own-strategys-holdings), which also waits for
-   recover once [#993](https://github.com/l3a0/ithildin-runtime/issues/993) builds it. Risk also needs the reconciled
+   recover. Risk also needs the reconciled
    book, the hard caps as recover read them and the session's valuation, so the
    three models overlap. Portfolio construction reads those three files and the
    snapshot too.
@@ -1470,7 +1470,7 @@ Each strategy's alpha stage stores the forecasts in `forecast.json` and the sign
 
 #### A model may read its own strategy's holdings
 
-Prices alone do not settle what every rule holds. Two runs with the same prices can hold positions bought at different ones, and only the fills say which. So a strategy may ask for its own **holdings**: what it holds, what it paid, and its orders still working. [#993](https://github.com/l3a0/ithildin-runtime/issues/993) builds this, and until then every model reads the snapshot alone.
+Prices alone do not settle what every rule holds. Two runs with the same prices can hold positions bought at different ones, and only the fills say which. So a strategy may ask for its own **holdings**: what it holds, what it paid, and its orders still working. Every other model reads the snapshot alone.
 
 A strategy whose position the prices settle does not ask. Its model works the position out again at every decision, as [How the model knows which unit it holds](01-introduction-and-goals.md#how-the-model-knows-which-unit-it-holds) says, and what it wants never depends on what filled.
 
@@ -1558,7 +1558,7 @@ Alpha's role gains no permission, because it already reads what a run stores. Al
 
 1. A halt of recover is passed on, so the strategy makes no forecast at that decision.
 2. A `holdings.json` that is missing, cannot be read or leaves the strategy out halts the strategy's stage. None of these reads as flat, because a model told it holds nothing would forecast from a position it does not have.
-3. Where a strategy's file does not ask, its alpha stage halts as it builds a model whose `forecast` takes anything but the snapshot, an optional argument included. So no model can take missing holdings for flat ones.
+3. The alpha stage halts as it builds a model whose `forecast` takes other arguments than the strategy's file has it handed: the snapshot alone where the file does not ask, and the snapshot and the holdings where it does. An optional argument halts too. So no model can take missing holdings for flat ones.
 4. No forecast is made from holdings that an order in doubt may have changed. Recover halts today on one it cannot settle, and [#877](https://github.com/l3a0/ithildin-runtime/issues/877) owns what a later decision does beside one.
 
 A decision that never ran leaves no gap in the holdings, because the next recover works them out from the whole journal. It can still leave a gap in what the strategy did. A price that crossed a threshold only at the missed decision is not acted on.
@@ -1573,8 +1573,8 @@ The gate's [worst loss](#what-each-limit-compares) does not yet count a loss tha
 
 Reading holdings costs seven things.
 
-1. The forecast starts only after recover ends, where today the two run side by side. The risk model already waits for recover, so a decision grows by at most the time the model takes. In a backtest, such a model can no longer run ahead of the decisions before it.
-2. A decision recover halts has no stored forecast for the strategy, where today the forecast is stored and only the order is lost.
+1. The forecast starts only after recover ends, where another strategy's runs beside it. The risk model already waits for recover, so a decision grows by at most the time the model takes. In a backtest, such a model can no longer run ahead of the decisions before it.
+2. A decision recover halts has no stored forecast for the strategy, where another strategy's forecast is stored and only its order is lost.
 3. Any fill whose price, size or time differs can change later forecasts, even when every order fills whole. So paper and a backtest can part and stay apart, and a person comparing them starts at the first order that differs.
 4. The strategy's [decision path](../design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it), the code whose change closes its sample, also covers the function that adds the entry price and the arithmetic it uses.
 5. Research on the strategy keeps its own fills and hands them to that function, where a price-only model needs closes alone.
@@ -2763,7 +2763,7 @@ An arrow means "may import". The diagram draws four rules.
    - `read_kill_switch`, the one read of an account's kill switch, because the kill switch's pass and the supervisor's page for an unsettled cancel read a pull by one rule, any answer but no such blob reading as pulled;
    - `CANCEL_LIMIT`, `cancel_cutoff` and `cancel_deadline`, the one deadline of a cancel left pending, because the supervisor's halt on an unsettled cancel and the kill switch's page on a late cancel fire at it together;
    - `pair_step`, `leg_name` and `pulled_step`, the person's step at the broker for one strategy's pair, how it names a leg, and the step under a pulled kill switch, which the kill switch's page on a late cancel gives too, because the send stage's page and the supervisor's page for an unsettled cancel give the same step, apart from a kill switch the supervisor, or a takeover of a dead send stage for a leg whose cancel has no answer, finds pulled or cannot read, where its step is to cancel every order still open;
-   - the names of data's stage and its snapshot, of the alpha and cost components and their output files, of the risk stage and its constraints, of execution's recover stage, its capture and the three files risk and portfolio construction read, of the portfolio stage and its two files, of the daily interval and of a price kind no source states, so a stage that reads them imports no other worker's module;
+   - the names of data's stage and its snapshot, of the alpha and cost components and their output files, of the risk stage and its constraints, of execution's recover stage, its capture, the three files risk and portfolio construction read and the one an alpha stage reads its strategy's holdings from, of the portfolio stage and its two files, of the daily interval and of a price kind no source states, so a stage that reads them imports no other worker's module;
    - `StageRun` and `StageDecision`, the steps a model's stage takes to read another stage's result, hold it to the stage table's configuration hashes, read the files it lists, write its own files under one header, and turn a halt into its result. A capturing stage also stores a capture before it judges it, and goes on from its own stored files in a second attempt. A stage may read what a stage stored for an earlier decision of the run, and never for a later one, which a replay of this decision would not copy;
    - `parse_caps`, `check_constraints`, `require_current` and `tighten`, which read the hard caps blob, the share step included, check each field of a strategy's limits, refuse a V or a stress move a decision may not use, and take the tighter of each limit and its cap, and the decimal arithmetic limits are compared in, which is exact or halts;
    - `moves`, `largest_move`, `stress_vintage` and `STRESS_WINDOW`, which measure the stress move, name the bars it read and give the two sessions it spans, the tracked stress records and their reader, and `hold_to_record`, which holds the caps to them, because the gate, the risk model and portfolio construction each call it;

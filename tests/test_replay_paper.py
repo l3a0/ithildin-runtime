@@ -189,6 +189,7 @@ class Paper:
             decisions=self.decisions,
             send=SEND_STAGE,
             send_inputs=INPUTS,
+            holders=(),
             deployment=DEPLOYMENT,
             run=self.day.run,
             release="r1",

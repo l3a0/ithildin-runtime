@@ -84,6 +84,18 @@ def test_each_listed_id_has_every_rule_its_stages_need(name: str) -> None:
         assert set(own) <= set(listed_routes(ENVIRONMENTS[name].deployment.name))
 
 
+@EACH
+def test_a_listed_id_that_reads_its_holdings_has_the_rule_for_recovers_result(name: str) -> None:
+    """The generator lists it for a table where no strategy asks, as each table is today."""
+    deployment = ENVIRONMENTS[name].deployment
+    (settings,) = load_strategies(STRATEGIES, ["drill_rest"])
+    asks = dataclasses.replace(settings, name=BUNDLE_STRATEGIES[0], reads_holdings=True)
+    listed = {*routes(deployment_table(deployment), deployment.name)}
+    more = {*routes(stage_table([asks]), deployment.name)} - listed
+    assert "/execution/recover/result.json" in {r.key for r in more if r.reader == "alpha"}
+    assert more <= set(listed_routes(deployment.name))
+
+
 def test_the_listed_ids_only_grow() -> None:
     """An id names one strategy for good, so none is ever dropped or reused. Add to the end."""
     assert BUNDLE_STRATEGIES[:2] == ("s00", "s01")
