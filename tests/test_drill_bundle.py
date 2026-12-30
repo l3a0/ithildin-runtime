@@ -229,6 +229,7 @@ def test_the_drills_times_fall_between_the_decisions_they_name() -> None:
     assert f"each of the {len(times)} decisions" in section
     assert buys[:4] == ["10:00", "10:40", "11:20", "12:00"] and sells[:2] == ["10:20", "11:00"]
     ((start, end),) = re.findall(r"\| Day 2, (\d\d:\d\d) to (\d\d:\d\d) \|", section)
+    assert "read the day once the next session's decision at 10:20 has sent" in section
     assert "10:20" < start < "10:38" < "10:40" and "11:00" < end < "11:20"
     assert "once the decision at 10:20 has sent" in section
     assert "Switch off `s00` before 10:38" in section
