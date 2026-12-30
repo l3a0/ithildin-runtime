@@ -74,7 +74,8 @@ waits on no caller lookup, GitHub or the journal.
    keys that `RefuseTheBrokersPages` in the bootstrap module's `roles.tf` names.
    `ithildin run unhalt` opens a second session under `unhalts.policy`, which may
    run a script on the environment's own VM, because a unit is started nowhere
-   else. No other command opens it.
+   else. No other command opens it. Root on paper's VM can reach the broker key, so
+   the guarantee above does not cover this session.
    `ithildin alarm explain` assumes it under `alarms.policy`, which allows only
    reading the account's host log group and denies every other action.
    The profile itself stays the

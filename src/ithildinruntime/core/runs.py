@@ -45,6 +45,9 @@ format 1, except `SupervisorStart`, which is at `SUPERVISOR_START_FORMAT`.
 8. **`LoneLegRun`** is one run of execution's timed lone-leg check, at
    `lone_leg_key`. Monitoring reads the newest one's age, so a check that
    stopped pages.
+9. **`RunUnhalt`** is a person's lifting of a run's halt, at `unhalt_key`,
+   written before anything is removed, and **`RunUnhaltDone`** beside it says
+   the run is watched again. `ithildin run unhalt` writes both.
 
 `CANCEL_CUTOFF` is how many minutes before the close the exchange's closing
 auction stops taking cancels, as 06-runtime.md's `#### The cancel cutoff`

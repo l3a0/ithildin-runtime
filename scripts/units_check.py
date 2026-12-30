@@ -112,6 +112,10 @@ Then it checks, in order, and stops at the first that fails.
     an example strategy bundle, which the image builds from the tests' own example. Every
     unit starts and keeps running, and the day's plan names the bundle. The session before it
     ran the image's strategies, so step 1 finds a plan that names none.
+16. The three scripts `ithildin run unhalt` sends the VM, as the image holds them. The first
+    names every unit with its restart switch, its state and its count of restarts. The second
+    leaves a running supervisor alone, and the third gives every worker a new start and ends
+    with 0 once each one's heartbeat file is written.
 
 Usage: sudo python3 scripts/units_check.py
 """
@@ -1511,6 +1515,40 @@ def the_next_session_runs_a_bundle() -> None:
     say(f"15. the session of {the_run()} ran bundle {name[:12]}, which its plan names")
 
 
+def the_unhalt_scripts_bring_every_worker_back() -> None:
+    """The tool's own text, under real systemd, on units that all run."""
+    code = (
+        "import json; from ithildinruntime.runtime.ithildin import unhalts as u; "
+        "print(json.dumps([u.STATE, u.START, u.RESTART]))"
+    )
+    run = ("docker", "run", "--rm", "--network", "none", BUILT, "python", "-c", code)
+    states, start, restart = json.loads(sh(*run).stdout)
+    workers = [f"ithildin-{c}@{n}.service" for c in WORKERS for n in INSTANCES]
+    supervisor = "ithildin-supervisor.service"
+    rows = {
+        line.split()[0]: line.split()[1:] for line in sh("sh", "-c", states).stdout.splitlines()
+    }
+    if set(rows) != {supervisor, *workers}:
+        raise CheckFailed(f"the state script named other units: {rows}")
+    if any(row[:2] != ["on", "active"] or not row[2].isdigit() for row in rows.values()):
+        raise CheckFailed(f"the state script read a unit otherwise: {rows}")
+    before = {u: state_of(u, "InvocationID") for u in rows}
+    sh("sh", "-c", start)
+    began = time.monotonic()
+    done = sh("sh", "-c", restart, check=False)
+    took = time.monotonic() - began
+    if done.returncode != 0:
+        raise CheckFailed(f"the restart script ended with {done.returncode}: {done.stdout}")
+    after = {u: state_of(u, "InvocationID") for u in rows}
+    if after.pop(supervisor) != before.pop(supervisor):
+        raise CheckFailed("the start script restarted a supervisor that ran")
+    if same := [u for u in after if after[u] == before[u]]:
+        raise CheckFailed(f"the restart script left {same} on their old start")
+    if down := [u for u in workers if not active(u)]:
+        raise CheckFailed(f"the restart script ended with {down} not running")
+    say(f"16. the unhalt scripts restarted {len(workers)} workers in {took:.0f} s")
+
+
 def main() -> int:
     if os.geteuid() != 0:
         raise SystemExit("run it as root, as ci.yml's units job does")
@@ -1547,6 +1585,7 @@ def main() -> int:
         the_supervisor_down_halts_the_run,
         lambda: a_persons_stop_of_the_supervisor_halts_the_run(push),
         the_next_session_runs_a_bundle,
+        the_unhalt_scripts_bring_every_worker_back,
     ]
     try:
         for check in checks:

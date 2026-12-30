@@ -2062,6 +2062,13 @@ def test_the_hung_supervisor_section_puts_each_command_under_its_own_state() -> 
         " the unit and start it. The start brings the watch back and clears no halt. "
         "```bash sudo systemctl reset-failed ithildin-supervisor.service sudo systemctl "
         "start ithildin-supervisor.service ```"
+        " Where the supervisor ended because it halted the run, and that halt's cause "
+        "was false, lift the halt in place of that start. Clear `supervisor-stale` "
+        "first, because [`ithildin run unhalt`](#ithildin-run-unhalt---account-a---"
+        "reason-why---check) refuses while the switch is pulled. This clear waits for "
+        "the cancels and the sends named above, but not for a fresh heartbeat. The "
+        "run's halt still stops every new order, and the command lifts it only once the "
+        "supervisor has stored two heartbeats."
     )
     assert " ".join(section.split()) == said
     # The joined text drops indentation, so pin the exit notes inside the list's third item.
@@ -2086,6 +2093,18 @@ def test_no_supervisor_heartbeat_pages_once_and_none_after_the_runs_stop(
     world.timer.move(120)
     assert other.tick() == []
     assert len(world.channel.alarms) == 1
+
+
+def test_a_halt_a_person_lifted_leaves_the_supervisor_watched(world: World) -> None:
+    """`ithildin run unhalt` removes `halt.json`, and a watch that saw it goes on watching."""
+    halt = run_halt_key(DEPLOYMENT, RUN)
+    world.store.create(halt, b"{}", sha256_of(b"{}"))
+    made, _ = watch(world)
+    made.tick()
+    world.timer.move(120)
+    assert made.tick() == []
+    world.store.delete_if_match(halt, world.store.head(halt).etag)
+    assert made.tick() == [Paged.SENT]
 
 
 def test_a_clock_past_its_bound_pages_a_fault_and_a_quarter_of_it_a_warning(world: World) -> None:

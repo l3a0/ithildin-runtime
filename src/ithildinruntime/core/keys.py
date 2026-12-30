@@ -114,6 +114,7 @@ __all__ = [
     "samples_prefix",
     "run_cap_key",
     "run_caps_prefix",
+    "run_halt_firing",
     "run_halt_key",
     "unhalt_key",
     "unhalts_prefix",
@@ -677,6 +678,15 @@ def halt_firing_of(key: str, account: str) -> str | None:
 def account_halts_prefix(account: str) -> str:
     """The folder that holds an account's halts, which a reader lists."""
     return f"accounts/{_name(account, 'account')}/halts/"
+
+
+def run_halt_firing(halted_at: datetime) -> str:
+    """The firing id a `clear` gives a run's halt, which `ithildin run unhalt` journals.
+
+    No halt is stored under it. A strategy's halt that stands in for a run's
+    carries its strategy too, so a clear by this name releases none.
+    """
+    return _halt_name("supervisor", "run_halt", halted_at, 1).removesuffix(".json")
 
 
 def account_halt_key(account: str, component: str, cause: str, at: datetime, count: int) -> str:

@@ -324,6 +324,20 @@ def test_a_halt_both_send_stages_stored_explains_a_verdict_one_side_never_gave()
     assert explained(shadow(), unjudged, (None, SEND)) == []
 
 
+def test_the_runs_halt_explains_shadows_send_halt_and_nothing_else() -> None:
+    from ithildinruntime.core import HALTED_RESULT
+
+    ours = f"{HALTED_RESULT}the journal cannot be read"
+    alone = _Difference("send halted on shadow alone", _Side.SHADOW, stage=SEND)
+    said = ["the run's halt, which shadow's supervisor stored"]
+    assert explained(shadow(), alone, (ours, None)) == said
+    assert explained(shadow(), alone, ("the snapshot is short", None)) == []
+    risk = _Difference("risk halted on shadow alone", _Side.SHADOW, stage="risk")
+    assert explained(shadow(), risk, (ours, None)) == []
+    replay = _Difference("send halted on the replay alone", _Side.REPLAY, stage=SEND)
+    assert explained(shadow(), replay, (ours, None)) == []
+
+
 def test_a_quotes_age_explains_its_own_order_and_shadows_send_halt() -> None:
     from ithildinruntime.core import AGED_WORDS
 

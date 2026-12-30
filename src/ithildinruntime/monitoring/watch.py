@@ -408,15 +408,18 @@ class Watch:
     def _watch_supervisor(self, now: datetime) -> list[Paged]:
         if self._ended:
             return []
-        for key in (
+        stop, halt = (
             run_stop_key(self._deployment, self._run),
             run_halt_key(self._deployment, self._run),
-        ):
+        )
+        for key in (stop, halt):
             try:
                 self._store.head(key)
             except StoreError:
                 continue
-            self._ended = True
+            # `ithildin run unhalt` can lift a halt, and the run then needs its supervisor again,
+            # so only its stop ends this watch.
+            self._ended = key == stop
             return []
         started = self._started or now
         if now - started < self._supervisor_limit:

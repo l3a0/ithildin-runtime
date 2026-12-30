@@ -5,8 +5,11 @@ from __future__ import annotations
 import io
 import json
 import re
+import subprocess
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +20,7 @@ from ithildinruntime.core import (
     PLAN_FORMAT,
     RUN_RECORD_FORMAT,
     BlobHeader,
+    BlobRef,
     CapReached,
     DecisionResult,
     HaltRecord,
@@ -28,23 +32,36 @@ from ithildinruntime.core import (
     RunUnhalt,
     RunUnhaltDone,
     StoreUnavailable,
+    StrategyHalt,
     account,
+    caps_key,
     decode,
     encode,
     heartbeat_key,
     kill_switch_key,
+    loss_stop_key,
+    off_switch_key,
+    page_claim_key,
     plan_key,
+    release_key,
+    release_pin_key,
     result_key,
     run_cap_key,
+    run_halt_firing,
     run_halt_key,
     run_stop_key,
+    sha256_of,
+    strategy_halt_key,
 )
-from ithildinruntime.journal import Journal, RowCancelEntry
+from ithildinruntime.journal import ClearEntry, Journal, RowCancelEntry
 from ithildinruntime.runtime import ithildin
 from ithildinruntime.runtime.ithildin import unhalts
 from ithildinruntime.runtime.ithildin.clears import Tools
 from ithildinruntime.runtime.ithildin.release_check import Refused
-from ithildinruntime.runtime.units import INSTANCES, WORKERS
+from ithildinruntime.runtime.supervisor import RUN_HALT_CAUSE
+from ithildinruntime.runtime.supervisor.hold import COMPONENT
+from ithildinruntime.runtime.units import EXECUTION_HALTED_PAST, INSTANCES, WORKERS
+from tests import test_supervisor as supervisors
 from tests.support.journals import (
     BY,
     WRITER,
@@ -56,9 +73,10 @@ from tests.support.journals import (
     read,
     route,
 )
+from tests.test_ithildin import Hub, caps, released
 
 RUN = "2026-12-01"
-NOW = datetime(2026, 12, 1, 14, 54, tzinfo=UTC)
+NOW = datetime(2026, 12, 1, 14, 50, tzinfo=UTC)
 FIRST = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
 DECISIONS = [FIRST + timedelta(minutes=20 * n) for n in range(4)]
 STAGES = ("data", "alpha/drill_rest", "execution/send", "monitoring", "monitoring/replay")
@@ -66,6 +84,12 @@ WHY = "the journal cannot be read: ConnectionClosedError"
 RELEASE = "sha256:" + "a" * 64
 HASHES = {"drill_rest": "0" * 64}
 PLACES = sorted(ACCOUNTS.values(), key=lambda a: a.name)
+SUPERVISOR = "ithildin-supervisor.service"
+UNITS = [SUPERVISOR, *(f"ithildin-{c}@{n}.service" for c in WORKERS for n in INSTANCES)]
+
+
+CLEARED = "supervisor-run_halt-20261201T142400Z-1"
+ALL = [unhalts.STATE, unhalts.START, unhalts.RESTART]
 
 
 def result(place, at: datetime, stage: str, reason: str | None) -> bytes:
@@ -81,6 +105,8 @@ class Store(Memory):
         super().__init__()
         self.drops: dict[str, int] = {}
         self.order: list[tuple[str, str]] = []
+        # Keys whose next create or delete lands, with its answer lost.
+        self.lost: set[str] = set()
         self.on_delete: Callable[[str], None] = lambda key: None
 
     def _drop(self, method: str, key: str) -> None:
@@ -103,13 +129,21 @@ class Store(Memory):
     def create(self, key, data, sha256):
         self._drop("create", key)
         self.order.append(("create", key))
-        return super().create(key, data, sha256)
+        made = super().create(key, data, sha256)
+        self._lose(key)
+        return made
 
     def delete_if_match(self, key, etag):
         self._drop("delete", key)
         self.on_delete(key)
         self.order.append(("delete", key))
-        return super().delete_if_match(key, etag)
+        super().delete_if_match(key, etag)
+        self._lose(key)
+
+    def _lose(self, key: str) -> None:
+        for name in [name for name in self.lost if name in key]:
+            self.lost.remove(name)
+            raise StoreUnavailable(key, "no answer: ReadTimeoutError")
 
     def put(self, key: str, data: bytes) -> None:
         self.blobs[key] = data
@@ -117,33 +151,51 @@ class Store(Memory):
 
 
 class Vm:
-    """The VM: its supervisor's state, and what the restart does to the store."""
+    """The VM: its units, and what starting the supervisor and the workers does to the store."""
 
     def __init__(self, store: Store, place, state: str = "failed") -> None:
         self.store, self.place, self.state = store, place, state
         self.scripts: list[str] = []
+        self.switch: dict[str, str] = {}
+        self.units: dict[str, str] = {}
+        self.restarts: dict[str, str] = {}
+        self.start: tuple[bool, str] | Exception = (True, "")
         self.restart: tuple[bool, str] | Exception = (True, "")
-        self.halts_again = False
-        self.beats = 2
+        self.on_start: Callable[[], None] = lambda: None
+        self.on_restart: Callable[[], None] = lambda: None
+        self.beats = True
         self.now = NOW
+
+    def clock(self) -> datetime:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        """Time passes, and a supervisor that is up stores a heartbeat each time it does."""
+        self.now += timedelta(seconds=seconds)
+        if self.state == "active" and self.beats:
+            self.store.put(heartbeat_key(self.place.deployment, "supervisor", self.now), b"{}")
+
+    def row(self, unit: str) -> str:
+        state = self.state if unit == SUPERVISOR else self.units.get(unit, "active")
+        return f"{unit} {self.switch.get(unit, 'on')} {state} {self.restarts.get(unit, '0')}"
 
     def run(self, script: str, limit: int) -> tuple[bool, str]:
         self.scripts.append(script)
         if script == unhalts.STATE:
-            return True, f"{self.state}\n"
-        if isinstance(self.restart, Exception):
-            raise self.restart
-        if self.restart[0]:
-            for n in range(self.beats):
-                at = self.now + timedelta(seconds=n + 1)
-                self.store.put(heartbeat_key(self.place.deployment, "supervisor", at), b"{}")
-            if self.halts_again:
-                self.store.put(run_halt_key(self.place.deployment, RUN), halted(self.place, "new"))
-        return self.restart
+            return True, "".join(f"{self.row(unit)}\n" for unit in reversed(UNITS))
+        made = self.start if script == unhalts.START else self.restart
+        if isinstance(made, Exception):
+            raise made
+        if made[0] and script == unhalts.START:
+            self.state = "active"
+            self.on_start()
+        if made[0] and script == unhalts.RESTART:
+            self.on_restart()
+        return made
 
 
 def halted(place, reason: str = WHY) -> bytes:
-    at = NOW - timedelta(minutes=30)
+    at = NOW - timedelta(minutes=26)
     return encode(RunHalt(RUN_RECORD_FORMAT, place.deployment, RUN, reason, at))
 
 
@@ -152,6 +204,8 @@ def world(place) -> tuple[Store, Vm]:
     store = Store()
     journal = Journal(store, place.name, WRITER)
     journal.record(journal.view(), opening(account=place.name), NOW)
+    released(store)
+    store.put(caps_key(place.name), caps(name=place.name))
     decisions = tuple(PlanDecision(at, place.strategies) for at in DECISIONS)
     plan = Plan(PLAN_FORMAT, place.deployment, RUN, Mode(place.mode), RELEASE, decisions, ())
     store.put(plan_key(place.deployment, RUN), encode(plan))
@@ -162,6 +216,10 @@ def world(place) -> tuple[Store, Vm]:
             store.put(result_key(place.deployment, RUN, at, stage), data)
         status = result_key(place.deployment, RUN, at, "monitoring").replace("result", "status")
         store.put(status, b"{}")
+    # The supervisor beat until it halted the run, so these say nothing of its next start.
+    for n in range(5):
+        at = NOW - timedelta(minutes=27, seconds=10 * n)
+        store.put(heartbeat_key(place.deployment, "supervisor", at), b"{}")
     store.order.clear()
     return store, Vm(store, place)
 
@@ -169,7 +227,7 @@ def world(place) -> tuple[Store, Vm]:
 def run(place, store: Store, vm: Vm, *more: str, now: datetime = NOW, reason: str = "false halt"):
     vm.now = now
     out, err = io.StringIO(), io.StringIO()
-    made = Tools(store, lambda: BY, None, lambda: now, writer=WRITER, sleep=lambda _: None)
+    made = Tools(store, lambda: BY, Hub(), vm.clock, writer=WRITER, sleep=vm.sleep)
     argv = ["run", "unhalt", "--account", place.name, "--reason", reason, *more]
     code = ithildin.main(argv, tools=lambda _: made, hosts=lambda _: vm, out=out, err=err)
     return code, out.getvalue(), err.getvalue()
@@ -192,31 +250,49 @@ def test_one_command_lifts_the_halt_on_every_account(place) -> None:
     code, out, err = run(place, store, vm)
     assert (code, err) == (ithildin.DONE, "")
     assert run_halt_key(place.deployment, RUN) not in store.blobs
-    # Six minutes ahead of the first decision, so every one comes back.
     assert results_left(place, store) == set()
     gone = {key for key in before if key not in store.blobs}
     assert len(gone) == len(DECISIONS) * (len(STAGES) + 1) + 1
-    assert vm.scripts == [unhalts.STATE, unhalts.RESTART]
+    assert vm.scripts == ALL
     assert "24 records the halt caused go, of the 4 decisions from 15:00Z to 16:00Z" in out
-    assert f"run {RUN} trades again" in out
+    assert f"the halt of run {RUN} is lifted, and its supervisor watches it" in out
     (record,) = [k for k in store.blobs if "/unhalts/" in k and "done" not in k]
     made = decode(store.blobs[record], RunUnhalt)
     assert (made.by, made.reason, made.halt.reason) == (BY, "false halt", WHY)
-    assert {ref.key for ref in made.removed} == gone
+    assert {(ref.key, ref.sha256) for ref in made.removed} == {
+        (key, sha256_of(before[key])) for key in gone
+    }
     done = decode(store.blobs[record.replace(".json", ".done.json")], RunUnhaltDone)
     assert done.began_at == made.began_at
+    entries = Journal(store, place.name, WRITER).view().persons.values()
+    assert list(entries) == [ClearEntry(CLEARED, None, "false halt", BY)]
 
 
 def test_the_record_comes_first_and_the_halt_goes_last(shadow) -> None:
     store, vm = world(shadow)
+    halt = run_halt_key("shadow", RUN)
+    seen: list[tuple[str, bool, int]] = []
+    vm.on_start = lambda: seen.append(("start", halt in store.blobs, len(store.order)))
+    vm.on_restart = lambda: seen.append(("restart", halt in store.blobs, len(store.order)))
+    beats: list[int] = []
+
+    def beating(key: str) -> None:
+        if key == halt:
+            beats.append(sum(k.startswith("heartbeats/") for k in store.blobs) - 5)
+
+    store.on_delete = beating
     run(shadow, store, vm)
-    assert store.order[0][0] == "create" and "/unhalts/" in store.order[0][1]
+    assert store.order[0][0] == "create" and store.order[0][1].startswith("journal/")
+    assert store.order[1][0] == "create" and "/unhalts/" in store.order[1][1]
     deletes = [key for what, key in store.order if what == "delete"]
-    assert deletes[-1] == run_halt_key("shadow", RUN)
+    assert deletes[-1] == halt and len(deletes) == 25
+    # The supervisor starts once the results are gone, beats twice, and then the halt goes.
+    assert seen == [("start", True, 26), ("restart", False, 27)]
+    assert beats == [2]
     assert store.order[-1][1].endswith(".done.json")
 
 
-def test_a_decision_under_five_minutes_away_and_one_past_keep_their_halt(shadow) -> None:
+def test_a_decision_under_eight_minutes_away_and_one_past_keep_their_halt(shadow) -> None:
     store, vm = world(shadow)
     code, _, _ = run(shadow, store, vm, now=DECISIONS[1] - unhalts.LEAD + timedelta(seconds=1))
     assert code == ithildin.DONE
@@ -224,6 +300,18 @@ def test_a_decision_under_five_minutes_away_and_one_past_keep_their_halt(shadow)
     store, vm = world(shadow)
     run(shadow, store, vm, now=DECISIONS[1] - unhalts.LEAD)
     assert results_left(shadow, store) == {DECISIONS[0]}
+
+
+def passed_on(store: Store, reason: str = HALTED_RESULT + WHY, sha: str = "") -> str:
+    """The alpha worker met data's halted result before the supervisor wrote alpha's."""
+    place, at = account("shadow1"), DECISIONS[2]
+    read_ = result_key("shadow", RUN, at, "data")
+    cause = BlobRef(read_, sha or sha256_of(store.blobs[read_]))
+    halt = HaltRecord(f"{read_} holds a halt: {reason}", cause, (), (), ())
+    made = decode(result(place, at, "alpha/drill_rest", "x"), DecisionResult)
+    key = result_key("shadow", RUN, at, "alpha/drill_rest")
+    store.put(key, encode(replace(made, halt=halt)))
+    return key
 
 
 def order_in(store: Store, state: str) -> None:
@@ -275,6 +363,47 @@ def _touch(name: str) -> Callable[[Store, Vm], None]:
     def supervisor(store, vm):
         vm.state = "active"
 
+    def supervisor_odd(store, vm):
+        vm.state = "deactivating"
+
+    def switched(store, vm):
+        vm.switch["ithildin-risk@2.service"] = "off"
+
+    def switched_supervisor(store, vm):
+        vm.switch[SUPERVISOR] = "off"
+
+    def switch_absent(store, vm):
+        vm.switch["ithildin-data@1.service"] = "unread"
+
+    def past(store, vm):
+        vm.restarts["ithildin-execution@2.service"] = "4"
+
+    def uncounted(store, vm):
+        vm.restarts["ithildin-execution@1.service"] = "unread"
+
+    def down(store, vm):
+        vm.units["ithildin-cost@1.service"] = "failed"
+
+    def state_short(store, vm):
+        real = vm.run
+        vm.run = lambda script, limit: (real(script, limit)[0], f"{SUPERVISOR} on failed 0\n")
+
+    def in_place(store, vm):
+        stands = StrategyHalt(1, "shadow1", "drill_rest", "run_halt", WHY, RUN, NOW)
+        store.put(
+            strategy_halt_key("shadow1", "drill_rest", "supervisor", "run_halt", NOW, 1),
+            encode(stands),
+        )
+
+    def passed_other(store, vm):
+        passed_on(store, "the snapshot is short")
+
+    def passed_changed(store, vm):
+        passed_on(store, sha="0" * 64)
+
+    def reader(store, vm):
+        store.put(release_pin_key(), b"{}")
+
     def real_result(store, vm):
         made = result(account("shadow1"), DECISIONS[2], "data", None)
         store.put(result_key("shadow", RUN, DECISIONS[2], "data"), made)
@@ -284,6 +413,15 @@ def _touch(name: str) -> Callable[[Store, Vm], None]:
             result_key("shadow", RUN, DECISIONS[2], "data"),
             result(account("shadow1"), DECISIONS[2], "data", "the snapshot is short"),
         )
+
+    def unreadable(store, vm):
+        store.put(result_key("shadow", RUN, DECISIONS[2], "data"), b"not a result")
+
+    def plan_unread(store, vm):
+        store.put(plan_key("shadow", RUN), b"not a plan")
+
+    def halt_unread(store, vm):
+        store.put(run_halt_key("shadow", RUN), b"not a halt")
 
     def page(store, vm):
         store.put(f"runs/shadow/{RUN}/20261201T152000Z/execution/recover/account.json", b"{}")
@@ -301,9 +439,24 @@ REFUSALS = {
     "cancelling": "no settled answer",
     "cancelling_by_id": "the broker's x9, cancelled by its id",
     "supervisor": "supervisor's unit on the VM is active",
+    "supervisor_odd": "supervisor's unit on the VM is deactivating",
+    "switched": "restart switch of ithildin-risk@2.service reads off",
+    "switched_supervisor": "restart switch of ithildin-supervisor.service reads off",
+    "switch_absent": "restart switch of ithildin-data@1.service reads unread",
+    "past": "ithildin-execution@2.service counts 4 restarts",
+    "uncounted": "ithildin-execution@1.service counts unread restarts",
+    "down": "ithildin-cost@1.service is failed",
+    "state_short": "did not give the state of each unit",
+    "in_place": "stands in for the run's halt",
+    "passed_other": "are not the halt's",
+    "passed_changed": "are not the halt's",
+    "reader": "",
     "real_result": "are not the halt's",
     "other_halt": "are not the halt's",
     "page": "are not the halt's",
+    "unreadable": "are not the halt's",
+    "plan_unread": "is no plan this checkout reads",
+    "halt_unread": "is no run's halt this checkout reads",
 }
 
 
@@ -318,7 +471,7 @@ def test_each_reason_to_refuse_changes_nothing(shadow, case: str, check) -> None
     assert code in (ithildin.REFUSED, ithildin.UNREACHABLE)
     assert REFUSALS[case] in err
     assert store.blobs == before and store.order == []
-    assert unhalts.RESTART not in vm.scripts
+    assert not {unhalts.START, unhalts.RESTART} & set(vm.scripts)
 
 
 def test_with_no_decision_left_it_refuses(shadow) -> None:
@@ -348,9 +501,9 @@ def test_a_run_with_no_halt_is_left_alone(shadow) -> None:
 @pytest.mark.parametrize("method", ["get", "head", "list", "create", "delete"])
 def test_two_dropped_calls_in_a_row_stop_nothing(shadow, method: str) -> None:
     store, vm = world(shadow)
-    journal = {"get", "list"}
+    journal = {"get", "list", "create"}
     if method in journal:
-        # The journal's own reads are retried by nothing here, so drop the run's first reads.
+        # Nothing here retries the journal's own calls, so drop the run's.
         real = store._drop
 
         def drop(what, key):
@@ -361,6 +514,41 @@ def test_two_dropped_calls_in_a_row_stop_nothing(shadow, method: str) -> None:
     store.drops = {method: 2}
     code, _, err = run(shadow, store, vm)
     assert (code, err) == (ithildin.DONE, "")
+
+
+@pytest.mark.parametrize("key", ["/unhalts/", "/data/result.json", "/halt.json", ".done.json"])
+def test_a_call_that_landed_with_its_answer_lost_stops_nothing(shadow, key: str) -> None:
+    store, vm = world(shadow)
+    store.lost = {key}
+    code, out, err = run(shadow, store, vm)
+    assert (code, err, store.lost) == (ithildin.DONE, "", set())
+    assert "needs no rerun" not in out
+
+
+def test_another_records_key_is_not_taken_for_its_own(shadow) -> None:
+    store, vm = world(shadow)
+    real = store.create
+
+    def create(key, data, sha256):
+        if "/unhalts/" in key:
+            store.put(key, b"another's")
+        return real(key, data, sha256)
+
+    store.create = create
+    code, _, err = run(shadow, store, vm)
+    assert code == ithildin.REFUSED and "already holds another record" in err
+    assert len(results_left(shadow, store)) == len(DECISIONS)
+
+
+def test_a_login_that_may_not_delete_is_told_whose_may(shadow) -> None:
+    store, vm = world(shadow)
+
+    def refused(key: str) -> None:
+        raise StoreUnavailable(key, "403 AccessDenied")
+
+    store.on_delete = refused
+    code, _, err = run(shadow, store, vm)
+    assert code == ithildin.REFUSED and "Only the owner's role may remove a run's records" in err
 
 
 @pytest.mark.parametrize("stop", range(0, 25, 4))
@@ -379,52 +567,262 @@ def test_a_stop_part_way_through_the_removal_leaves_the_run_halted_and_a_rerun_e
     code, _, err = run(shadow, store, vm)
     assert code == ithildin.UNREACHABLE and err
     assert run_halt_key("shadow", RUN) in store.blobs
-    assert unhalts.RESTART not in vm.scripts
+    # Only the halt itself goes after the supervisor starts.
+    assert vm.scripts == (ALL[:2] if stop == 24 else ALL[:1])
     store.on_delete = lambda key: None
     code, _, err = run(shadow, store, vm, now=NOW + timedelta(seconds=30))
     assert (code, err) == (ithildin.DONE, "")
     assert results_left(shadow, store) == set()
 
 
-@pytest.mark.parametrize(
-    ("fault", "said"),
-    [
-        ((False, "ithildin-risk@1.service did not come up"), "risk@1.service did not come up"),
-        (HostUnreached("AWS answered X"), "AWS answered X"),
-    ],
-)
-def test_a_failed_restart_says_nothing_watches_and_a_rerun_restarts_alone(
-    shadow, fault, said: str
-) -> None:
+FAULTS = [
+    ((False, "ithildin-risk@1.service did not come up"), "risk@1.service did not come up"),
+    (HostUnreached("AWS answered X"), "AWS answered X"),
+]
+
+
+@pytest.mark.parametrize(("fault", "said"), FAULTS)
+def test_a_supervisor_that_does_not_start_leaves_the_run_halted(shadow, fault, said: str) -> None:
+    store, vm = world(shadow)
+    vm.start = fault
+    code, _, err = run(shadow, store, vm)
+    assert code == ithildin.UNREACHABLE and said in err and "still halted" in err
+    assert run_halt_key("shadow", RUN) in store.blobs and unhalts.RESTART not in vm.scripts
+    vm.start = (True, "")
+    assert run(shadow, store, vm, now=NOW + timedelta(minutes=1))[0] == ithildin.DONE
+    # The clear is journaled once, however often the command runs.
+    assert len(Journal(store, "shadow1", WRITER).view().persons) == 1
+
+
+def test_a_supervisor_that_does_not_beat_leaves_the_run_halted(shadow) -> None:
+    store, vm = world(shadow)
+    vm.beats = False
+    code, _, err = run(shadow, store, vm)
+    assert code == ithildin.UNREACHABLE and "stored no 2 heartbeats" in err
+    assert run_halt_key("shadow", RUN) in store.blobs and unhalts.RESTART not in vm.scripts
+    # It is up and beats by the next run, which the heartbeats since the halt show.
+    vm.beats = True
+    vm.sleep(5)
+    assert run(shadow, store, vm, now=vm.now)[0] == ithildin.DONE
+
+
+def test_a_supervisor_that_halts_the_run_again_keeps_the_halt(shadow) -> None:
+    store, vm = world(shadow)
+    back = result_key("shadow", RUN, DECISIONS[1], "data")
+    vm.on_start = lambda: store.put(back, result(shadow, DECISIONS[1], "data", "again"))
+    code, _, err = run(shadow, store, vm)
+    assert code == ithildin.REFUSED and "are back" in err and back in err
+    assert run_halt_key("shadow", RUN) in store.blobs and unhalts.RESTART not in vm.scripts
+
+
+@pytest.mark.parametrize("stored", [False, True], ids=["none", "the host's own"])
+def test_a_cap_reached_while_the_halt_goes_halts_the_run_again(shadow, stored: bool) -> None:
+    """The host found the old halt standing and stored none, or came later and stored its own."""
+    store, vm = world(shadow)
+    halt = run_halt_key("shadow", RUN)
+    cap = CapReached(1, "shadow", RUN, "risk", 4, 3, 0, 2, "it ended", NOW)
+    vm.on_start = lambda: store.put(run_cap_key("shadow", RUN, "risk"), encode(cap))
+    if stored:
+        real = store.list
+
+        def listed(prefix, after):
+            if prefix.endswith("/caps/"):
+                store.put(halt, halted(shadow, "risk reached its cap"))
+            return real(prefix, after)
+
+        store.list = listed
+    code, _, err = run(shadow, store, vm)
+    assert code == ithildin.REFUSED and "risk reached its restart cap" in err
+    said = "risk reached its cap" if stored else "risk reached its restart cap while"
+    assert decode(store.blobs[halt], RunHalt).reason.startswith(said)
+    assert unhalts.RESTART not in vm.scripts
+
+
+@pytest.mark.parametrize(("fault", "said"), FAULTS)
+def test_a_failed_restart_says_so_and_a_rerun_goes_on(shadow, fault, said: str) -> None:
     store, vm = world(shadow)
     vm.restart = fault
     code, _, err = run(shadow, store, vm)
     assert code == ithildin.UNREACHABLE
     assert said in err
-    assert "nothing may be watching its orders" in err and "ithildin switch pull" in err
+    assert "a worker may still skip" in err and "ithildin switch pull" in err
     assert not [k for k in store.blobs if k.endswith(".done.json")]
-    # A switch pulled meanwhile must not keep the supervisor down.
+    # A switch pulled meanwhile must not keep the run half lifted.
     store.put(kill_switch_key("shadow1"), b"{}")
     vm.restart, vm.scripts = (True, ""), []
     store.order.clear()
-    code, out, err = run(shadow, store, vm)
+    assert "without --check" in run(shadow, store, vm, "--check", now=vm.now)[1]
+    assert vm.scripts == [unhalts.STATE] and store.order == []
+    vm.scripts = []
+    code, _, err = run(shadow, store, vm, now=vm.now)
     assert (code, err) == (ithildin.DONE, "")
-    assert vm.scripts == [unhalts.RESTART]
+    assert vm.scripts == ALL
     assert [what for what, _ in store.order] == ["create"]
+    code, out, _ = run(shadow, store, vm, now=vm.now)
+    assert "holds no halt" in out and vm.scripts == ALL
+
+
+def test_a_rerun_refuses_a_worker_past_its_limit_and_a_cap(shadow) -> None:
+    store, vm = world(shadow)
+    vm.restart = FAULTS[0][0]
+    run(shadow, store, vm)
+    vm.scripts, vm.restart = [], (True, "")
+    vm.restarts["ithildin-execution@1.service"] = "4"
+    code, _, err = run(shadow, store, vm, now=vm.now)
+    assert code == ithildin.REFUSED and "past its limit" in err and vm.scripts == [unhalts.STATE]
+    vm.restarts.clear()
+    cap = CapReached(1, "shadow", RUN, "risk", 4, 3, 0, 2, "it ended", NOW)
+    store.put(run_cap_key("shadow", RUN, "risk"), encode(cap))
+    code, _, err = run(shadow, store, vm, now=vm.now)
+    assert code == ithildin.REFUSED and "halted again" in err
+    assert run_halt_key("shadow", RUN) in store.blobs and unhalts.RESTART not in vm.scripts
+
+
+def test_a_half_lifted_run_that_has_ended_needs_nothing(shadow) -> None:
+    store, vm = world(shadow)
+    vm.restart = FAULTS[0][0]
+    run(shadow, store, vm)
+    vm.scripts = []
+    store.put(run_stop_key("shadow", RUN), encode(RunStop(1, "shadow", RUN, RELEASE, NOW)))
+    code, out, _ = run(shadow, store, vm, now=vm.now)
+    assert code == ithildin.DONE and "nothing to do" in out and vm.scripts == []
+
+
+@pytest.mark.parametrize("when", ["on_restart", "beat"])
+def test_a_new_halt_after_the_old_one_went_is_no_success(shadow, when: str) -> None:
+    store, vm = world(shadow)
+    key = run_halt_key("shadow", RUN)
+    if when == "beat":
+        real = vm.sleep
+
+        def sleep(seconds: float) -> None:
+            real(seconds)
+            if key not in store.blobs:
+                store.put(key, halted(shadow, "new"))
+
+        vm.sleep = sleep
+    else:
+        vm.on_restart = lambda: store.put(key, halted(shadow, "new"))
+    code, out, err = run(shadow, store, vm)
+    assert code == ithildin.REFUSED and "halted again: new" in err
+    assert "is lifted" not in out
+    assert (unhalts.RESTART in vm.scripts) is (when == "on_restart")
+
+
+def test_losing_only_the_last_record_needs_no_rerun(shadow) -> None:
+    store, vm = world(shadow)
+    real = store.create
+
+    def create(key, data, sha256):
+        if key.endswith(".done.json"):
+            raise StoreUnavailable(key, "no answer")
+        return real(key, data, sha256)
+
+    store.create = create
     code, out, _ = run(shadow, store, vm)
-    assert "holds no halt" in out and vm.scripts == [unhalts.RESTART]
+    assert code == ithildin.DONE and "needs no rerun" in out
 
 
-def test_a_supervisor_that_halts_again_or_sends_no_beat_is_no_success(shadow) -> None:
+def test_a_halt_a_worker_passed_on_goes_with_the_one_it_read(shadow) -> None:
     store, vm = world(shadow)
-    vm.halts_again = True
-    code, out, err = run(shadow, store, vm)
-    assert code == ithildin.REFUSED and "halted the run again: new" in err
-    assert "trades again" not in out
+    key = passed_on(store)
+    code, _, err = run(shadow, store, vm)
+    assert (code, err) == (ithildin.DONE, "") and key not in store.blobs
+
+
+def test_a_page_monitoring_claimed_on_the_whole_session_goes(shadow) -> None:
     store, vm = world(shadow)
-    vm.beats = 1
-    code, out, err = run(shadow, store, vm)
-    assert code == ithildin.UNREACHABLE and "sent no 2 heartbeats" in err
+    pages = ("report-figure-fall-2026-12-01", "report-halt-ab", "replay-differs-2026-12-01")
+    gone = [page_claim_key("shadow", RUN, page) for page in pages]
+    kept = page_claim_key("shadow", RUN, "supervisor-stale-none")
+    for key in (*gone, kept):
+        store.put(key, b"{}")
+    assert run(shadow, store, vm)[0] == ithildin.DONE
+    assert kept in store.blobs and not set(gone) & set(store.blobs)
+
+
+@pytest.mark.parametrize("check", [(), ("--check",)], ids=["run", "check"])
+def test_what_still_stops_an_order_is_named(shadow, check) -> None:
+    store, vm = world(shadow)
+    store.put(loss_stop_key("shadow1"), b"{}")
+    store.put(off_switch_key("shadow1", "drill_rest"), b"{}")
+    halt = "execution-book_differs-20261201T140000Z-1"
+    store.put(f"accounts/shadow1/halts/{halt}.json", b"{}")
+    code, out, _ = run(shadow, store, vm, *check)
+    word = "would still hold" if check else "still holds"
+    assert code == ithildin.DONE
+    assert f"{word}: {halt}. `ithildin halt explain`" in out
+    assert f"{word}: drill_rest is switched off" in out
+    assert f"{word}: the loss stop at accounts/shadow1/stop.json" in out
+
+
+def test_an_older_runs_halt_in_place_stops_nothing(shadow) -> None:
+    store, vm = world(shadow)
+    stands = StrategyHalt(1, "shadow1", "drill_rest", "run_halt", WHY, "2026-11-30", NOW)
+    key = strategy_halt_key("shadow1", "drill_rest", "supervisor", "run_halt", NOW, 1)
+    store.put(key, encode(stands))
+    assert run(shadow, store, vm)[0] == ithildin.DONE
+
+
+def test_where_the_caps_need_a_release_the_clear_names_one(shadow) -> None:
+    store, vm = world(shadow)
+    store.put(caps_key("shadow1"), caps(True))
+    assert run(shadow, store, vm)[0] == ithildin.DONE
+    (entry,) = Journal(store, "shadow1", WRITER).view().persons.values()
+    assert release_key("shadow1", entry.release) in store.blobs
+
+
+def test_the_clear_is_named_as_the_supervisor_names_a_halt_in_place() -> None:
+    assert run_halt_firing(NOW - timedelta(minutes=26)) == CLEARED
+    assert unhalts._IN_PLACE == f"{COMPONENT}-{RUN_HALT_CAUSE}-"
+    assert CLEARED.startswith(unhalts._IN_PLACE)
+
+
+def test_it_lifts_what_the_real_supervisor_writes(tmp_path, monkeypatch) -> None:
+    """The supervisor halts a run on an unread journal, and the command takes all of it back."""
+    made = supervisors.World(tmp_path, supervisors.OPEN + timedelta(minutes=30))
+    made.opened()
+    made.ran()
+    supervisor = made.supervisor()
+    monkeypatch.setattr(supervisor, "_late", lambda *_: [WHY])
+    assert supervisor.run(supervisors.TODAY).code == supervisors.EXIT_HALTED
+    assert "`ithildin run unhalt` resumes" in " ".join(made.alarms())
+    store, name = Store(), supervisors.ACCOUNT
+    for key in made.store.list("", None):
+        store.put(key, made.store.get(key))
+    # The start records of that world name a release no record here admits, which is not in view.
+    monkeypatch.setattr(unhalts, "check", lambda *_: None)
+    store.put(caps_key(name), caps(name=name))
+    place = replace(account("shadow1"), name=name, deployment=supervisors.DEPLOYMENT)
+    vm = Vm(store, place)
+    vm.now = made.timer.now()
+    tools = Tools(store, lambda: BY, Hub(), vm.clock, writer=WRITER, sleep=vm.sleep)
+    day = supervisors.TODAY.isoformat()
+    at = supervisors.DECIDED[supervisors.TODAY]
+    keys = {result_key(place.deployment, day, at, stage) for stage in supervisors.STAGES}
+    keys.add(run_halt_key(place.deployment, day))
+    assert keys <= set(store.blobs)
+    unhalts.run_unhalt(tools, lambda: vm, place, "false halt", False, lambda _: None)
+    assert not keys & set(store.blobs)
+
+
+def test_status_says_who_lifted_a_halt_and_whether_it_ended(shadow) -> None:
+    store, vm = world(shadow)
+    vm.restart = FAULTS[0][0]
+    run(shadow, store, vm)
+
+    def said(*argv: str) -> str:
+        out = io.StringIO()
+        made = Tools(store, lambda: BY, None, vm.clock, writer=WRITER, sleep=vm.sleep)
+        ithildin.main([*argv, "--account", "shadow1"], tools=lambda _: made, out=out, err=out)
+        return out.getvalue()
+
+    for argv in (("status",), ("halt", "explain")):
+        assert f"run {RUN} halt lifted: by assumed-role/owner/session" in said(*argv)
+        assert "because 'false halt'" in said(*argv) and "has to run again" in said(*argv)
+    vm.restart = (True, "")
+    run(shadow, store, vm, now=vm.now)
+    assert "halt lifted" in said("status") and "has to run again" not in said("status")
 
 
 def test_a_halt_written_again_while_it_runs_is_kept(shadow) -> None:
@@ -443,9 +841,9 @@ def test_a_halt_written_again_while_it_runs_is_kept(shadow) -> None:
 
 def test_checks_that_ran_until_a_decision_was_near_remove_nothing(shadow) -> None:
     store, vm = world(shadow)
-    times = iter([NOW, DECISIONS[0] - timedelta(minutes=2)])
-    vm.now = NOW
-    made = Tools(store, lambda: BY, None, lambda: next(times), writer=WRITER)
+    late = DECISIONS[0] - unhalts.LEAD + timedelta(seconds=61)
+    times = iter([NOW, NOW, late])
+    made = Tools(store, lambda: BY, Hub(), lambda: next(times), writer=WRITER)
     with pytest.raises(Refused, match="too near"):
         unhalts.run_unhalt(made, lambda: vm, shadow, "false halt", False, lambda _: None)
     assert store.order == []
@@ -456,22 +854,130 @@ def test_a_blank_reason_is_a_usage_error(shadow) -> None:
     assert run(shadow, store, vm, reason=" ")[0] == ithildin.USAGE
 
 
-def test_the_restart_names_every_worker_unit_and_only_fixed_text() -> None:
+def test_a_reason_past_the_journals_limit_is_refused_before_anything_is_read(shadow) -> None:
+    store, vm = world(shadow)
+    code, _, err = run(shadow, store, vm, reason="x" * 1001)
+    assert code == ithildin.REFUSED and "1001 characters, more than 1000" in err
+    assert store.order == [] and vm.scripts == []
+    assert run(shadow, store, vm, reason="x" * 1000)[0] == ithildin.DONE
+
+
+def test_the_scripts_name_every_unit_and_only_fixed_text() -> None:
     (named,) = re.findall(r"for c in ([a-z ]+); do", unhalts.RESTART)
     (count,) = re.findall(r"for n in ([0-9 ]+); do", unhalts.RESTART)
-    assert set(named.split()) == set(WORKERS)
+    assert sorted(named.split()) == sorted(WORKERS)
     assert [int(n) for n in count.split()] == list(INSTANCES)
+    asked = re.findall(r"^rows (.+) &$", unhalts.STATE, re.MULTILINE)
+    assert sorted(unit for units in asked for unit in units.split()) == sorted(UNITS)
+    assert unhalts._HALTED_PAST == EXECUTION_HALTED_PAST
+    assert unhalts.START.count(SUPERVISOR) == 2 and "supervisor" not in unhalts.RESTART
+
+
+STANDS_IN = {
+    "systemctl": """#!/bin/sh
+echo "$@" >> "$ROOT/calls"
+case "$1 $2" in
+  "show --property=ActiveState") echo active;;
+  "show --property=NRestarts") echo 2;;
+  "is-active --quiet") [ "$3" != "$DEAD" ];;
+  "start "*) [ "$2" != "$DEAD" ];;
+  "restart "*) shift; for u in "$@"; do
+    [ "$u" = "$SILENT" ] || echo x > "$ROOT/beat/${u%.service}/heartbeat"; done;;
+esac
+""",
+    "python3": '#!/bin/sh\n[ "$3" = ithildin-risk@1.service ] && echo off || echo on\n',
+    "timeout": '#!/bin/sh\nshift\nexec "$@"\n',
+    "sleep": "#!/bin/sh\n",
+}
+
+
+def _shell(tmp_path, script: str, **env: str) -> subprocess.CompletedProcess[str]:
+    """Run a script as the VM's shell does, with a stand-in for each program it calls."""
+    programs = tmp_path / "bin"
+    programs.mkdir()
+    for name, text in STANDS_IN.items():
+        (programs / name).write_text(text)
+        (programs / name).chmod(0o755)
+    for unit in UNITS:
+        (tmp_path / "beat" / unit.removesuffix(".service")).mkdir(parents=True)
+    here = script.replace("/run/ithildin/beat", f"{tmp_path}/beat")
+    path = {"PATH": f"{programs}:/usr/bin:/bin", "ROOT": str(tmp_path), **env}
+    return subprocess.run(["sh", "-c", here], env=path, capture_output=True, text=True, timeout=30)
+
+
+def test_the_state_script_gives_each_unit_a_row(tmp_path) -> None:
+    ran = _shell(tmp_path, unhalts.STATE)
+    rows = {line.split()[0]: line.split()[1:] for line in ran.stdout.splitlines()}
+    assert ran.returncode == 0 and sorted(rows) == sorted(UNITS)
+    for n in INSTANCES:
+        assert rows.pop(f"ithildin-risk@{n}.service") == ["off", "active", "2"]
+    assert all(row == ["on", "active", "2"] for row in rows.values())
+
+
+def test_the_start_script_clears_the_supervisors_failure_and_starts_it(tmp_path) -> None:
+    ran = _shell(tmp_path, unhalts.START)
+    assert ran.returncode == 0
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert calls == [f"reset-failed {SUPERVISOR}", f"start {SUPERVISOR}"]
+
+
+def test_the_restart_script_restarts_one_instance_of_each_at_a_time(tmp_path) -> None:
+    ran = _shell(tmp_path, unhalts.RESTART)
+    assert (ran.returncode, ran.stdout) == (0, "")
+    calls = (tmp_path / "calls").read_text().splitlines()
+    restarts = [call.split()[1:] for call in calls if call.startswith("restart ")]
+    assert [{u.partition("@")[2] for u in units} for units in restarts] == [
+        {f"{n}.service"} for n in INSTANCES
+    ]
+    assert [len(units) for units in restarts] == [len(WORKERS)] * len(INSTANCES)
+    resets = [call.split()[1:] for call in calls if call.startswith("reset-failed ")]
+    assert resets == restarts and calls[0].startswith("reset-failed ")
+
+
+def test_the_start_script_says_when_the_supervisor_does_not_start(tmp_path) -> None:
+    assert _shell(tmp_path, unhalts.START, DEAD=SUPERVISOR).returncode != 0
+
+
+@pytest.mark.parametrize("fault", ["SILENT", "DEAD"])
+def test_the_restart_script_stops_at_a_worker_that_does_not_serve(tmp_path, fault: str) -> None:
+    """One whose heartbeat file stays empty, or whose unit is not active."""
+    ran = _shell(tmp_path, unhalts.RESTART, **{fault: "ithildin-risk@1.service"})
+    assert ran.returncode == 1
+    assert ran.stdout == "ithildin-risk@1.service did not come up: active\n"
+    calls = (tmp_path / "calls").read_text()
+    assert "restart ithildin-data@2.service" not in calls and "@2.service" not in calls
 
 
 @pytest.mark.parametrize("place", PLACES, ids=lambda p: p.name)
 def test_its_vm_session_reaches_its_own_vm_alone(place) -> None:
-    statements = json.loads(unhalts.policy(place))["Statement"]
-    vm = f"ithildin-{place.environment}-vm"
-    assert statements[2]["Condition"] == {"StringEquals": {"ssm:resourceTag/Name": vm}}
-    assert statements[1]["Resource"].endswith("::document/AWS-RunShellScript")
-    reads = {"autoscaling:DescribeAutoScalingGroups", "ssm:GetCommandInvocation"}
-    allowed = {*reads, "ssm:SendCommand"}
-    assert statements[3]["Effect"] == "Deny" and set(statements[3]["NotAction"]) == allowed
+    named = {"StringEquals": {"ssm:resourceTag/Name": f"ithildin-{place.environment}-vm"}}
+    reads = ["autoscaling:DescribeAutoScalingGroups", "ssm:GetCommandInvocation"]
+    send = "ssm:SendCommand"
+    document = f"arn:aws:ssm:{place.region}::document/AWS-RunShellScript"
+    vms = f"arn:aws:ec2:{place.region}:*:instance/*"
+    assert json.loads(unhalts.policy(place)) == {
+        "Version": "2012-10-17",
+        "Statement": [
+            {"Effect": "Allow", "Action": reads, "Resource": "*"},
+            {"Effect": "Allow", "Action": send, "Resource": document},
+            {"Effect": "Allow", "Action": send, "Resource": vms, "Condition": named},
+            {"Effect": "Deny", "NotAction": [*reads, send], "Resource": "*"},
+        ],
+    }
+
+
+def test_the_tool_opens_the_vm_session_under_that_policy_and_no_other(shadow, monkeypatch) -> None:
+    opened = []
+    aws = Aws(answers=[{"Status": "Success", "StandardOutputContent": "inactive"}])
+
+    def session(place, policy):
+        opened.append((place, policy))
+        return SimpleNamespace(host=lambda: (aws, aws))
+
+    monkeypatch.setattr(ithildin, "_session", session)
+    assert ithildin._hosts(shadow).run(unhalts.STATE, 5) == (True, "inactive")
+    assert opened == [(shadow, unhalts.policy(shadow))]
+    assert aws.asked == [unhalts.group(shadow)]
 
 
 class Aws:
@@ -479,8 +985,10 @@ class Aws:
 
     def __init__(self, vms=("i-1",), answers=()) -> None:
         self.vms, self.answers, self.sent = vms, list(answers), []
+        self.asked: list[str] = []
 
     def describe_auto_scaling_groups(self, AutoScalingGroupNames):  # noqa: N803 - AWS's name
+        self.asked += AutoScalingGroupNames
         held = [{"InstanceId": vm, "LifecycleState": "InService"} for vm in self.vms]
         held.append({"InstanceId": "i-9", "LifecycleState": "Terminating"})
         return {"AutoScalingGroups": [{"Instances": held}]}
@@ -498,6 +1006,18 @@ class Aws:
 
 def shell(aws: Aws) -> HostShell:
     return HostShell(aws, aws, "ithildin-shadow-vm", sleep=lambda _: None)
+
+
+def test_the_shell_names_no_account_an_error_names() -> None:
+    aws = Aws()
+
+    def refused(**given):
+        raise ConnectionError("arn:aws:iam::123456789012:role/owner may not")
+
+    aws.send_command = refused  # type: ignore[method-assign]
+    with pytest.raises(HostUnreached) as raised:
+        shell(aws).run("true", 30)
+    assert str(raised.value) == "AWS answered ConnectionError"
 
 
 def test_the_shell_sends_once_and_reads_until_the_script_ends() -> None:
