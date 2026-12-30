@@ -575,7 +575,10 @@ def _runs_where(name: str, coming: Answer, now: Answer | None, held: Answer) -> 
     if name in coming.names:
         if under is None or under.error is not None or name in under.names:
             return ""
-        return f"{coming.where} runs it, and {under.where}, still under way, does not"
+        said = f"{coming.where} runs it"
+        if coming.table:
+            said = "this checkout lists it among the image's strategies, though the release may not"
+        return f"{said}, and {under.where}, still under way, does not run it"
     unlisted = (
         "this checkout does not list it among the image's strategies, though the release that "
         "runs may"

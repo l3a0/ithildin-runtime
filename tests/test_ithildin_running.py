@@ -676,6 +676,19 @@ def test_a_switch_on_refuses_until_the_bundle_can_be_read(drill: bytes) -> None:
     assert off_switch_key(NAME, DRILL) not in store.blobs
 
 
+@pytest.mark.parametrize("fault", ["torn", "unread"])
+def test_a_switch_on_of_what_the_next_session_runs_needs_no_running_plan(
+    fault: str, drill: bytes
+) -> None:
+    store = world(drill)
+    assert switch(store, "off", DRILL)[0] == ithildin.DONE
+    key = plan_key("shadow", TODAY)
+    put(store, key, b"{")
+    given = store if fault == "torn" else unreadable(store, key)
+    code, _, err = switch(given, "on", DRILL)
+    assert (code, err) == (ithildin.DONE, "") and off_switch_key(NAME, DRILL) not in given.blobs
+
+
 def test_a_switch_on_removes_a_switch_under_a_name_nothing_runs(drill: bytes) -> None:
     store = world(drill)
     assert switch(store, "off", "s0O")[0] == ithildin.NOTHING
@@ -871,10 +884,23 @@ def test_where_the_sessions_differ_both_are_shown_and_each_is_named(
     lines = "\n".join(reading(store, "status")[1])
     here = f"the run of {TODAY}, still under way, runs it, and the next session does not"
     assert f"strategy {DRILL}: on, since no off switch is stored. T{here[1:]}" in lines
-    then = f"the next session runs it, and the run of {TODAY}, still under way, does not"
+    then = f"the next session runs it, and the run of {TODAY}, still under way, does not run it"
     assert f"strategy {OTHER}: on, since no off switch is stored. T{then[1:]}" in lines
     shown = {s["strategy"]: s["runs"] for s in account_health(store, SHADOW, NOW)["strategies"]}
     assert shown == {DRILL: here, OTHER: then}
+
+
+def test_a_name_this_checkout_alone_lists_is_not_said_to_run_next(drill: bytes) -> None:
+    store = world()
+    plan(store, DRILL, bundle=drill)
+    lines = "\n".join(reading(store, "status")[1])
+    rows = account_health(store, SHADOW, NOW)["strategies"]
+    (row,) = [one["runs"] for one in rows if one["strategy"] == IMAGE]
+    for said in (lines, row):
+        assert (
+            "his checkout lists it among the image's strategies, though the release may not" in said
+        )
+        assert "he next session runs it" not in said
 
 
 def test_status_and_the_page_list_a_switch_no_strategy_has(drill: bytes) -> None:

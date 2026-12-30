@@ -6,8 +6,8 @@ docs/design.md's `#### Where a strategy comes from` holds the reasoning.
 1. **The strategies' pin says what the next session runs**: the image's strategies, or a bundle,
    whose own table lists them. The image's come from this checkout's `core.ACCOUNTS`, and the
    release the environment runs may list others. `same_files` compares the two, which a command
-   that starts something asks before it says nothing runs a name, and before a fill, which cannot
-   be undone, goes into a book by the checkout's list and settings.
+   that starts something asks before it says the next session does not run a name, and before a
+   fill, which cannot be undone, goes into a book by the checkout's list and settings.
 2. **The stored plan says what the session under way runs.** A pin moved since changes nothing
    until the next session. A plan of a day with no decision, such as a market holiday's, names no
    strategy, so it answers nothing.

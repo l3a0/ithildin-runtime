@@ -1031,18 +1031,16 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
         closing = closing_of(view, strategy)
         ends = closing is not None and closing.left != () and not closing.declined
         # A pin moved since the first read may have made this a switch that stops something.
-        now, release = runs.answers, runs.release
         if not runs.by:
             now = tuple(running_now(tools, account))
-            release = release and pinned(tools.store)
-        for one in now:
-            if one.error is not None:
-                raise unanswered(one)
-        if (now, release) != (runs.answers, runs.release):
-            raise Refused(
-                f"what {account.name} runs has changed since this run began, so this removes no "
-                "switch. Run the command again"
-            )
+            for one in now:
+                if one.error is not None:
+                    raise unanswered(one)
+            if (now, runs.release and pinned(tools.store)) != (runs.answers, runs.release):
+                raise Refused(
+                    f"what {account.name} runs has changed since this run began, so this removes "
+                    "no switch. Run the command again"
+                )
         if done is None:
             _no_close_order(account, strategy, view)
             if retired and ends:
