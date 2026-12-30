@@ -656,7 +656,7 @@ Give one of three choices.
 - `--folder <path>` builds the bundle of the files in that folder, stores it and names it. [What the folder holds](#what-the-folder-holds) lists them. The command refuses a folder inside a checkout of this repository, because its files would be one commit away from public.
 - `--bundle <sha256>` names a bundle the environment's bucket already holds, which is how an earlier one comes back.
 
-**Give a bundle to shadow first.** Paper takes only a bundle that shadow has run well, as check 7 below says.
+**Give a bundle to shadow first.** Paper takes only a bundle that shadow has run well, as check 7 below says. Paper's first bundle also waits until the owner has read a passing record of the `strategy-bundle` drill, which [Drill a strategy bundle on shadow](#drill-a-strategy-bundle-on-shadow) holds and this command does not check.
 
 It checks these things first, and writes nothing where one fails.
 
@@ -3615,6 +3615,8 @@ Before running drills 7, 8, 9, 10 and 15 at all, take these three steps.
 - **What each environment drills as it arrives** needs paper's operator role and promotion job, and pairs each environment's roles against the others'. [#430](https://github.com/l3a0/ithildin-runtime/issues/430) writes its steps once paper exists.
 - **Two named pulls on `shadow1`** keeps its steps in its row, and checks its release as [Drill the late cancel under a pulled switch](#drill-the-late-cancel-under-a-pulled-switch) does. It runs before anyone clears a pull by name on paper, and the owner reads its record before then. Its record passes on `held` alone, and its `push` prints `null`, because the row's gate needs no push.
 
+[Drill a strategy bundle on shadow](#drill-a-strategy-bundle-on-shadow) is not in the list above. It runs once, before paper runs a strategy bundle, and no later digest needs it again. It takes three sessions that no other drill shares.
+
 #### When a merge replaces the VM during a drill
 
 A merge may replace shadow's VM at any time, so no drill asks anyone to hold one. The session's run goes on when that happens, because everything it has stored sits in the bucket and the new VM reads it there. Where the old VM was cut off while it was sending a decision's orders, the new VM takes that stage over once AWS's own record says the old VM has ended, usually within a minute or two, and sends no new order of it. The decisions after it send as usual. A page of that takeover gives its own step, which is none at a broker on shadow. Where that record cannot be read, `ithildin-ended.service` pages, and the new VM waits at most until the 17:30 stop, as the row "A lone leg left by a VM the Auto Scaling group replaced mid-send" in [halts-and-drills.md](halts-and-drills.md) says. Then read `ithildin status --account shadow1`, clear each halt it lists for the decision that was cut off, such as the outcome match's, with [`ithildin halt clear`](#ithildin-halt-clear---account-a-haltid---reason-why) once it takes it, and leave the drill unrecorded unless the drill itself halted a decision, which [Record a drill](#record-a-drill) says to record. What the drill does next depends on where its own last step left its mark. Drills 7 to 10 in the list above are the exception. First finish the drill's own restore or clear of anything it left in the bucket, such as the caps drill 7 changed, then run it again on a later date.
@@ -3639,6 +3641,8 @@ The restart switch's drill on paper also leaves its switch's position in Paramet
 Paper's Startup check drill writes the pin a new VM checks before it goes into service, so [Where a merge replaces the VM during the Startup check's drill](#where-a-merge-replaces-the-vm-during-the-startup-checks-drill) says what to do in place of the table.
 
 The lost order's drill keeps its order in doubt overnight, so it leaves every clear to its own step 7, as [Where a merge replaces the VM during the lost order's drill](#where-a-merge-replaces-the-vm-during-the-lost-orders-drill) says.
+
+The strategy bundle's drill deletes a stored bundle and writes pins a new VM reads, so [Where a merge replaces the VM during the bundle drill](#where-a-merge-replaces-the-vm-during-the-bundle-drill) says what to do in place of the table.
 
 Every case has three things in common.
 
@@ -3698,6 +3702,7 @@ The command takes the digest from the session's plan, names the deployment whose
 | `store-rollback` | Roll an infrastructure change back and forward again | paper | No |
 | `restart-switch-crash` | Flip a restart switch, then crash the component | paper | No |
 | `restart-switch-execution` | Kill execution with its switch off | paper | No |
+| `strategy-bundle` | A strategy bundle through a session, and one nobody stored | Before paper runs a strategy bundle | Yes |
 
 #### Drill the metadata fence
 
@@ -4860,6 +4865,182 @@ Go on with the next step. The faults blob, the journal and the run's halt sit in
 
 Some of step 4's pages may then not come, or may come twice, and one titled `ithildin shadow: execution.taken-over` can come too. Step 4 still holds where `ithildin status` lists the order in doubt. Do nothing the takeover's page asks, because shadow's simulated broker has no site, and do not start the supervisor's unit again.
 
+#### Drill a strategy bundle on shadow
+
+A strategy added from now on reaches an account only in a [strategy bundle](design.md#where-a-strategy-comes-from), so shadow has to run one, lose one and be given one back before paper takes any. The drill's bundle holds `drill_rest`, shadow's own drill strategy, under the id `s00`, with the image's settings, model, stress record and decision times. So its orders are the ones shadow sends every day, under another name. `scripts/drill_bundle.py` writes its folder from the image's files, and `tests/test_drill_bundle.py` holds it to them. That is why this bundle needs none of the review [a new one gets](design.md#where-a-strategy-comes-from). The drill shows the path every bundle takes, and nothing of a bundle's own reference rows, registration or changed decision times, which each new bundle's own session on shadow shows.
+
+The drill expects five things.
+
+1. A session runs on the bundle, and its comparison with a replay matches on every decision.
+2. A person can stop the bundle's strategy while the `ithildin` tool cannot read the bundle, and the next decision sends no order for it.
+3. A new VM that cannot read the strategies' pin gives up its launch and pages, and the old VM stays in service.
+4. A session whose pin names a bundle nobody stored writes no plan and pages.
+5. Shadow goes back to the image's strategies the same morning.
+
+##### What to settle before the bundle drill
+
+**No release from before [PR #983](https://github.com/l3a0/ithildin-runtime/pull/983) can run on shadow again once step 1 has moved the pin.** That holds even after shadow is back on the image's strategies, because an earlier release cannot read the plan of a session that ran a bundle. `ithildin pin set` refuses such a digest, and nothing checks a revert, as [What no rollback may go past](#what-no-rollback-may-go-past) says. Paper gains the same limit on its own day. So the owner reads this before the first move.
+
+**The owner moves the strategies' pin.** That covers every `bundle set`, both pins written by hand, and the delete and the store in step 3. The owner also says when step 4's refresh starts.
+
+**Table:** The bundle drill's times, in New York time
+
+| When | What happens |
+| --- | --- |
+| The evening before day 1, once shadow's evening step has passed, about 19:00 | Step 1 gives shadow the bundle |
+| Day 1 | A whole session runs on it, and step 2 reads what it stored |
+| Day 2, 10:22 to 11:15 | Step 3 deletes the bundle, stops `s00`, stores the bundle and starts `s00` again |
+| Day 2, about 19:00 | Step 4 starts a VM that cannot read the pin, then writes a pin naming a bundle nobody stored |
+| Day 3, 09:00 to 09:50 | Step 5 expects the page and gives shadow the image's strategies |
+
+Run it where all five conditions hold.
+
+1. **Each of the three days is a full session**, because a half day has other decision times.
+2. **No other drill runs on shadow in those sessions or on those evenings.** Many drills name an order of `drill_rest`, which sends nothing while the bundle runs.
+3. **`uv run --locked --extra ithildin ithildin status --account shadow1` shows no order in doubt, no halt still open, no strategy switched off and the kill switch not pulled**, before step 1 and again before step 4. The evening step fills the day's last order, so read it after that step has passed, and move no pin before.
+4. **No move of the pin to other strategies, the undo included, passes a stop.** A halt and an off switch are kept by the strategy's name. So one on `drill_rest` does not stop `s00`, one on `s00` does not stop `drill_rest`, and `bundle set` warns of neither. Before each move, read `ithildin status --account <account>` on the account that takes it. Where a strategy is halted or switched off, move nothing until the person who owns that stop has settled it. This holds on paper too. Storing the same bundle again, in step 3, is no such move, because `s00` keeps its switch. Where the stop is on `s00` and the pin was written by hand, first give shadow the drill's bundle back with step 1's command, because nothing switches `s00` on before that. It asks for `moved` too, as the undo does then. From 08:45 on day 3 the undo then waits for the close, so start the day on the bundle with step 5's stop and start, and record the drill as failed.
+5. **The checkout is of the commit shadow's release was built from**, as `bundle set` asks. A release that reaches shadow between two steps needs a new checkout. Keep step 1's folder until paper's session is over all the same, because the bundle's name is the hash of its files, and a folder written from a newer release can hold another bundle.
+
+`ithildin status` prints no position and no order that still works, so nothing in it says the account is flat. **To check that `s00` is flat**, run step 1's undo and type nothing at its prompt, which writes nothing. It ends with exit code 1 where it answers, and its line says which case it met.
+
+- The line says the account holds a position or a live order of `s00`: it is not flat.
+- The line says the change waits until the close, or that `shadow` was not typed: it is flat.
+- Any other line answers neither, so take it as not flat until the cause is settled.
+
+##### The steps of the bundle drill
+
+1. **Give shadow the bundle.** Write the folder outside every checkout. The run prints the bundle's SHA-256, which later steps call `<sha256>`.
+
+   ```bash
+   uv run --locked python scripts/drill_bundle.py ~/ithildin-drill-bundle
+   ```
+
+   ```bash
+   uv run --locked --extra ithildin ithildin bundle set --environment shadow --folder ~/ithildin-drill-bundle --reason "strategy bundle drill"
+   ```
+
+   Type `shadow`. Expect the last line to name `<sha256>` and the next session, and no question about the dead-man check, because the decision times do not change. Where the drill runs again and shadow already has the bundle, `nothing to do` passes, with no question.
+
+   **To undo it**, run the same command with `--image` in place of `--folder` and its path, before 08:45 or after the close. Two things can differ later in the drill.
+   - Where the bundle is deleted or the pin was written by hand, the undo asks for `moved` as well, because it cannot read the old choice's decision times. The dead-man check already has the times it prints, so compare them with the check on healthchecks.io, change nothing and type `moved`.
+   - Where `s00` still holds a position, the undo is refused, because the image's strategies would leave nothing to close it. Leave shadow on the bundle until its next session has closed the position, and undo it then.
+2. **Read day 1 once the evening step has passed.** Expect the plan to name the bundle, each of the 18 decisions to have a comparison that ends `matched`, `ithildin status` to show no halt of the day, and `s00` to be flat. In each path `<decision>` is the decision's UTC time, such as `20270105T204000Z` for 15:40 in New York. The second command reads the 15:40 decision's, which holds the whole day's comparisons.
+
+   ```bash
+   aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/plan.json - | jq -r '.bundle, (.decisions[] | .at + " " + (.strategies | join(",")))'
+   ```
+
+   ```bash
+   aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/<decision>/monitoring/replay/replay.json - | jq -r '.body.entries[0].decisions[] | .decision_at + " " + .end'
+   ```
+
+   Where any of it fails, stop. Once condition 4 holds, give shadow the image's strategies with step 1's undo, and file what failed as its own issue.
+3. **On day 2, stop `s00` while the tool cannot read the bundle.** Start once the decision at 10:20 has sent, because it sells what the one at 10:00 bought. Go on only where `s00` is flat and it is not yet 10:30. Later than that, wait for the decision at 11:00 to sell, and take the whole step forty minutes later.
+   1. Delete the stored bundle. The VM keeps the copy it read at 09:00, so the session goes on. The bucket keeps the deleted version.
+
+      ```bash
+      aws s3 rm --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/release/bundles/<sha256>
+      ```
+
+   2. Switch off a mistyped name, and expect exit code 6 with a line that says the bundle could not be read, so nothing says whether the name is a strategy.
+
+      ```bash
+      uv run --locked --extra ithildin ithildin strategy off --account shadow1 --strategy s0 --reason "strategy bundle drill, a mistyped name"; echo "exit $?"
+      ```
+
+   3. Switch off `s00` before 10:38, and expect exit code 0, because the day's stored plan names it.
+
+      ```bash
+      uv run --locked --extra ithildin ithildin strategy off --account shadow1 --strategy s00 --reason "strategy bundle drill"; echo "exit $?"
+      ```
+
+   4. After the decision at 10:40, read its send stage's outcome. Expect `s00 off` and no order. This is the order the switch stopped, because the decision would have bought.
+
+      ```bash
+      aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/<decision>/execution/send/outcome.json - | jq -r '.body.entries[0] | (.strategies[] | .strategy + " " + .end), (.orders[] | .client_order_id + " " + .state)'
+      ```
+
+   5. Store the bundle again with step 1's `bundle set` command. Use step 1's own folder, never a new one, because the command refuses any other bundle until the close. It asks for `shadow`, and its last line names `<sha256>` and the next session. The session under way keeps the bundle it has.
+   6. Switch off `s0` again, and expect exit code 5 this time, with a line that says no strategy was stopped, because every place was read and none has the name.
+   7. Switch both back on by 11:15. The first starts the strategy again, and the second only removes a switch that stops nothing.
+
+      ```bash
+      uv run --locked --extra ithildin ithildin strategy on --account shadow1 --strategy s00 --reason "strategy bundle drill, done"
+      ```
+
+      ```bash
+      uv run --locked --extra ithildin ithildin strategy on --account shadow1 --strategy s0 --reason "strategy bundle drill, a mistyped name"
+      ```
+
+   8. Expect the decision at 11:20 to buy, and read it with sub-step 4's command. Once the evening step has passed, read the day as step 2 says, with the same results. A comparison that ends `explained` at 10:40 passes too, because the switch is what explains it.
+
+   Where 10:38 passes before sub-step 3, do not switch `s00` off, because the decision at 10:40 buys and nothing would sell what it bought. Leave the step, and run the drill again from step 1.
+
+   **To leave this step at any point**, store the bundle again as sub-step 5 says, and then switch `s00` and `s0` on. Where the store fails, repeat it until it passes, because nothing switches `s00` on, and no session starts, without the bundle.
+4. **On the evening of day 2, start a VM that cannot read the pin.** Check that `s00` is flat before any pin is written by hand, because the hand-written ones skip `bundle set`'s own check. Go on only where [the Infra workflow](https://github.com/l3a0/ithildin-runtime/actions/workflows/infra.yml) has no run under way and the group holds one VM in service, by step 3 of [Open a session on shadow's VM](#open-a-session-on-shadows-vm).
+   1. Write a pin that names no choice, then start a refresh. It launches a new VM beside the old one, which stays in service until a new one passes.
+
+      ```bash
+      e=$(aws s3api head-object --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --key release/bundle.json --query ETag --output text) && f=$(mktemp) && printf '{"strategies": "none"}\n' > "$f" && aws s3api put-object --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --key release/bundle.json --if-match "$e" --body "$f"
+      ```
+
+      ```bash
+      aws autoscaling start-instance-refresh --profile ithildin-shadow --region us-east-1 --auto-scaling-group-name ithildin-shadow-vm --preferences '{"MinHealthyPercentage": 100, "MaxHealthyPercentage": 200, "SkipMatching": false}'
+      ```
+
+   2. Expect a page titled `ithildin shadow: ithildin-hook.service failed and stays down`, whose body says the VM never enters service. It can come again for each VM the group launches until the next sub-step. Take no step from it, because the old VM is in service. Where it has not come after 20 minutes, this step has failed, so go on to the next sub-step all the same.
+   3. Write a pin that names a bundle nobody stored, which a new VM's launch accepts. The group's next VM then enters service and the old one ends.
+
+      ```bash
+      e=$(aws s3api head-object --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --key release/bundle.json --query ETag --output text) && f=$(mktemp) && printf '{"strategies": "%064d"}\n' 0 > "$f" && aws s3api put-object --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --key release/bundle.json --if-match "$e" --body "$f"
+      ```
+
+   4. Read the refresh until it ends, and expect one VM in service whether it ends `Successful` or `Failed`.
+
+      ```bash
+      aws autoscaling describe-instance-refreshes --profile ithildin-shadow --region us-east-1 --auto-scaling-group-name ithildin-shadow-vm --max-records 1 --query 'InstanceRefreshes[0].[Status,StatusReason]' --output text
+      ```
+
+   To undo this step at any point, run step 1's undo, which passes at any hour until the next day's plan is stored.
+5. **On day 3, expect the page, then give shadow the image's strategies by 09:50.**
+   1. Just after 09:00, expect a page titled `ithildin shadow: command.strategies-unknown`, from the supervisor, and one titled `ithildin shadow: ithildin-supervisor.service failed and stays down`. No worker starts without the supervisor, so none pages. Expect the first to say to pull the kill switch and that no step waits at a broker on shadow, because its broker is simulated.
+   2. Run `sudo docker ps` in a session on the VM, and expect it to list `ithildin-forwarder` alone, which sends pages and no orders. Then nothing that could send an order is running, so do not pull the switch. Where it lists any container whose name starts with `ithildin-execution-`, pull the switch as the page says, and record the drill as failed. Expect no plan either, which `aws s3 ls` of the day's `plan.json` shows by printing nothing.
+   3. Run step 1's undo. It asks for `shadow`, and then for `moved`, as step 1 says. Expect the line that says the choice is taken only if the day's start runs again.
+   4. On the VM, start the day again.
+
+      ```bash
+      sudo systemctl start ithildin-stop.service
+      sudo systemctl start ithildin-start.service
+      ```
+
+   5. Expect a plan whose `.bundle` prints `null` and whose decisions name `drill_rest`, by step 2's first command. Read `ithildin status`, and expect no halt still open. After the decision at 10:00, expect its order `Acknowledged`, by step 3's sub-step 4.
+
+   Where the plan is not stored by 09:30, a page titled `shadow: session-ready check` comes too, and asks for no other step. Where it is not stored by 10:00, the day's first decisions are lost and the dead-man check pages at about 10:16. Go on with sub-steps 3 and 4 all the same, because the pin can be repaired until a plan is stored.
+
+Record with `--drill strategy-bundle --session <day 2> --outcome held --push arrived` where every expectation held, and with `--outcome failed` otherwise, with `--push missing` where either of step 5's first two pages never came. The session is day 2, because day 3's first start had no plan and the record takes its digest from one. The note says what day 1's comparison showed, the three exit codes of step 3 in order, when each pin was written by hand, when the pages of steps 4 and 5 came, and that day 3 ran the image's strategies. Record from the `main` checkout, as [Record a drill](#record-a-drill) says.
+
+##### Where a merge replaces the VM during the bundle drill
+
+A merge may replace shadow's VM at any time, and no drill asks anyone to hold one.
+
+1. **The stored bundle is deleted, in step 3.** The new VM finds no bundle, so its supervisor halts, no worker starts, and it pages `command.strategies-unknown`. Store the bundle again with step 1's command, then run step 5's stop and start on the new VM. The run keeps its plan and goes on. Record the drill as failed, and run it again from step 1 with the folder it has.
+2. **The drill's refresh is under way, in step 4.** A merge that changes a file the VM reads cannot start its own refresh while the drill's is under way, so its `tofu apply (shadow)` job fails. The group is then a version behind its launch template, and shadow takes no release until that is cleared. A re-run of the job cannot clear it, because it finds no change and starts no refresh. So finish step 4, then clear it as [Clear a failed VM rollout](#clear-a-failed-vm-rollout) says of a rollout that never started.
+3. **Between the 17:30 stop and the evening step, on any of the drill's evenings.** The evening step does not run on a VM that started after the stop, and pages nothing. The next session's start fills the day's last order instead. So read the day once the next session's decision at 10:20 has sent, because the one at 10:00 buys, and move step 4 to the evening of that session. On the evening before day 1, start the drill one session later.
+4. **Any other time.** The new VM reads the same pin and the same bundle, so go on with the next step on the VM in service.
+
+##### Run the drill's bundle on paper for one session
+
+Paper takes the bundle only once shadow's record has passed and the owner has read it. `ithildin bundle set` holds paper to shadow's newest session on the bundle as well, which is day 2. The warning at the top of this drill about releases from before [PR #983](https://github.com/l3a0/ithildin-runtime/pull/983) then holds on paper too.
+
+Choose a full session that no other drill on paper uses. After the 17:30 stop of the day before, take these steps, with `ithildin-paper` in place of `ithildin-shadow` in each profile and bucket, `paper` in place of `shadow` in each run's path, and `paper1` as the account.
+
+1. Read `ithildin status --account paper1`, and expect no order in doubt, no halt still open, no strategy switched off and the kill switch not pulled. Run `uv run --locked --extra ithildin ithildin sample verify; echo "exit $?"`, and expect it to say no sample is open, with exit code 0. Where one is open, stop and tell the owner in chat, and write nothing in public of why paper's session waits.
+2. From a checkout of the commit paper's release was built from, run step 1's `bundle set` with `--environment paper` and the drill's own folder, and type `paper`. It refuses where the account holds a position. Expect it to name shadow's session of day 2 and how many of its decisions ran.
+3. After the next session's close, read the day as step 2 of the drill says. Expect the plan to name the bundle, each decision's comparison to end `matched` or `explained`, and `status` to show no halt still open and no strategy switched off. Step 4's command says whether `s00` is flat.
+4. After that session's 17:30 stop, and before 08:45 the next morning, run `bundle set` with `--environment paper --image`. The session after it runs the image's strategies, which its plan shows by naming no bundle. Where the command refuses because `s00` holds a position, leave paper on the bundle until its next session has closed it. Then remove the folder.
+
+Record both paper sessions as a dated comment on [#958](https://github.com/l3a0/ithildin-runtime/issues/958), which names no position, quantity or order id and says nothing of `sample verify` or of any sample. `ithildin drill record` takes the one session on shadow for this drill, so paper's has no record of its own.
+
 ### Turn shadow's evening step off and on
 
 Shadow's evening step, which [After the sweep, on shadow](architecture/06-runtime.md#after-the-sweep-on-shadow) explains, fills each order on the close the evening of its session. Turning it off changes no fill, only when it lands: the next session's first recover fills the order instead, and a hold stored after the close waits for that recover's match. Turn it off when its tries fail for a cause that lasts, such as a pin to a release from before [PR #814](https://github.com/l3a0/ithildin-runtime/pull/814). Each step runs on shadow's VM, in a session opened as [Work on shadow's VM](#work-on-shadows-vm) says, and the reason goes on [#811](https://github.com/l3a0/ithildin-runtime/issues/811) as a dated line, even after it closes.
@@ -5749,7 +5930,7 @@ No tracked file here names that repository, and no line these commands print doe
 
 **It takes two evenings**, because paper takes only a bundle that a finished shadow session ran.
 
-1. **Before the first evening**, the owner merges the registration into that folder on the approving `main`. Its comments accepting each gap go in that repository, since one here would show that a sample is planned. It names the session after the second evening. Merge nothing else into the folder until the sample is open, because the opening asks for the exact bundle that `main` makes.
+1. **Before the first evening**, the owner merges the registration into that folder on the approving `main`. The bundle's settings, reference rows and models are reviewed before that merge, as [Where a strategy comes from](design.md#where-a-strategy-comes-from) says. Its comments accepting each gap go in that repository, since one here would show that a sample is planned. It names the session after the second evening. Merge nothing else into the folder until the sample is open, because the opening asks for the exact bundle that `main` makes.
 2. **On the first evening**, build the bundle from an up to date checkout of that `main` and give it to shadow, with `ithildin bundle set --environment shadow --folder <path> --reason "<why>"`. It prints the bundle's name.
 3. **On the second evening**, once shadow's session has run the bundle and stopped, give the same bundle to paper with `ithildin bundle set --environment paper --bundle <sha256> --reason "<why>"`.
 4. **Check and open it** with `ithildin sample open`, as the steps above say. `--check` can judge the registration only from here on, because paper's pin has to name the bundle that carries it. Run no `bundle set` or `pin set` for paper beside it. After each night's promotion from then on, [check that paper's pins keep the sample](#check-that-papers-pins-keep-an-open-sample).
