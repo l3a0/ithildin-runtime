@@ -41,7 +41,7 @@ schedule differs from test 1 in three ways.
 2. **Price of the fill, on paper.** Both send market-on-close orders. Test 1
    fills them at the session's official close, and so does shadow, as
    [What fills, and when](05-building-blocks.md#what-fills-and-when) says. Paper
-   fills them at the quote near the close, and lets some expire unfilled, as
+   fills them at the quote near the close, and lets some expire with all or part of them unfilled, as
    [How each mode fills a market-on-close order](09-decisions.md#how-each-mode-fills-a-market-on-close-order)
    says.
 3. **Rounding.** A paper order needs whole shares, while test 1's account holds

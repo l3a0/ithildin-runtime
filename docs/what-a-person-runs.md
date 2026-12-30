@@ -5035,9 +5035,9 @@ Paper takes the bundle only once shadow's record has passed and the owner has re
 Choose a full session that no other drill on paper uses. After the 17:30 stop of the day before, take these steps, with `ithildin-paper` in place of `ithildin-shadow` in each profile and bucket, `paper` in place of `shadow` in each run's path, and `paper1` as the account.
 
 1. Read `ithildin status --account paper1`, and expect no order in doubt, no halt still open, no strategy switched off and the kill switch not pulled. Run `uv run --locked --extra ithildin ithildin sample verify; echo "exit $?"`, and expect it to say no sample is open, with exit code 0. Where one is open, stop and tell the owner in chat, and write nothing in public of why paper's session waits.
-2. From a checkout of the commit paper's release was built from, run step 1's `bundle set` with `--environment paper` and the drill's own folder, and type `paper`. It refuses where the account holds a position. Expect it to name shadow's session of day 2 and how many of its decisions ran.
+2. From a checkout of the commit paper's release was built from, run step 1's `bundle set` with `--environment paper` and the drill's own folder, and type `paper`. It refuses where the account holds a position, such as the drill's share after a closing sale that expired. Then run it again after the 17:30 stop of the next day whose closing sale filled, which the dashboard shows. Expect it to name shadow's session of day 2 and how many of its decisions ran.
 3. After the next session's close, read the day as step 2 of the drill says. Expect the plan to name the bundle, each decision's comparison to end `matched` or `explained`, and `status` to show no halt still open and no strategy switched off. Step 4's command says whether `s00` is flat.
-4. After that session's 17:30 stop, and before 08:45 the next morning, run `bundle set` with `--environment paper --image`. The session after it runs the image's strategies, which its plan shows by naming no bundle. Where the command refuses because `s00` holds a position, leave paper on the bundle until its next session has closed it. Then remove the folder.
+4. After that session's 17:30 stop, and before 08:45 the next morning, run `bundle set` with `--environment paper --image`. The session after it runs the image's strategies, which its plan shows by naming no bundle. Where the command refuses because `s00` holds a position, leave paper on the bundle, and run the command again after each later session's 17:30 stop until that session's closing sale has filled. Remove the folder once the command has run.
 
 Record both paper sessions as a dated comment on [#958](https://github.com/l3a0/ithildin-runtime/issues/958), which names no position, quantity or order id and says nothing of `sample verify` or of any sample. `ithildin drill record` takes the one session on shadow for this drill, so paper's has no record of its own.
 
@@ -5752,7 +5752,14 @@ Alpaca's two rules on trading within one day do not stop the drill. The $25,000 
 5. **Read the next decision's recover** with `ithildin status --account paper1` after that decision, 20 minutes after the order's, because recover runs at each decision. No halt means the journal's share of GLD and Alpaca's agree. Any halt means stop: switch `drill_rest` off, read the halt with the command status prints on its line, and raise it on [#513](https://github.com/l3a0/ithildin-runtime/issues/513) before any clear.
 6. **Record the run on [#513](https://github.com/l3a0/ithildin-runtime/issues/513)**: the order's id, its state, the time Alpaca shows it filled against the decision's time, and the status of the decision after it.
 
-While the strategy is on, paper sends an order at every decision, 18 on a full day. A session that starts with the share already held sends none at its first decision. Before the contract-suite command runs, switch `drill_rest` off once the account holds none of its share: after the close of a full day, once Alpaca's dashboard shows the sale of close−20 filled and no GLD held, and before the next session's first decision, with `ithildin strategy off` as step 1 of [Run a step](#run-a-step) says. Where that sale expired instead, the share is still held, so switch the strategy off on the next session instead. Do it between two decisions, after one that sells, such as the one at 10:20 New York time, once Alpaca's dashboard shows that sale filled and no GLD held. The command then runs on a later day. A switch-off while the drill holds its share leaves that share held, and Alpaca's GLD then counts it beside a run's. So start no `buy` while Alpaca's dashboard shows any GLD held.
+While the strategy is on, paper sends an order at every decision, 18 on a full day. A session that starts with the share already held sends none at its first decision.
+
+Before the contract-suite command runs, switch `drill_rest` off with `ithildin strategy off`, as step 1 of [Run a step](#run-a-step) says, at a time when Alpaca's dashboard shows no GLD held. After a full day's close, the dashboard shows which of two cases holds.
+
+1. **The sale of close−20 filled.** Switch the strategy off before the next session's first decision.
+2. **The sale expired, so the share is still held.** Wait for the next session's first sale, which the decision at 10:20 New York time sends. Once the dashboard shows it filled, switch the strategy off before the next decision, at 10:40. The command then runs on a later day.
+
+A switch-off while the drill holds its share leaves that share held, and Alpaca's GLD then counts it beside a run's. So start no `buy` while Alpaca's dashboard shows any GLD held.
 
 #### What the command does
 
@@ -5819,7 +5826,7 @@ A step run without `-d` ends with one of three codes, which its last line explai
 
 | Code | Meaning | What to do |
 | --- | --- | --- |
-| 0 | Every step held | Read the records |
+| 0 | Every step held | Read the records. After a `sell`, also check that its sale filled, as step 5 of [Run a step](#run-a-step) says |
 | 1 | A step failed once the run had started, such as an order Alpaca never listed, a cancel that Alpaca refused or that did not settle, a record that could not be stored, a step that raised, or a run's end that was not journaled | Read the records. Where the run left an order unsettled, as step 4's third case lists, run `release` as [Release a run that ended without its end](#release-a-run-that-ended-without-its-end) says |
 | 2 | The run could not start, and journaled nothing, such as on another account, with a strategy on, before the open or past close−16 | Fix what the line names, and start again in a later session where its time has passed |
 

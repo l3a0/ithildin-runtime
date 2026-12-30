@@ -76,19 +76,19 @@ Alpaca's order documentation says market-on-close orders "submitted after 3:50pm
 
 One simulator fills by order type in backtest and shadow, a market order at the decision quote as [#16](https://github.com/l3a0/ithildin-runtime/issues/16) says.
 
-Alpaca's paper account accepts market-on-close orders. On a full day it keeps one working until just before the close, then fills it, or lets what it has not filled expire. Paper's own orders show three things. Each was for one share, so none could fill in part.
+Alpaca's paper account accepts market-on-close orders. On a full day it keeps one working until just before the close, then fills it, or lets what it has not filled expire. Paper's own orders show three things.
 
 1. **Paper does not fill the order when it arrives.** [The order of 2026-12-18](https://github.com/l3a0/ithildin-runtime/issues/513#issuecomment-7853488323), which the contract suite sent to measure a cancel, was still working about six and a half minutes later, when its cancel at close−13 landed with nothing filled.
 2. **A fill comes just before the close.** By 2026-12-29 paper had filled three of these orders, all from the drill strategy, `drill_rest`. Each fill is stamped in the last five seconds before the close.
 3. **Some orders are never filled.** By the same day three more of that strategy's orders had expired with nothing filled, out of the six that ran to the close. Alpaca gave no reason. [#970](https://github.com/l3a0/ithildin-runtime/issues/970#issuecomment-8235608916) lists each order and what was compared, and keeps the count as it grows.
 
-Larger orders can fill in part. [A thread on Alpaca's forum](https://forum.alpaca.markets/t/paper-moc-orders-partially-fill-remainder-expires-same-setup-on-live-works/19155) lists paper orders on the close that filled some of their shares and let the rest expire.
+Each of those orders was for one share, so none could fill in part. Larger orders can. [A thread on Alpaca's forum](https://forum.alpaca.markets/t/paper-moc-orders-partially-fill-remainder-expires-same-setup-on-live-works/19155) lists paper orders on the close that filled some of their shares and let the rest expire.
 
-The best-supported explanation is that paper holds no closing auction, works these orders as market orders in the last seconds, and expires what it has not filled by the close. Alpaca staff say in that thread that paper treats them like market orders placed at the close, adds partial fills at random, and can let one expire before it finishes. They do not say why an order for one share would get no fill at all, and six orders cannot settle it.
+The best-supported explanation is that paper holds no closing auction, works these orders as market orders in the last seconds, and expires what it has not filled by the close. Alpaca staff say in that thread that paper treats them like market orders placed at the close, adds partial fills at random, and can let one expire before it finishes. That fits when paper's orders filled and expired. It does not explain why an order for one share got no fill at all, and six orders cannot settle it.
 
-None of this has been measured on live. The same staff reply says a live account generally does not support these orders without Alpaca's elite smart router, which Alpaca's order page does not mention. [#1003](https://github.com/l3a0/ithildin-runtime/issues/1003) holds that question.
+None of this has been measured on live. The same staff reply says a live account generally does not support these orders without Alpaca's elite smart router. The user who asked says their own live orders fill, and [Alpaca's order page](https://docs.alpaca.markets/docs/orders-at-alpaca) does not mention the router. [#1003](https://github.com/l3a0/ithildin-runtime/issues/1003) asks Alpaca which holds for an ordinary live account.
 
-What expires leaves the position as it was, a part that filled stays held, and nothing sends the rest again. The strategy's next decision plans from what the account holds. Until then a strategy can keep a position it meant to leave, or miss one it meant to take, and a pair can be left with one leg.
+The part of an order that expires changes nothing the account holds, the part that filled stands, and nothing sends the rest again. The strategy's next decision plans from what the account holds. Until then a strategy can keep a position it meant to leave, or miss one it meant to take, and a pair can be left with one leg.
 
 No order has shown yet what paper does with one on a half day.
 

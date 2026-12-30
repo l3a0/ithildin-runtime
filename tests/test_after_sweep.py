@@ -519,7 +519,10 @@ def test_paper_and_live_run_none_of_the_step(tmp_path, capsys, component, mode) 
     settings = replace(settings, environment=replace(settings.environment, mode=mode))
     before = _files(tmp_path)
     assert _run(settings, component, FIRST) == 0
-    assert "'s broker ends orders on the close itself, so nothing runs" in capsys.readouterr().err
+    assert capsys.readouterr().err == (
+        f"ithildin-after-sweep {component}: {mode.value}'s broker ends orders on the close itself, "
+        "so nothing runs\n"
+    )
     assert _files(tmp_path) == before
 
 
