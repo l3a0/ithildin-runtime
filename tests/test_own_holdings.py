@@ -787,8 +787,7 @@ def test_6_the_comparison_is_told_which_model_stages_read_holdings(tmp_path, ask
 def test_6_a_hold_explains_an_asking_models_halt_on_shadow_alone(
     trading: Replaying, held: bool
 ) -> None:
-    """Shadow's model halted and the rest of its decision went on, as where a missing forecast
-    reads as no change."""
+    """The model's stored result alone is rewritten as a halt, and the plan stays as it was."""
     at = trading.decide(0)
     key = result_key(DEPLOYMENT, RUN, at, "alpha/chan_bollinger")
     stored = trading.made.storage.read_result(key, at)

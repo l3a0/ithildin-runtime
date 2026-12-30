@@ -1558,7 +1558,7 @@ Alpha's role gains no permission, because it already reads what a run stores. Al
 
 1. A halt of recover is passed on, so the strategy makes no forecast at that decision.
 2. A `holdings.json` that is missing, cannot be read or leaves the strategy out halts the strategy's stage. None of these reads as flat, because a model told it holds nothing would forecast from a position it does not have.
-3. The alpha stage halts as it builds a model whose `forecast` takes other arguments than the strategy's file has it handed: the snapshot alone where the file does not ask, and the snapshot and the holdings where it does. An optional argument halts too. So no model can take missing holdings for flat ones.
+3. The alpha stage halts as it builds a model whose `forecast` takes other arguments than the strategy's file has it handed: the snapshot alone where the file does not ask, and the snapshot and the holdings where it does. An optional argument halts too. So a model whose `forecast` takes holdings halts where its file does not ask for them, and never runs as if it held nothing.
 4. No forecast is made from holdings that an order in doubt may have changed. Recover halts today on one it cannot settle, and [#877](https://github.com/l3a0/ithildin-runtime/issues/877) owns what a later decision does beside one.
 
 A decision that never ran leaves no gap in the holdings, because the next recover works them out from the whole journal. It can still leave a gap in what the strategy did. A price that crossed a threshold only at the missed decision is not acted on.

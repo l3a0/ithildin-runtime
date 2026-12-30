@@ -3,8 +3,10 @@
 A strategy kept outside this repository brings its settings and its model, and shares this
 repository's cost model and the arithmetic of a cost and of a daily result. A change to any of
 those moves its decision path, which ends its open sample for good, and no test here can name
-that sample. This one moves with it. Its settings and model are files of its own under
-`fixtures/decision_path/`, so an edit to a strategy of this repository moves nothing here.
+that sample. This one moves with it. A strategy that reads its own holdings shares the code that
+works them out too, so a second pin covers the same example where its file asks for them. Its
+settings and model are files of its own under `fixtures/decision_path/`, so an edit to a
+strategy of this repository moves nothing here.
 
 It knows nothing of whether a sample is open. `ithildin sample verify` answers that, on the
 owner's laptop.
@@ -32,6 +34,8 @@ MOVED = (
     "below, and say in the pull request that the change ends any open sample."
 )
 
+ALONE = " Only a strategy that reads its own holdings is moved, since PINNED still holds."
+
 
 def example() -> StrategyConfig:
     model = "models/held.py"
@@ -48,7 +52,8 @@ def test_no_change_here_moves_the_decision_path_of_a_strategy_kept_elsewhere() -
     found = decision_path_version(example())
     assert found == PINNED, f"{MOVED}\nPINNED = {found}"
     found = decision_path_version(asking())
-    assert found == ASKS_PINNED, f"{MOVED}\nASKS_PINNED = {found}"
+    # Where this pin moves alone, only the sample of a strategy that reads its holdings ends.
+    assert found == ASKS_PINNED, f"{MOVED}{ALONE}\nASKS_PINNED = {found}"
 
 
 @pytest.mark.parametrize(

@@ -292,6 +292,8 @@ def test_a_takeover_or_broker_record_from_the_decision_on_explains_all_but_a_rep
     assert len(explained(shadow((AT, record)), SHADOW_HALTED)) == 1
     assert explained(shadow((DURING, record)), REPLAY_STOPPED) == []
     assert explained(shadow((DURING, record)), MODEL_HALTED) == []
+    asking = (MODEL_HALTED.stage,)
+    assert len(explained(shadow((DURING, record)), MODEL_HALTED, holders=asking)) == 1
     assert len(explained(shadow((DURING, record)), FIELDS)) == 1
     # One journaled before the decision is in the replay's journal copy too.
     assert explained(shadow((BEFORE, record)), SHADOW_STOPPED) == []

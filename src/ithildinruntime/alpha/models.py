@@ -4,8 +4,9 @@ A new model adds a file and one line here, and changes no shared code. A strateg
 a strategy bundle carries its model's code, which `alpha/bundled.py` runs in place of this table.
 
 A model's `forecast` takes the snapshot, and the strategy's own holdings after it where the
-strategy's file sets `reads_holdings`. A model that takes anything else halts as it is built,
-an optional argument included, so none can take holdings nobody handed it for flat ones.
+strategy's file sets `reads_holdings`. A model whose `forecast` declares anything else halts
+as it is built, an optional argument included. So one that takes holdings halts where its file
+does not ask for them, and never runs as if it held nothing.
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ def build_model(strategy: StrategyConfig) -> AlphaModel | HoldingsModel:
     model = _built(strategy)
     wanted = 2 if strategy.reads_holdings else 1
     try:
-        # What a wrapper itself takes, since a wrapped signature can hide an optional argument.
+        # What the call itself takes, rather than what a function it wraps does.
         takes = list(inspect.signature(model.forecast, follow_wrapped=False).parameters.values())
     except (TypeError, ValueError):
         takes = []
