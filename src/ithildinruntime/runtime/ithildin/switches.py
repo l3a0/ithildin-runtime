@@ -763,7 +763,7 @@ def strategy_off(
         raise type(error)(f"{error}. {step}") from None
     beside = ", beside a switch-off already set" if replaced else ""
     say(f"{key} holds a new version{beside}")
-    found = _Found(known, (), ()) if known else _look_for(tools, account, strategy)
+    found = _Found(known, (), ()) if known else _look_for(tools, account, strategy, say)
     if found.by:
         say(f"{landed}, since {found.by} names it{found.beside}")
         _entered(tools, account, strategy, reason, written, f"{standing} and {staying}", say)
@@ -803,7 +803,8 @@ def _whole(account: Account) -> str:
 class _Found:
     """What names a strategy, or each name that was read and each place that was not.
 
-    `beside` says where the next session alone runs the strategy, and is empty otherwise.
+    `beside` is what a stop adds: that the name comes from this checkout's list alone, or that
+    the session under way does not run the strategy.
     """
 
     by: str
@@ -812,7 +813,7 @@ class _Found:
     beside: str = ""
 
 
-def _look_for(tools: Tools, account: Account, strategy: str) -> _Found:
+def _look_for(tools: Tools, account: Account, strategy: str, say: Say) -> _Found:
     """The first place that says `account` runs or holds `strategy`, of every one that can.
 
     The journal comes last, since it takes the longest to read. A fault in one place hides
@@ -829,11 +830,21 @@ def _look_for(tools: Tools, account: Account, strategy: str) -> _Found:
             return [Answer("the journal", error=error)]
 
     for ask in (lambda: running_now(tools, account), journal):
-        for one in (answers := ask()):
+        answers = ask()
+        # A plan or the journal says it for certain, and this checkout's list does not.
+        for one in sorted(answers, key=lambda one: one.table):
             if strategy in one.names:
-                return _Found(one.where, (), (), _not_yet(strategy, answers))
-            read.append(one)
+                beside = _not_yet(strategy, answers)
+                if not one.table:
+                    return _Found(one.where, (), (), beside)
+                where = "this checkout's list of the image's strategies"
+                return _Found(where, (), (), f", and the release may list others{beside}")
+        read += answers
     if any(one.table for one in read) and not any(one.error is not None for one in read):
+        say(
+            f"no place read so far names {strategy}, so GitHub is asked which strategies the "
+            f"release lists. To be sure of a stop without waiting, {_whole(account)}"
+        )
         try:
             same_table(tools)
         except (Refused, Unreachable) as error:
@@ -968,8 +979,8 @@ def _entered(
             f"another trade of the broker's own is confirmed, no decision closes {left} and no "
             f"page after a session's close names it.{may} "
             f"`ithildin strategy on --account {account.name} --strategy {strategy} --reason <why>` "
-            "makes the next decision trade to its full target again, once nothing else stops the "
-            "account"
+            "makes the next decision that runs it trade to its full target again, once nothing "
+            "else stops the account"
         )
     say(_resting(view, strategy, account.mode))
 
@@ -995,8 +1006,8 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
         if not key or _stored(tools.store, key) is None:
             raise Refused(f"{none_runs(account, strategy, runs)}, and no off switch is stored")
         say(
-            f"nothing {account.name} runs is named {strategy}, so this removes its off switch and "
-            "starts nothing"
+            f"nothing {account.name} runs is named {strategy}, so this run can only remove its "
+            "off switch, and starts nothing"
         )
     elif not runs.next:
         say(not_next(strategy))
@@ -1019,10 +1030,10 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
         closing = closing_of(view, strategy)
         ends = closing is not None and closing.left != () and not closing.declined
         # A pin moved since the first read may have made this a switch that stops something.
-        if not runs.by and in_force_on(tools, account, strategy).by:
+        if not runs.by and tuple(running_now(tools, account)) != runs.answers:
             raise Refused(
-                f"{account.name} has come to run {strategy} since this run began, so this "
-                "removes no switch. Run the command again if it should trade"
+                f"what {account.name} runs has changed since this run began, so this removes no "
+                "switch. Run the command again"
             )
         if done is None:
             _no_close_order(account, strategy, view)

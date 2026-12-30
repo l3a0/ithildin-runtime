@@ -158,7 +158,7 @@ def shown(store: Memory, now: datetime = NOW, **kept: object) -> dict:
 
 def row(state: str, strategy: str = "drill_rest", runs: str | None = None) -> dict:
     """What the page's data holds of one strategy that something runs or holds."""
-    return {"strategy": strategy, "state": state, "runs": runs, "idle": False}
+    return {"strategy": strategy, "state": state, "runs": runs, "named": True, "idle": False}
 
 
 def monitored(
@@ -1785,7 +1785,7 @@ process.stdout.write(JSON.stringify(out));
     reason="Node is not installed here, and CI runs it",
 )
 def test_the_page_marks_an_off_switch_that_stops_nothing_apart_from_one_that_does() -> None:
-    row = {"strategy": "one", "state": "off", "runs": None, "idle": False}
+    row = {"strategy": "one", "state": "off", "runs": None, "named": True, "idle": False}
     said = "the next session runs it, and the run of <b>today</b> does not"
     account = {
         "switch": {"state": "clear"},
@@ -1796,6 +1796,7 @@ def test_the_page_marks_an_off_switch_that_stops_nothing_apart_from_one_that_doe
             row,
             {**row, "strategy": "two", "idle": True, "runs": "nothing runs it"},
             {**row, "strategy": "three", "state": "on", "runs": said},
+            {**row, "strategy": "four", "named": False, "runs": "this checkout lists it nowhere"},
         ],
     }
     # The same page of Node's stand-ins as the drill figure's, with another panel drawn.
@@ -1809,9 +1810,10 @@ def test_the_page_marks_an_off_switch_that_stops_nothing_apart_from_one_that_doe
         timeout=30,
         check=True,
     )
-    _, one, two, three = ran.stdout.split("<span>Strategy ")
+    _, one, two, three, four = ran.stdout.split("<span>Strategy ")
     assert "Switched off" in one and "stops nothing" not in one
     assert "Off switch stored, stops nothing" in two and "Switched off" not in two
+    assert "Off switch stored" in four and "Switched off" not in four
     assert "the run of &lt;b&gt;today&lt;/b&gt; does not" in three
 
 

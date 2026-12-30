@@ -700,6 +700,8 @@ def test_the_read_the_real_kill_switch_stores_says_whose_the_fill_is(
     # The world's strategy has no tracked file, so it gets one that trades what the world does.
     (tmp_path / f"{gates.CHAN}.toml").write_text('instruments = ["GLD", "USO"]\n')
     monkeypatch.setattr(running, "StrategySource", partial(StrategySource, folder=tmp_path))
+    # So the release has no such file to compare either.
+    monkeypatch.setattr(running, "same_table", lambda tools, strategy=None: None)
     made = resting()
     (order,) = planted(made, ForeignOrder(USO, D(3), name))
     pull(made)
@@ -1801,6 +1803,8 @@ def test_only_a_confirmation_makes_an_account_the_broker_traded_in_agree_with_it
     # The world's strategy has no tracked file, so it gets one that trades what the world does.
     (tmp_path / f"{gates.CHAN}.toml").write_text('instruments = ["GLD", "USO"]\n')
     monkeypatch.setattr(running, "StrategySource", partial(StrategySource, folder=tmp_path))
+    # So the release has no such file to compare either.
+    monkeypatch.setattr(running, "same_table", lambda tools, strategy=None: None)
     made = RecoverWorld(flat_prices())
     made.day(DAYS[1], [(D(100), USO)])
     made.day(DAYS[2], [])

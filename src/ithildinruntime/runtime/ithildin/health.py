@@ -54,6 +54,7 @@ from ithildinruntime.core import (
     DrillRecord,
     Lease,
     StopState,
+    StoreError,
     SwitchUnreadable,
     account_halts_prefix,
     is_name,
@@ -106,6 +107,7 @@ from .reads import (
     _Unread,
 )
 from .release_check import is_digest
+from .running import NEXT
 
 __all__ = ["OUTSIDE", "SUPERVISOR_LIMIT", "account_health", "iso", "no_account"]
 
@@ -231,17 +233,32 @@ def _switch(read: _Reader, account: Account) -> Json:
 def _strategies(read: _Reader, account: Account, view: View | None, now: datetime) -> list[Json]:
     """Each strategy, with its off switch and which session runs it.
 
-    `runs` is `None` where the session under way and the next both run the strategy, and `idle`
-    is true where nothing the account runs or holds has the name.
+    `runs` is `None` where the session under way and the next both run the strategy. `named` is
+    false where no place read has the name, and `idle` is true where every place was read too, so
+    its off switch stops nothing.
     """
     known = _known_strategies(read, account, view, now, _RUN_WINDOW)
-    _say_unknown(read, known.unread)
+    # The pin's own line says a pin that is missing or names no choice.
+    _say_unknown(
+        read,
+        [
+            one
+            for one in known.unread
+            if one.where != NEXT or one.bundle or isinstance(one.error, StoreError)
+        ],
+    )
     shown = []
     for one in known.strategies:
         found = _off_switch(read, account, one.name)
         state = "unread" if isinstance(found, _Unread) else "on" if found is None else "off"
         shown.append(
-            {"strategy": one.name, "state": state, "runs": one.runs or None, "idle": one.idle}
+            {
+                "strategy": one.name,
+                "state": state,
+                "runs": one.runs or None,
+                "named": one.named,
+                "idle": one.idle,
+            }
         )
     return shown
 
@@ -691,7 +708,7 @@ def _verdict(shown: Mapping[str, Any]) -> Json:
     refused = _clears_refuse(shown)
     if refused is not None:
         return {"state": "warn", "words": refused}
-    states = {s["state"] for s in shown["strategies"] if not s["idle"]}
+    states = {s["state"] for s in shown["strategies"] if s["named"]}
     if "off" in states:
         return {"state": "warn", "words": "A strategy is switched off"}
     if "unread" in states:
@@ -791,6 +808,9 @@ def _needs(shown: Mapping[str, Any]) -> list[Json]:
                 "removes it"
             )
             warn.append(_need(what, status))
+        elif s["state"] == "off" and not s["named"]:
+            what = f"An off switch stands under {s['strategy']}. {s['runs'][:1].upper()}"
+            warn.append(_need(what + s["runs"][1:], status))
         elif s["state"] == "off":
             warn.append(_need(f"Strategy {s['strategy']} is switched off", status))
         elif s["state"] == "unread":
