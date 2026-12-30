@@ -998,8 +998,9 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
     closing, since nothing would then sell what is left. Otherwise it ends a
     close still under way, and says so.
 
-    It refuses until it has read what the account runs. A name nothing runs is
-    taken only where an off switch stands under it, which it then removes.
+    It refuses until it has read what the next session runs and, for a name that
+    session does not run, what the one under way does. A name nothing runs is taken
+    only where an off switch stands under it, which it then removes.
     """
     key = off_switch_key(account.name, strategy) if is_name(strategy) else ""
     runs = in_force_on(tools, account, strategy)

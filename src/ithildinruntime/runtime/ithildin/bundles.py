@@ -26,8 +26,8 @@ bundle just built, to one already stored, or to the image's strategies. docs/des
    position the check looks for, and the dead-man check would watch times the session does not
    keep. The hours are read once more just before the pin is written, so that write has the
    quarter of an hour to land in before a run reads the pin. A corrected model for the same ones
-   is not refused, and neither is a repair, before a plan is stored, of a pin whose choice nothing
-   can read, since a run almost always halts on that.
+   is not refused, unless a sample is open on the old one. Neither is a repair, before a plan is
+   stored, of a pin whose choice nothing can read, since a run almost always halts on that.
 5. **It writes in one order: the change record, the bundle, the pin.** A run that stopped part way
    leaves a pin that names what it named before or a stored bundle, and a second run finishes it.
    A stored bundle is never written over. The pin is written on the tag it was read with, or
@@ -88,10 +88,13 @@ from ithildinruntime.core import (
     bundle_pin_key,
     caps_key,
     check_cron,
+    decision_path_version,
     decode,
     hold_to_record,
     in_a_checkout,
     is_sha256,
+    load_end,
+    load_registration,
     load_sessions,
     parse_caps,
     pinned_strategies,
@@ -111,30 +114,28 @@ from ithildinruntime.core.comparison import NoComparison, matched, stored_compar
 from .clears import Tools, _caller, _view
 from .pins import _BOTH, _bytes, _pin, _record, _said, _utc
 from .release_check import Refused, Unreachable, commit_of
-from .samples import _HERE, _PACKAGE, _RUN_STARTS, _same
+from .samples import _BUNDLE_RULES, _PACKAGE, _RUN_STARTS, _hold
 
 __all__ = ["IMAGE", "CHANGE_FORMAT", "bundle_set"]
 
 CHANGE_FORMAT = 1
 IMAGE = IMAGE_STRATEGIES
-# What this command's answers rest on, which the release has to hold as this checkout does: the
-# whole of `core`, the journal's fold, the image's strategies, registrations and reference rows,
-# and the names of its models, which no bundle's model may take.
+# What this command's answers rest on, which the release has to hold as this checkout does: what
+# judging a bundle rests on, the journal's fold, the image's strategies and reference rows, and the
+# models and cost code a strategy's decision path is worked out from.
 _COMMAND = "runtime/ithildin/bundles.py"
 _RULES = (
-    "core/**/*",
+    *_BUNDLE_RULES,
     "journal/**/*",
     "strategies/*",
-    "registrations/*",
     "data/*.csv",
-    "alpha/models.py",
+    "alpha/**/*",
+    "cost/**/*",
     _COMMAND,
 )
 _MOVED = "moved"
 # How long before a run starts a change stops, so its writes land before that run reads the pin.
 _AHEAD = timedelta(minutes=15)
-# How many files a refusal names.
-_SHOWN = 5
 # How many of shadow's latest sessions are read for one that ran a bundle well.
 _LOOK_BACK = 60
 
@@ -418,27 +419,8 @@ def _release(tools: Tools, environment: str) -> str:
                 f"the release {environment} runs, built from commit {commit}, is from before this "
                 "command. Wait until a release that holds it reaches that environment"
             )
-        other = [one for one in _rules(_HERE, root) if not _same(_HERE / one, root / one)]
-    if other:
-        shown = ", ".join(other[:_SHOWN]) + (", and more" if len(other) > _SHOWN else "")
-        raise Refused(
-            f"this checkout's {shown} is not the release's, so its answers could be another "
-            f"release's. Run the command from a checkout of commit {commit}"
-        )
+        _hold(root, commit, _RULES)
     return digest
-
-
-def _rules(*roots: Path) -> list[str]:
-    """Every file `_RULES` names in either package, so one the other lacks is seen too."""
-    return sorted(
-        {
-            path.relative_to(root).as_posix()
-            for root in roots
-            for rule in _RULES
-            for path in root.glob(rule)
-            if path.is_file() and "__pycache__" not in path.parts and not path.name.startswith(".")
-        }
-    )
 
 
 def _still(
@@ -570,7 +552,11 @@ def _caps(tools: Tools, place: Account, choice: _Choice) -> None:
 
 
 def _journal(tools: Tools, place: Account, choice: _Choice) -> None:
-    """Refuse a choice that strands a position or an order, or lacks a sample's registration."""
+    """Refuse a choice that strands a position or an order, or that ends an open sample.
+
+    A choice without a sample's registration ends or halts it, and one that changes its
+    strategy's decision path ends it for good. One that declares that sample's end is taken.
+    """
     view = _view(tools.journal(place))
     # The least and the most each leg may come to hold, as its live orders fill or do not.
     least: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
@@ -614,6 +600,7 @@ def _journal(tools: Tools, place: Account, choice: _Choice) -> None:
         )
     ended = {end.opened for end in view.sample_ends.values()}
     files = choice.source.registrations
+    settings = {one.name: one for one in choice.strategies(place)}
     for seq, sample in view.samples.items():
         if seq in ended and sample.strategy not in trades:
             # Its limit has nothing left to judge, so its registration's loss halts nothing.
@@ -626,6 +613,21 @@ def _journal(tools: Tools, place: Account, choice: _Choice) -> None:
                 f"entry {seq} of {place.name}'s journal opened the sample {sample.registration}, "
                 "and the choice holds no registration of that name with the bytes it opened on. "
                 f"That would halt {sample.strategy}, or end its sample for good"
+            )
+        if seq in ended:
+            continue
+        with _halted("the choice"):
+            if load_end(files, load_registration(files, sample.registration)) is not None:
+                continue
+            strategy = settings.get(sample.strategy)
+            path = None if strategy is None else decision_path_version(strategy)
+        if path != sample.decision_path:
+            does = "does not run" if path is None else "changes the decision path of"
+            raise Refused(
+                f"entry {seq} of {place.name}'s journal opened the sample {sample.registration}, "
+                f"which has not ended, and the choice {does} {sample.strategy}. That would end the "
+                "sample for good. Move to a choice that keeps the path, or to a bundle that "
+                "declares the sample's end"
             )
 
 
