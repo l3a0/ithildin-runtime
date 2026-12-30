@@ -35,6 +35,7 @@ from ithildinruntime.core import (
     StoreUnavailable,
     SupervisorStart,
     account_halt_key,
+    bundle_pin_key,
     caps_key,
     decision_path_version,
     decode,
@@ -177,6 +178,7 @@ class World:
 
     def __post_init__(self) -> None:
         put(self.paper, release_pin_key(), json.dumps({"digest": PINNED}).encode())
+        put(self.paper, bundle_pin_key(), b'{"strategies": "image"}')
         _admitted(self.paper, promotion_record_key(PINNED), PINNED, RELEASE)
         put(self.paper, caps_key(PAPER), CAPS)
         add(self.journal(), opening(account=PAPER), NOW - timedelta(days=9))

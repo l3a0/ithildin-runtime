@@ -156,6 +156,11 @@ def shown(store: Memory, now: datetime = NOW, **kept: object) -> dict:
     return account_health(frozen, SHADOW, now, **kept)  # type: ignore[arg-type]
 
 
+def row(state: str, strategy: str = "drill_rest", runs: str | None = None) -> dict:
+    """What the page's data holds of one strategy that something runs or holds."""
+    return {"strategy": strategy, "state": state, "runs": runs, "named": True, "idle": False}
+
+
 def monitored(
     store: Memory,
     status: MonitoringStatus,
@@ -213,7 +218,7 @@ def test_a_quiet_account_shows_every_panel_with_nothing_read_failed() -> None:
     got = shown(store)
     assert (got["code"], got["unread"]) == (0, [])
     assert got["switch"] == {"state": "not pulled"}
-    assert got["strategies"] == [{"strategy": "drill_rest", "state": "on"}]
+    assert got["strategies"] == [row("on")]
     assert got["stop"] == {"state": "not fired", "known": True}
     assert got["halts"] == {"open": [], "missed": [], "counted_clears": True}
     assert got["pin"] == {"state": "stored", "digest": DIGEST}
@@ -635,12 +640,12 @@ def test_a_strategys_off_switch_reads_as_off_or_not_read() -> None:
     store, _ = base()
     put(store, off_switch_key(NAME, "drill_rest"), b"")
     got = shown(store)
-    assert got["strategies"] == [{"strategy": "drill_rest", "state": "off"}]
+    assert got["strategies"] == [row("off")]
     assert got["verdict"] == {"state": "warn", "words": "A strategy is switched off"}
     quiet, _ = base()
     key = off_switch_key(NAME, "drill_rest")
     got = account_health(Failing(quiet.blobs, "503 SlowDown", gets={key}), SHADOW, NOW)
-    assert got["strategies"] == [{"strategy": "drill_rest", "state": "unread"}]
+    assert got["strategies"] == [row("unread")]
     assert got["verdict"] == {
         "state": "warn",
         "words": "A strategy's off switch was not read, so it halts",
@@ -825,7 +830,7 @@ def test_the_verdict_names_the_worst_of_two(worse: str, better: str) -> None:
             elif case == "stop unread":
                 state["stop"] = {"state": "unread"}
             elif case == "strategy unread":
-                unread = {"strategy": "other", "state": "unread"}
+                unread = row("unread", "other")
                 state["strategies"] = [*state["strategies"], unread]
             elif case == "no run":
                 state["run"] = None
@@ -845,7 +850,7 @@ def test_the_verdict_names_the_worst_of_two(worse: str, better: str) -> None:
             elif case == "unpinned":
                 state["pin"] = {"state": "none"}
             elif case == "strategy":
-                state["strategies"] = [{"strategy": "drill_rest", "state": "off"}]
+                state["strategies"] = [row("off")]
             elif case == "unread":
                 state["unread"] = ["a line"]
         return health._verdict(state)
@@ -1773,6 +1778,43 @@ for (const [name, c] of Object.entries(cases)) {
 }
 process.stdout.write(JSON.stringify(out));
 """
+
+
+@pytest.mark.skipif(
+    shutil.which("node") is None and not os.environ.get("CI"),
+    reason="Node is not installed here, and CI runs it",
+)
+def test_the_page_marks_an_off_switch_that_stops_nothing_apart_from_one_that_does() -> None:
+    row = {"strategy": "one", "state": "off", "runs": None, "named": True, "idle": False}
+    said = "the next session runs it, and the run of <b>today</b> does not"
+    account = {
+        "switch": {"state": "clear"},
+        "stop": {"state": "not fired", "known": True},
+        "lease": {"state": "none"},
+        "halts": {"open": []},
+        "strategies": [
+            row,
+            {**row, "strategy": "two", "idle": True, "runs": "nothing runs it"},
+            {**row, "strategy": "three", "state": "on", "runs": said},
+            {**row, "strategy": "four", "named": False, "runs": "this checkout lists it nowhere"},
+        ],
+    }
+    # The same page of Node's stand-ins as the drill figure's, with another panel drawn.
+    start = _TILES.index("const out = {}")
+    drawn = "ctx.c = cases; process.stdout.write(vm.runInContext('stops(c)', ctx));"
+    ran = subprocess.run(
+        ["node", "-e", _TILES[:start] + drawn, str(dashboard._PAGE / "app.js")],
+        input=json.dumps(account),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    _, one, two, three, four = ran.stdout.split("<span>Strategy ")
+    assert "Switched off" in one and "stops nothing" not in one
+    assert "Off switch stored, stops nothing" in two and "Switched off" not in two
+    assert "Off switch stored" in four and "Switched off" not in four
+    assert "the run of &lt;b&gt;today&lt;/b&gt; does not" in three
 
 
 def _drill_tile(held: int | None, other: int | None, total: int, pin: str = "stored") -> object:

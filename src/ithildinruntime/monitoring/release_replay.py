@@ -498,6 +498,7 @@ class ReleaseReplay:
             self._store,
             self._account,
             None,
+            {},
         )
         return _Again(reads, self._entries, setting.replayer)
 
