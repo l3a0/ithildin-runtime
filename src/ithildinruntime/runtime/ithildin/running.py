@@ -5,7 +5,7 @@ docs/design.md's `#### Where a strategy comes from` holds the reasoning.
 
 1. **The strategies' pin says what the next session runs**: the image's strategies, or a bundle,
    whose own table lists them. The image's come from this checkout's `core.ACCOUNTS`, and the
-   release the environment runs may list others. `same_table` compares the two, which a command
+   release the environment runs may list others. `same_files` compares the two, which a command
    that starts something asks before it says nothing runs a name, and before a fill, which cannot
    be undone, goes into a book by the checkout's list and settings.
 2. **The stored plan says what the session under way runs.** A pin moved since changes nothing
@@ -54,7 +54,7 @@ from .clears import Tools, _store_said
 from .release_check import Refused, Unreachable, commit_of, is_run, pinned
 
 __all__ = [
-    "NEXT",
+    "TABLE",
     "Answer",
     "Runs",
     "held_by",
@@ -62,17 +62,14 @@ __all__ = [
     "instruments_of",
     "next_session",
     "running_now",
-    "same_table",
+    "same_files",
     "under_way",
     "under_way_on",
 ]
 
 # This package in the repository, and the file of it that lists the image's strategies.
 _PACKAGE = Path("src/ithildinruntime")
-_TABLE = "core/accounts.py"
-
-# What a line calls the next session, whose answer is the strategies' pin.
-NEXT = "the next session"
+TABLE = "core/accounts.py"
 
 # How far back a run still under way can have started, as `release_check.open_starts` reads it.
 _SINCE = timedelta(days=1)
@@ -112,18 +109,21 @@ class Answer:
 class Runs:
     """What each place answered, the ones that name one strategy, and every name they give.
 
-    `next` says whether the next session runs the strategy.
+    - `next` says whether the next session runs the strategy.
+    - `release` is the digest whose files were compared with this checkout's, or `None` where
+      none had to be.
     """
 
     answers: tuple[Answer, ...]
     by: tuple[Answer, ...]
     names: tuple[str, ...]
     next: bool
+    release: str | None = None
 
 
 def next_session(find: Find, account: Account) -> Answer:
     """What the strategies' pin says `account` runs from its next session."""
-    where, key = NEXT, bundle_pin_key()
+    where, key = "the next session", bundle_pin_key()
     try:
         data = find(key, "strategies' pin")
     except StoreError as error:
@@ -226,15 +226,14 @@ def running_now(tools: Tools, account: Account) -> list[Answer]:
     return [next_session(_find(tools), account), *([] if now is None else [now])]
 
 
-def same_table(tools: Tools, strategy: str | None = None) -> None:
-    """Return where the release the pin names lists the image's strategies as this checkout does.
+def same_files(tools: Tools, *files: str) -> str:
+    """The digest the pin names, where this checkout's `files` are that release's.
 
-    With a `strategy`, its settings have to match too. It compares whole files, so one that
-    differs in a comment refuses. It asks GitHub for the release's files, so a stop asks it only
-    once the stop is written.
+    It compares whole files, so one that differs in a comment refuses. It asks GitHub for the
+    release's files, so a stop asks it only once the stop is written.
     """
-    files = [_TABLE, *([] if strategy is None else [f"strategies/{strategy}.toml"])]
-    commit = commit_of(tools.store, pinned(tools.store), "the pin")
+    release = pinned(tools.store)
+    commit = commit_of(tools.store, release, "the pin")
     try:
         with TemporaryDirectory() as folder:
             theirs = tools.github.tree(commit, Path(folder)) / _PACKAGE
@@ -253,6 +252,7 @@ def same_table(tools: Tools, strategy: str | None = None) -> None:
             f"{commit[:12]}, so what the release runs may differ too. Check out that commit and "
             "run the command again"
         )
+    return release
 
 
 def in_force_on(tools: Tools, account: Account, strategy: str, *, every: bool = False) -> Runs:
@@ -261,8 +261,9 @@ def in_force_on(tools: Tools, account: Account, strategy: str, *, every: bool = 
     It refuses where an answer it needs could not be read, the bundle's included. The next
     session's is needed always, since that session is what the command starts. The one under
     way's is needed where the next one does not run the strategy, or where `every` is asked for.
-    A strategy that nothing names is not on the list only once `same_table` says so. `every`
-    asks that of one the image's strategies hold too, with its settings.
+    Where the image's strategies run next, that session drops a strategy only once `same_files`
+    says that this checkout's list is the release's. `every` asks that of one the list holds
+    too, and of the strategy's settings where the image gives them.
     """
     coming, *rest = running_now(tools, account)
     if coming.error is not None:
@@ -272,17 +273,21 @@ def in_force_on(tools: Tools, account: Account, strategy: str, *, every: bool = 
             raise unanswered(one)
     answers = (coming, *rest)
     by = tuple(one for one in answers if strategy in one.names)
-    image = every and any(one.bundle is None for one in by)
-    if image or (coming.table and not by):
+    files = [TABLE] if coming.table and (every or strategy not in coming.names) else []
+    if every and any(one.bundle is None for one in by):
+        files.append(f"strategies/{strategy}.toml")
+    release = None
+    if files:
         try:
-            same_table(tools, strategy if image else None)
+            release = same_files(tools, *files)
         except (Refused, Unreachable) as error:
-            raise type(error)(f"what {coming.where} runs is not known: {error}") from None
+            raise type(error)(f"what {account.name} runs is not known: {error}") from None
     return Runs(
         answers,
         by,
         tuple(sorted({name for one in answers for name in one.names})),
         strategy in coming.names,
+        release,
     )
 
 

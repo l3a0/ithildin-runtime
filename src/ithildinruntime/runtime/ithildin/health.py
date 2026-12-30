@@ -54,7 +54,6 @@ from ithildinruntime.core import (
     DrillRecord,
     Lease,
     StopState,
-    StoreError,
     SwitchUnreadable,
     account_halts_prefix,
     is_name,
@@ -107,7 +106,6 @@ from .reads import (
     _Unread,
 )
 from .release_check import is_digest
-from .running import NEXT
 
 __all__ = ["OUTSIDE", "SUPERVISOR_LIMIT", "account_health", "iso", "no_account"]
 
@@ -238,15 +236,7 @@ def _strategies(read: _Reader, account: Account, view: View | None, now: datetim
     its off switch stops nothing.
     """
     known = _known_strategies(read, account, view, now, _RUN_WINDOW)
-    # The pin's own line says a pin that is missing or names no choice.
-    _say_unknown(
-        read,
-        [
-            one
-            for one in known.unread
-            if one.where != NEXT or one.bundle or isinstance(one.error, StoreError)
-        ],
-    )
+    _say_unknown(read, known.unread)
     shown = []
     for one in known.strategies:
         found = _off_switch(read, account, one.name)

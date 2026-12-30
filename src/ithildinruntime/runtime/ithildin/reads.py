@@ -576,19 +576,21 @@ def _runs_where(name: str, coming: Answer, now: Answer | None, held: Answer) -> 
         if under is None or under.error is not None or name in under.names:
             return ""
         return f"{coming.where} runs it, and {under.where}, still under way, does not"
+    unlisted = (
+        "this checkout does not list it among the image's strategies, though the release that "
+        "runs may"
+    )
     if under is not None and name in under.names:
-        after = "whether" if coming.error is not None else "and"
-        does = "runs it is not known" if coming.error is not None else "does not"
-        return f"{under.where}, still under way, runs it, {after} {coming.where} {does}"
+        after = f"and {coming.where} does not"
+        if coming.error is not None:
+            after = f"whether {coming.where} runs it is not known"
+        elif coming.table:
+            after = f"and {unlisted}"
+        return f"{under.where}, still under way, runs it, {after}"
     unknown = [one.where for one in (coming, under) if one is not None and one.error is not None]
     if unknown:
         return f"whether {' or '.join(unknown)} runs it is not known"
-    said = "nothing runs it"
-    if coming.table:
-        said = (
-            "this checkout does not list it among the image's strategies, though the release that "
-            "runs may"
-        )
+    said = unlisted if coming.table else "nothing runs it"
     if name in held.names:
         beside = "and" if coming.table else "though"
         return f"{said}, {beside} the journal gives it a position, a live order or a close"
