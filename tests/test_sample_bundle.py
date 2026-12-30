@@ -303,13 +303,15 @@ def test_a_strategies_pin_nothing_answers_for_opens_nothing(pair: Pair) -> None:
 
 
 @pytest.mark.parametrize("before", ["the record", "the entry"])
-@pytest.mark.parametrize("which", ["release", "strategies"])
+@pytest.mark.parametrize("which", ["release", "strategies", "gone"])
 def test_a_pin_that_moves_during_the_run_stops_each_write(
     which: str, before: str, pair: Pair, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def moves() -> None:
         if which == "release":
             put(pair.world.paper, release_pin_key(), json.dumps({"digest": SHOWN}).encode())
+        elif which == "gone":
+            pair.world.paper.blobs.pop(bundle_pin_key(), None)
         else:
             put(pair.world.paper, bundle_pin_key(), choice(IMAGE_STRATEGIES))
 
