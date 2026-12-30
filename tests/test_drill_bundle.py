@@ -124,8 +124,15 @@ def test_a_pin_on_a_bundle_nobody_stored_is_repaired_the_morning_it_stops_the_ru
     store = stocked()
     put(store, PIN, {"strategies": UNSTORED})
     assert bundle_key(UNSTORED) not in store.blobs
-    code, out, err = run(store, "--image", now=STARTS + timedelta(minutes=10))
+    asked: list[str] = []
+
+    def typed(prompt: str) -> str:
+        asked.append("moved" if "moved" in prompt else "shadow")
+        return asked[-1]
+
+    code, out, err = run(store, "--image", typed=typed, now=STARTS + timedelta(minutes=10))
     assert (code, err, names(store)) == (ithildin.DONE, "", "image")
+    assert asked == ["shadow", "moved"]
     assert "takes this choice only if its start runs again" in out
     # Until then nothing takes the pin for the image's.
     put(store, PIN, {"strategies": UNSTORED})
@@ -177,12 +184,17 @@ def test_the_drills_steps_name_what_the_code_reads_raises_and_answers() -> None:
     # Of the day's containers, the supervisor's ended and the forwarder's sends pages alone. The
     # one that sends orders is started by the supervisor's release file, which was never written.
     units = ROOT / "host/shadow/systemd"
-    wanted = re.findall(r"ithildin-[a-z]+\.service", (units / "ithildin.target").read_text())
+    (wants,) = re.findall(r"^Wants=(.+)$", (units / "ithildin.target").read_text(), re.M)
+    wanted = [name for name in wants.split() if name.endswith(".service")]
     runs = {name for name in wanted if "docker run --name" in (units / name).read_text()}
     assert runs == {"ithildin-supervisor.service", "ithildin-forwarder.service"}
     assert "expect it to list `ithildin-forwarder` alone" in section
     assert "--name ithildin-execution-%i " in (units / "ithildin-execution@.service").read_text()
-    assert "a container named `ithildin-execution-1`" in section
+    assert "any container whose name starts with `ithildin-execution-`" in section
+    # Every command here is shadow's. Paper's day names the swap in words, and runs none of these.
+    for named in re.findall(r"--(?:profile|bucket|auto-scaling-group-name) (\S+)", section):
+        assert named in {"ithildin-shadow", "ithildin-runtime-shadow", "ithildin-shadow-vm"}
+    assert set(re.findall(r"s3://([a-z-]+)/", section)) == {"ithildin-runtime-shadow"}
     # The delete takes the bundle and never the pin.
     assert re.findall(r"aws s3 rm .*(s3://\S+)", section) == [
         f"s3://ithildin-runtime-shadow/{bundle_key(UNSTORED)}".replace(UNSTORED, "<sha256>")
@@ -204,10 +216,12 @@ def test_the_drills_times_fall_between_the_decisions_they_name() -> None:
     buys, sells = times[::2], times[1::2]
     assert f"each of the {len(times)} decisions" in section
     assert buys[:4] == ["10:00", "10:40", "11:20", "12:00"] and sells[:2] == ["10:20", "11:00"]
+    ((start, end),) = re.findall(r"\| Day 2, (\d\d:\d\d) to (\d\d:\d\d) \|", section)
+    assert "10:20" < start < "10:38" < "10:40" and "11:00" < end < "11:20"
     assert "once the decision at 10:20 has sent" in section
     assert "Switch off `s00` before 10:38" in section
     assert "After the decision at 10:40" in section
-    assert "Switch both back on by 11:15" in section
+    assert f"Switch both back on by {end}" in section
     assert "Expect the decision at 11:20 to buy" in section
     assert "Wait for the decision at 11:00 to sell" in section
     assert "on the decisions at 11:20 and 12:00" in section
@@ -226,22 +240,26 @@ def test_the_drills_commands_end_as_its_steps_say(folder: tuple[Path, str]) -> N
     code, out, _ = run(store, *given)
     assert code == ithildin.DONE and folder[1] in out.splitlines()[-1]
     # The bundle is stored again during the session whose plan names it, and nothing else is.
-    planned(store, "s00", bundle=data)
+    session = STARTS + timedelta(hours=2)
+    planned(store, "s00", bundle=data, run=f"{session:%Y-%m-%d}")
     del store.blobs[bundle_key(folder[1])]
     store._keys = sorted(store.blobs)
     asked: list[str] = []
-    session = STARTS + timedelta(hours=2)
     code, out, err = run(
         store, *given, typed=lambda prompt: asked.append(prompt) or "shadow", now=session
     )
     assert (code, err, names(store)) == (ithildin.DONE, "", folder[1]) and len(asked) == 1
     assert store.blobs[bundle_key(folder[1])] == data and folder[1] in out.splitlines()[-1]
+    assert "only if its start runs again" not in out
 
     # Stopped with the bundle deleted, and started once it is stored again.
     account = world(data, stored=False)
     planned(account, "s00", bundle=data)
     mistyped, stop, *start = switches
-    codes = [switched(account, *mistyped)[0], switched(account, *stop)[0]]
+    unsure, stopped = switched(account, *mistyped), switched(account, *stop)
+    assert "no bundle is stored" in "".join(map(str, unsure))
+    assert "since the run of" in "".join(map(str, stopped))
+    codes = [unsure[0], stopped[0]]
     assert switched(account, *start[0])[0] == ithildin.REFUSED
     pin(account, data)
     account._keys = sorted(account.blobs)
@@ -256,21 +274,6 @@ def test_the_drills_commands_end_as_its_steps_say(folder: tuple[Path, str]) -> N
         "s0",
     ]
     assert [switched(account, *argv)[0] for argv in start] == [ithildin.DONE] * 2
-
-
-def test_both_switches_come_off_where_the_bundle_never_comes_back(folder: tuple[Path, str]) -> None:
-    """Leaving step 3 the long way: the undo after the close, with the bundle still deleted."""
-    data = build_bundle(folder[0])
-    account = world(data, stored=False)
-    planned(account, "s00", bundle=data)
-    for name in ("s0", "s00"):
-        switched(account, *f"strategy off --account shadow1 --strategy {name} --reason x".split())
-    planned(account, "s00", bundle=data, stopped=True)
-    pin(account, None)
-    account._keys = sorted(account.blobs)
-    for name in ("s0", "s00"):
-        argv = f"strategy on --account shadow1 --strategy {name} --reason x".split()
-        assert switched(account, *argv)[0] == ithildin.DONE
 
 
 @pytest.mark.skipif(
