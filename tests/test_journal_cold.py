@@ -121,9 +121,24 @@ def test_a_cold_read_whose_every_first_try_is_dropped_still_reads_each_entry(
     assert sorted(dropped.asked) == sorted(2 * [key(n) for n in range(1, LONG + 1)])
 
 
+class _DropsThenMeets(MeetingStore):
+    """Drops each of `meet`'s keys once, and meets on its second read."""
+
+    def __init__(self, store: BlobStore, meeting: Meeting, meet: frozenset[str]) -> None:
+        super().__init__(store, meeting, meet)
+        self._due = set(meet)
+
+    def get(self, key: str) -> bytes:
+        if key in self._due:
+            self._due.discard(key)
+            raise StoreUnavailable(key, "dropped")
+        return super().get(key)
+
+
 def test_a_cold_read_that_tries_again_keeps_sixteen_reads_under_way(store: Memory) -> None:
+    """The sixteen meet on their second tries, so no second try waits for another."""
     meet = frozenset(key(n) for n in range(2, 2 + 4 * AT_ONCE))
-    met = MeetingStore(store, Meeting(AT_ONCE), meet)
+    met = _DropsThenMeets(store, Meeting(AT_ONCE), meet)
     assert Journal(_patient(met), ACCOUNT).view().through.seq == LONG
     assert (met.meeting.most, met.meeting.met) == (AT_ONCE, 4)
 

@@ -2121,11 +2121,12 @@ def test_a_lost_opening_record_pages_once_a_run(tmp_path: Path) -> None:
     assert len(made.paged(SAMPLE_RECORDS)) == 2
 
 
-def test_one_dropped_list_of_the_records_pages_nothing(sample: Sample) -> None:
+def test_one_dropped_list_of_the_records_pages_nothing(sample: Sample, capsys) -> None:
     """The comparison runs once a run, so a refusal it did not try again would stand."""
     sample.store.dropped = samples_prefix(ACCOUNT)
     sample.start(DAYS[0]).run()
     assert sample.store.dropped is None and sample.paged(SAMPLE_RECORDS) == []
+    assert "ithildin-supervisor: S3 did not answer a read of" in capsys.readouterr().err
 
 
 def test_an_opening_record_with_no_entry_pages_where_no_sample_was_ever_journaled(

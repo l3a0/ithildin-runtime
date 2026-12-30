@@ -148,6 +148,7 @@ from tests.support.journals import (
     OTHER,
     USO,
     WRITER,
+    ack,
     add,
     bring_in,
     cancel,
@@ -1749,6 +1750,55 @@ def test_a_deadline_that_passes_while_the_journal_is_read_halts_on_that_tick(
     assert outcome.code == EXIT_HALTED and held in outcome.line, outcome.line
 
 
+@pytest.mark.parametrize("dropped", [True, False])
+def test_an_order_answered_while_the_journal_is_read_halts_nothing(
+    world: World, dropped: bool
+) -> None:
+    """The answer lands after the view's list and before the deadline, and the view ends past it."""
+    world.opened()
+    world.ran()
+    held = _doubtful(world, DECIDED[TODAY])
+    deadline = _deadline(DECIDED[TODAY])
+    first = journal_entry_key(ACCOUNT, 1)
+    done: list[str] = []
+
+    def refused(call: str, key: str) -> bool:
+        watching = (world.root / "local" / "release").exists()
+        if (call, key) != ("get", first) or not watching or done:
+            return False
+        done.append(key)
+        answer = ack(held, "b1")
+        world.journal.record(world.journal.view(), answer, deadline - timedelta(seconds=1))
+        world.timer.at = deadline + timedelta(seconds=2)
+        return dropped
+
+    _refusing(world, refused)
+    world.timer.at = deadline - timedelta(seconds=5)
+    world.most_ticks = 3
+    outcome = world.supervisor().run(TODAY)
+    assert done and outcome.code == EXIT_ASKED, outcome.line
+
+
+def test_a_dropped_confirmation_does_not_end_the_check_for_an_unclean_stop(world: World) -> None:
+    """The hold reads the book, which halts on an `outside_fill` whose confirmation is unread."""
+    world.opened()
+    bring_in(world.journal, fill("x::1", "x-1", 1, "45"))
+    world.ran(stopped=False)
+    world.results()
+    dropped: list[str] = []
+
+    def refused(call: str, key: str) -> bool:
+        if call != "get" or "/releases/" not in key or dropped:
+            return False
+        dropped.append(key)
+        return True
+
+    _refusing(world, refused)
+    outcome = world.supervisor().run(TODAY)
+    assert dropped and outcome.code == EXIT_STOPPED, outcome.line
+    assert world.held() != []
+
+
 def test_each_tick_tries_a_dropped_read_again_whatever_an_earlier_tick_met(world: World) -> None:
     """The deadline of one tick's reads does not run on into the next tick's."""
     world.opened()
@@ -1836,6 +1886,37 @@ def test_the_watchs_journal_waits_on_its_entries_and_lists_alone(world: World, c
     # A slow look names its first refused read, so a stale heartbeat has its cause in the journal.
     (line,) = capsys.readouterr().err.splitlines()
     assert line.startswith("ithildin-supervisor: ") and entry in line
+
+
+def test_the_watch_itself_waits_on_its_entries_alone(world: World, capsys, monkeypatch) -> None:
+    """The journal `run` watches with, rather than one the test asks the supervisor for."""
+    world.opened()
+    world.ran()
+    watching: list[object] = []
+    calls: list[str] = []
+    late = Supervisor._late
+
+    def noted(self, journal, plan, until):
+        watching.append(journal._store)
+        return late(self, journal, plan, until)
+
+    def refused(call: str, key: str) -> bool:
+        calls.append(key)
+        return bool(watching) and key in (caps_key(ACCOUNT), missing)
+
+    missing = journal_entry_key(ACCOUNT, 10**6)
+    _refusing(world, refused)
+    monkeypatch.setattr(Supervisor, "_late", noted)
+    world.timer.at, world.most_ticks = OPEN, 1
+    world.supervisor().run(TODAY)
+    capsys.readouterr()
+    for key, once in ((caps_key(ACCOUNT), True), (missing, False)):
+        calls.clear()
+        with pytest.raises(StoreUnavailable):
+            watching[0].get(key)
+        assert (calls.count(key) == 1) is once, key
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line.startswith("ithildin-supervisor: ") and missing in line
 
 
 # The hold after an unclean stop

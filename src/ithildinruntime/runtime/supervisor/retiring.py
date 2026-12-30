@@ -162,6 +162,7 @@ from .alarms import (
     RETIRE_UNMEASURED,
     SAMPLE_ENDED,
     SAMPLE_RECORDS,
+    say,
 )
 from .hold import book_steps, who, write_halts
 
@@ -1170,7 +1171,7 @@ class Retiring:
         seq = view.open_sample
         journal = set() if seq is None else {view.samples[seq].registration}
         # It runs once a run, so one refusal must not decide it.
-        found = open_samples(self._storage.patient(), self._account)
+        found = open_samples(self._storage.patient(tell=say), self._account)
         if {one.registration for one in found} == journal and not any(o.unread for o in found):
             return
         stored = "; ".join(f"{one.registration or 'a folder'}: {one.why}" for one in found)

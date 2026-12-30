@@ -193,6 +193,7 @@ from .alarms import (
     STOP_ASKED_BEFORE_HALT,
     raiser,
     run_again_for_the_plans,
+    say,
 )
 from .deadline import (
     IN_FLIGHT_AFTER_CLOSE,
@@ -437,7 +438,9 @@ class Supervisor:
             try:
                 found = hold_after_unclean_stops(
                     storage=self._storage,
-                    journal=Journal(self._journal_reads(), self._account, secrets.token_hex(16)),
+                    # Its reading of the book halts on a confirmation it could not read, so every
+                    # blob is tried again here, and no check of orders in doubt waits behind it.
+                    journal=Journal(self._patient(), self._account, secrets.token_hex(16)),
                     mode=self._mode,
                     deployment=self._deployment,
                     account=self._account,
@@ -773,6 +776,10 @@ class Supervisor:
                 reads.renew()
                 late = self._late(journal, plan, settles_until)
                 if late:
+                    # The clock is read after the view, so an answer journaled while the view was
+                    # read is missing from it. One more look settles that before the halt.
+                    late = self._late(journal, plan, settles_until)
+                if late:
                     return self._halt_run(plan, stages, decisions, late)
                 # After the check of orders in doubt, so a slow or failing beat delays no halt.
                 self._beat(self._timer.now())
@@ -1072,14 +1079,10 @@ class Supervisor:
         the session or pages that a strategy is held. Each call is one look, with
         a deadline of its own.
         """
-
-        def tell(line: str) -> None:
-            print(f"ithildin-supervisor: {line}", file=sys.stderr)
-
-        return self._storage.patient(folder, tell)
+        return self._storage.patient(folder, say)
 
     def _journal_reads(self) -> Patient:
-        """The store a `Journal` here reads with, which tries again its lists and entries alone.
+        """The store the watch's `Journal` reads with, which retries its lists and entries alone.
 
         A confirmation, a release or the caps that cannot be read leaves its entry
         held, and a checkpoint that cannot be read gives way to its entries, so

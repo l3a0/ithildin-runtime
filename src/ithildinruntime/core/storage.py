@@ -275,10 +275,13 @@ class Patient:
         self._lock = threading.Lock()
         # When this look's first refused read was asked, or `None` while none was refused.
         self._since: float | None = None
+        # Whether the fault under way was told, which lasts until a look is refused nothing.
+        self._told = False
 
     def renew(self) -> None:
         """Start a new look, whose reads have the whole deadline again."""
         with self._lock:
+            self._told = self._since is not None
             self._since = None
 
     def _refused(self, key: str, asked: float, answer: str) -> float:
@@ -287,7 +290,8 @@ class Patient:
             if self._since is not None:
                 return self._since
             self._since = asked
-        if self._tell is not None:
+            told, self._told = self._told, True
+        if self._tell is not None and not told:
             self._tell(f"S3 did not answer a read of {key}, so it is tried again: {answer}")
         return asked
 
@@ -399,8 +403,9 @@ class Storage:
         first refused one was asked, so a store that drops many reads and
         answers each in time still ends the look. `renew` starts the next look.
         `tell` is handed one line at a look's first refusal, so a slow look says
-        why. With `folder`, a `get` of a blob that is not directly in it is
-        sent once, for a reader that carries on without that blob.
+        why, and none where the look before it was refused a read too. With
+        `folder`, a `get` of a blob that is not directly in it is sent once, for
+        a reader that carries on without that blob.
         """
         return Patient(self._store, self, folder, tell)
 
