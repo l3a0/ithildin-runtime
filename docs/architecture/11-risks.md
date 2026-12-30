@@ -20,6 +20,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 
 ## Prices in Building blocks
 
+- [What reading holdings costs](05-building-blocks.md#what-reading-holdings-costs)
 - [What fills, and when](05-building-blocks.md#what-fills-and-when)
 - [How a confirmed fill enters the book](05-building-blocks.md#how-a-confirmed-fill-enters-the-book)
 - [What each call returns, and what is journaled first](05-building-blocks.md#what-each-call-returns-and-what-is-journaled-first)
