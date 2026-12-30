@@ -62,6 +62,7 @@ __all__ = [
     "heartbeat_key",
     "heartbeats_prefix",
     "journal_entry_key",
+    "journal_prefix",
     "journal_page_claim_key",
     "kill_switch_key",
     "load_claim_key",
@@ -583,6 +584,11 @@ def capture_claim_key(
 
 def journal_entry_key(account: str, seq: int) -> str:
     return f"journal/{_name(account, 'account')}/{_padded(seq, 12, 'seq')}.json"
+
+
+def journal_prefix(account: str) -> str:
+    """The folder an account's journal entries sit directly in, for a reader that writes none."""
+    return f"journal/{_name(account, 'account')}/"
 
 
 def checkpoint_key(account: str, seq: int) -> str:

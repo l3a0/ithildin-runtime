@@ -148,7 +148,7 @@ from ithildinruntime.core import (
     heartbeat_key,
     is_halt_firing,
     is_retired_firing,
-    journal_entry_key,
+    journal_prefix,
     load_sessions,
     ping_entry_key,
     ping_times,
@@ -1084,7 +1084,7 @@ class Supervisor:
         held, and a checkpoint that cannot be read gives way to its entries, so
         waiting on one of those would only delay the check of orders in doubt.
         """
-        return self._patient(journal_entry_key(self._account, 1).rpartition("/")[0] + "/")
+        return self._patient(journal_prefix(self._account))
 
     def _late(self, journal: Journal, plan: Plan, settles_until: datetime | None) -> list[str]:
         """Each order in doubt or unsettled cancel past its deadline, or why none is ruled out.
