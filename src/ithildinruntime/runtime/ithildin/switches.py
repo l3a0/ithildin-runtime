@@ -98,8 +98,8 @@ from ithildinruntime.journal import (
 
 from .clears import Say, Tools, _bounds, _caller, _open, _store_said, _view, _who
 from .reads import _at
-from .release_check import Refused, Unreachable, check
-from .running import Answer, Runs, held_by, in_force_on, running_now, same_table
+from .release_check import Refused, Unreachable, check, pinned
+from .running import TABLE, Answer, Runs, held_by, in_force_on, running_now, same_files, unanswered
 
 __all__ = [
     "STOP_REASON",
@@ -803,7 +803,7 @@ def _whole(account: Account) -> str:
 class _Found:
     """What names a strategy, or each name that was read and each place that was not.
 
-    `beside` is what a stop adds: that the name comes from this checkout's list alone, or that
+    `beside` is what a stop adds: that the name comes from this checkout's list, or that
     the session under way does not run the strategy.
     """
 
@@ -831,22 +831,23 @@ def _look_for(tools: Tools, account: Account, strategy: str, say: Say) -> _Found
 
     for ask in (lambda: running_now(tools, account), journal):
         answers = ask()
-        # A plan or the journal says it for certain, and this checkout's list does not.
+        # A plan says it for certain, and this checkout's list does not.
         for one in sorted(answers, key=lambda one: one.table):
             if strategy in one.names:
                 beside = _not_yet(strategy, answers)
                 if not one.table:
                     return _Found(one.where, (), (), beside)
                 where = "this checkout's list of the image's strategies"
-                return _Found(where, (), (), f", and the release may list others{beside}")
+                return _Found(where, (), (), f", and the release may not{beside}")
         read += answers
+    # The journal's entry asks GitHub too, so this line comes before either wait.
+    say(
+        f"no place read so far names {strategy}. To be sure of a stop without waiting on GitHub, "
+        f"{_whole(account)}"
+    )
     if any(one.table for one in read) and not any(one.error is not None for one in read):
-        say(
-            f"no place read so far names {strategy}, so GitHub is asked which strategies the "
-            f"release lists. To be sure of a stop without waiting, {_whole(account)}"
-        )
         try:
-            same_table(tools)
+            same_files(tools, TABLE)
         except (Refused, Unreachable) as error:
             read.append(Answer("the image's strategies", error=Halt(str(error))))
     return _Found(
@@ -1030,11 +1031,16 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
         closing = closing_of(view, strategy)
         ends = closing is not None and closing.left != () and not closing.declined
         # A pin moved since the first read may have made this a switch that stops something.
-        if not runs.by and tuple(running_now(tools, account)) != runs.answers:
-            raise Refused(
-                f"what {account.name} runs has changed since this run began, so this removes no "
-                "switch. Run the command again"
-            )
+        if not runs.by:
+            now = tuple(running_now(tools, account))
+            for one in now:
+                if one.error is not None:
+                    raise unanswered(one)
+            if (now, runs.release and pinned(tools.store)) != (runs.answers, runs.release):
+                raise Refused(
+                    f"what {account.name} runs has changed since this run began, so this removes "
+                    "no switch. Run the command again"
+                )
         if done is None:
             _no_close_order(account, strategy, view)
             if retired and ends:
