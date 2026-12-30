@@ -27,16 +27,20 @@ from ithildinruntime.core import (
     Account,
     Halt,
     KeyExists,
+    RegistrationFiles,
     StoreUnavailable,
+    StrategySource,
     bundle_key,
     bundle_pin_key,
     caps_key,
     check_cron,
+    decision_path_version,
     deploy_record_key,
     load_sessions,
     pin_change_key,
     plan_key,
     promotion_record_key,
+    read_bundle,
     release_pin_key,
     sha256_of,
 )
@@ -698,10 +702,15 @@ def test_a_position_opened_while_the_person_types_is_seen(drill: bytes) -> None:
 REGISTERED = toml(COMPLETE | {"strategy": "s00"})
 
 
-def sampled(store: Memory, strategy: str = "s00", data: bytes = REGISTERED) -> int:
-    """The journal's entry that opens `strategy`'s sample `mine` on the registration in `data`."""
-    sha, registered = "a" * 64, sha256_of(data)
-    entry = SampleOpenedEntry("mine", registered, strategy, sha, date(2026, 12, 7), b"{}", sha, BY)
+def sampled(
+    store: Memory, strategy: str = "s00", data: bytes = REGISTERED, path: str = "a" * 64
+) -> int:
+    """The journal's entry that opens `strategy`'s sample `mine` on the registration in `data`.
+
+    `path` is the decision path it opened on.
+    """
+    sha, registered, day = "a" * 64, sha256_of(data), date(2026, 12, 7)
+    entry = SampleOpenedEntry("mine", registered, strategy, path, day, b"{}", sha, BY)
     return add(journal(store), entry, NOW)
 
 
@@ -744,10 +753,71 @@ def test_a_sample_whose_registration_the_choice_holds_is_taken(
     drill: bytes, tmp_path: Path
 ) -> None:
     store = running(drill)
-    sampled(store)
+    sampled(store, path=path_of(drill))
     drilled(tmp_path, **{"registrations/mine.toml": REGISTERED.decode()})
     code, _, err = run(store, "--folder", str(tmp_path))
     assert (code, err) == (ithildin.DONE, "")
+
+
+def path_of(data: bytes, strategy: str = "s00") -> str:
+    """The decision path of `strategy` in the bundle in `data`."""
+    source = StrategySource(read_bundle(data, sha256_of(data)))
+    return decision_path_version(*source.strategies([strategy]))
+
+
+def ending(data: bytes) -> str:
+    """A declared end of the sample whose registration is `data`."""
+    end = {
+        "format": 1, "registration": sha256_of(data), "cause": "owner_ended",
+        "reason": "its model changes", "declared_on": date(2026, 12, 7),
+    }  # fmt: skip
+    return toml(end).decode()
+
+
+def test_a_choice_that_moves_an_open_samples_decision_path_is_refused_unless_its_end_is_declared(
+    drill: bytes, tmp_path: Path
+) -> None:
+    store = running(drill)
+    sampled(store, path=path_of(drill))
+    files = {"registrations/mine.toml": REGISTERED.decode()}
+    folder = ("--folder", str(tmp_path))
+    # `corrected` adds a comment, which moves no path. One more name does.
+    model = {path: text + "MORE = 1\n" for path, text in corrected().items()}
+    drilled(tmp_path, **model, **files)
+    said = "which has not ended, and the choice changes the decision path of s00"
+    refused(store, said, *folder, typed=never)
+    # The same folder with the end declared beside the registration is taken.
+    drilled(tmp_path, **model, **files, **{"registrations/mine.end.toml": ending(REGISTERED)})
+    code, _, err = run(store, *folder)
+    assert (code, err) == (ithildin.DONE, "")
+
+
+def test_a_choice_that_drops_an_open_samples_strategy_is_refused(
+    drill: bytes, tmp_path: Path
+) -> None:
+    """The other bundle holds the registration, so its bytes alone would let the move through."""
+    store = running(drill)
+    sampled(store, path=path_of(drill))
+    made(tmp_path, "chan_bollinger", **{"registrations/mine.toml": REGISTERED.decode()})
+    refused(store, "and the choice does not run s00", "--folder", str(tmp_path), typed=never)
+
+
+def test_an_open_sample_of_the_images_holds_the_images_strategies(
+    drill: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A public strategy's sample stops a move to a bundle, and never a repair of the image's."""
+    name = ACCOUNTS["shadow1"].strategies[0]
+    data = toml(COMPLETE | {"strategy": name})
+    (tmp_path / "mine.toml").write_bytes(data)
+    held = RegistrationFiles(tmp_path, {})
+    monkeypatch.setattr(StrategySource, "registrations", property(lambda _: held))
+    store = stocked()
+    path = decision_path_version(*StrategySource().strategies([name]))
+    sampled(store, name, data, path)
+    put(store, bundle_key(sha256_of(drill)), drill)
+    refused(store, f"does not run {name}", "--bundle", sha256_of(drill), typed=never)
+    put(store, PIN, {"strategies": "nothing it can read"})
+    assert run(store, "--image")[0] == ithildin.DONE
 
 
 def test_a_sample_that_ended_binds_only_a_choice_that_still_runs_its_strategy(

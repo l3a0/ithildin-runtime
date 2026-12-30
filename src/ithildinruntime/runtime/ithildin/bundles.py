@@ -88,10 +88,13 @@ from ithildinruntime.core import (
     bundle_pin_key,
     caps_key,
     check_cron,
+    decision_path_version,
     decode,
     hold_to_record,
     in_a_checkout,
     is_sha256,
+    load_end,
+    load_registration,
     load_sessions,
     parse_caps,
     pinned_strategies,
@@ -119,7 +122,8 @@ CHANGE_FORMAT = 1
 IMAGE = IMAGE_STRATEGIES
 # What this command's answers rest on, which the release has to hold as this checkout does: the
 # whole of `core`, the journal's fold, the image's strategies, registrations and reference rows,
-# and the names of its models, which no bundle's model may take.
+# and the models and cost code a strategy's decision path is worked out from. The names of its
+# models are among those, which no bundle's model may take.
 _COMMAND = "runtime/ithildin/bundles.py"
 _RULES = (
     "core/**/*",
@@ -127,7 +131,8 @@ _RULES = (
     "strategies/*",
     "registrations/*",
     "data/*.csv",
-    "alpha/models.py",
+    "alpha/**/*",
+    "cost/**/*",
     _COMMAND,
 )
 _MOVED = "moved"
@@ -570,7 +575,11 @@ def _caps(tools: Tools, place: Account, choice: _Choice) -> None:
 
 
 def _journal(tools: Tools, place: Account, choice: _Choice) -> None:
-    """Refuse a choice that strands a position or an order, or lacks a sample's registration."""
+    """Refuse a choice that strands a position or an order, or that ends an open sample.
+
+    A choice without a sample's registration ends or halts it, and one that changes its
+    strategy's decision path ends it for good. One that declares that sample's end is taken.
+    """
     view = _view(tools.journal(place))
     # The least and the most each leg may come to hold, as its live orders fill or do not.
     least: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
@@ -614,6 +623,7 @@ def _journal(tools: Tools, place: Account, choice: _Choice) -> None:
         )
     ended = {end.opened for end in view.sample_ends.values()}
     files = choice.source.registrations
+    settings = {one.name: one for one in choice.strategies(place)}
     for seq, sample in view.samples.items():
         if seq in ended and sample.strategy not in trades:
             # Its limit has nothing left to judge, so its registration's loss halts nothing.
@@ -626,6 +636,21 @@ def _journal(tools: Tools, place: Account, choice: _Choice) -> None:
                 f"entry {seq} of {place.name}'s journal opened the sample {sample.registration}, "
                 "and the choice holds no registration of that name with the bytes it opened on. "
                 f"That would halt {sample.strategy}, or end its sample for good"
+            )
+        if seq in ended:
+            continue
+        with _halted("the choice"):
+            if load_end(files, load_registration(files, sample.registration)) is not None:
+                continue
+            strategy = settings.get(sample.strategy)
+            path = None if strategy is None else decision_path_version(strategy)
+        if path != sample.decision_path:
+            does = "does not run" if path is None else "changes the decision path of"
+            raise Refused(
+                f"entry {seq} of {place.name}'s journal opened the sample {sample.registration}, "
+                f"which has not ended, and the choice {does} {sample.strategy}. That would end the "
+                "sample for good. Move to a choice that keeps the path, or to a bundle that "
+                "declares the sample's end"
             )
 
 

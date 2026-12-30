@@ -1,0 +1,64 @@
+"""The decision path of one fixed example strategy, pinned so a merge that moves it says so.
+
+A strategy kept outside this repository brings its settings and its model, and shares this
+repository's cost model and the arithmetic of a cost and of a daily result. A change to any of
+those moves its decision path, which ends its open sample for good, and no test here can name
+that sample. This one moves with it. Its settings and model are files of its own under
+`fixtures/decision_path/`, so an edit to a strategy of this repository moves nothing here.
+
+It knows nothing of whether a sample is open. `ithildin sample verify` answers that, on the
+owner's laptop.
+"""
+
+from __future__ import annotations
+
+import shutil
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from ithildinruntime.core import ModelCode, StrategyConfig, decision_path_version, parse_strategy
+
+FIXTURES = Path(__file__).parent / "fixtures" / "decision_path"
+PACKAGE = Path(__file__).resolve().parents[1] / "src" / "ithildinruntime"
+PINNED = "068f272ac6a9ca1287b3a1b108cc52e486df9aeb50346d16e766be071b07b46d"
+MOVED = (
+    "This change moves the decision path of a strategy that shares this repository's code, so it "
+    "ends any open sample of one, for good. Putting new code in a file of its own avoids that, "
+    "where the change adds code rather than corrects it. Otherwise set PINNED to the version "
+    "below, and say in the pull request that the change ends any open sample."
+)
+
+
+def example() -> StrategyConfig:
+    model = "models/held.py"
+    text = (FIXTURES / "held.py").read_text(encoding="utf-8")
+    found = parse_strategy("example", (FIXTURES / "example.toml").read_bytes())
+    return replace(found, code=ModelCode(model, "Held", {model: text}))
+
+
+def test_no_change_here_moves_the_decision_path_of_a_strategy_kept_elsewhere() -> None:
+    found = decision_path_version(example())
+    assert found == PINNED, f"{MOVED}\n{found}"
+
+
+@pytest.mark.parametrize(
+    ("file", "moves"),
+    [
+        ("cost/model.py", True),
+        ("core/results.py", True),
+        ("core/plan.py", False),
+        ("alpha/bollinger.py", False),
+        ("alpha/models.py", False),
+        ("strategies/chan_bollinger.toml", False),
+    ],
+)
+def test_the_pin_moves_with_the_shared_code_and_with_no_strategy_of_the_image(
+    file: str, moves: bool, tmp_path: Path
+) -> None:
+    package = tmp_path / "ithildinruntime"
+    shutil.copytree(PACKAGE, package, ignore=shutil.ignore_patterns("__pycache__", "data"))
+    path = package / file
+    path.write_bytes(path.read_bytes() + b"\nMORE = 1\n")
+    assert (decision_path_version(example(), package) != PINNED) == moves

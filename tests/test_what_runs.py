@@ -137,7 +137,7 @@ ALLOWED = {
     "given_bundle.py": "it resolves what a research command measures, which no deployment runs",
     "held_out.py": "a research command over a checkout",
     "held_out_load.py": "a research command over a checkout",
-    "ithildin/": "the tool, which #955 moves",
+    "ithildin/": "the tool, which reads each environment's pin and no value of its own",
 }
 # A default that a caller of a real process always replaces, which the next test holds.
 DEFAULTS = {

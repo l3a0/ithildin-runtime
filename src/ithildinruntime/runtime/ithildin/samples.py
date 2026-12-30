@@ -7,7 +7,10 @@ command's own checks are what stand between a merged file and a counted run.
 1. **What it reads.** The registration names the session it opens on. The tool reads `main`'s
    files, the files of the release paper is pinned to and those of each drill's release from
    GitHub, as data that is never run. It reads the account and the drill of paper's push
-   topic from paper's store, and every other drill from shadow's.
+   topic from paper's store, and every other drill from shadow's. The strategies' pin says whose
+   strategies paper runs. Where it names a bundle, the approval is on another repository's
+   `main`, which `approving.py` reads, and the bundle has to be the one that `main` makes, so
+   its table is approved too and not its files alone.
 2. **It asks everything, then refuses.** Each answer prints on a line of its own, and an answer
    that cannot be read is a refusal, so one run shows all that is left to do. `--check` stops
    there and writes nothing, on any day. A journal that cannot be read refuses by itself, since
@@ -21,7 +24,7 @@ command's own checks are what stand between a merged file and a counted run.
    `sample_opened` second, which is the opening. A second run finds the first write and
    finishes it, or finds both and reports the opening as done. The entry is built on the view
    that was checked, so another writer's entry sends the account's checks round again. The
-   journal and the account's stops are read last, after every download. Paper's pin and the
+   journal and the account's stops are read last, after every download. Paper's two pins and the
    caps are read again just before the entry, since a promotion that listed the samples before
    the first write owes no replay. That leaves the moment between the job's listing and its
    write of the pin.
@@ -50,16 +53,20 @@ from typing import NamedTuple
 from ithildinruntime.core import (
     ACCOUNTS,
     BUNDLE_DRILL_RECORD_FORMAT,
+    BUNDLE_STRATEGIES,
     DRILL_RECORD_FORMAT,
+    IMAGE_STRATEGIES,
     LIVE_GAPS,
     NEVER_OPENED,
     OPENING_ALARMS,
     PAGE_ROUTES,
     PAPER_GAPS,
+    REPOSITORY,
     SAMPLE_FORMAT,
     Account,
     BlobMissing,
     BlobStore,
+    Bundle,
     CodecError,
     DrillRecord,
     ExchangeTime,
@@ -67,11 +74,17 @@ from ithildinruntime.core import (
     KeyExists,
     PageRoute,
     Registration,
+    RegistrationFiles,
     SampleNeverOpened,
     SampleOpened,
     StopState,
     StoreError,
+    StrategyConfig,
+    StrategySource,
+    bundle_key,
+    bundle_pin_key,
     caps_key,
+    comment_repository,
     decision_path_version,
     decode,
     drill_records_prefix,
@@ -82,12 +95,13 @@ from ithildinruntime.core import (
     load_registration,
     load_registrations,
     load_sessions,
-    load_strategies,
     loss_stop_key,
     off_switch_key,
     open_samples,
     page_route_changes,
     parse_caps,
+    pinned_strategies,
+    read_bundle,
     read_drill_record,
     read_kill_switch,
     release_pin_key,
@@ -95,25 +109,38 @@ from ithildinruntime.core import (
     sample_opened_key,
     sha256_of,
     starts_prefix,
+    strategies_said,
     to_utc,
 )
 from ithildinruntime.journal import NumberTaken, SampleOpenedEntry, View, read_stop
 
+from .approving import Approving, approved_bundle
 from .clears import _VIEWS, Say, Tools, _bounds, _caller, _open, _store_said, _view, _who
 from .release_check import GitHub, Refused, Unreachable, _json, check, commit_of, is_digest
 
-__all__ = ["sample_open", "sample_withdraw"]
+__all__ = ["sample_open", "sample_verify", "sample_withdraw"]
 
 _PACKAGE = "src/ithildinruntime"
 _HERE = Path(__file__).parents[2]
 # The files this command's answers rest on, which the release has to hold as this checkout does.
+# What reads a bundle is among them, but not `core/accounts.py`, whose table is read from the
+# release itself.
 _RULES = (
+    "core/bundle.py",
     "core/decision_path.py",
     "core/drills.py",
-    "core/registration.py",
+    "core/model_code.py",
+    "core/names.py",
     "core/page_routes.py",
+    "core/plan.py",
+    "core/registration.py",
     "core/retiring.py",
     "core/samples.py",
+    "core/sessions.py",
+    "core/strategy.py",
+    "core/strategy_source.py",
+    "core/stress.py",
+    "runtime/ithildin/approving.py",
     "runtime/ithildin/samples.py",
 )
 _PLACEHOLDER = "placeholder"
@@ -133,6 +160,40 @@ class _Release(NamedTuple):
     digest: str
     commit: str
     root: Path
+
+
+class _Pair(NamedTuple):
+    """What paper runs next: its release, and whose strategies the strategies' pin names."""
+
+    release: _Release
+    strategies: str
+    bundle: Bundle | None
+
+    @property
+    def package(self) -> Path:
+        return self.release.root / _PACKAGE
+
+    @property
+    def registrations(self) -> RegistrationFiles:
+        added = {} if self.bundle is None else self.bundle.registrations
+        return RegistrationFiles(self.package / "registrations", added)
+
+    def runs(self, account: Account) -> tuple[str, ...]:
+        if self.bundle is not None:
+            return tuple(self.bundle.schedules(account.name))
+        return _runs(self.package / "core" / "accounts.py", account.name)
+
+    def settings(self, strategy: str) -> StrategyConfig:
+        source = StrategySource(self.bundle, self.package / "strategies")
+        (found,) = source.strategies([strategy])
+        return found
+
+
+class _Approved(NamedTuple):
+    """The bundle the approving repository's `main` makes, and that repository's name."""
+
+    bundle: Bundle
+    repository: str
 
 
 class _Files:
@@ -187,12 +248,17 @@ class _Answers:
 def sample_open(
     tools: Tools,
     shadow: Callable[[], Tools],
+    approver: Callable[[], Approving],
     account: Account,
     name: str,
     checking: bool,
     say: Say,
 ) -> None:
-    """Open the sample `name` registers on `account`, or with `checking` only say if it could."""
+    """Open the sample `name` registers on `account`, or with `checking` only say if it could.
+
+    `approver` gives the repository whose `main` approves a bundle, and is asked only where the
+    strategies' pin names one or the journal holds a sample of a bundle's strategy.
+    """
     _registration_name(name)
     if account.environment != "paper":
         raise Refused(f"{account.name} is on {account.environment}, and a sample opens on paper")
@@ -206,12 +272,24 @@ def sample_open(
         files = _Files(tools.github, Path(folder))
         found = answers.ask("the release paper takes next", lambda: _release(tools.store, files))
         release = None if found is None else found.root
-        registration = _registration(answers, files, found, name, view)
+        chosen = answers.ask("the strategies paper takes next", lambda: _strategies(tools.store))
+        pair = None if found is None or chosen is None else _Pair(found, *chosen)
+        bundle = None if chosen is None else chosen[1]
+        ours = [one for one in view.samples.values() if one.strategy in BUNDLE_STRATEGIES]
+        approved = (
+            answers.ask(
+                "the approving repository's main",
+                lambda: _approved(answers, approver(), Path(folder), bundle),
+            )
+            if bundle is not None or ours
+            else None
+        )
+        registration = _registration(answers, files, pair, approved, name, view)
         if registration is not None:
             _session(answers, tools, account, registration)
-            if release is not None:
-                _strategy_in(answers, release, account, registration)
-            _gaps(answers, registration)
+            if pair is not None:
+                _strategy_in(answers, pair, account, registration)
+            _gaps(answers, registration, approved)
         answers.ask(
             "whether every running release reads the opening",
             lambda: check(tools.store, account, ["sample_opened"], tools.github, tools.now()),
@@ -228,8 +306,8 @@ def sample_open(
             "the decision path",
             lambda: (
                 None
-                if release is None or registration is None
-                else _decision_path(answers, release, registration)
+                if pair is None or registration is None
+                else _decision_path(answers, pair, registration)
             ),
         )
         # Last, and on a fresh view, so nothing that lands while the files download goes unread.
@@ -242,7 +320,7 @@ def sample_open(
             f"{answers.refused} of the answers above refuse the opening of {name}"
             + (". This run wrote nothing" if not checking else "")
         )
-    if found is None or registration is None or caps is None or path is None:
+    if pair is None or registration is None or caps is None or path is None:
         raise Refused("an answer the opening needs is missing, which is a fault of this command")
     if checking:
         say(f"{name} could open now on {account.name}. --check wrote nothing")
@@ -259,6 +337,7 @@ def sample_open(
     _bounds(entry)
     # The downloads take time, and a record stored past the start could only be withdrawn.
     _in_time(tools, account, registration)
+    _unmoved(tools.store, pair)
     _write(tools, account, registration, by, say)
     for turn in range(_VIEWS):
         if turn:
@@ -274,8 +353,7 @@ def sample_open(
                     f"now refuse. {_half(name)}"
                 )
         with _halfway(name):
-            if _pin(tools.store) != found.digest:
-                raise Refused("paper's pin moved while this command ran")
+            _unmoved(tools.store, pair)
             if _caps(tools.store, account) != caps:
                 raise Refused("the hard caps changed while this command ran")
         with _halfway(
@@ -305,7 +383,71 @@ def sample_open(
     raise Unreachable(f"other writers took the opening's number {_VIEWS} times. {_half(name)}")
 
 
-def sample_withdraw(tools: Tools, account: Account, name: str, reason: str, say: Say) -> None:
+def sample_verify(tools: Tools, account: Account, say: Say) -> None:
+    """Say whether paper's next session still has the decision path its open sample opened on.
+
+    A release changes the decision path of a bundle's strategy too, since the shared code a
+    bundle's model imports comes from the image, and no public check can name that sample. So the
+    owner runs this after a promotion, while there is time to move a pin back. It writes nothing.
+    """
+    view = _view(tools.journal(account))
+    seq = view.open_sample
+    if seq is None:
+        say(f"nothing to do: no sample is open on {account.name}")
+        return
+    entry = view.samples[seq]
+    name, strategy = entry.registration, entry.strategy
+    with tempfile.TemporaryDirectory() as folder:
+        pair = _Pair(
+            _release(tools.store, _Files(tools.github, Path(folder))), *_strategies(tools.store)
+        )
+        try:
+            held = load_registration(pair.registrations, name)
+            if held.sha256 != entry.registration_sha256:
+                raise Refused(
+                    f"the pair paper's pins name holds other bytes for {name} than the sample "
+                    f"opened on. {_ENDS}"
+                )
+            end = load_end(pair.registrations, held)
+            if end is not None:
+                say(
+                    f"the pair paper's pins name declares the end of the sample {name}, as "
+                    f"{end.cause}, so its next session ends it"
+                )
+                return
+            if strategy not in pair.runs(account):
+                raise Refused(f"the pair paper's pins name does not run {strategy}. {_ENDS}")
+            version = decision_path_version(pair.settings(strategy), pair.package)
+        except Halt as halt:
+            raise Refused(
+                f"the pair paper's pins name cannot be judged: {halt.reason}. {_ENDS}"
+            ) from None
+    if version != entry.decision_path:
+        raise Refused(
+            f"the pair paper's pins name gives {strategy} the decision path {version}, and the "
+            f"sample {name} opened on {entry.decision_path}. {_ENDS}"
+        )
+    say(
+        f"the pair paper's pins name gives {strategy} the decision path the sample {name} opened "
+        f"on, {version}"
+    )
+
+
+_ENDS = (
+    "So paper's next session would end that sample for good, or halt. To keep the sample, move "
+    "back the pin that changed before 09:00 New York time, as docs/what-a-person-runs.md's "
+    "`#### Check that paper's pins keep an open sample` says"
+)
+
+
+def sample_withdraw(
+    tools: Tools,
+    approver: Callable[[], Approving],
+    account: Account,
+    name: str,
+    reason: str,
+    say: Say,
+) -> None:
     """Close an opening the journal never held and can hold no more, by a record of its own.
 
     It refuses while the journal holds an opening of the registration, which only an end
@@ -336,15 +478,19 @@ def sample_withdraw(tools: Tools, account: Account, name: str, reason: str, say:
         say(f"nothing to do: {name} was withdrawn at {before.at:%Y-%m-%dT%H:%M}Z")
         return
     with tempfile.TemporaryDirectory() as folder:
-        main = _Files(tools.github, Path(folder)).at("main")
+        main = _Files(tools.github, Path(folder)).at("main") / _PACKAGE / "registrations"
+        held_by, files = "main", RegistrationFiles(main)
+        if not files.in_folder(f"{name}.toml"):
+            held_by = "the approving repository's main"
+            files = RegistrationFiles(None, approved_bundle(approver(), Path(folder)).registrations)
         try:
-            registration = load_registration(main / _PACKAGE / "registrations", name)
+            registration = load_registration(files, name)
         except Halt as halt:
-            raise Refused(f"main's registration cannot be read: {halt.reason}") from None
+            raise Refused(f"{held_by} gives no registration {name}: {halt.reason}") from None
     if registration.sha256 != opened.registration_sha256:
         raise Refused(
-            f"{first} names another file than main's registration {name}, so the session it was "
-            "to open on is not known. Tell the owner"
+            f"{first} names another file than the registration {name} on {held_by}, so the "
+            "session it was to open on is not known. Tell the owner"
         )
     closed = load_sessions().session(registration.opens_on).close
     if tools.now() < closed:
@@ -381,7 +527,7 @@ def sample_withdraw(tools: Tools, account: Account, name: str, reason: str, say:
         ) from None
     say(
         f"withdrew the opening of {name} at {last}, by {_who(by)}. No release from now on owes it "
-        "a replay. The registration's end still has to be declared on main as "
+        f"a replay. The registration's end still has to be declared on {held_by} as "
         f"{NEVER_OPENED}, which the owner merges"
     )
 
@@ -488,6 +634,60 @@ def _release(store: BlobStore, files: _Files) -> _Release:
     return _Release(digest, commit, root)
 
 
+def _strategies(store: BlobStore) -> tuple[str, Bundle | None]:
+    """The choice the strategies' pin names, and the bundle where it names one."""
+    key = bundle_pin_key()
+    data = _read(store, key)
+    if data is None:
+        raise Refused(f"no strategies' pin is stored at {key}")
+    name = pinned_strategies(data)
+    if name is None:
+        raise Refused(f"{key} names neither the image's strategies nor a bundle")
+    if name == IMAGE_STRATEGIES:
+        return name, None
+    held = _read(store, bundle_key(name))
+    if held is None:
+        raise Refused(f"no bundle is stored at {bundle_key(name)}")
+    try:
+        return name, read_bundle(held, name)
+    except Halt as halt:
+        raise Refused(f"this checkout refuses the bundle: {halt.reason}") from None
+
+
+def _unmoved(store: BlobStore, pair: _Pair) -> None:
+    """Refuse where either of paper's pins names another choice than the one that was checked."""
+    if _pin(store) != pair.release.digest:
+        raise Refused("paper's pin moved while this command ran")
+    data = _read(store, bundle_pin_key())
+    if data is None or pinned_strategies(data) != pair.strategies:
+        raise Refused("paper's strategies' pin moved while this command ran")
+
+
+def _approved(
+    answers: _Answers, where: Approving, folder: Path, pinned: Bundle | None
+) -> _Approved:
+    """What the approving repository's `main` makes, which a bundle paper's pin names has to be.
+
+    The whole bundle is compared, by its hash. Its files alone could all be approved while its
+    table, which says what each account runs and when, is another.
+    """
+    made = approved_bundle(where, folder)
+    if pinned is None:
+        pass
+    elif made.sha256 == pinned.sha256:
+        answers.holds(
+            f"the {strategies_said(pinned.sha256)} paper's pin names is what the approving "
+            "repository's main makes, its table included"
+        )
+    else:
+        answers.refuses(
+            f"the {strategies_said(pinned.sha256)} paper's pin names is not what the approving "
+            f"repository's main makes, which is the {strategies_said(made.sha256)}. Shadow runs "
+            "that one first, and `ithildin bundle set` then moves paper's pin to it"
+        )
+    return _Approved(made, where.repository)
+
+
 def _same(one: Path, other: Path) -> bool:
     try:
         return one.read_bytes() == other.read_bytes()
@@ -498,19 +698,28 @@ def _same(one: Path, other: Path) -> bool:
 def _registration(
     answers: _Answers,
     files: _Files,
-    release: _Release | None,
+    pair: _Pair | None,
+    approved: _Approved | None,
     name: str,
     view: View,
 ) -> Registration | None:
-    """The registration as `main` holds it, where it reads, with its answers said."""
-    folder = answers.ask("main's files", lambda: files.at("main") / _PACKAGE / "registrations")
-    if folder is None:
+    """The registration as the owner's merge approved it, where it reads, with its answers said.
+
+    The image's are approved on `main`, and a bundle's on the approving repository's.
+    """
+    public = answers.ask("main's files", lambda: files.at("main") / _PACKAGE / "registrations")
+    if public is None:
         return None
+    folder = RegistrationFiles(public, {} if approved is None else approved.bundle.registrations)
+    file = f"{name}.toml"
 
     def main() -> Registration:
         every = load_registrations(folder)
         merged = {(one.name, one.sha256) for one in every}
         for seq, one in view.samples.items():
+            if approved is None and one.strategy in BUNDLE_STRATEGIES:
+                # Its registration is on the approving main, whose own answer has refused.
+                continue
             if (one.registration, one.registration_sha256) not in merged:
                 answers.refuses(
                     f"entry {seq} opened the sample {one.registration}, and main holds no "
@@ -529,7 +738,16 @@ def _registration(
                 )
         found = next((one for one in every if one.name == name), None)
         if found is None:
-            raise Refused(f"main holds no registration {name}. The owner's merge is the approval")
+            image = pair is not None and pair.bundle is None
+            raise Refused(
+                f"main holds no registration {name}. The owner's merge is the approval"
+                + (
+                    ". Paper's strategies' pin names the image's strategies, so a registration of "
+                    "a bundle's was not looked for"
+                    if image and approved is None
+                    else ""
+                )
+            )
         if (end := load_end(folder, found)) is not None:
             answers.refuses(f"main declares the end of {name} already, as {end.cause}")
         return found
@@ -537,14 +755,22 @@ def _registration(
     found = answers.ask(f"the registration {name}", main)
     if found is None:
         return None
-    if release is not None:
-        path = release.root / _PACKAGE / "registrations" / f"{name}.toml"
-        if _same(folder / f"{name}.toml", path):
+    if pair is not None and folder.in_folder(file):
+        if _same(public / file, pair.package / "registrations" / file):
             answers.holds(f"{name} is on main and in paper's release, byte for byte")
         else:
             answers.refuses(
-                f"paper's release, at commit {release.commit[:12]}, holds no copy of {name} equal "
-                "to main's. Wait for the release that holds it to reach paper"
+                f"paper's release, at commit {pair.release.commit[:12]}, holds no copy of {name} "
+                "equal to main's. Wait for the release that holds it to reach paper"
+            )
+    elif pair is not None:
+        held = {} if pair.bundle is None else pair.bundle.registrations
+        if held.get(file) == folder.added[file]:
+            answers.holds(f"{name} is on the approving main and in paper's bundle, byte for byte")
+        else:
+            answers.refuses(
+                f"what paper's strategies' pin names holds no copy of {name} equal to the "
+                "approving main's"
             )
     return found
 
@@ -589,13 +815,14 @@ def _in_time(tools: Tools, account: Account, registration: Registration) -> None
 
 
 def _strategy_in(
-    answers: _Answers, release: Path, account: Account, registration: Registration
+    answers: _Answers, pair: _Pair, account: Account, registration: Registration
 ) -> None:
     def listed() -> None:
-        names = _runs(release / _PACKAGE / "core" / "accounts.py", account.name)
+        names = pair.runs(account)
         if registration.strategy not in names:
+            where = "paper's release" if pair.bundle is None else "paper's bundle"
             raise Refused(
-                f"{account.name} runs {', '.join(names)} in paper's release, and not "
+                f"{account.name} runs {', '.join(names)} in {where}, and not "
                 f"{registration.strategy}"
             )
         answers.holds(f"{account.name} runs {registration.strategy}")
@@ -768,10 +995,9 @@ def _caps(store: BlobStore, account: Account) -> tuple[bytes, str]:
     return encode(parse_caps(data, account.name)), sha256_of(data)
 
 
-def _decision_path(answers: _Answers, release: Path, registration: Registration) -> str:
-    package = release / _PACKAGE
-    (strategy,) = load_strategies(package / "strategies", [registration.strategy])
-    version = decision_path_version(strategy, package)
+def _decision_path(answers: _Answers, pair: _Pair, registration: Registration) -> str:
+    strategy = pair.settings(registration.strategy)
+    version = decision_path_version(strategy, pair.package)
     if version != registration.decision_path:
         answers.refuses(
             f"paper's release has the decision path {version}, and the registration names "
@@ -802,8 +1028,25 @@ def _stands_in(term: Mapping[str, object]) -> bool:
     return _source(term).startswith(_PLACEHOLDER)
 
 
-def _gaps(answers: _Answers, registration: Registration) -> None:
-    accepted = {one.gap: one.accepted for one in registration.accepted_gaps}
+def _gaps(answers: _Answers, registration: Registration, approved: _Approved | None) -> None:
+    """Each gap an opening needs accepted, and where the registration links its acceptance.
+
+    A comment stands in this repository or in the approving one. No line prints an address in any
+    other, or in the approving one, since each names a repository that may be private.
+    """
+    private = None if approved is None else approved.repository.lower()
+    accepted = {}
+    for one in registration.accepted_gaps:
+        repository = comment_repository(one.accepted)
+        if repository == REPOSITORY:
+            accepted[one.gap] = one.accepted
+        else:
+            accepted[one.gap] = "a comment in the approving repository"
+            if repository != private:
+                answers.refuses(
+                    f"the comment linked for the gap {one.gap!r} is in neither this repository "
+                    "nor the approving one"
+                )
     for gap, why in PAPER_GAPS.items():
         if gap in accepted:
             answers.holds(f"the registration links {accepted[gap]} for the gap {gap!r}")
@@ -823,7 +1066,8 @@ def _gaps(answers: _Answers, registration: Registration) -> None:
         answers.note(
             "a comment is linked for every gap the Live step asks about before an opening, so a "
             "pass could be cited for it once the charter's other conditions hold and each comment "
-            "is the owner's, on #46, for this strategy and sample, and older than the opening day"
+            "is the owner's, on #46 or in the approving repository, for this strategy and sample, "
+            "and older than the opening day"
         )
 
 

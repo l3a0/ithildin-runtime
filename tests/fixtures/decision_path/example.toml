@@ -1,0 +1,22 @@
+# Made-up settings that no account runs. tests/test_decision_path_pin.py pins the decision path
+# they give, so an edit here moves that pin and says nothing of the shared code.
+instruments = ["GLD"]
+
+[data]
+lookback = 2
+stale_lag = 0
+spike_multiple = 10
+
+[data.first_sessions]
+GLD = 2006-04-26
+
+[[cost.GLD]]
+kind = "charge"
+side = "both"
+fixed = 0
+per_share = 0.01
+per_dollar = 0
+source = "made up"
+
+[alpha]
+model = "held"
