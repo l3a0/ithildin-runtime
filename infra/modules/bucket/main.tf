@@ -63,7 +63,8 @@ locals {
 
   # One exception to the refused delete: the owner may make a plain delete under runs/,
   # so a record that a compromised VM wrote ahead for a later session can be kept from
-  # being read as that session's own. The delete leaves a delete marker and keeps the
+  # being read as that session's own, and so `ithildin run unhalt` can remove what a run's
+  # false halt caused. The delete leaves a delete marker and keeps the
   # version: no principal may delete a version, and on a bucket not marked regenerable the
   # lifecycle precondition below refuses any rule that would expire one under runs/. No write there sets a retention date yet,
   # as #11 weighs, so these two are what keep it.

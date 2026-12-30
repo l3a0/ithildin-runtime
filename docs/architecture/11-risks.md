@@ -127,9 +127,11 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 
 - [Design for 10x, plan the rewrite before 100x, build at 1x](../design.md#design-for-10x-plan-the-rewrite-before-100x-build-at-1x)
 - [One runtime](../design.md#one-runtime)
+- [Rule 1: a write S3 refuses or does not answer](../design.md#rule-1-a-write-s3-refuses-or-does-not-answer)
 - [Rule 2: two kinds of stage, declared in one place](../design.md#rule-2-two-kinds-of-stage-declared-in-one-place)
 - [Rule 7: how a run stops](../design.md#rule-7-how-a-run-stops)
 - [Rule 7: monitoring tells the owner once](../design.md#rule-7-monitoring-tells-the-owner-once)
+- [Rule 7: a person may lift a run's false halt](../design.md#rule-7-a-person-may-lift-a-runs-false-halt)
 - [Rule 9, fourth item: what is checked right before a broker call](../design.md#rule-9-fourth-item-what-is-checked-right-before-a-broker-call)
 - [Rule 9, fifth item: who takes over a dead send stage](../design.md#rule-9-fifth-item-who-takes-over-a-dead-send-stage)
 - [Rule 9: what may go out while a limit is past](../design.md#rule-9-what-may-go-out-while-a-limit-is-past)

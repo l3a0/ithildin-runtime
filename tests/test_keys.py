@@ -103,6 +103,7 @@ ROWS = [
         "runs/paper/2026-11-02/20261102T204000Z/execution/close/claim.json",
     ),
     (core.journal_entry_key("paper1", 42), "journal/paper1/000000000042.json"),
+    (core.journal_prefix("paper1"), "journal/paper1/"),
     (core.checkpoint_key("paper1", 42), "journal/paper1/checkpoints/000000000042.json"),
     (
         core.journal_page_claim_key("paper", "paper1", "entry-42"),

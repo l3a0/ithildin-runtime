@@ -77,6 +77,7 @@ from ithildinruntime.core import (
     OrderState,
     ReleaseTest,
     RunHalt,
+    RunUnhalt,
     SampleState,
     StopState,
     StoredBlob,
@@ -121,6 +122,7 @@ from ithildinruntime.core import (
     strategies_said,
     strategy_halts_prefix,
     unconfirmed,
+    unhalts_prefix,
     wait_halt_key,
 )
 from ithildinruntime.journal import (
@@ -345,6 +347,7 @@ def halt_explain(
             for run, keys in sorted(runs.items()):
                 _run_halt(read, account, run, keys, now)
                 _run_caps(read, account, run, keys, now)
+                _run_unhalts(read, account, run, keys, now)
         read.say(
             "a decision's own halt is not listed, because it ends with its decision. "
             f"`ithildin status --account {account.name}` names each stage's latest result in each "
@@ -1197,6 +1200,35 @@ def _run_caps(read: _Reader, account: Account, run: str, keys: list[str], now: d
         )
 
 
+def _run_unhalts(read: _Reader, account: Account, run: str, keys: list[str], now: datetime) -> None:
+    """Say who lifted a halt of the run and why, and where the newest lifting did not end."""
+    prefix = unhalts_prefix(account.deployment, run)
+    begun = sorted(k for k in keys if k.startswith(prefix) and not k.endswith(".done.json"))
+    for key in begun:
+        what = f"run {run}'s record of a lifted halt"
+        data = read.get(key, what)
+        if not isinstance(data, bytes):
+            continue
+        try:
+            record = decode(data, RunUnhalt)
+        except CodecError as error:
+            read.failed(what, error)
+            continue
+        ended = f"{key.removesuffix('.json')}.done.json" in keys
+        stopped = run_stop_key(account.deployment, run) in keys
+        unended = (
+            ""
+            if ended or stopped or key != begun[-1]
+            else ". No record says the lifting ended. Run `ithildin run unhalt` again, unless its "
+            "last line said it needs no rerun"
+        )
+        others = "".join(f", and later: {other}" for other in record.others)
+        read.say(
+            f"run {run} halt lifted: by {_who(record.by)}, begun {_when(record.began_at, now)}, "
+            f"because {record.reason!r}. The halt said: {record.halt.reason}{others}{unended}"
+        )
+
+
 def _run(
     read: _Reader, account: Account, run: str, keys: list[str], now: datetime
 ) -> dict[str, dict[str, str]]:
@@ -1212,6 +1244,7 @@ def _run(
     planned = _run_strategies(read, account, run, keys)
     on = "" if planned is None else f". Its plan names {planned}"
     read.say(f"run {run}: {ended}. Its supervisor's starts used {used}{on}")
+    _run_unhalts(read, account, run, keys, now)
     results = _results_by_stage(keys)
     if not results:
         read.say(f"run {run}: no stage has stored a result yet")

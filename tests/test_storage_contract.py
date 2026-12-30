@@ -893,6 +893,180 @@ def test_a_retry_refuses_a_deadline_or_pauses_that_cannot_work() -> None:
     assert Retry(deadline=timedelta(seconds=1), pause=2.0, longest_pause=2.0).pause == 2.0
 
 
+class _Dropping(Flaky):
+    """A store that drops the first `drops` reads, as S3 closing a connection does."""
+
+    def __init__(self, store, drops: int, error: type[core.StoreError] = StoreUnavailable) -> None:
+        super().__init__(store)
+        self.drops = drops
+        self.error = error
+        self.calls = 0
+
+    def _check(self, key: str) -> None:
+        self.calls += 1
+        if self.calls <= self.drops:
+            raise self.error(key, "no answer: ConnectionClosedError")
+
+
+_READS = {
+    "get": lambda store, key: store.get(key),
+    "head": lambda store, key: store.head(key),
+    "list": lambda store, key: list(store.list(key, None)),
+}
+
+
+@pytest.mark.parametrize("error", [StoreUnavailable, ChecksumMismatch])
+@pytest.mark.parametrize("read", list(_READS))
+def test_a_patient_read_the_store_drops_is_tried_again(
+    spec: StoreSpec, read: str, error: type[core.StoreError]
+) -> None:
+    """#984: one closed connection is no answer about what the store holds."""
+    under = spec.open()
+    under.create("journal/a/1.json", b"one", sha256_of(b"one"))
+    want = _READS[read](under, "journal/a/1.json")
+    dropping = _Dropping(under, 2, error)
+    storage, timer, alarms = _storage(dropping)
+    assert _READS[read](storage.patient(), "journal/a/1.json") == want
+    assert dropping.calls == 3 and len(timer.pauses) == 2 and alarms.reasons == []
+
+
+@pytest.mark.parametrize("error", [StoreUnavailable, ChecksumMismatch])
+@pytest.mark.parametrize("read", list(_READS))
+def test_a_patient_read_past_the_deadline_raises_the_stores_own_refusal(
+    spec: StoreSpec, read: str, error: type[core.StoreError]
+) -> None:
+    storage, timer, alarms = _storage(_Dropping(spec.open(), 10**6, error))
+    counted: list[str | None] = []
+    storage.count_by(counted.append)
+    with pytest.raises(error) as raised:
+        _READS[read](storage.patient(), "journal/a/1.json")
+    assert (raised.value.key, raised.value.answer) == (
+        "journal/a/1.json",
+        "no answer: ConnectionClosedError",
+    )
+    deadline = RETRY.deadline.total_seconds()
+    assert deadline <= timer.elapsed <= deadline + RETRY.longest_pause
+    # Its caller alarms, and no breaker counts it.
+    assert alarms.reasons == [] and counted == []
+
+
+def test_a_patient_store_tries_an_answer_and_a_write_once(spec: StoreSpec) -> None:
+    dropping = _Dropping(spec.open(), 0)
+    storage, timer, _ = _storage(dropping)
+    patient = storage.patient()
+    with pytest.raises(BlobMissing):
+        patient.get("journal/a/1.json")
+    assert dropping.calls == 1
+    dropping.calls, dropping.drops = 0, 1
+    with pytest.raises(StoreUnavailable):
+        patient.create("journal/a/1.json", b"one", sha256_of(b"one"))
+    dropping.calls = 0
+    with pytest.raises(StoreUnavailable):
+        patient.replace_if_match("journal/a/1.json", b"one", sha256_of(b"one"), "tag")
+    assert dropping.calls == 1 and timer.pauses == []
+    with pytest.raises(NotImplementedError):
+        patient.delete_if_match("journal/a/1.json", "tag")
+    assert dropping.calls == 1
+
+
+class _EachOnce:
+    """Drops each key's first read, `hang` seconds after it was asked, and answers its second."""
+
+    def __init__(self, hang: float = 0) -> None:
+        self.calls = 0
+        self.hang = hang
+        self.timer: FakeTimer | None = None
+        self._seen: set[str] = set()
+
+    def get(self, key: str) -> bytes:
+        self.calls += 1
+        if self.timer is not None:
+            self.timer.elapsed += self.hang
+        if key not in self._seen:
+            self._seen.add(key)
+            raise StoreUnavailable(key, "dropped")
+        return b"x"
+
+
+def test_reads_each_answered_on_the_second_try_still_end_the_look() -> None:
+    """Every read is answered in time, and the look ends at its deadline all the same."""
+    storage, timer, _ = _storage(_EachOnce())
+    patient = storage.patient()
+    for n in range(30):  # One second of pause each, and the deadline is 30 seconds.
+        patient.get(f"journal/a/{n}.json")
+    with pytest.raises(StoreUnavailable):
+        patient.get("journal/a/30.json")
+    assert timer.elapsed == RETRY.deadline.total_seconds() == 30
+
+
+def test_a_read_that_hangs_past_the_deadline_gets_no_second_try() -> None:
+    """The deadline counts from when the read was asked, not from when it was refused."""
+    store = _EachOnce(hang=60)
+    storage, timer, _ = _storage(store)
+    store.timer = timer
+    with pytest.raises(StoreUnavailable):
+        storage.patient().get("journal/a/1.json")
+    assert store.calls == 1 and timer.elapsed == 60
+
+
+def test_a_list_shares_the_looks_deadline_with_the_reads(spec: StoreSpec) -> None:
+    dropping = _Dropping(spec.open(), 10**6)
+    storage, _, _ = _storage(dropping)
+    patient = storage.patient()
+    with pytest.raises(StoreUnavailable):
+        patient.get("journal/a/1.json")
+    dropping.calls = 0
+    with pytest.raises(StoreUnavailable):
+        patient.list("journal/a/", None)
+    assert dropping.calls == 1
+
+
+def test_a_patient_look_has_one_deadline_for_all_its_reads(spec: StoreSpec) -> None:
+    """A store that answers nothing ends the look, and a new look starts its own deadline."""
+    dropping = _Dropping(spec.open(), 10**6)
+    storage, timer, _ = _storage(dropping)
+    lines: list[str] = []
+    patient = storage.patient(tell=lines.append)
+    with pytest.raises(StoreUnavailable):
+        patient.get("journal/a/1.json")
+    spent, dropping.calls = timer.elapsed, 0
+    with pytest.raises(StoreUnavailable):
+        patient.get("journal/a/2.json")
+    assert dropping.calls == 1 and timer.elapsed == spent
+    # A fault is told once, as it starts, with its first refused read.
+    (line,) = lines
+    assert "journal/a/1.json" in line and "ConnectionClosedError" in line
+    patient.renew()
+    dropping.calls = 0
+    with pytest.raises(StoreUnavailable):
+        patient.get("journal/a/2.json")
+    assert dropping.calls > 1 and timer.elapsed >= spent + RETRY.deadline.total_seconds()
+    # The look before it was refused too, so it is the same fault, until a look is refused none.
+    assert len(lines) == 1
+    patient.renew()
+    patient.renew()
+    with pytest.raises(StoreUnavailable):
+        patient.get("journal/a/2.json")
+    assert len(lines) == 2 and "journal/a/2.json" in lines[1]
+
+
+def test_a_patient_store_of_one_folder_sends_a_get_outside_it_once(spec: StoreSpec) -> None:
+    dropping = _Dropping(spec.open(), 10**6)
+    storage, timer, _ = _storage(dropping)
+    patient = storage.patient("journal/a/")
+    for key in ("accounts/a/caps.json", "journal/a/checkpoints/1.json", "journal/ab/1.json"):
+        dropping.calls = 0
+        with pytest.raises(StoreUnavailable):
+            patient.get(key)
+        assert dropping.calls == 1 and timer.pauses == []
+    for read, key in (("get", "journal/a/1.json"), ("list", "journal/a/checkpoints/")):
+        patient.renew()
+        dropping.calls = 0
+        with pytest.raises(StoreUnavailable):
+            _READS[read](patient, key)
+        assert dropping.calls > 1
+
+
 def test_a_write_halts_once_its_pauses_reach_the_deadline_exactly(spec: StoreSpec) -> None:
     """The deadline itself counts as reached, so pauses of 1 and 2 seconds end a 3-second retry."""
     flaky = Flaky(spec.open())
