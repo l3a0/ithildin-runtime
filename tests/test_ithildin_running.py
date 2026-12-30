@@ -7,8 +7,10 @@ id, `s00` for the drill and `s01` for `chan_bollinger`, so nothing here is a pri
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -21,6 +23,7 @@ from ithildinruntime.core import (
     Mode,
     Plan,
     PlanDecision,
+    StoreUnavailable,
     bundle_key,
     bundle_pin_key,
     encode,
@@ -49,7 +52,7 @@ from tests.support.journals import (
     route,
     unmatched_fill,
 )
-from tests.test_ithildin import DIGEST, NAME, NOW, WRITER, Hub, put
+from tests.test_ithildin import COMMIT, DIGEST, NAME, NOW, WRITER, Hub, put
 from tests.test_ithildin_reads import SHADOW, Failing, run_on
 from tests.test_ithildin_reads import run as reading
 from tests.test_ithildin_switches import persons, ready, run
@@ -348,6 +351,17 @@ def test_a_mistyped_switch_a_later_one_replaced_says_nothing_of_a_strategy_off(
     assert "stays off" not in out
 
 
+def test_a_mistyped_switch_that_cannot_be_read_back_asks_for_no_rerun(drill: bytes) -> None:
+    class Dark(Memory):
+        def head(self, key):
+            if key == off_switch_key(NAME, "s0O"):
+                raise StoreUnavailable(key, "503 SlowDown")
+            return super().head(key)
+
+    code, _, err = switch(Dark(world(drill).blobs), "off", "s0O")
+    assert code == ithildin.NOTHING and "read back" in err and "A rerun" not in err
+
+
 class Quiet(Hub):
     def merge_commit(self, pull_request: int) -> str | None:
         raise Unreachable("GitHub did not answer")
@@ -413,7 +427,7 @@ def test_a_checkout_behind_the_release_never_says_a_switch_stops_nothing(moved: 
     store = world()
     code, _, err = switch(store, "off", "newer", hub=moved)
     assert code == ithildin.UNSURE and PULL in err
-    assert "this checkout does not list the image's strategies as the release" in err
+    assert "this checkout's core/accounts.py differs from the release's" in err
     assert "stops nothing" not in err and "strategy on" not in err
     before = dict(store.blobs)
     code, _, err = switch(store, "on", "newer", hub=moved)
@@ -423,7 +437,37 @@ def test_a_checkout_behind_the_release_never_says_a_switch_stops_nothing(moved: 
     assert "This checkout does not list it among the image's strategies" in lines
     assert "stops nothing" not in lines
     (row,) = [s for s in account_health(store, SHADOW, NOW)["strategies"] if s["state"] == "off"]
-    assert row["strategy"] == "newer" and not row["idle"]
+    assert row["strategy"] == "newer" and not row["idle"] and not row["named"]
+    got = account_health(store, SHADOW, NOW)
+    assert got["verdict"]["words"] != "A strategy is switched off"
+    (need,) = [n["what"] for n in got["needs"] if "newer" in n["what"]]
+    assert need.startswith("An off switch stands under newer. This checkout does not list it")
+
+
+def test_a_stop_by_this_checkouts_list_alone_says_so() -> None:
+    store = world()
+    code, out, _ = switch(store, "off", IMAGE)
+    assert code == ithildin.DONE
+    assert "since this checkout's list of the image's strategies names it, and the release" in out
+    # The running plan names what the release itself runs, so it speaks for the list.
+    plan(store, IMAGE)
+    code, out, _ = switch(store, "off", IMAGE)
+    assert code == ithildin.DONE and f"since the run of {TODAY} names it" in out
+    assert "may list others" not in out
+
+
+def test_a_stop_that_waits_on_github_has_said_what_it_knows(moved: Moved) -> None:
+    out, said = io.StringIO(), []
+
+    class Slow(Moved):
+        def tree(self, ref, into):
+            said.append(out.getvalue())
+            return super().tree(ref, into)
+
+    tools = Tools(world(), lambda: BY, Slow(moved.files), lambda: NOW, writer=WRITER)
+    argv = ["strategy", "off", "--account", NAME, "--strategy", "newer", "--reason", "why"]
+    assert ithildin.main(argv, tools=lambda _: tools, out=out, err=io.StringIO()) == ithildin.UNSURE
+    assert "no place read so far names newer" in said[0] and PULL in said[0]
 
 
 def test_a_fill_is_refused_where_the_release_may_list_a_strategy_the_checkout_does_not(
@@ -443,6 +487,46 @@ def test_a_fill_is_refused_where_only_a_newer_checkout_lists_the_strategy(moved:
     before = dict(store.blobs)
     code, _, err = confirmed(store, SHADOW.strategies[0], seq, hub=moved)
     assert code == ithildin.REFUSED and "Check out that commit" in err and store.blobs == before
+
+
+def test_a_fill_is_refused_where_the_release_gives_the_strategy_other_settings(
+    tmp_path,
+) -> None:
+    ours = Path(running.accounts.__file__).parents[1]
+    theirs = tmp_path / "src/ithildinruntime"
+    for file in ("core/accounts.py", f"strategies/{IMAGE}.toml"):
+        (theirs / file).parent.mkdir(parents=True)
+        (theirs / file).write_bytes((ours / file).read_bytes())
+    settings = theirs / f"strategies/{IMAGE}.toml"
+    settings.write_text(settings.read_text() + "# another release's\n")
+    store = world()
+    seq = an_unmatched_fill(store)
+    before = dict(store.blobs)
+    code, _, err = confirmed(store, IMAGE, seq, hub=Moved(tmp_path))
+    assert code == ithildin.REFUSED and store.blobs == before
+    assert f"this checkout's strategies/{IMAGE}.toml differs from the release's" in err
+
+
+def test_the_list_compared_is_the_pinned_releases() -> None:
+    """A checkout level with `main` and ahead of the release has to differ from what is read."""
+    hub = Hub()
+    assert switch(world(), "off", "newer", hub=hub)[0] == ithildin.NOTHING
+    assert [asked for asked in hub.asked if asked.startswith("tree")] == [f"tree {COMMIT[:4]}"]
+
+
+def test_an_account_on_a_bundle_compares_no_list(moved: Moved, drill: bytes) -> None:
+    store = world(drill)
+    assert switch(store, "off", "s0O", hub=moved)[0] == ithildin.NOTHING
+    assert switch(store, "on", "s0O", hub=moved)[0] == ithildin.DONE
+    code, _, err = confirmed(store, DRILL, an_unmatched_fill(store), hub=moved)
+    assert (code, err) == (ithildin.DONE, "")
+
+
+def test_an_archive_without_the_list_leaves_the_name_unconfirmed(tmp_path) -> None:
+    store = world()
+    code, _, err = switch(store, "off", "newer", hub=Moved(tmp_path))
+    assert code == ithildin.UNSURE and "could not be compared" in err
+    assert stops(store) == ["newer"]
 
 
 def test_a_release_no_one_can_read_leaves_the_name_unconfirmed() -> None:
@@ -470,6 +554,8 @@ def test_a_switch_off_for_the_next_session_alone_says_so(drill: bytes, other: by
     assert code == ithildin.DONE
     assert f"The run of {TODAY}, still under way, does not run it" in out
     assert "still under way" not in switch(store, "off", DRILL)[1]
+    plan(store, bundle=drill)
+    assert "still under way" not in switch(store, "off", OTHER)[1], "a holiday's plan"
     held = unreadable(store, plan_key("shadow", TODAY))
     code, out, _ = switch(held, "off", OTHER)
     assert code == ithildin.DONE and f"Whether the run of {TODAY} runs it is not known" in out
@@ -497,7 +583,7 @@ def test_a_switch_on_removes_a_switch_under_a_name_nothing_runs(drill: bytes) ->
     store = world(drill)
     assert switch(store, "off", "s0O")[0] == ithildin.NOTHING
     code, out, _ = switch(store, "on", "s0O")
-    assert code == ithildin.DONE and "removes its off switch and starts nothing" in out
+    assert code == ithildin.DONE and "only remove its off switch, and starts nothing" in out
     assert off_switch_key(NAME, "s0O") not in store.blobs
     assert isinstance(persons(store)[-1], StrategyOnEntry)
     code, _, err = switch(store, "on", "s0O")
@@ -526,7 +612,7 @@ def test_a_pin_that_moves_to_a_strategy_as_its_switch_is_removed_keeps_the_switc
             return super().merge_commit(pull_request)
 
     code, _, err = switch(store, "on", DRILL, hub=Mover())
-    assert code == ithildin.REFUSED and f"has come to run {DRILL} since" in err
+    assert code == ithildin.REFUSED and "has changed since this run began" in err
     assert off_switch_key(NAME, DRILL) in store.blobs
     assert not [one for one in persons(store) if isinstance(one, StrategyOnEntry)]
 
@@ -548,7 +634,7 @@ def test_a_pin_that_moves_before_a_delete_is_finished_keeps_the_switch(
             return super().merge_commit(pull_request)
 
     code, _, err = switch(store, "on", DRILL, hub=Mover())
-    assert code == ithildin.REFUSED and f"has come to run {DRILL} since" in err
+    assert code == ithildin.REFUSED and "has changed since this run began" in err
     assert key in store.blobs
 
 
@@ -581,7 +667,7 @@ def test_a_fill_is_refused_before_any_write_where_the_bundle_cannot_be_read(dril
     before = dict(store.blobs)
     code, _, err = confirmed(store, DRILL, seq)
     assert code == ithildin.REFUSED and "what the next session runs is not known" in err
-    assert store.blobs == before
+    assert "This run wrote nothing" in err and store.blobs == before
 
 
 @pytest.mark.parametrize("fault", ["torn", "unread"])
@@ -666,7 +752,9 @@ def test_status_and_the_page_list_a_bundles_strategies_and_ask_github_nothing(
     assert f"{NAME} strategy {DRILL}: on, since no off switch is stored" in out
     assert not [line for line in out if line.startswith(f"{NAME} strategy {IMAGE}")]
     got = account_health(store, SHADOW, NOW)
-    assert got["strategies"] == [{"strategy": DRILL, "state": "on", "runs": None, "idle": False}]
+    assert got["strategies"] == [
+        {"strategy": DRILL, "state": "on", "runs": None, "named": True, "idle": False}
+    ]
 
 
 def test_where_the_sessions_differ_both_are_shown_and_each_is_named(
@@ -694,7 +782,8 @@ def test_status_and_the_page_list_a_switch_no_strategy_has(drill: bytes) -> None
     (row,) = [s for s in got["strategies"] if s["strategy"] == "s0O"]
     assert row["idle"] and row["state"] == "off"
     assert got["verdict"]["words"] != "A strategy is switched off"
-    assert any("stands under s0O" in n["what"] for n in got["needs"])
+    (need,) = [n["what"] for n in got["needs"] if "stands under s0O" in n["what"]]
+    assert "`ithildin status` gives the command that removes it" in need
     assert f"`ithildin strategy on --account {NAME} --strategy s0O --reason <why>`" in line
 
 
@@ -718,7 +807,20 @@ def test_a_plan_that_names_no_strategys_name_hides_nothing_else(drill: bytes) ->
     assert f"what the run of {TODAY} runs is not known" in lines
     assert f"the plan of {TODAY} names a strategy no key can hold" in lines
     assert f"strategy {DRILL}: on" in lines
-    assert [s["strategy"] for s in account_health(store, SHADOW, NOW)["strategies"]] == [DRILL]
+    got = account_health(store, SHADOW, NOW)
+    assert [s["strategy"] for s in got["strategies"]] == [DRILL]
+    assert any(f"what the run of {TODAY} runs is not known" in one for one in got["unread"])
+
+
+@pytest.mark.parametrize("body", [None, b"{"])
+def test_a_pin_that_names_no_choice_is_said_once_on_the_page(body: bytes | None) -> None:
+    store = world()
+    store.blobs.pop(bundle_pin_key())
+    if body is not None:
+        put(store, bundle_pin_key(), body)
+    got = account_health(store, SHADOW, NOW)
+    said = [n["what"] for n in got["needs"] if "pin" in n["what"] or "next session" in n["what"]]
+    assert len(said) == 1 and said[0].startswith("The strategies' pin names no choice")
 
 
 def test_a_holidays_plan_says_nothing_of_which_session_runs_a_strategy(drill: bytes) -> None:

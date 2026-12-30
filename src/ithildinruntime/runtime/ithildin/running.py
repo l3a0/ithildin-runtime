@@ -7,7 +7,7 @@ docs/design.md's `#### Where a strategy comes from` holds the reasoning.
    whose own table lists them. The image's come from this checkout's `core.ACCOUNTS`, and the
    release the environment runs may list others. `same_table` compares the two, which a command
    that starts something asks before it says nothing runs a name, and before a fill, which cannot
-   be undone, goes into a book by the checkout's list.
+   be undone, goes into a book by the checkout's list and settings.
 2. **The stored plan says what the session under way runs.** A pin moved since changes nothing
    until the next session. A plan of a day with no decision, such as a market holiday's, names no
    strategy, so it answers nothing.
@@ -54,6 +54,7 @@ from .clears import Tools, _store_said
 from .release_check import Refused, Unreachable, commit_of, is_run, pinned
 
 __all__ = [
+    "NEXT",
     "Answer",
     "Runs",
     "held_by",
@@ -66,8 +67,12 @@ __all__ = [
     "under_way_on",
 ]
 
-# The file that lists the image's strategies, from the repository's root.
-_TABLE = Path("src/ithildinruntime/core/accounts.py")
+# This package in the repository, and the file of it that lists the image's strategies.
+_PACKAGE = Path("src/ithildinruntime")
+_TABLE = "core/accounts.py"
+
+# What a line calls the next session, whose answer is the strategies' pin.
+NEXT = "the next session"
 
 # How far back a run still under way can have started, as `release_check.open_starts` reads it.
 _SINCE = timedelta(days=1)
@@ -105,11 +110,12 @@ class Answer:
 
 @dataclass(frozen=True)
 class Runs:
-    """The answers that name one strategy, and every name the answers read give.
+    """What each place answered, the ones that name one strategy, and every name they give.
 
     `next` says whether the next session runs the strategy.
     """
 
+    answers: tuple[Answer, ...]
     by: tuple[Answer, ...]
     names: tuple[str, ...]
     next: bool
@@ -117,7 +123,7 @@ class Runs:
 
 def next_session(find: Find, account: Account) -> Answer:
     """What the strategies' pin says `account` runs from its next session."""
-    where, key = "the next session", bundle_pin_key()
+    where, key = NEXT, bundle_pin_key()
     try:
         data = find(key, "strategies' pin")
     except StoreError as error:
@@ -220,26 +226,32 @@ def running_now(tools: Tools, account: Account) -> list[Answer]:
     return [next_session(_find(tools), account), *([] if now is None else [now])]
 
 
-def same_table(tools: Tools) -> None:
+def same_table(tools: Tools, strategy: str | None = None) -> None:
     """Return where the release the pin names lists the image's strategies as this checkout does.
 
-    It compares the whole file, so a table that differs in a comment refuses too. It asks GitHub
-    for the release's files, so a stop asks it only once the stop is written.
+    With a `strategy`, its settings have to match too. It compares whole files, so one that
+    differs in a comment refuses. It asks GitHub for the release's files, so a stop asks it only
+    once the stop is written.
     """
+    files = [_TABLE, *([] if strategy is None else [f"strategies/{strategy}.toml"])]
     commit = commit_of(tools.store, pinned(tools.store), "the pin")
     try:
         with TemporaryDirectory() as folder:
-            theirs = (tools.github.tree(commit, Path(folder)) / _TABLE).read_bytes()
-        ours = Path(accounts.__file__).read_bytes()
+            theirs = tools.github.tree(commit, Path(folder)) / _PACKAGE
+            ours = Path(accounts.__file__).parents[1]
+            other = next(
+                (f for f in files if (theirs / f).read_bytes() != (ours / f).read_bytes()), None
+            )
     except OSError as error:
         raise Unreachable(
-            f"the list of the image's strategies at commit {commit[:12]} could not be compared "
-            f"with this checkout's ({type(error).__name__})"
+            f"{' and '.join(files)} at commit {commit[:12]} could not be compared with this "
+            f"checkout's ({type(error).__name__})"
         ) from None
-    if theirs != ours:
+    if other is not None:
         raise Refused(
-            f"this checkout does not list the image's strategies as the release at commit "
-            f"{commit[:12]} does. Check out that commit and run the command again"
+            f"this checkout's {other} differs from the release's at commit "
+            f"{commit[:12]}, so what the release runs may differ too. Check out that commit and "
+            "run the command again"
         )
 
 
@@ -249,8 +261,8 @@ def in_force_on(tools: Tools, account: Account, strategy: str, *, every: bool = 
     It refuses where an answer it needs could not be read, the bundle's included. The next
     session's is needed always, since that session is what the command starts. The one under
     way's is needed where the next one does not run the strategy, or where `every` is asked for.
-    A strategy that nothing names is not on the list only once `same_table` says so, and `every`
-    asks that of one the list names too.
+    A strategy that nothing names is not on the list only once `same_table` says so. `every`
+    asks that of one the image's strategies hold too, with its settings.
     """
     coming, *rest = running_now(tools, account)
     if coming.error is not None:
@@ -259,13 +271,16 @@ def in_force_on(tools: Tools, account: Account, strategy: str, *, every: bool = 
         if one.error is not None and (every or strategy not in coming.names):
             raise unanswered(one)
     answers = (coming, *rest)
-    if coming.table and (every or not any(strategy in one.names for one in answers)):
+    by = tuple(one for one in answers if strategy in one.names)
+    image = every and any(one.bundle is None for one in by)
+    if image or (coming.table and not by):
         try:
-            same_table(tools)
+            same_table(tools, strategy if image else None)
         except (Refused, Unreachable) as error:
             raise type(error)(f"what {coming.where} runs is not known: {error}") from None
     return Runs(
-        tuple(one for one in answers if strategy in one.names),
+        answers,
+        by,
         tuple(sorted({name for one in answers for name in one.names})),
         strategy in coming.names,
     )

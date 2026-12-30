@@ -496,6 +496,7 @@ class _Known:
 
     name: str
     runs: str
+    named: bool
     idle: bool
 
 
@@ -538,7 +539,12 @@ def _known_strategies(
     sure = not unread and held.error is None and not coming.table
     return _Strategies(
         tuple(
-            _Known(name, _runs_where(name, coming, now_runs, held), sure and name not in used)
+            _Known(
+                name,
+                _runs_where(name, coming, now_runs, held),
+                name in used,
+                sure and name not in used,
+            )
             for name in sorted(used | stored)
         ),
         unread,

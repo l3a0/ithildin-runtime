@@ -75,8 +75,8 @@ carries. These explain one.
    The send stage journals its plan before either halt and asks the gate
    after, so the halt can leave an order unjudged and changes nothing else.
 2. A `hold` no clear names, a kill switch pull `journal.standing_pulls` holds
-   standing, a loss stop fired and not cleared, or a strategy switched off from
-   the decision on, explains a difference where shadow stopped. The loss stop
+   standing, a loss stop fired and not cleared, or a strategy the run runs
+   switched off from the decision on, explains a difference where shadow stopped. The loss stop
    explains none in the orders or verdicts of a `close`, which goes out past it.
    So a close pages where it was held because the stop could not be read,
    because the store refused a firing's writes, or because a halt of its
