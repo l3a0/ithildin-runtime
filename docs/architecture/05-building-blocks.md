@@ -12,7 +12,7 @@ This page is section 5 of [the architecture](00-README.md), in the order of the 
 - [Types and interfaces](#types-and-interfaces)
   - [The data the workers pass](#the-data-the-workers-pass)
   - [The interfaces](#the-interfaces)
-  - [Ten choices for a reviewer to check](#ten-choices-for-a-reviewer-to-check)
+  - [Eleven choices for a reviewer to check](#eleven-choices-for-a-reviewer-to-check)
 - [Package layout and the import rule](#package-layout-and-the-import-rule)
   - [Which module may import which](#which-module-may-import-which)
   - [How tests hold the rule](#how-tests-hold-the-rule)
@@ -142,7 +142,7 @@ Every
 worker reads the plan, which the diagram draws only into the two that start
 the day, and monitoring reads every component's results but the read after the close, the daily report and the comparison with a replay of the same day, which the diagram
 leaves out to stay legible. Each dotted arrow from an adapter is a port,
-labelled with its name, and each mode is one choice of adapter for each port. The diagram leaves out two kinds of port read to stay legible: each worker's heartbeat, and the `Clock` read that stamps a record's own time, such as a journal entry's `built_at`, which every writer makes.
+labelled with its name, and each mode is one choice of adapter for each port. It draws no arrow from recover to alpha, which only a strategy that [reads its holdings](#a-model-may-read-its-own-strategys-holdings) needs. The diagram leaves out two kinds of port read to stay legible: each worker's heartbeat, and the `Clock` read that stamps a record's own time, such as a journal entry's `built_at`, which every writer makes.
 Execution appears twice, for two of its three stages, each in one
 process, and each stage writes its own decision result. Execution recovers first and then, once the target portfolio
 exists, sends. Execution's recover stage reconciles the book with the broker, and monitoring pages what the decision's stages stored and pings last. Execution has a third stage the diagram leaves out, the read after the close, `execution/close`. It reads the send stage's result, reads the broker only at a session's last decision once the close has passed, and the supervisor waits for its result before it stores the run's stop. Monitoring has a stage the diagram leaves out too, the daily report, `monitoring/report`, the one stage that reads the close's files. At a session's last decision it writes the session's report from them, a halted read included. It also reads every journal entry from its own key, compares each of the journal's checkpoints with them, and pages a checkpoint that is wrong and an entry the journal lost or changed, as [How the daily report checks each checkpoint](08-crosscutting-concepts.md#how-the-daily-report-checks-each-checkpoint) says. A third stage of monitoring's, `monitoring/replay`, reads the send stage's result and its inputs' at a session's last decision, and records the session's comparison with a replay of the same day. The stage counts a decision whose send stage met a halted input as a match with no orders on either side. It runs every other decision's stages again on what the run recorded, as [How a decision is replayed](06-runtime.md#how-a-decision-is-replayed) says, so a difference it finds is most often one in code.
@@ -152,7 +152,9 @@ Two groups of workers run at the same time.
 1. Execution's recovery for a decision waits for data's snapshot and for its
    own send result and read after the close for the decision before, so it reads the broker at the
    decision's own time, and reconciles the book with the broker itself, halting on a difference. A monitoring stage that repeats the check is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s and not built yet.
-2. Alpha and cost need only the snapshot, and risk also needs the reconciled
+2. Alpha and cost need only the snapshot, apart from the alpha stage of a
+   strategy that [reads its holdings](#a-model-may-read-its-own-strategys-holdings), which also waits for
+   recover once [#993](https://github.com/l3a0/ithildin-runtime/issues/993) builds it. Risk also needs the reconciled
    book, the hard caps as recover read them and the session's valuation, so the
    three models overlap. Portfolio construction reads those three files and the
    snapshot too.
@@ -1431,20 +1433,21 @@ classDiagram
     Monitoring ..> core
 ```
 
-### Ten choices for a reviewer to check
+### Eleven choices for a reviewer to check
 
-The two diagrams above make ten choices for a reviewer to check. Several are proposals for the issue that owns the piece, and each says so where it is one.
+The two diagrams above, and the one in the second item, make eleven choices for a reviewer to check. Several are proposals for the issue that owns the piece, and each says so where it is one.
 
 1. [A forecast is about a basket, not an instrument](#a-forecast-is-about-a-basket-not-an-instrument).
-2. [A bar carries where it came from](#a-bar-carries-where-it-came-from).
-3. [`Snapshot.require_fresh()` is how a module refuses a gap](#snapshotrequire_fresh-is-how-a-module-refuses-a-gap).
-4. [Only `OrderPath` holds a `Broker`](#only-orderpath-holds-a-broker).
-5. [The risk gate holds no state of its own](#the-risk-gate-holds-no-state-of-its-own).
-6. [The risk model writes each decision's limits](#the-risk-model-writes-each-decisions-limits).
-7. [The book comes from the journal](#the-book-comes-from-the-journal).
-8. [The cost model writes a schedule rather than answering calls](#the-cost-model-writes-a-schedule-rather-than-answering-calls).
-9. [How a target is sized](#how-a-target-is-sized).
-10. [Every type that crosses between workers has a file form](#every-type-that-crosses-between-workers-has-a-file-form).
+2. [A model may read its own strategy's holdings](#a-model-may-read-its-own-strategys-holdings).
+3. [A bar carries where it came from](#a-bar-carries-where-it-came-from).
+4. [`Snapshot.require_fresh()` is how a module refuses a gap](#snapshotrequire_fresh-is-how-a-module-refuses-a-gap).
+5. [Only `OrderPath` holds a `Broker`](#only-orderpath-holds-a-broker).
+6. [The risk gate holds no state of its own](#the-risk-gate-holds-no-state-of-its-own).
+7. [The risk model writes each decision's limits](#the-risk-model-writes-each-decisions-limits).
+8. [The book comes from the journal](#the-book-comes-from-the-journal).
+9. [The cost model writes a schedule rather than answering calls](#the-cost-model-writes-a-schedule-rather-than-answering-calls).
+10. [How a target is sized](#how-a-target-is-sized).
+11. [Every type that crosses between workers has a file form](#every-type-that-crosses-between-workers-has-a-file-form).
 
 #### A forecast is about a basket, not an instrument
 
@@ -1464,6 +1467,119 @@ The Bollinger strategy forecasts a spread, which is two legs in a fixed ratio fo
 The model returns a `ForecastSet`, its forecasts and the signals behind them, because both come from one calculation. A `Signal` is one value the model fitted, with the first and last session whose prices it read. The six this strategy writes are the hedge ratio, the spread, the spread's mean and standard deviation, the z-score and the unit. The types refuse a basket with no leg, a forecast out of its bounds, and a set with no forecast, no signal or two signals of one name.
 
 Each strategy's alpha stage stores the forecasts in `forecast.json` and the signals in `signals.json`. Any halt the handler meets becomes the stage's result, whose header names each result and file it had read and storage had accepted, so the halt says what it was judged from.
+
+#### A model may read its own strategy's holdings
+
+Prices alone do not settle what every rule holds. Two runs with the same prices can hold positions bought at different ones, and only the fills say which. So a strategy may ask for its own **holdings**: what it holds, what it paid, and its orders still working. [#993](https://github.com/l3a0/ithildin-runtime/issues/993) builds this, and until then every model reads the snapshot alone.
+
+A strategy whose position the prices settle does not ask. Its model works the position out again at every decision, as [How the model knows which unit it holds](01-introduction-and-goals.md#how-the-model-knows-which-unit-it-holds) says, and what it wants never depends on what filled.
+
+##### How holdings reach a model
+
+1. The strategy's file sets `reads_holdings = true` in its `[alpha]` section. The stage table then gives that strategy's alpha stage a second input, execution's recover stage, whose row comes before every model's.
+2. Recover brings the journal up to date and compares its book with the broker, as at every decision, and stores `book.json`.
+3. Recover takes each asking strategy's quantities and working orders from that stored book. One function in `core` adds the entry price and the opening time, from the strategy's fills up to the last journal entry the book was replayed through.
+4. Recover halts where the shares those fills add up to differ from the book's. Otherwise it stores one record, `holdings.json`, which maps each asking strategy to its holdings. Where no strategy asks, it stores no such file.
+5. The strategy's alpha stage reads its own part and hands it to the model beside the snapshot. The forecast's header names the file by its key and SHA-256.
+
+The figure below is a C4 code diagram, of what such a model is handed. A model that does not ask keeps `forecast(Snapshot)`.
+
+```mermaid
+classDiagram
+    class HoldingsModel {
+        <<Protocol>>
+        +forecast(Snapshot, Holdings) ForecastSet
+    }
+    class Holdings {
+        +str strategy
+        +dict legs
+        +list working
+    }
+    class HeldLeg {
+        +Decimal qty
+        +Decimal entry_price
+        +datetime opened_at
+    }
+    class WorkingOrder {
+        +InstrumentId instrument
+        +Decimal unfilled_qty
+    }
+    HoldingsModel ..> Holdings
+    HoldingsModel ..> ForecastSet
+    Holdings o-- HeldLeg
+    Holdings o-- WorkingOrder
+```
+
+**Table:** What each field in the figure says
+
+| Field | What it says |
+| --- | --- |
+| `strategy` | The strategy the holdings are of |
+| `legs` | A `HeldLeg` for each instrument the strategy holds. A flat strategy has none |
+| `qty` | The shares held, negative for a short |
+| `entry_price` | The average price of the shares held, as [How the entry price is worked out](#how-the-entry-price-is-worked-out) says |
+| `opened_at` | The broker's time of the fill that took the instrument from zero, or across it, so a rule can tell how long it has held |
+| `working` | A `WorkingOrder` for each order of the strategy that has not ended, so a model can tell a flat strategy from one whose first order is still working |
+| `instrument` | The instrument the working order trades |
+| `unfilled_qty` | What may still fill, negative for a sale |
+
+Holdings carry no cash, no other strategy's rows, and no order or broker id.
+
+A forecast still states the whole position the strategy wants, never the change. Execution subtracts what is held and what is working, so a model that wants a working order to stand forecasts the same position again. A direction of 0 asks for flat. Where an instrument already has an order working and the forecast needs another there, execution halts the decision until [#272](https://github.com/l3a0/ithildin-runtime/issues/272) can cancel and replace one.
+
+##### How the entry price is worked out
+
+1. It counts fills in the order they moved the journal's book, never by the broker's time. A trade a person confirms late counts at its confirmation.
+2. A fill that adds moves the average, and one that reduces leaves it. A fill that crosses zero starts again at its own price and time.
+3. It takes the price each fill records, before fees and dividends.
+4. The average is kept exact. The function rounds it once, half to even, to the places a price declares, in what it returns. So recover, a replay and research read one number.
+
+Holdings follow each instrument alone. [A result counts a position](../design.md#a-result-counts-its-positions-and-keeps-every-trials-returns-a-spread-earns-only-from-its-legs-a-fitted-value-is-tested-where-its-answer-is-known-and-a-model-is-never-scored-on-what-it-trained-on) from the time it leaves flat until every leg is flat again. So a fill that crosses zero starts a new entry price, and does not end the position a result counts.
+
+A split also has to restate the entry price, which [#191](https://github.com/l3a0/ithildin-runtime/issues/191) owns. Until then a split halts the decision, except the three kinds that [read as a move of the market](06-runtime.md#what-each-difference-leads-to). A model that reads its entry price sees one of those as a gain or a loss. A correction that moves shares with no fill has no price, and [#227](https://github.com/l3a0/ithildin-runtime/issues/227) decides what it gives.
+
+##### Why the model reads neither the journal nor the book
+
+**Table:** What each source gives a model
+
+| Question | `holdings.json` | `book.json` | The journal |
+| --- | --- | --- | --- |
+| Does it say what was paid? | Yes | No. It holds shares and cash, and no price | Yes |
+| Do the forecast, the limits and the size start from one book? | Yes | Yes | Not always. The journal can grow between two reads |
+| Can a replay repeat the forecast? | Yes. The replay runs recover on the journal as it stood at the decision, then the model | Yes | Only if each forecast also stores how far it read |
+| Who decides what a partial fill means? | One function, for every strategy | One fold, for every strategy | Each model's own code |
+| What can a model see? | Its own strategy's holdings | The whole account | The whole account, with order ids |
+
+A price added to `book.json` would change the stored book of every run, asking or not.
+
+Alpha's role gains no permission, because it already reads what a run stores. Alpha's queue does need one more event rule, for recover's result. Every environment on AWS that runs a deployment holds that rule, whether or not a strategy there asks, before a release or a [strategy bundle](../design.md#where-a-strategy-comes-from) relies on it.
+
+##### What halts a model that reads holdings
+
+1. A halt of recover is passed on, so the strategy makes no forecast at that decision.
+2. A `holdings.json` that is missing, cannot be read or leaves the strategy out halts the strategy's stage. None of these reads as flat, because a model told it holds nothing would forecast from a position it does not have.
+3. Where a strategy's file does not ask, its alpha stage halts as it builds a model whose `forecast` takes anything but the snapshot, an optional argument included. So no model can take missing holdings for flat ones.
+4. No forecast is made from holdings that an order in doubt may have changed. Recover halts today on one it cannot settle, and [#877](https://github.com/l3a0/ithildin-runtime/issues/877) owns what a later decision does beside one.
+
+A decision that never ran leaves no gap in the holdings, because the next recover works them out from the whole journal. It can still leave a gap in what the strategy did. A price that crossed a threshold only at the missed decision is not acted on.
+
+##### Reading holdings adds no limit
+
+The caps on size, the [daily loss stop](06-runtime.md#the-daily-loss-stop) and [the retiring check](06-runtime.md#the-retiring-check) apply as they do to every strategy, and a halt holds a strategy's exits too.
+
+The gate's [worst loss](#what-each-limit-compares) does not yet count a loss that a strategy's own rule fixes. [#33](https://github.com/l3a0/ithildin-runtime/issues/33) builds that count. Every strategy's worst loss has to be known before an order adds to its position, as [the rules for a sample](../design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) say, and reading holdings does not change that.
+
+##### What reading holdings costs
+
+Reading holdings costs seven things.
+
+1. The forecast starts only after recover ends, where today the two run side by side. The risk model already waits for recover, so a decision grows by at most the time the model takes. In a backtest, such a model can no longer run ahead of the decisions before it.
+2. A decision recover halts has no stored forecast for the strategy, where today the forecast is stored and only the order is lost.
+3. Any fill whose price, size or time differs can change later forecasts, even when every order fills whole. So paper and a backtest can part and stay apart, and a person comparing them starts at the first order that differs.
+4. The strategy's [decision path](../design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it), the code whose change closes its sample, also covers the function that adds the entry price and the arithmetic it uses.
+5. Research on the strategy keeps its own fills and hands them to that function, where a price-only model needs closes alone.
+6. A decision scored by replay, as after a switch-off, has to read the holdings the strategy would have had by its own trades, not what the account did meanwhile. [#919](https://github.com/l3a0/ithildin-runtime/issues/919) builds that scoring, and is to decide what it starts from.
+7. Recover stores one result for the whole deployment. So its halt on shares that differ from the book stops every strategy's decision, not only the one that asked.
 
 #### A bar carries where it came from
 
@@ -1970,7 +2086,7 @@ Each instrument has a range: what the account would hold if only its open sales 
 
 `max_net` and the worst loss assume the stress move, as [the hold leaves it](#how-the-caps-are-held-to-the-stress-moves-record). `loss_stop` assumes nothing about a price between two decisions, so a loss can pass it by whatever the price moves in that time. The other five assume no move and bound what is sent or held.
 
-The **worst loss** a verdict carries is the strategy's own: each leg's range, the order included, at its further end and its mark, summed over legs, times the stress move. A larger loss an exit rule fixes at a price level would count too, and the gate reads none, because no strategy has such an exit ([#33](https://github.com/l3a0/ithildin-runtime/issues/33)).
+The **worst loss** a verdict carries is the strategy's own: each leg's range, the order included, at its further end and its mark, summed over legs, times the stress move. A larger loss an exit rule fixes at a price level would count too, and the gate reads none, because no strategy that runs has such an exit ([#33](https://github.com/l3a0/ithildin-runtime/issues/33)).
 
 ##### Which orders go out past a limit
 

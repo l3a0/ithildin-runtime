@@ -45,6 +45,9 @@ format 1, except `SupervisorStart`, which is at `SUPERVISOR_START_FORMAT`.
 8. **`LoneLegRun`** is one run of execution's timed lone-leg check, at
    `lone_leg_key`. Monitoring reads the newest one's age, so a check that
    stopped pages.
+9. **`RunUnhalt`** is a person's lifting of a run's halt, at `unhalt_key`,
+   written before anything is removed, and **`RunUnhaltDone`** beside it says
+   the run is watched again. `ithildin run unhalt` writes both.
 
 `CANCEL_CUTOFF` is how many minutes before the close the exchange's closing
 auction stops taking cancels, as 06-runtime.md's `#### The cancel cutoff`
@@ -109,7 +112,7 @@ from datetime import UTC, date, datetime, timedelta
 from .codec import CodecError, decode
 from .keys import match_keys, match_prefix, run_part
 from .ports import BlobStore
-from .records import Mode, _Record
+from .records import BlobRef, Mode, _Record
 from .sessions import BeforeClose, SessionTable, load_sessions, to_utc
 
 __all__ = [
@@ -128,10 +131,13 @@ __all__ = [
     "MATCH_EVERY",
     "MATCH_LOOK_BACK",
     "MATCH_BOUND",
+    "HALTED_RESULT",
     "RUN_RECORD_FORMAT",
     "SUPERVISOR_START_FORMAT",
     "MatchRecord",
     "RunHalt",
+    "RunUnhalt",
+    "RunUnhaltDone",
     "RunStop",
     "StrategyHalt",
     "SupervisorStart",
@@ -144,6 +150,9 @@ __all__ = [
 ]
 
 RUN_RECORD_FORMAT = 1
+# What the reason of each result a run's halt left starts with, before the halt's own reason. The
+# supervisor writes it, and `ithildin run unhalt` knows a halt's own results by it.
+HALTED_RESULT = "the supervisor halted the run: "
 # The format of a supervisor start record that names its instance and its launch, from #744.
 SUPERVISOR_START_FORMAT = 2
 CANCEL_CUTOFF = 10
@@ -232,6 +241,46 @@ class RunHalt(_Record):
     run: str
     reason: str
     halted_at: datetime
+
+
+@dataclass(frozen=True)
+class RunUnhalt(_Record):
+    """A person's lifting of a run's halt, at `unhalt_key`, written before anything is removed.
+
+    - `halt` is the halt it lifts, whole, since its blob goes last.
+    - `others` is the reason of each later halt of the run it lifts too. No blob
+      but the halted results holds one, since a halt that stands is not replaced.
+    - `reason` is the person's own, for lifting it.
+    - `removed` names each blob it removes, with its SHA-256, and each result an
+      earlier lifting that did not end removed and that is still gone. The bucket
+      keeps each one's bytes as an old version, which no role may delete.
+    """
+
+    format: int
+    deployment: str
+    run: str
+    halt: RunHalt
+    others: tuple[str, ...]
+    reason: str
+    by: str
+    began_at: datetime
+    removed: tuple[BlobRef, ...]
+
+
+@dataclass(frozen=True)
+class RunUnhaltDone(_Record):
+    """That the lifting which began at `began_at` ended with the run watched again.
+
+    A `RunUnhalt` with none beside it stopped part way, and the next
+    `ithildin run unhalt` finishes it.
+    """
+
+    format: int
+    deployment: str
+    run: str
+    began_at: datetime
+    by: str
+    ended_at: datetime
 
 
 @dataclass(frozen=True)

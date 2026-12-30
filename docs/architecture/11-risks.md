@@ -20,6 +20,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 
 ## Prices in Building blocks
 
+- [What reading holdings costs](05-building-blocks.md#what-reading-holdings-costs)
 - [What fills, and when](05-building-blocks.md#what-fills-and-when)
 - [How a confirmed fill enters the book](05-building-blocks.md#how-a-confirmed-fill-enters-the-book)
 - [What each call returns, and what is journaled first](05-building-blocks.md#what-each-call-returns-and-what-is-journaled-first)
@@ -131,6 +132,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [Rule 2: two kinds of stage, declared in one place](../design.md#rule-2-two-kinds-of-stage-declared-in-one-place)
 - [Rule 7: how a run stops](../design.md#rule-7-how-a-run-stops)
 - [Rule 7: monitoring tells the owner once](../design.md#rule-7-monitoring-tells-the-owner-once)
+- [Rule 7: a person may lift a run's false halt](../design.md#rule-7-a-person-may-lift-a-runs-false-halt)
 - [Rule 9, fourth item: what is checked right before a broker call](../design.md#rule-9-fourth-item-what-is-checked-right-before-a-broker-call)
 - [Rule 9, fifth item: who takes over a dead send stage](../design.md#rule-9-fifth-item-who-takes-over-a-dead-send-stage)
 - [Rule 9: what may go out while a limit is past](../design.md#rule-9-what-may-go-out-while-a-limit-is-past)
