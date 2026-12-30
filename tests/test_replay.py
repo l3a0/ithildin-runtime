@@ -40,6 +40,8 @@ from ithildinruntime.core import (
     OrderIntent,
     OrderState,
     OrderType,
+    Retry,
+    Storage,
     StoreUnavailable,
     TimeInForce,
     Valuation,
@@ -1389,6 +1391,25 @@ def test_6_a_release_blob_that_cannot_be_read_is_not_compared(made: Replaying) -
     assert one.why == f"{release_key(ACCOUNT, sha)} could not be read: StoreUnavailable"
 
 
+def test_a_read_of_the_runs_bucket_s3_drops_is_tried_again_by_the_replay(made: Replaying) -> None:
+    """#988: the replayer's first read of every key it copies is dropped, and it still compares."""
+    from ithildinruntime.runtime.monitoring_worker import _TriedAgain
+
+    at = made.decide(0)
+    dropping = _FirstDropped(made.made.store)
+    storage = Storage(
+        dropping,
+        timer=made.timer,
+        pause=lambda seconds: None,
+        retry=Retry(timedelta(seconds=20), 0.5, 4.0),
+        alerts=made.channel,
+        owner_step="nothing to do: a test",
+    )
+    one = only(made.compare(at, _replayer(made, source=_TriedAgain(storage))))
+    assert one.end is Compared.MATCHED, one.why
+    assert len(dropping.seen) > 1
+
+
 def test_6_a_doubted_file_the_store_does_not_answer_for_is_not_compared(made: Replaying) -> None:
     """Left out, it would read as a missing file, and the replay's recover would halt on it."""
     at = made.decide(0)
@@ -1422,6 +1443,20 @@ class _Unreadable:
     def get(self, key: str) -> bytes:
         if key == self._key:
             raise StoreUnavailable(key, "Timeout")
+        return self._store.get(key)
+
+
+class _FirstDropped:
+    """Shadow's store, whose first read of each key is dropped, as by a closed connection."""
+
+    def __init__(self, store) -> None:
+        self._store = store
+        self.seen: set[str] = set()
+
+    def get(self, key: str) -> bytes:
+        if key not in self.seen:
+            self.seen.add(key)
+            raise StoreUnavailable(key, "no answer: ConnectionClosedError")
         return self._store.get(key)
 
 

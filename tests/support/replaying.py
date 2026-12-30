@@ -290,7 +290,6 @@ class Replaying:
             monotonic=self.timer.monotonic,
             slow_after=REPLAY_SLOW,
             compares=True,
-            store=self.made.store,
             account=ACCOUNT,
             replayer=replayer or self.replayer,
         )

@@ -115,7 +115,6 @@ class Day:
             run=self.run,
             release=RELEASE,
             config_hashes=TABLE.hashes_for(REPORT_STAGE),
-            store=self.world.store,
             account=ACCOUNT,
             mode=mode,
             records=(),

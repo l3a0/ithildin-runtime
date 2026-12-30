@@ -42,7 +42,9 @@ that needs a price, and each market order on its way that needs its quote, to th
 next call that reads one. A call then does its own part, stores one blob where anything changed, and
 answers. Where its create fails, nothing this
 process remembers has changed, and the next call finds whether the blob landed.
-One whose number another call took starts over on what it then reads.
+One whose number another call took starts over on what it then reads. A read of
+the log the store does not answer is tried again until 20 seconds after the call
+began.
 
 Where shadow hands it the process's request budget, each call takes one token
 before it does anything, since the simulated account answers each list in one
@@ -236,6 +238,7 @@ class SimulatedBroker:
                 events, answer = self._enter(entered, events, now, fault)
             return events, lambda: self._answered(intent, fault, answer)
 
+        began = self._log.began()
         if not self._spent("send_order", moves=True):
             return Ack(Outcome.NOT_SENT, None, None, b"", self._clock.now())
         self._counted()
@@ -247,16 +250,17 @@ class SimulatedBroker:
                 f"the order {intent.client_order_id} is of the decision at {_time(sent_at)}, and "
                 f"the prices of account {self.alias} are of {_time(self._prices.decision_at)}"
             )
-        return self._call(enter)
+        return self._call(enter, began)
 
     def cancel(self, broker_order_id: str) -> Ack:
+        began = self._log.began()
         if not self._spent("cancel_order", moves=True):
             return Ack(Outcome.NOT_SENT, None, None, b"", self._stamp()[0])
         self._counted()
         lost: list[type[StoreError]] = []
         while len(lost) <= _STARTS_OVER:
             with self._log.lock:
-                self._log.catch_up()
+                self._log.catch_up(began)
                 now, clock = self._stamp()
                 order = self._log.orders.get(broker_order_id)
                 if order is None:
@@ -372,6 +376,7 @@ class SimulatedBroker:
     ) -> tuple[datetime, R, bool]:
         """Do what is due and give a part of the account, and whether a fault cuts it short."""
         log = self._log
+        began = log.began()
         if not self._spent(name):
             raise BrokerUnavailable(name, HeldBack)
         self._counted()
@@ -382,7 +387,7 @@ class SimulatedBroker:
         if fault is ReadFault.FAILS or (until is not None and self._clock.now() < until):
             raise BrokerUnavailable(name, TimeoutError)
         now, found = self._call(
-            lambda now, events: (events, lambda: (now, part(log))), name in _OF_ORDERS
+            lambda now, events: (events, lambda: (now, part(log))), began, name in _OF_ORDERS
         )
         return now, found, fault is ReadFault.SHORT
 
@@ -404,9 +409,14 @@ class SimulatedBroker:
             self._log.calls += 1
 
     def _call[R](
-        self, work: Callable[[datetime, SimEvents], _Done[R]], of_orders: bool = False
+        self,
+        work: Callable[[datetime, SimEvents], _Done[R]],
+        began: float | None,
+        of_orders: bool = False,
     ) -> R:
         """Do what is due and then `work`, store both as one call, and answer.
+
+        `began` is when the call began, which the log's reads are tried again from.
 
         `work` gives every event of the call and what reads its answer once they
         are stored. A close or a quote it needs is read with the log let go, so a price that
@@ -416,7 +426,7 @@ class SimulatedBroker:
         while len(lost) <= _STARTS_OVER:
             try:
                 with self._log.lock:
-                    now, due = self._due(of_orders)
+                    now, due = self._due(of_orders, began)
                     events, answer = work(now, due)
                     changed = events != SimEvents()
                     taken = self._log.append(events, now, now) if changed else None
@@ -468,11 +478,11 @@ class SimulatedBroker:
                 )
         return now
 
-    def _due(self, of_orders: bool) -> tuple[datetime, SimEvents]:
+    def _due(self, of_orders: bool, began: float | None) -> tuple[datetime, SimEvents]:
         """The call's time, and every event that comes before the call's own."""
         log = self._log
         # The log first, since another process can store a call while the clock is read.
-        log.catch_up()
+        log.catch_up(began)
         try:
             now = self._now()
         except Halt:

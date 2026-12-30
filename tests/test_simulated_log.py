@@ -27,6 +27,8 @@ from ithildinruntime.core import (
     KeyExists,
     OrderState,
     Outcome,
+    Retry,
+    Storage,
     StoreUnavailable,
     account_lease_key,
     decode,
@@ -55,7 +57,8 @@ from ithildinruntime.execution.brokers.log import (
 )
 from ithildinruntime.execution.brokers.log import after as applied
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
-from ithildinruntime.execution.lease import free_lease
+from ithildinruntime.execution.lease import MARGIN, PERIOD, free_lease
+from ithildinruntime.runtime.units import STALE_AFTER
 from tests.support.order_world import Kill, Wired, order
 from tests.support.sim_world import (
     ACCOUNT,
@@ -1295,6 +1298,97 @@ def test_4_two_orders_sent_at_once_take_two_numbers() -> None:
     assert done.wait(5)
     assert early == [False]
     assert [o.id for o in made.log.account_now.open_orders] == ["sim-o-1", "sim-o-2"]
+
+
+# A store that answers no read (#988)
+
+# What the entry points build `Storage` with, and the two limits a call has to end inside: the
+# receive loop stops the heartbeat after this many seconds without a handler's report, and another
+# worker takes the lease over this many after its last renewal.
+WITHIN = Retry(timedelta(seconds=20), 0.5, 4.0)
+HEARTBEAT, TAKEOVER = STALE_AFTER, (PERIOD + MARGIN).total_seconds()
+
+# Each call but the submit, which only the order path makes.
+DEAD: dict[str, Callable[[SimWorld], object]] = {
+    **{name: lambda made, call=call: call(made.broker()) for name, call in CALLS.items()},
+    "submit": lambda made: made.send(order(1, 4, at=made.at)),
+}
+
+
+def dead(call: str) -> tuple[SimWorld, list[str]]:
+    """A decision whose log's store then answers no read, each tried again as a worker does."""
+    made = world()
+    made.decide(close_of(FULL), made.orders(close_of(FULL), [(4, GLD)]))
+    if call != "submit":
+        made.send(order(1, 4, at=made.at))
+    storage = Storage(
+        made.sim,
+        timer=made.clock,  # type: ignore[arg-type]
+        pause=made.clock.wait,
+        retry=WITHIN,
+        alerts=made.alarms,
+        owner_step="nothing to do: a test",
+    )
+    made.log.patient = storage.patient()
+    asked: list[str] = []
+
+    def refused(count: int, op: str, at: str) -> None:
+        if op in ("get", "list"):
+            asked.append(at)
+            raise StoreUnavailable(at, "no answer: ConnectionClosedError")
+
+    made.sim.before = refused  # type: ignore[attr-defined]
+    return made, asked
+
+
+def fails(made: SimWorld, call: str) -> None:
+    """Make the call, which raises, or leaves the path's order in doubt for a submit."""
+    if call == "submit":
+        assert DEAD[call](made) is OrderState.IN_DOUBT
+        return
+    with pytest.raises(BrokerUnavailable, match="StoreUnavailable"):
+        DEAD[call](made)
+
+
+@pytest.mark.parametrize("call", DEAD)
+def test_a_call_over_a_store_that_answers_nothing_ends_before_execution_loses_its_lease(
+    call: str,
+) -> None:
+    made, asked = dead(call)
+    began = made.clock.elapsed
+    fails(made, call)
+    # The deadline is read after each try, so the last pause can end past it.
+    most = WITHIN.deadline.total_seconds() + WITHIN.longest_pause
+    assert len(asked) > 1
+    assert 20 <= made.clock.elapsed - began <= most < HEARTBEAT < TAKEOVER
+
+
+@pytest.mark.parametrize("call", DEAD)
+def test_a_call_that_waited_for_the_log_gets_no_second_deadline(call: str) -> None:
+    """A cancel behind a read tried again would otherwise wait for twice as long."""
+    made, asked = dead(call)
+    begun, real, start = threading.Event(), made.log.began, made.clock.elapsed
+
+    def began() -> float | None:
+        found = real()
+        begun.set()
+        return found
+
+    made.log.began = began  # type: ignore[method-assign]
+    ended = []
+
+    def waits() -> None:
+        fails(made, call)
+        ended.append(call)
+
+    waiting = threading.Thread(target=waits, daemon=True)
+    with made.log.lock:
+        waiting.start()
+        assert begun.wait(10)
+        made.clock.elapsed += 23
+    waiting.join(10)
+    assert ended == [call]
+    assert len(asked) == 1 and made.clock.elapsed - start == 23
 
 
 # 5. Determinism

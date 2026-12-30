@@ -2016,6 +2016,76 @@ def test_a_previous_run_with_no_stop_holds_every_strategy_and_journals_one_pause
     )
 
 
+class _DropsPauses(FolderStore):
+    """A folder that drops the first `drops` creates of one key, before or after each lands."""
+
+    def __init__(self, root: Path, key: str, drops: int, lands: bool) -> None:
+        super().__init__(root)
+        self.key, self.drops, self.lands = key, drops, lands
+        self.sent: list[bytes] = []
+
+    def create(self, key: str, data: bytes, sha256: str) -> str:
+        if key != self.key:
+            return super().create(key, data, sha256)
+        self.sent.append(data)
+        if len(self.sent) > self.drops:
+            return super().create(key, data, sha256)
+        if self.lands and len(self.sent) == 1:
+            super().create(key, data, sha256)
+        raise StoreUnavailable(key, "no answer: ConnectionClosedError")
+
+
+def _dropping_the_pause(world: World, drops: int, lands: bool = False) -> _DropsPauses:
+    """Give `world` a store that drops the pause's write, whose clock moves at each pause."""
+    seq = max(entry.seq for entry in Journal(world.store, ACCOUNT).read())
+    store = _DropsPauses(world.root, journal_entry_key(ACCOUNT, seq + 1), drops, lands)
+
+    def pause(seconds: float) -> None:
+        world.timer.mono += seconds
+        world.timer.at += timedelta(seconds=seconds)
+
+    world.store = store
+    world.storage = Storage(
+        store,
+        timer=world.timer,
+        pause=pause,
+        retry=Retry(timedelta(seconds=20), 0.5, 4.0),
+        alerts=world.alerts,
+        owner_step="nothing to do: a test",
+    )
+    return store
+
+
+@pytest.mark.parametrize("lands", [False, True], ids=["never landed", "landed, answer lost"])
+def test_a_dropped_write_of_the_pause_ends_as_one_with_none_dropped(
+    world: World, lands: bool
+) -> None:
+    """#988: one closed connection to S3 at the pause ended the supervisor held."""
+    world.opened()
+    world.ran(stopped=False)
+    world.results()
+    store = _dropping_the_pause(world, drops=2, lands=lands)
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    (pause,) = world.pauses()
+    assert (pause.run, pause.strategies) == (YESTERDAY.isoformat(), (CHAN,))
+    assert len(world.held()) == 1 and len(world.alarms()) == 1
+    # The clock moved between the tries, and each still sent the bytes of the first.
+    assert len(store.sent) == 3 and len(set(store.sent)) == 1
+
+
+def test_a_pause_the_store_never_takes_ends_the_start_held_at_the_deadline(world: World) -> None:
+    world.opened()
+    world.ran(stopped=False)
+    world.results()
+    store = _dropping_the_pause(world, drops=10**6)
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_HELD and "could not finish" in outcome.line, outcome.line
+    # The halt stands, so nothing is sent while the pause is owed.
+    assert world.pauses() == [] and _hold_key().rpartition("/")[2] in world.held()
+    assert len(store.sent) > 2 and 20 <= world.timer.mono <= 24
+
+
 def test_a_live_hold_names_the_owner(world: World) -> None:
     world.opened()
     world.ran(stopped=False)

@@ -259,7 +259,6 @@ class MonitoringWorker:
                 run=plan.run,
                 release=plan.release,
                 config_hashes=table.hashes_for(reported.name),
-                store=store,
                 account=account,
                 mode=mode,
                 records=read_records(stress_moves),
@@ -269,7 +268,7 @@ class MonitoringWorker:
             replayer = (
                 Replayer(
                     mode=mode,
-                    source=store,
+                    source=_TriedAgain(storage),
                     root=replay_root,
                     account=account,
                     deployment=deployment,
@@ -301,10 +300,23 @@ class MonitoringWorker:
                 monotonic=timer.monotonic,
                 slow_after=REPLAY_SLOW_AFTER,
                 compares=compares,
-                store=store,
                 account=account,
                 replayer=replayer,
             )
+
+
+class _TriedAgain:
+    """The run's bucket as the replayer reads it, each read with a deadline of its own.
+
+    A decision whose input could not be read is stored as not compared for good,
+    so one read S3 drops may not decide it.
+    """
+
+    def __init__(self, storage: Storage) -> None:
+        self._storage = storage
+
+    def get(self, key: str) -> bytes:
+        return self._storage.patient().get(key)
 
 
 def _guarded(record: Callable[[str], None]) -> Callable[[str], None]:
