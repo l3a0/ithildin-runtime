@@ -24,9 +24,12 @@ from ithildinruntime.core import (
     NEVER_OPENED,
     PAPER_GAPS,
     REGISTRATIONS,
+    REPOSITORY,
     STRATEGIES,
     Halt,
+    RegistrationFiles,
     SessionTable,
+    comment_repository,
     decision_path,
     decision_path_files,
     decision_path_version,
@@ -236,7 +239,7 @@ def test_a_value_of_the_wrong_kind_is_refused_by_name(path: tuple) -> None:
         (("size", "counted_in"), "days", "size.counted_in is 'days'"),
         (("accepted_gaps", 0, "accepted"), "said in chat", "accepted_gaps[1].accepted is"),
         (
-            ("accepted_gaps", 0, "accepted"), COMMENT.replace("l3a0", "someone"),
+            ("accepted_gaps", 0, "accepted"), COMMENT.replace("github.com", "example.com"),
             "accepted_gaps[1].accepted is",
         ),
         (("size", "least_trades"), 61, "a size.least_trades above its size.most_trades"),
@@ -844,3 +847,26 @@ def test_the_gaps_an_opening_reads_are_the_ones_the_design_lists() -> None:
         "reading outside its range",
     }
     assert not set(PAPER_GAPS) & set(LIVE_GAPS)
+
+
+def test_a_comment_in_another_repository_is_a_bundles_alone_to_link(tmp_path: Path) -> None:
+    """The image's files are public, so none may name a repository that may be private."""
+    theirs = COMMENT.replace("l3a0/ithildin-runtime", "Someone/Elsewhere.kept")
+    assert comment_repository(COMMENT) == REPOSITORY
+    assert comment_repository(theirs) == "someone/elsewhere.kept"
+    document = copy.deepcopy(COMPLETE)
+    document["accepted_gaps"][0]["accepted"] = theirs
+    data = toml(document)
+    found = load_registration(RegistrationFiles(tmp_path, {f"{NAME}.toml": data}), NAME)
+    assert found.accepted_gaps[0].accepted == theirs
+    (tmp_path / f"{NAME}.toml").write_bytes(data)
+    with pytest.raises(Halt) as halted:
+        load_registration(tmp_path, NAME)
+    said = halted.value.reason
+    assert said == f"registration {NAME} links a comment on another repository's issues"
+
+
+@pytest.mark.parametrize("address", ["", "https://github.com/a/b/issues/1", COMMENT + "/"])
+def test_only_a_comments_address_gives_a_repository(address: str) -> None:
+    with pytest.raises(ValueError, match="no comment's address"):
+        comment_repository(address)

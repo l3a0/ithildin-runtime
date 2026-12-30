@@ -38,6 +38,7 @@ from ithildinruntime.core import (
     SupervisorStart,
     account,
     account_halt_key,
+    bundle_pin_key,
     caps_key,
     decode,
     deploy_record_key,
@@ -118,7 +119,12 @@ WRITER = "f" * 32
 
 
 class Hub:
-    """A GitHub that answers from a table: each merged pull request, and what each commit holds."""
+    """A GitHub that answers from a table: each merged pull request, and what each commit holds.
+
+    Every commit's files are `files`, which are this checkout's own unless a test gives others.
+    """
+
+    files = Path(__file__).parents[1]
 
     def __init__(self, merged: bool = True, holds: dict[str, bool] | None = None) -> None:
         self.merged = merged
@@ -134,10 +140,15 @@ class Hub:
         assert reader == READER
         return self.holds.get(commit, False)
 
+    def tree(self, ref: str, into: Path) -> Path:
+        self.asked.append(f"tree {ref[:4]}")
+        return self.files
+
 
 def released(store: Memory, digest: str = DIGEST, commit: str = COMMIT) -> None:
     """A store whose pin names `digest`, with its deploy record naming `commit`."""
     store.blobs[release_pin_key()] = json.dumps({"digest": digest}).encode()
+    store.blobs[bundle_pin_key()] = b'{"strategies": "image"}'
     record = {"format": 1, "digest": digest, "commit": commit, "pull_request": 1, "run": 1}
     store.blobs[deploy_record_key(digest)] = json.dumps(record).encode()
     store._keys = sorted(store.blobs)
@@ -150,6 +161,7 @@ def promoted(store: Memory, digest: str = DIGEST, commit: str = PROMOTED) -> Non
     job writes, and the store holds no deploy record, as paper's bucket holds none.
     """
     store.blobs[release_pin_key()] = json.dumps({"digest": digest}).encode()
+    store.blobs[bundle_pin_key()] = b'{"strategies": "image"}'
     store._keys = sorted(store.blobs)
     assert promotion.promotion_record(store, digest, commit, "1", NOW)
     store._keys = sorted(store.blobs)
@@ -564,6 +576,22 @@ def _archive(*files: str, link: str | None = None) -> bytes:
             member.type, member.linkname = tarfile.SYMTYPE, link
             archive.addfile(member)
     return made.getvalue()
+
+
+def test_an_archive_whose_link_leads_nowhere_is_told_without_its_folders_name(tmp_path) -> None:
+    """GitHub names that folder after the repository, which may be one no line names."""
+    made = io.BytesIO()
+    with tarfile.open(fileobj=made, mode="w:gz") as archive:
+        member = tarfile.TarInfo("someone-kept-abc/link")
+        member.type, member.linkname = tarfile.LNKTYPE, "someone-kept-abc/gone"
+        archive.addfile(member)
+
+    def gh(command, **given):
+        return subprocess.CompletedProcess(command, 0, made.getvalue(), b"")
+
+    with pytest.raises(Unreachable, match="could not be unpacked") as raised:
+        GhCli(run=gh).tree("main", tmp_path)
+    assert "someone" not in str(raised.value)
 
 
 def test_gh_hands_out_the_files_of_one_commit(tmp_path) -> None:

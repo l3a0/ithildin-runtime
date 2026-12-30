@@ -145,6 +145,10 @@ def shadow(*records: tuple[datetime, Record]) -> _Shadow:
     )
 
 
+# The strategies the decision runs.
+RAN = ("chan_bollinger", "other")
+
+
 def explained(
     found: _Shadow,
     difference: _Difference,
@@ -152,7 +156,7 @@ def explained(
 ) -> list[str]:
     """What explains `difference` among the records of `found` standing at `AT`."""
     halts = {SEND: send, "risk": ("risk's", None)}
-    standing = _explaining(found, AT, CLOSE, SEND, halts)
+    standing = _explaining(found, AT, CLOSE, SEND, halts, RAN)
     return [one.said for one in standing if one.explains(difference)]
 
 
@@ -256,6 +260,9 @@ def test_a_strategy_off_from_the_decision_on_explains_where_shadow_stopped_as_a_
     assert explained(shadow((DURING, late)), other) == ["chan_bollinger switched off at entry 1"]
     assert explained(shadow((DURING, late)), REPLAY_STOPPED) == []
     assert explained(shadow((DURING, late)), MODEL_HALTED) == []
+    # One under a name the run does not run stops nothing, so it hides no difference.
+    typo = StrategyOffEntry("chan_bolinger", "tag", DURING, "a drill", BY)
+    assert explained(shadow((DURING, typo)), SHADOW_HALTED) == []
     # One journaled at the decision's own time is past the cut too.
     exact = StrategyOffEntry("chan_bollinger", "tag", AT, "a drill", BY)
     assert explained(shadow((AT, exact)), SHADOW_HALTED) == [
@@ -370,7 +377,7 @@ def test_the_bound_is_the_plans_next_decision_or_the_close_whichever_is_earlier(
 
 def test_every_difference_needs_a_record_that_explains_it() -> None:
     hold = shadow((BEFORE, HoldEntry(FIRING, "the book differs")))
-    standing = _explaining(hold, AT, CLOSE, SEND, {})
+    standing = _explaining(hold, AT, CLOSE, SEND, {}, RAN)
     one = _verdict(AT, (SHADOW_STOPPED,), standing)
     assert one.end is Compared.EXPLAINED and "the hold at entry 1 explains" in one.why
     two = _verdict(AT, (SHADOW_STOPPED, REPLAY_HALTED), standing)
@@ -421,7 +428,7 @@ def test_every_order_and_verdict_that_differs_is_its_own_difference() -> None:
     alone = _orders_differ((), (_order(ONE, "chan_bollinger", 5), _order(TWO, "other", 5)))
     assert [d.orders for d in alone] == [{ONE}, {TWO}]
     off = shadow((BEFORE, StrategyOffEntry("chan_bollinger", "tag", BEFORE, "a drill", BY)))
-    standing = _explaining(off, AT, CLOSE, SEND, {})
+    standing = _explaining(off, AT, CLOSE, SEND, {}, RAN)
     assert _verdict(AT, alone, standing).end is Compared.DIFFERS
     assert [d.strategies for d in found] == [{"chan_bollinger"}, {"other"}, {"other"}]
 
@@ -493,7 +500,7 @@ def test_the_session_keeps_its_fullest_folder_by_share_of_its_limit() -> None:
 
 def test_a_record_that_explains_the_first_difference_leaves_the_second_unexplained() -> None:
     off = shadow((BEFORE, StrategyOffEntry("chan_bollinger", "tag", BEFORE, "a drill", BY)))
-    standing = _explaining(off, AT, CLOSE, SEND, {})
+    standing = _explaining(off, AT, CLOSE, SEND, {}, RAN)
     first = _Difference(
         "one", _Side.SHADOW, orders=frozenset({ONE}), strategies=frozenset({"chan_bollinger"})
     )

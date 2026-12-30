@@ -85,7 +85,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from enum import StrEnum
-from typing import Any, override
+from typing import override
 
 from ithildinruntime.core import (
     CLOCK_BOUND,
@@ -98,7 +98,6 @@ from ithildinruntime.core import (
     Progress,
     StageDecision,
     StopState,
-    Storage,
     StoreError,
     caps_key,
     read_order_id,
@@ -577,15 +576,8 @@ def _why(
 class PaperReplayStage(ReplayStage):
     """The comparison's stage on paper: paper's rules, and pages that say what to do on paper.
 
-    `ran` gives the strategies each decision of the plan ran, which the found
-    error's page names where only a halt differs.
+    The found error's page names every strategy a decision ran where only a halt differs.
     """
-
-    def __init__(
-        self, storage: Storage, *, ran: Mapping[datetime, tuple[str, ...]], **named: Any
-    ) -> None:
-        super().__init__(storage, **named)
-        self._ran = dict(ran)
 
     @override
     def _comparing(self, decision: StageDecision, report: Progress) -> _Comparing:
@@ -649,7 +641,7 @@ class PaperReplayStage(ReplayStage):
     def _strategies(self, wrong: DecisionCompared) -> tuple[str, ...]:
         """The strategies whose orders differ, or every one the decision ran where none does."""
         if wrong.why.startswith(_HALT_ALONE):
-            return self._ran.get(wrong.decision_at, ())
+            return self._reads.ran.get(wrong.decision_at, ())
         orders = wrong.why.partition(_BESIDE)[0]
         return tuple(read_order_id(name)[0] for name in _NAMED.findall(orders))
 

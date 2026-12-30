@@ -120,6 +120,7 @@ class Day:
             stage=REPLAY_STAGE,
             kind=REPLAY_ROW.kind,
             decisions=(self.last,) if decisions is None else decisions,
+            ran={},
             send=SEND_STAGE,
             send_inputs=INPUTS,
             deployment=DEPLOYMENT,
@@ -470,6 +471,5 @@ def test_the_worker_builds_a_replayer_on_shadow_and_paper_with_an_account_and_a_
     if replays:
         assert handler._reads.replayer._mode is mode  # noqa: SLF001
     assert isinstance(handler, PaperReplayStage) is (mode is Mode.PAPER)
-    if mode is Mode.PAPER:
-        ran = {d.at: d.strategies for d in day.plan.decisions}
-        assert handler._ran == ran and all(ran.values())  # noqa: SLF001
+    ran = {d.at: d.strategies for d in day.plan.decisions}
+    assert handler._reads.ran == ran and all(ran.values())  # noqa: SLF001

@@ -84,6 +84,7 @@ __all__ = [
     "is_digest",
     "is_run",
     "open_starts",
+    "pinned",
     "running",
 ]
 
@@ -233,7 +234,7 @@ class GhCli:
                         raise ValueError("the archive's files are larger than their bound")
                 archive.extractall(into, filter="data")
             (folder,) = into.iterdir()
-        except (tarfile.TarError, OSError, EOFError, ValueError) as error:
+        except (tarfile.TarError, OSError, EOFError, KeyError, ValueError) as error:
             raise Unreachable(
                 f"GitHub's archive of the repository at {ref} could not be unpacked "
                 f"({type(error).__name__})"
@@ -268,14 +269,17 @@ class GhCli:
         return found
 
 
-def running(store: BlobStore, account: Account, now: datetime) -> dict[str, str]:
-    """Each digest that runs now or takes the next session, with where it was found."""
-    found: dict[str, str] = {}
-    pin = _json(store, release_pin_key(), "the pin")
-    digest = pin.get("digest")
+def pinned(store: BlobStore) -> str:
+    """The digest the environment's pin names, which the next session takes."""
+    digest = _json(store, release_pin_key(), "the pin").get("digest")
     if not is_digest(digest):
         raise Refused(f"{release_pin_key()} names no digest")
-    found[digest] = "the pin"
+    return str(digest)
+
+
+def running(store: BlobStore, account: Account, now: datetime) -> dict[str, str]:
+    """Each digest that runs now or takes the next session, with where it was found."""
+    found = {pinned(store): "the pin"}
     for run, _, start in open_starts(store, account, now):
         found.setdefault(start.release, f"run {run}")
     return found

@@ -91,7 +91,7 @@ def text(environment: str, committed: str | None = None) -> str:
     if committed is None:
         written = path(environment)
         committed = written.read_text() if written.exists() else '{"rules": []}'
-    # The rules carry the routes of the image's strategies, and #955 decides a bundle's.
+    # The table gives the image's strategies, and `listed_routes` every id a bundle may name one by.
     image = what_runs(replace(place, strategies_from=FROM_IMAGE))
     rules = (
         *routes(image.table(), place.deployment.name),

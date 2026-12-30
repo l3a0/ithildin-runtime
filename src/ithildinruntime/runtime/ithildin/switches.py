@@ -15,9 +15,17 @@ say what each does for a person. Four rules hold for all four.
    gets no answer, it reads the journal and says whether the entry is there,
    or that it cannot tell. `switch clear` and
    `strategy on` resume trading, so they run the check before they write.
-2. **Only a strategy the table names.** `strategy off` and `strategy on` refuse
-   a strategy `Account.strategies` does not name, since execution reads only
-   those strategies' off switches, and an `off.json` for any other stops nothing.
+2. **A switch-off says what it stopped.** Execution reads the off switches of
+   the strategies its account runs, so an `off.json` under any other name stops
+   nothing. `strategy off` cannot wait to learn which names those are. So it
+   writes the switch for any name of the right form, and then looks the name up
+   where `running.py` reads what an account runs, and in the journal. It says
+   the strategy is switched off only once one of them names it. Where the
+   image's strategies run, it also asks GitHub whether this checkout lists them
+   as the running release does, before it says a name is wrong. `Nothing` and
+   `Unsure` are its two other endings, each with an exit code of its own.
+   `strategy on` starts something, so it refuses until it has read what the
+   account runs. It also removes a switch under a name nothing runs.
 3. **A blob is named by its tag and stored time**, as `core.read_kill_switch`
    names a pull, and each entry names the version it is about. Each stop is a
    version of its own: `switch pull` and `strategy off` write one on every run,
@@ -61,6 +69,7 @@ from ithildinruntime.core import (
     SwitchPull,
     body_bytes,
     cancel_cutoff,
+    is_name,
     is_retired_firing,
     is_switch_name,
     kill_switch_key,
@@ -89,13 +98,18 @@ from ithildinruntime.journal import (
 
 from .clears import Say, Tools, _bounds, _caller, _open, _store_said, _view, _who
 from .reads import _at
-from .release_check import Refused, Unreachable, check
+from .release_check import Refused, Unreachable, check, pinned
+from .running import TABLE, Answer, Runs, held_by, in_force_on, running_now, same_files, unanswered
 
 __all__ = [
     "STOP_REASON",
+    "Nothing",
     "Unserved",
+    "Unsure",
     "strategy_off",
     "strategy_on",
+    "none_runs",
+    "not_next",
     "switch_clear",
     "switch_pull",
     "unopened",
@@ -248,7 +262,7 @@ def switch_pull(tools: Tools, account: Account, given: str, reason: str, say: Sa
         )
         say(_journaled(seq, journaled, by, "the pull"))
     except (Refused, Unreachable) as error:
-        failed = _unjournaled(error, stands, _PULL_RERUN)
+        failed = _unjournaled(error, stands, f". {_PULL_RERUN}")
     _served(tools, account, stored, say, failed, name)
 
 
@@ -691,23 +705,46 @@ def _settle(
     return False
 
 
-def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say: Say) -> None:
-    """Write a new version of the strategy's `off.json`, journal it, and list its orders.
+class Nothing(Exception):
+    """A switch-off is stored under a name that nothing the account runs or holds has.
+
+    Every place that can say was read, so the name is wrong, and no strategy was stopped.
+    """
+
+
+class Unsure(Exception):
+    """A switch-off is stored, and no place read names its strategy, while another went unread.
+
+    So whether it stops anything is not known.
+    """
+
+
+def strategy_off(
+    tools: Tools, account: Account, strategy: str, reason: str, say: Say, known: str = ""
+) -> None:
+    """Write a new version of the strategy's `off.json`, look its name up, and journal it.
 
     Once the session is open, the version is written before anything else is
-    asked, as `switch_pull`'s
-    is, and over any that stands, so a `strategy on` that read an earlier
-    version deletes nothing. Each run is a switch-off of its own, so a version
-    an earlier run left unjournaled is replaced and stays unjournaled. No sort
-    runs yet, since #306 builds it, so it lists the orders the journal holds
-    open for the strategy. Where it ended a close after a broker's own trade
-    with something still held, it says that no decision closes the rest until
-    another trade of the broker's own is confirmed.
+    asked, as `switch_pull`'s is, and over any that stands, so a `strategy on`
+    that read an earlier version deletes nothing. A name of the wrong form is
+    refused first, since no key can hold it. Each run is a switch-off of its
+    own, so a version an earlier run left unjournaled is replaced and stays
+    unjournaled.
+
+    Then it looks for one place that says the account runs or holds the
+    strategy. Only then does a line say the strategy is switched off. Without
+    one, the version is journaled all the same, and the run ends with `Nothing`
+    or `Unsure`. A caller that has looked the name up already gives what named
+    it as `known`.
     """
-    _named(account, strategy, stopping=True)
+    if not is_name(strategy):
+        raise Refused(
+            f"{strategy!r} can name no strategy, so this run wrote nothing and stopped nothing. "
+            f"Give the name as `ithildin status --account {account.name}` lists it, or "
+            f"{_whole(account)}"
+        )
     key = off_switch_key(account.name, strategy)
     landed, standing, staying = in_force(account.name, strategy)
-    stays = f"{standing} and {staying}"
     try:
         written, replaced = _stop(
             tools.store,
@@ -724,26 +761,167 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
             raise
         step = _meanwhile(account, strategy, refused=isinstance(error, Refused))
         raise type(error)(f"{error}. {step}") from None
-    off = f"{landed}: {key} holds a new version"
-    say(f"{off}, beside a switch-off already set" if replaced else off)
+    beside = ", beside a switch-off already set" if replaced else ""
+    say(f"{key} holds a new version{beside}")
+    found = _Found(known, (), ()) if known else _look_for(tools, account, strategy, say)
+    if found.by:
+        say(f"{landed}, since {found.by} names it{found.beside}")
+        _entered(tools, account, strategy, reason, written, f"{standing} and {staying}", say)
+        return
+    stays = f"the switch at {key} is stored"
+    stray = (
+        f"The switch at {key} stops nothing, and `ithildin strategy on --account {account.name} "
+        f"--strategy {strategy} --reason <why>` removes it"
+    )
+    also = ""
+    try:
+        _entered(tools, account, strategy, reason, written, stays, say, matched=False)
+    except _Gone as error:
+        stays, stray = f"no switch stands at {key}", str(error)
+    except (Refused, Unreachable) as error:
+        also = f". Also, {error}"
+    whole = _whole(account)
+    if found.unread:
+        why = "; ".join(f"{one.where}: {one.why}" for one in found.unread)
+        raise Unsure(
+            f"{stays}, and whether {account.name} runs or holds {strategy} is not known. No place "
+            f"read names it, and not every place could be read: {why}. To be sure of a stop, "
+            f"{whole}{also}"
+        )
+    raise Nothing(
+        f"no strategy was stopped, because nothing {account.name} runs or holds is named "
+        f"{strategy}. It runs or holds {', '.join(found.names) or 'none'}. Run this again with "
+        f"the right name, or {whole}. {stray}{also}"
+    )
+
+
+def _whole(account: Account) -> str:
+    return f"stop the whole account now with `ithildin switch pull --account {account.name}`"
+
+
+@dataclass(frozen=True)
+class _Found:
+    """What names a strategy, or each name that was read and each place that was not.
+
+    `beside` is what a stop adds: that the name comes from this checkout's list, or that
+    the session under way does not run the strategy.
+    """
+
+    by: str
+    names: tuple[str, ...]
+    unread: tuple[Answer, ...]
+    beside: str = ""
+
+
+def _look_for(tools: Tools, account: Account, strategy: str, say: Say) -> _Found:
+    """The first place that says `account` runs or holds `strategy`, of every one that can.
+
+    The journal comes last, since it takes the longest to read. A fault in one place hides
+    none of the others, and the switch is stored already, so nothing here refuses. Where only
+    this checkout's list of the image's strategies says a name is wrong, the pinned release's
+    has to agree.
+    """
+    read: list[Answer] = []
+
+    def journal() -> list[Answer]:
+        try:
+            return [held_by(tools.journal(account).view())]
+        except (Halt, StoreError) as error:
+            return [Answer("the journal", error=error)]
+
+    for ask in (lambda: running_now(tools, account), journal):
+        answers = ask()
+        # A plan says it for certain, and this checkout's list does not.
+        for one in sorted(answers, key=lambda one: one.table):
+            if strategy in one.names:
+                beside = _not_yet(strategy, answers)
+                if not one.table:
+                    return _Found(one.where, (), (), beside)
+                where = "this checkout's list of the image's strategies"
+                return _Found(where, (), (), f", and the release may not{beside}")
+        read += answers
+    # The journal's entry asks GitHub too, so this line comes before either wait.
+    say(
+        f"no place read so far names {strategy}. To be sure of a stop without waiting on GitHub, "
+        f"{_whole(account)}"
+    )
+    if any(one.table for one in read) and not any(one.error is not None for one in read):
+        try:
+            same_files(tools, TABLE)
+        except (Refused, Unreachable) as error:
+            read.append(Answer("the image's strategies", error=Halt(str(error))))
+    return _Found(
+        "",
+        tuple(sorted({name for one in read for name in one.names})),
+        tuple(one for one in read if one.error is not None),
+    )
+
+
+def _not_yet(strategy: str, answers: list[Answer]) -> str:
+    """What a switch-off adds where the next session runs the strategy and the one under way does
+    not, or is not known to."""
+    coming, *rest = answers
+    for one in rest:
+        if strategy in coming.names and strategy not in one.names:
+            if one.error is not None:
+                return f". Whether {one.where} runs it is not known, because {one.why}"
+            if one.names:
+                return (
+                    f". {one.where[:1].upper()}{one.where[1:]}, still under way, does not run it, "
+                    "so this stops nothing before the next session"
+                )
+    return ""
+
+
+class _Gone(Refused):
+    """A switch-off's blob that was deleted before the run read it back, so none stands."""
+
+
+def _entered(
+    tools: Tools,
+    account: Account,
+    strategy: str,
+    reason: str,
+    written: str,
+    stays: str,
+    say: Say,
+    matched: bool = True,
+) -> None:
+    """Journal the version of `off.json` this run wrote, then list the strategy's orders.
+
+    `stays` is what a failure's line says stands. No sort runs yet, since #306
+    builds it, so it lists the orders the journal holds open for the strategy.
+    Where the switch-off ended a close after a broker's own trade with something
+    still held, it says that no decision closes the rest until another trade of
+    the broker's own is confirmed. Where nothing `matched` the name, it only
+    journals, since no order of such a name can rest.
+    """
+    key = off_switch_key(account.name, strategy)
     try:
         stored = tools.store.head(key)
     except BlobMissing:
+        if not matched:
+            raise _Gone(
+                f"The switch at {key} was deleted before this run read it back, so nothing is "
+                "journaled"
+            ) from None
         raise Refused(
             f"{key} was deleted before this run read it back, so {strategy} is on again and "
             f"nothing is journaled. Run `ithildin strategy off --account {account.name} "
             f"--strategy {strategy}` again to switch it off"
         ) from None
     except StoreError as error:
+        rerun = ". A rerun writes and journals a switch-off of its own" if matched else ""
         raise _said(
             error,
-            f"{stays}, but {key} could not be read back, so this switch-off is not journaled. "
-            "A rerun writes and journals a switch-off of its own",
+            f"{stays}, but {key} could not be read back, so this switch-off is not journaled"
+            f"{rerun}",
         ) from None
     if stored.etag != written:
+        kept = f", and {strategy} stays off by that later version" if matched else ""
         say(
             "a later switch-off replaced this run's version before it was read back, so this run "
-            f"journals nothing, and {strategy} {staying} by that later version"
+            f"journals nothing{kept}"
         )
         return
     version = (strategy, stored.etag, stored.stored_at)
@@ -764,7 +942,10 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
         )
         say(_journaled(seq, entry, by, "the switch-off"))
     except (Refused, Unreachable) as error:
-        raise _unjournaled(error, stays, _OFF_RERUN) from None
+        # Another switch-off under a name nothing has would stop nothing either.
+        raise _unjournaled(error, stays, f". {_OFF_RERUN}" if matched else "") from None
+    if not matched:
+        return
     try:
         view = _stop_view(journal)
     except (Refused, Unreachable) as error:
@@ -799,8 +980,8 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
             f"another trade of the broker's own is confirmed, no decision closes {left} and no "
             f"page after a session's close names it.{may} "
             f"`ithildin strategy on --account {account.name} --strategy {strategy} --reason <why>` "
-            "makes the next decision trade to its full target again, once nothing else stops the "
-            "account"
+            "makes the next decision that runs it trade to its full target again, once nothing "
+            "else stops the account"
         )
     say(_resting(view, strategy, account.mode))
 
@@ -816,10 +997,23 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
     would land in the target the next decision reopens, and a retired one still
     closing, since nothing would then sell what is left. Otherwise it ends a
     close still under way, and says so.
+
+    It refuses until it has read what the next session runs and, for a name that
+    session does not run, what the one under way does. A name nothing runs is taken
+    only where an off switch stands under it, which it then removes.
     """
-    _named(account, strategy, stopping=False)
+    key = off_switch_key(account.name, strategy) if is_name(strategy) else ""
+    runs = in_force_on(tools, account, strategy)
+    if not runs.by:
+        if not key or _stored(tools.store, key) is None:
+            raise Refused(f"{none_runs(account, strategy, runs)}, and no off switch is stored")
+        say(
+            f"nothing {account.name} runs is named {strategy}, so this run can only remove its "
+            "off switch, and starts nothing"
+        )
+    elif not runs.next:
+        say(not_next(strategy))
     by = _caller(tools)
-    key = off_switch_key(account.name, strategy)
     check(tools.store, account, ["strategy_on"], tools.github, tools.now())
     journal = tools.journal(account)
     for _ in range(_VIEWS):
@@ -837,6 +1031,17 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
         )
         closing = closing_of(view, strategy)
         ends = closing is not None and closing.left != () and not closing.declined
+        # A pin moved since the first read may have made this a switch that stops something.
+        if not runs.by:
+            now = tuple(running_now(tools, account))
+            for one in now:
+                if one.error is not None:
+                    raise unanswered(one)
+            if (now, runs.release and pinned(tools.store)) != (runs.answers, runs.release):
+                raise Refused(
+                    f"what {account.name} runs has changed since this run began, so this removes "
+                    "no switch. Run the command again"
+                )
         if done is None:
             _no_close_order(account, strategy, view)
             if retired and ends:
@@ -865,13 +1070,13 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
             if ends:
                 say(
                     f"this ends the close of what the broker's own trade left {strategy}, so "
-                    "once nothing else stops the account, the next decision trades from what it "
-                    "still holds to its full target"
+                    "once nothing else stops the account, the next decision that runs it trades "
+                    "from what it still holds to its full target"
                 )
             elif closing is not None:
                 say(
-                    "once nothing else stops the account, the next decision trades from what "
-                    f"{strategy} holds to its full target"
+                    f"once nothing else stops the account, the next decision that runs {strategy} "
+                    "trades from what it holds to its full target"
                 )
         else:
             say(
@@ -1100,7 +1305,7 @@ def _unjournaled(error: Refused | Unreachable, stands: str, rerun: str) -> Refus
     if isinstance(error, _Unknown | _UnknownRefused):
         known = Refused if isinstance(error, _UnknownRefused) else Unreachable
         return known(f"{stands}, but whether it is journaled is not known: {error}")
-    return type(error)(f"{stands}, but it is not journaled: {error}. {rerun}")
+    return type(error)(f"{stands}, but it is not journaled: {error}{rerun}")
 
 
 def _journaled(seq: int, entry: Record, by: str, what: str) -> str:
@@ -1392,19 +1597,20 @@ def _resting(view: View, strategy: str, mode: Mode) -> str:
     )
 
 
-def _named(account: Account, strategy: str, *, stopping: bool) -> None:
-    if strategy not in account.strategies:
-        stop = (
-            f", or stop the whole account now with `ithildin switch pull --account "
-            f"{account.name}`, which needs no strategy"
-            if stopping
-            else ""
-        )
-        raise Refused(
-            f"this checkout's table names no strategy {strategy!r} on {account.name}, only "
-            f"{', '.join(account.strategies)}. If the running release trades it, update the "
-            f"checkout and run the command again{stop}"
-        )
+def none_runs(account: Account, strategy: str, runs: Runs) -> str:
+    """The start of a refusal of a strategy that nothing `account` runs is named."""
+    return (
+        f"nothing {account.name} runs is named {strategy!r}. It runs "
+        f"{', '.join(runs.names) or 'none'}"
+    )
+
+
+def not_next(strategy: str) -> str:
+    """What a command says of a strategy that the session under way runs and the next does not."""
+    return (
+        f"the session under way runs {strategy}, and the next one does not. Unless the strategies' "
+        "pin names it again, nothing after this session trades it or closes what it holds"
+    )
 
 
 def _no_halt(tools: Tools, account: Account, strategy: str, view: View) -> tuple[str, ...]:
