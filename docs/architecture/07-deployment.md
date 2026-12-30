@@ -1282,9 +1282,9 @@ digest that fails.
   an environment variable.
 - marketlake's package is pinned to one commit by a direct URL in
   `pyproject.toml`, since it has no tags or releases, and `uv.lock` pins the
-  rest. A plain install of it carries only the reader, so exchange-calendars,
-  pyarrow and pyyaml enter the image with it, and what its capture host adds,
-  schwab-py and duckdb among them, does not.
+  rest. A plain install of it brings only the packages its reader needs, which
+  are exchange-calendars, pyarrow and pyyaml. schwab-py and duckdb, which only
+  its capture host needs, stay out of the image.
 - pyarrow, the library that reads and writes marketlake's files, is pinned
   beside that commit to the version marketlake's `uv.lock` holds at it, which
   the capture host installs. A row read before the seal equals the sealed row

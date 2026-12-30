@@ -12,7 +12,8 @@ a row, so a change it allows passes. One goes further and holds that a damaged
 quarantine ledger is refused. marketlake's own suite covers the reader's checks
 beyond these cases.
 
-1. `lake.loader.load_bars`, its `LoadError` family and the columns it returns.
+1. `lake.loader.load_bars`, its `LoadError` family, the columns it returns, and
+   its refusal of a file whose footer counts fewer rows than it holds.
 2. `lake.paths.is_reader_file`, and `lake.paths.parse_bars_rel`, which inverts
    `LakePaths.bars_partition_path`.
 3. `lake.manifest.latest_entries`, for each file's SHA-256.
@@ -44,10 +45,12 @@ beyond these cases.
 from __future__ import annotations
 
 import hashlib
+import tomllib
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from lake import journal
 from lake.battery import build_entry
@@ -129,6 +132,22 @@ def test_23_load_bars_reads_one_session_and_names_where_each_row_came_from(
     (row,) = table.to_pylist()
     assert (row["origin"], row["basis"], row["close"]) == ("imported", "adjusted", 159.37)
     assert row["source_as_of"] == "2012-04-10"
+
+
+def test_23_load_bars_refuses_a_partition_whose_footer_undercounts_its_rows(lake: Path) -> None:
+    """pyarrow 26 alone reads the counted row and drops the other, with no error."""
+    key = lakes.doubled(lake, "GLD", lakes.LAST_SESSION)
+    lakes.undercounted(lake, key)
+    assert pq.read_table(lake / key).num_rows == 1
+    with pytest.raises(pa.ArrowInvalid, match="counts 2 rows, and 1 decoded"):
+        load_bars(
+            "GLD",
+            "1d",
+            start=lakes.LAST_SESSION,
+            end=lakes.LAST_SESSION,
+            adjust="none",
+            lake_root=lake,
+        )
 
 
 def test_23_load_bars_answers_a_session_with_no_partition_with_bars_absent(
@@ -589,7 +608,14 @@ def test_unsealed_the_pinned_reader_reads_up_to_version_2() -> None:
 
 
 def test_unsealed_the_installed_pyarrow_is_the_pinned_one() -> None:
-    """marketlake's uv.lock holds it at 6ee29a0, the pinned commit, and the two move together."""
+    """marketlake's uv.lock holds it at 6ee29a0, the pinned commit, and the two move together.
+
+    Both are asserted, so a pull request that moves either one alone fails here.
+    `scripts/check_lake_pin.py` compares the two with marketlake itself, after a merge.
+    """
+    lock = tomllib.loads((Path(__file__).parents[1] / "uv.lock").read_text())
+    (pinned,) = [p for p in lock["package"] if p["name"] == "marketlake"]
+    assert pinned["source"]["git"].endswith("#6ee29a0e5a9c1315ce3febe85405f47ed1567935")
     assert pa.__version__ == "26.0.1"
 
 

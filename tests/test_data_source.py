@@ -21,6 +21,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+import pyarrow as pa
 import pytest
 from lake.battery import build_entry
 from lake.manifest import append_quarantine
@@ -981,6 +982,8 @@ def _errors() -> list[Exception]:
         actions.LedgerLineError,
         actions.LedgerNotUtf8,
         manifest.ManifestError,
+        pa.ArrowInvalid,
+        OSError,
     ):
         error = cls.__new__(cls)
         Exception.__init__(error, f"a planted {cls.__name__}")
@@ -997,6 +1000,33 @@ def test_8_each_answer_the_table_halts_on_halts(
 
     monkeypatch.setattr(source, "load_bars", refuse)
     with pytest.raises(Halt, match=type(error).__name__):
+        make(lake, tmp_path).read(close(LAST))
+
+
+def test_8_a_partition_whose_footer_undercounts_its_rows_halts_naming_it(
+    lake: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The reader's words hold the mirror's path, so they go to the log and not to the halt."""
+    key = lakes.doubled(lake, "GLD", LAST)
+    lakes.undercounted(lake, key)
+    sha = hashlib.sha256((lake / key).read_bytes()).hexdigest()
+    with pytest.raises(Halt) as halt:
+        make(lake, tmp_path).read(close(LAST))
+    assert f"{key} could not be read: ArrowInvalid" in halt.value.reason
+    assert sha in halt.value.reason
+    assert str(tmp_path) not in halt.value.reason
+    assert "counts 2 rows, and 1 decoded" in caplog.text
+
+
+@pytest.mark.parametrize("error", [MemoryError(), pa.ArrowMemoryError("x")])
+def test_8_running_out_of_memory_is_no_halt_of_the_file(
+    lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def refuse(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(source, "load_bars", refuse)
+    with pytest.raises(type(error)):
         make(lake, tmp_path).read(close(LAST))
 
 
