@@ -144,8 +144,8 @@ _RULES = (
 )
 # What judging a bundle rests on: the whole of `core`, which imports nothing else of the package,
 # and what it reads outside itself, the image's registrations and the names of the image's models.
-# A changed cost or model is not here, so `sample verify` says at once that it moves the path.
-_BUNDLE_RULES = ("core/**/*", "registrations/*", "alpha/models.py")
+# The cost code is not here, so `sample verify` says at once that a change to it moves the path.
+_BUNDLE_RULES = ("core/**/*", "registrations/**/*", "alpha/models.py")
 # How many files a refusal names.
 _SHOWN = 5
 _PLACEHOLDER = "placeholder"
@@ -664,7 +664,8 @@ def _hold(theirs: Path, commit: str, rules: Iterable[str]) -> None:
         shown = ", ".join(other[:_SHOWN]) + (", and more" if len(other) > _SHOWN else "")
         raise Refused(
             f"this checkout's {shown} is not the release's, so its answers could be another "
-            f"release's. Run the command from a checkout of commit {commit}"
+            f"release's. Run the command from a checkout of commit {commit}. A file named "
+            "here that git ignores stays through a checkout, so delete it"
         )
 
 

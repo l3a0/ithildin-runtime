@@ -542,7 +542,7 @@ def test_a_stored_bundle_the_session_would_refuse_is_caught(pair: Pair) -> None:
 
 RULES = [
     "alpha/models.py", "core/accounts.py", "core/codec.py", "core/more.py",
-    "registrations/.hidden", "registrations/more.toml",
+    "registrations/.hidden", "registrations/more.toml", "registrations/old/more.toml",
 ]  # fmt: skip
 
 
@@ -551,6 +551,7 @@ def test_no_sample_opens_on_a_bundle_the_release_could_judge_otherwise(
     file: str, pair: Pair
 ) -> None:
     rules = pair.world.copy(RELEASE) / PACKAGE / file
+    rules.parent.mkdir(exist_ok=True)
     rules.write_bytes((rules.read_bytes() if rules.is_file() else b"") + b"# more\n")
     code, out, _ = pair.open()
     assert code == ithildin.REFUSED and OPENED_KEY not in pair.world.paper.blobs
@@ -565,10 +566,11 @@ def test_a_release_with_other_rules_is_told_apart_from_one_that_ends_the_sample(
 ) -> None:
     opened(pair)
     rules = pair.world.copy(RELEASE) / PACKAGE / file
+    rules.parent.mkdir(exist_ok=True)
     rules.write_bytes((rules.read_bytes() if rules.is_file() else b"") + b"# more\n")
     code, _, err = pair.verify()
     assert code == ithildin.REFUSED and f"this checkout's {file} is not the release's" in err
-    assert f"Run the command from a checkout of commit {RELEASE}" in err
+    assert f"Run the command from a checkout of commit {RELEASE}. A file named here" in err
     assert "end that sample" not in err
 
 
