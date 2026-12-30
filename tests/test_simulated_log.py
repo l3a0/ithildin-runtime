@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from ithildinruntime.core import (
+    DATA_STAGE,
     BrokerState,
     BrokerUnavailable,
     CodecError,
@@ -31,12 +32,14 @@ from ithildinruntime.core import (
     Outcome,
     Retry,
     Storage,
+    StoreError,
     StoreUnavailable,
     TimeInForce,
     account_lease_key,
     decode,
     encode,
     readable_until,
+    result_key,
     sha256_of,
     sim_account_key,
 )
@@ -64,9 +67,11 @@ from ithildinruntime.execution.brokers.simulated import CALL_TIME, SimulatedBrok
 from ithildinruntime.execution.lease import MARGIN, PERIOD, free_lease
 from ithildinruntime.runtime.units import STALE_AFTER
 from tests.support.order_world import Kill, Wired, order
+from tests.support.relay_broker import RelayBroker
 from tests.support.sim_world import (
     ACCOUNT,
     CASH,
+    DEPLOYMENT,
     FULL,
     GLD,
     MICRO,
@@ -1595,7 +1600,12 @@ def test_a_calls_time_counts_from_before_its_wait_for_a_token(call: str) -> None
     assert len(asked) > 1 and 20 <= made.clock.elapsed - began <= 24
 
 
-def losing(made: SimWorld, seconds: float, then: Callable[[], None] = lambda: None) -> list[str]:
+def losing(
+    made: SimWorld,
+    seconds: float,
+    then: Callable[[], None] = lambda: None,
+    taken: StoreError | None = None,
+) -> list[str]:
     """Lose the next call's number once, `seconds` into the call."""
     lost: list[str] = []
     before = made.sim.before  # type: ignore[attr-defined]
@@ -1605,7 +1615,7 @@ def losing(made: SimWorld, seconds: float, then: Callable[[], None] = lambda: No
             lost.append(at)
             made.clock.wait(seconds)
             then()
-            raise Conflict(at, "409 ConditionalRequestConflict")
+            raise taken or Conflict(at, "409 ConditionalRequestConflict")
         before(count, op, at)
 
     made.sim.before = hook  # type: ignore[attr-defined]
@@ -1619,8 +1629,12 @@ def patient(call: str) -> SimWorld:
     return made
 
 
+@pytest.mark.parametrize("taken", [Conflict, KeyExists])
 @pytest.mark.parametrize("call", ["submit", "cancel"])
-def test_a_call_that_starts_over_keeps_its_first_deadline(call: str) -> None:
+def test_a_call_that_starts_over_keeps_its_first_deadline(
+    call: str, taken: type[StoreError]
+) -> None:
+    """So does the read that follows a number already taken, which tells whose bytes took it."""
     made, asked = dead(call)
     refused = made.sim.before  # type: ignore[attr-defined]
     quiet(made)
@@ -1628,7 +1642,7 @@ def test_a_call_that_starts_over_keeps_its_first_deadline(call: str) -> None:
     def dies() -> None:
         made.sim.before = refused  # type: ignore[attr-defined]
 
-    lost, began = losing(made, 15, dies), made.clock.elapsed
+    lost, began = losing(made, 15, dies, taken(key(9), "taken")), made.clock.elapsed
     fails(made, call)
     assert lost and len(asked) > 1 and 20 <= made.clock.elapsed - began <= 24
 
@@ -1671,13 +1685,15 @@ def test_a_dropped_read_of_the_call_that_took_a_number_ends_as_one_with_none_dro
     assert len(again(made).orders) == 1
 
 
-def submitted(made: SimWorld, wanted: OrderIntent, sent: bool) -> None:
+def submitted(
+    made: SimWorld, wanted: OrderIntent, sent: bool, broker: object | None = None
+) -> None:
     """Send `wanted`, which lands, or is abandoned with nothing stored in the account's log."""
     if sent:
-        assert made.send(wanted) is OrderState.ACKNOWLEDGED
+        assert made.send(wanted, broker) is OrderState.ACKNOWLEDGED
     else:
         with pytest.raises(Halt, match="could not be sent to the broker"):
-            made.send(wanted)
+            made.send(wanted, broker)
         assert made.view().orders[wanted.client_order_id].state is OrderState.ABANDONED
     assert len(again(made).orders) == sent
 
@@ -1735,28 +1751,46 @@ class Behind:
         return None
 
 
-@pytest.mark.parametrize(("refuses", "sent"), [(True, False), (False, True)])
-def test_a_submit_late_behind_another_call_is_held_back_only_by_a_refused_read(
-    refuses: bool, sent: bool
+@pytest.mark.parametrize(("early", "sent"), [(3, True), (2.5, False)])
+def test_a_submit_that_starts_over_past_its_last_moment_places_no_order(
+    early: float, sent: bool
 ) -> None:
-    """One late with no read refused is answered as a broker would answer it."""
+    made, wanted, _ = quoted(early)
+    lost = losing(made, 3)
+    submitted(made, wanted, sent)
+    assert lost
+
+
+def test_a_submit_past_its_last_moment_behind_another_call_places_no_order() -> None:
     made, wanted, last = quoted(1)
-    refused: list[str] = []
+    made.log.lock = Behind(lambda: made.clock.wait(1.5))  # type: ignore[assignment]
+    submitted(made, wanted, sent=False)
+    assert made.clock.at == last + timedelta(seconds=0.5)
+
+
+@pytest.mark.parametrize(
+    ("early", "wait", "sent"),
+    [(3, 3, True), (2.5, 3, False), (25, 20, True), (25, 20.5, False)],
+    ids=["at its last moment", "past its last moment", "at 20 seconds", "past 20 seconds"],
+)
+def test_a_submit_that_waited_for_its_price_places_no_order_past_its_time(
+    early: float, wait: float, sent: bool
+) -> None:
+    """The price is read between two passes of the call, and each pass judges the time."""
+    made, wanted, _ = quoted(early)
+    result = result_key(DEPLOYMENT, made.run, made.at, DATA_STAGE)
+    slow: list[str] = []
 
     def hook(count: int, op: str, key: str) -> None:
-        if refuses and op in ("get", "list") and len(refused) < 2:
-            refused.append(key)
-            raise StoreUnavailable(key, "no answer: ConnectionClosedError")
+        if key == result and not slow:
+            slow.append(key)
+            made.clock.wait(wait)
 
-    def ahead() -> None:
-        made.sim.before = hook  # type: ignore[attr-defined]
-        made.log.catch_up()
-        made.clock.wait(1 if refuses else 2.5)
+    def reads() -> None:
+        made.store.before = hook
 
-    made.log.lock = Behind(ahead)  # type: ignore[assignment]
-    submitted(made, wanted, sent)
-    assert len(refused) == (2 if refuses else 0)
-    assert made.clock.at == last + timedelta(seconds=1.5)
+    submitted(made, wanted, sent, RelayBroker(made.broker(), reads))
+    assert slow == [result]
 
 
 @pytest.mark.parametrize(("seconds", "sent"), [(20, True), (20.5, False)])

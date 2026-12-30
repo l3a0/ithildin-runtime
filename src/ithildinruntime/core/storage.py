@@ -279,14 +279,6 @@ class Patient:
         self._began: float | None = None
         # Whether the fault under way was told, which lasts until a look is refused nothing.
         self._told = False
-        # How many reads the store has refused, over every look.
-        self._refusals = 0
-
-    @property
-    def refusals(self) -> int:
-        """How many reads the store has refused, for a caller to see whether it waited on one."""
-        with self._lock:
-            return self._refusals
 
     def monotonic(self) -> float:
         """The clock the deadline is measured on, for a caller to hand `renew` its start."""
@@ -307,7 +299,6 @@ class Patient:
     def _refused(self, key: str, asked: float, answer: str) -> float:
         """When the look's tries began, for a read of `key` asked at `asked` and refused."""
         with self._lock:
-            self._refusals += 1
             if self._since is not None:
                 return self._since
             since = self._since = asked if self._began is None else self._began
