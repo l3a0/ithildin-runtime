@@ -93,6 +93,7 @@ from ithildinruntime.core import (
     heartbeat_key,
     heartbeats_prefix,
     is_firing,
+    is_name,
     is_retired_firing,
     journal_entry_key,
     load_prefix,
@@ -488,7 +489,9 @@ class _Known:
 
     `runs` is a clause that says which session runs it, where that is not both the one under
     way and the next, or `""`. `idle` says every place was read, and nothing
-    the account runs or holds has the name, so only its off switch is left.
+    the account runs or holds has the name, so only its off switch is left. It is
+    never said of the image's strategies, since only GitHub knows whether the
+    running release lists them as this checkout does.
     """
 
     name: str
@@ -523,18 +526,16 @@ def _known_strategies(
         if isinstance(runs, _Unread)
         else under_way(read.once, account, runs, now)
     )
-    held = held_by(view) if view is not None else Answer("the journal")
-    prefix = strategies_prefix(account.name)
-    keys = read.list(prefix, None, "off switches")
-    stored = {
-        name
-        for key in (() if isinstance(keys, _Unread) else keys)
-        if off_switch_key(account.name, name := key.removeprefix(prefix).partition("/")[0]) == key
-    }
+    held = (
+        held_by(view)
+        if view is not None
+        else Answer("the journal", error=Halt("it could not be read"))
+    )
+    stored = _stored_off(read, account)
     answers = [coming, *([] if now_runs is None else [now_runs])]
     used = {name for one in (*answers, held) for name in one.names}
     unread = tuple(one for one in answers if one.error is not None)
-    sure = not unread and view is not None and held.error is None
+    sure = not unread and held.error is None and not coming.table
     return _Strategies(
         tuple(
             _Known(name, _runs_where(name, coming, now_runs, held), sure and name not in used)
@@ -542,6 +543,23 @@ def _known_strategies(
         ),
         unread,
     )
+
+
+def _stored_off(read: _Reader, account: Account) -> set[str]:
+    """Each name with an off switch stored, where a strategy could have it."""
+    prefix = strategies_prefix(account.name)
+    keys = read.list(prefix, None, "off switches")
+    stored = set()
+    for key in () if isinstance(keys, _Unread) else keys:
+        name = key.removeprefix(prefix).partition("/")[0]
+        if is_name(name):
+            if key == off_switch_key(account.name, name):
+                stored.add(name)
+        elif key.endswith("/off.json"):
+            # Only a person at the bucket can store one, and no line repeats what they wrote.
+            read.say("off switches: one is stored under a name no strategy can have")
+            read.code = max(read.code, _REFUSED)
+    return stored
 
 
 def _runs_where(name: str, coming: Answer, now: Answer | None, held: Answer) -> str:
@@ -559,9 +577,18 @@ def _runs_where(name: str, coming: Answer, now: Answer | None, held: Answer) -> 
     unknown = [one.where for one in (coming, under) if one is not None and one.error is not None]
     if unknown:
         return f"whether {' or '.join(unknown)} runs it is not known"
+    said = "nothing runs it"
+    if coming.table:
+        said = (
+            "this checkout does not list it among the image's strategies, though the release that "
+            "runs may"
+        )
     if name in held.names:
-        return "nothing runs it, though the journal gives it a position, a live order or a close"
-    return "nothing runs it"
+        beside = "and" if coming.table else "though"
+        return f"{said}, {beside} the journal gives it a position, a live order or a close"
+    if held.error is not None:
+        return f"{said}, and whether the journal gives it a position is not known"
+    return said
 
 
 def _strategies(
@@ -591,22 +618,29 @@ def _strategies(
                 said += f". Entry {seq} journals it, by {_who(entry.by)}: {entry.reason}"
             else:
                 said += ". No entry of the journal says who stored it, or why"
-        idle = ", so its off switch stops nothing" if one.idle else ""
+        idle = (
+            ", so its off switch stops nothing, and `ithildin strategy on "
+            f"--account {account.name} --strategy {strategy} --reason <why>` removes it"
+            if one.idle
+            else ""
+        )
         read.say(f"{said}{runs}{idle}")
 
 
 def _say_unknown(read: _Reader, unread: Iterable[Answer]) -> None:
-    """What is not known of what the account runs, where the store itself did not fail.
+    """What is not known of what the account runs, and what that leaves out.
 
-    The read that met a store's fault has said it. A bundle this checkout refuses counts as
-    refused here, since no other line says so.
+    The read that met a store's fault has said it. Any other fault is said and counted here.
     """
     for one in unread:
-        if isinstance(one.error, StoreError):
-            continue
-        read.say(f"strategies: what {one.where} runs is not known: {one.why}")
-        if one.bundle is not None:
+        why = ""
+        if not isinstance(one.error, StoreError):
+            why = f": {one.why}"
             read.code = max(read.code, _REFUSED)
+        read.say(
+            f"strategies: what {one.where} runs is not known, so one with no off switch stored may "
+            f"be missing here{why}"
+        )
 
 
 def _closings(

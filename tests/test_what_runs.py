@@ -9,7 +9,9 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import io
+import json
 import threading
 from dataclasses import replace
 from datetime import UTC, date, datetime, time
@@ -18,10 +20,14 @@ from pathlib import Path
 import pytest
 
 from ithildinruntime.core import (
+    ACCOUNTS,
+    IMAGE_STRATEGIES,
     STRESS_MOVES,
     ExchangeTime,
     Halt,
     Mode,
+    bundle_key,
+    bundle_pin_key,
     load_registrations,
     load_sessions,
 )
@@ -39,6 +45,7 @@ from ithildinruntime.runtime.deployment import (
     FromBundle,
     what_runs,
 )
+from ithildinruntime.runtime.ithildin.running import next_session
 from tests.support.bundles import answer, made
 from tests.support.queues import Alarms
 from tests.support.tables import deployment_table
@@ -137,7 +144,10 @@ ALLOWED = {
     "given_bundle.py": "it resolves what a research command measures, which no deployment runs",
     "held_out.py": "a research command over a checkout",
     "held_out_load.py": "a research command over a checkout",
-    "ithildin/": "the tool, which reads each environment's pin and no value of its own",
+    # The tool runs on a laptop, so no process hands it the value. These read the pins.
+    "ithildin/bundles.py": "it judges the choice a pin would name",
+    "ithildin/running.py": "it reads what an account runs from its bucket",
+    "ithildin/samples.py": "it reads both of paper's pins, and the files each names",
 }
 # A default that a caller of a real process always replaces, which the next test holds.
 DEFAULTS = {
@@ -203,12 +213,27 @@ def test_no_caller_reads_the_image_s_strategies_past_the_value() -> None:
     seen = {}
     for path in sorted(RUNTIME.rglob("*.py")):
         name = path.relative_to(RUNTIME).as_posix()
-        if name in ALLOWED or name.startswith("ithildin/"):
+        if name in ALLOWED:
             continue
         found = past_the_value(path.read_text(encoding="utf-8"))
         if found := {one for one in found if (name, one) not in DEFAULTS}:
             seen[name] = found
     assert seen == {}
+
+
+@pytest.mark.parametrize("bundled", [False, True])
+def test_the_tool_reads_the_strategies_a_process_would_run(bundled: bool, tmp_path) -> None:
+    """The tool reads the pin from a laptop, and a process is told it by the host."""
+    data = made(tmp_path)
+    sha256 = hashlib.sha256(data).hexdigest() if bundled else IMAGE_STRATEGIES
+    stored = {
+        bundle_pin_key(): json.dumps({"strategies": sha256}).encode(),
+        bundle_key(sha256 if bundled else "0" * 64): data,
+    }
+    place = ENVIRONMENTS["shadow"]
+    told = replace(place, strategies_from=answer(data) if bundled else FROM_IMAGE)
+    found = next_session(lambda key, _: stored.get(key), ACCOUNTS["shadow1"])
+    assert found.error is None and found.names == tuple(sorted(what_runs(told).schedules))
 
 
 def test_only_the_research_commands_import_what_they_measure() -> None:

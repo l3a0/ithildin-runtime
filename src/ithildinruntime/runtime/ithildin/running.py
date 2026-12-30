@@ -3,13 +3,16 @@
 An environment runs the image's strategies or a bundle's, and its bucket says which in two places.
 docs/design.md's `#### Where a strategy comes from` holds the reasoning.
 
-1. **The strategies' pin says what the next session runs**: the image's strategies, which this
-   checkout's `core.ACCOUNTS` lists, or a bundle, whose own table lists them.
+1. **The strategies' pin says what the next session runs**: the image's strategies, or a bundle,
+   whose own table lists them. The image's come from this checkout's `core.ACCOUNTS`, and the
+   release the environment runs may list others. `same_table` compares the two, which a command
+   that starts something asks before it says nothing runs a name, and before a fill, which cannot
+   be undone, goes into a book by the checkout's list.
 2. **The stored plan says what the session under way runs.** A pin moved since changes nothing
    until the next session. A plan of a day with no decision, such as a market holiday's, names no
    strategy, so it answers nothing.
 
-Neither asks GitHub anything, so a person whose `gh` is signed out can still read both.
+Neither place asks GitHub anything, so a person whose `gh` is signed out can still read both.
 
 `Answer` holds one place's answer, or why it could not be read. A command that starts something
 refuses on an answer it could not read, one that stops something goes on, and one that reads says
@@ -21,6 +24,8 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from ithildinruntime.core import (
     IMAGE_STRATEGIES,
@@ -32,8 +37,10 @@ from ithildinruntime.core import (
     Halt,
     StoreError,
     StrategySource,
+    accounts,
     bundle_key,
     bundle_pin_key,
+    is_name,
     pinned_strategies,
     plan_key,
     read_bundle,
@@ -44,7 +51,7 @@ from ithildinruntime.core import (
 from ithildinruntime.journal import View
 
 from .clears import Tools, _store_said
-from .release_check import Refused, Unreachable, is_run
+from .release_check import Refused, Unreachable, commit_of, is_run, pinned
 
 __all__ = [
     "Answer",
@@ -54,9 +61,13 @@ __all__ = [
     "instruments_of",
     "next_session",
     "running_now",
+    "same_table",
     "under_way",
     "under_way_on",
 ]
+
+# The file that lists the image's strategies, from the repository's root.
+_TABLE = Path("src/ithildinruntime/core/accounts.py")
 
 # How far back a run still under way can have started, as `release_check.open_starts` reads it.
 _SINCE = timedelta(days=1)
@@ -74,12 +85,15 @@ class Answer:
     - `names` are the strategies it gives, sorted, and none where it could not be read.
     - `bundle` is the SHA-256 of the bundle they come from, or `None` for the image's.
     - `error` is why it could not be read, or `None` where it was.
+    - `table` says the names are this checkout's list of the image's strategies, which may not be
+      the running release's.
     """
 
     where: str
     names: tuple[str, ...] = ()
     bundle: str | None = None
     error: StoreError | CodecError | Halt | None = None
+    table: bool = False
 
     @property
     def why(self) -> str:
@@ -115,7 +129,7 @@ def next_session(find: Find, account: Account) -> Answer:
         why = f"the strategies' pin at {key} names neither the image's strategies nor a bundle"
         return Answer(where, error=CodecError(why))
     if name == IMAGE_STRATEGIES:
-        return Answer(where, account.strategies)
+        return Answer(where, account.strategies, table=True)
     try:
         return Answer(where, tuple(sorted(_bundle(find, name).schedules(account.name))), name)
     except (StoreError, Halt) as error:
@@ -148,6 +162,10 @@ def under_way(
     except (StoreError, CodecError) as error:
         return Answer(where, error=error)
     names = {name for decision in plan.decisions for name in decision.strategies}
+    if not all(map(is_name, names)):
+        return Answer(
+            where, error=CodecError(f"the plan of {run} names a strategy no key can hold")
+        )
     return Answer(where, tuple(sorted(names)), plan.bundle)
 
 
@@ -202,21 +220,50 @@ def running_now(tools: Tools, account: Account) -> list[Answer]:
     return [next_session(_find(tools), account), *([] if now is None else [now])]
 
 
-def in_force_on(tools: Tools, account: Account, strategy: str) -> Runs:
+def same_table(tools: Tools) -> None:
+    """Return where the release the pin names lists the image's strategies as this checkout does.
+
+    It compares the whole file, so a table that differs in a comment refuses too. It asks GitHub
+    for the release's files, so a stop asks it only once the stop is written.
+    """
+    commit = commit_of(tools.store, pinned(tools.store), "the pin")
+    try:
+        with TemporaryDirectory() as folder:
+            theirs = (tools.github.tree(commit, Path(folder)) / _TABLE).read_bytes()
+        ours = Path(accounts.__file__).read_bytes()
+    except OSError as error:
+        raise Unreachable(
+            f"the list of the image's strategies at commit {commit[:12]} could not be compared "
+            f"with this checkout's ({type(error).__name__})"
+        ) from None
+    if theirs != ours:
+        raise Refused(
+            f"this checkout does not list the image's strategies as the release at commit "
+            f"{commit[:12]} does. Check out that commit and run the command again"
+        )
+
+
+def in_force_on(tools: Tools, account: Account, strategy: str, *, every: bool = False) -> Runs:
     """Who says `account` runs `strategy`, for a command that starts something.
 
     It refuses where an answer it needs could not be read, the bundle's included. The next
-    session's is needed always, since that session is what the command starts, and the one under
-    way's only where the next one does not run the strategy.
+    session's is needed always, since that session is what the command starts. The one under
+    way's is needed where the next one does not run the strategy, or where `every` is asked for.
+    A strategy that nothing names is not on the list only once `same_table` says so, and `every`
+    asks that of one the list names too.
     """
     coming, *rest = running_now(tools, account)
     if coming.error is not None:
         raise unanswered(coming)
-    if strategy not in coming.names:
-        for one in rest:
-            if one.error is not None:
-                raise unanswered(one)
+    for one in rest:
+        if one.error is not None and (every or strategy not in coming.names):
+            raise unanswered(one)
     answers = (coming, *rest)
+    if coming.table and (every or not any(strategy in one.names for one in answers)):
+        try:
+            same_table(tools)
+        except (Refused, Unreachable) as error:
+            raise type(error)(f"what {coming.where} runs is not known: {error}") from None
     return Runs(
         tuple(one for one in answers if strategy in one.names),
         tuple(sorted({name for one in answers for name in one.names})),

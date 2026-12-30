@@ -1438,7 +1438,7 @@ def test_a_strategy_on_ends_a_close_and_says_the_next_decision_reopens_the_targe
     code, out, err = run(store, *argv)
     assert (code, err) == (ithildin.DONE, "") and OFF not in store.blobs
     assert "this ends the close of what the broker's own trade left" in out
-    whole = "the next decision trades from what it still holds to its full target"
+    whole = "the next decision that runs it trades from what it still holds to its full target"
     assert f"so once nothing else stops the account, {whole}" in out
     assert Journal(store, NAME).view().closing(CHAN) is None
 
@@ -1461,7 +1461,7 @@ def test_a_strategy_on_says_nothing_of_a_close_that_is_already_over(ended: str) 
     argv = ("strategy", "on", "--account", NAME, "--strategy", CHAN, "--reason", "r")
     code, out, _ = run(store, *argv)
     assert code == ithildin.DONE and "this ends the close" not in out
-    whole = f"the next decision trades from what {CHAN} holds to its full target"
+    whole = f"the next decision that runs {CHAN} trades from what it holds to its full target"
     assert f"once nothing else stops the account, {whole}" in out
 
 
@@ -2644,6 +2644,7 @@ def test_a_switch_off_a_later_switch_off_replaced_before_its_read_journals_nothi
     code, out, _ = run(store, "strategy", "off", "--account", NAME, "--strategy", CHAN)
     assert code == ithildin.DONE and persons(store) == []
     assert "a later switch-off replaced this run's version" in out
+    assert f"{CHAN} stays off by that later version" in out
 
 
 class Settling(Memory):
