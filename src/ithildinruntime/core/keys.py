@@ -115,7 +115,10 @@ __all__ = [
     "samples_prefix",
     "run_cap_key",
     "run_caps_prefix",
+    "run_halt_firing",
     "run_halt_key",
+    "unhalt_key",
+    "unhalts_prefix",
     "run_part",
     "run_stop_key",
     "sim_account_key",
@@ -353,6 +356,16 @@ def drill_move_key(deployment: str, run: str) -> str:
 
 def run_stop_key(deployment: str, run: str) -> str:
     return f"{_run_prefix(deployment, run)}/stop.json"
+
+
+def unhalts_prefix(deployment: str, run: str) -> str:
+    """The folder of the records of each time a person lifted a run's halt."""
+    return f"{_run_prefix(deployment, run)}/unhalts/"
+
+
+def unhalt_key(deployment: str, run: str, at: datetime, done: bool = False) -> str:
+    """One lifting of a run's halt, by when it began, and with `done` the record that it ended."""
+    return f"{unhalts_prefix(deployment, run)}{utc_time_part(at)}{'.done' if done else ''}.json"
 
 
 def starts_prefix(deployment: str, run: str) -> str:
@@ -671,6 +684,15 @@ def halt_firing_of(key: str, account: str) -> str | None:
 def account_halts_prefix(account: str) -> str:
     """The folder that holds an account's halts, which a reader lists."""
     return f"accounts/{_name(account, 'account')}/halts/"
+
+
+def run_halt_firing(halted_at: datetime) -> str:
+    """The firing id a `clear` gives a run's halt, which `ithildin run unhalt` journals.
+
+    No halt is stored under it. A strategy's halt that stands in for a run's
+    carries its strategy too, so a clear by this name releases none.
+    """
+    return _halt_name("supervisor", "run_halt", halted_at, 1).removesuffix(".json")
 
 
 def account_halt_key(account: str, component: str, cause: str, at: datetime, count: int) -> str:
