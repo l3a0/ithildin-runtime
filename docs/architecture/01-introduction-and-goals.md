@@ -226,6 +226,11 @@ which stands for the decision's own session. The model then takes four steps.
 A z-score exactly on a threshold settles nothing, because the rule's
 comparisons are strict.
 
+A rule that depends on what was filled cannot be worked out from prices. Such a
+strategy [reads its holdings
+instead](05-building-blocks.md#a-model-may-read-its-own-strategys-holdings), which
+[#993](https://github.com/l3a0/ithildin-runtime/issues/993) builds.
+
 **Table:** How far back each walk reads, with made-up z-scores
 
 | z-scores, newest first | The long side | The short side | The unit |
