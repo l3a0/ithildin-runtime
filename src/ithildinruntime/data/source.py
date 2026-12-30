@@ -33,7 +33,7 @@ How one decision is read, in order.
 | Two or more rows | The decision halts, naming the session |
 | `PartitionQuarantined` | The decision halts, naming the partition |
 | Any other `LoadError`, `ConfigError`, a ledger error, `ManifestError` | The decision halts |
-| Any other error but `MemoryError`, as from a damaged file | The decision halts, naming the file |
+| Any other error but `MemoryError`, as from a damaged file | The decision halts |
 
 A bar's values stay as received. Each price goes through
 `core.from_received`, and a price with more places than `Price` declares is
@@ -692,10 +692,13 @@ class LakeSource:
         except MemoryError:
             raise
         except Exception as error:
-            # A damaged file. The error's words can hold the mirror's path, so only the log
-            # gets them.
+            # A damaged partition, or a damaged ledger the reader checks it against, so the halt
+            # blames neither. The words can hold the mirror's path, so only the log gets them.
             log.error("data's read of %s failed", key, exc_info=error)
-            raise Halt(f"{key} could not be read: {type(error).__name__}") from None
+            raise Halt(
+                f"marketlake's reader failed on {ticker} on {day.isoformat()}: "
+                f"{type(error).__name__}"
+            ) from None
         else:
             if len(rows) != 1:
                 raise Halt(

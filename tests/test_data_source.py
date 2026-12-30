@@ -22,6 +22,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from lake.battery import build_entry
 from lake.manifest import append_quarantine
@@ -1005,7 +1006,7 @@ def test_8_each_answer_the_table_halts_on_halts(
         make(lake, tmp_path).read(close(LAST))
 
 
-def test_8_a_partition_whose_footer_undercounts_its_rows_halts_naming_it(
+def test_8_a_partition_whose_footer_undercounts_its_rows_halts(
     lake: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The reader's words hold the mirror's path, so they go to the log and not to the halt."""
@@ -1015,20 +1016,42 @@ def test_8_a_partition_whose_footer_undercounts_its_rows_halts_naming_it(
     with pytest.raises(Halt) as halt:
         make(lake, tmp_path).read(close(LAST))
     assert halt.value.reason == (
-        f"{key} could not be read: ArrowInvalid. "
+        f"marketlake's reader failed on GLD on {LAST.isoformat()}: ArrowInvalid. "
         f"Read from {key} at SHA-256 {sha}, bucket version {sha}"
     )
     assert "counts 2 rows, and 1 decoded" in caplog.text
 
 
-def test_8_a_value_that_is_no_text_halts_naming_its_partition(
+def test_8_a_value_that_is_no_text_halts(
     lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The reader returns the table, and only turning the value into Python fails."""
     ends = pa.array([0, 1], pa.int32()).buffers()[1]
     text = pa.StringArray.from_buffers(1, ends, pa.py_buffer(b"\xff"))
     monkeypatch.setattr(source, "load_bars", lambda *a, **k: pa.table({"ticker": text}))
-    with pytest.raises(Halt, match=r"date=.*\.parquet could not be read: UnicodeDecodeError\."):
+    with pytest.raises(Halt, match=r"reader failed on GLD on [\d-]+: UnicodeDecodeError\."):
+        make(lake, tmp_path).read(close(LAST))
+
+
+def test_8_a_damaged_version_ledger_halts_and_blames_no_partition(
+    lake: Path, tmp_path: Path
+) -> None:
+    """The reader checks each partition against it, so its damage shows up on a healthy bar."""
+    key = "reference/schema_versions.parquet"
+    lakes.rewrite(lake, key, b"junk")
+    lakes.record(lake, key)
+    with pytest.raises(Halt, match="reader failed on GLD on .*: LedgerUnreadable") as halt:
+        make(lake, tmp_path).read(close(LAST))
+    assert str(tmp_path) not in halt.value.reason
+
+
+def test_8_a_partition_with_no_row_is_no_absent_session(lake: Path, tmp_path: Path) -> None:
+    key = lakes.partition_key("GLD", LAST)
+    sink = pa.BufferOutputStream()
+    pq.write_table(pq.read_table(lake / key).slice(0, 0), sink)
+    lakes.rewrite(lake, key, sink.getvalue().to_pybytes())
+    lakes.record(lake, key)
+    with pytest.raises(Halt, match="GLD holds 0 daily rows"):
         make(lake, tmp_path).read(close(LAST))
 
 
