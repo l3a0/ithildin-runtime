@@ -318,6 +318,18 @@ class AwsClients:
         config = Config(retries={"mode": "standard", "total_max_attempts": 4})
         return LogReader(self._session.client("logs", config=config), group)
 
+    def host(self) -> tuple[Any, Any]:
+        """The clients `HostShell` runs a script with: Auto Scaling's and Systems Manager's.
+
+        Systems Manager's sends each call once, because a script sent again after a lost
+        answer would run twice.
+        """
+        groups = self._session.client(
+            "autoscaling", config=Config(retries={"total_max_attempts": 3})
+        )
+        ssm = self._session.client("ssm", config=Config(retries={"total_max_attempts": 1}))
+        return groups, ssm
+
     def sqs(self) -> Any:
         return self._session.client(
             "sqs", config=Config(read_timeout=LONGEST_WAIT + READ_MARGIN // 2)
