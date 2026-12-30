@@ -33,7 +33,7 @@ How one decision is read, in order.
 | Two or more rows | The decision halts, naming the session |
 | `PartitionQuarantined` | The decision halts, naming the partition |
 | Any other `LoadError`, `ConfigError`, a ledger error, `ManifestError` | The decision halts |
-| A pyarrow error or an `OSError` | The decision halts, naming the partition |
+| Any other error but `MemoryError`, as from a damaged file | The decision halts, naming the file |
 
 A bar's values stay as received. Each price goes through
 `core.from_received`, and a price with more places than `Price` declares is
@@ -92,7 +92,6 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-import pyarrow as pa
 from lake.actions import LedgerLineError, LedgerNotUtf8
 from lake.config import ConfigError
 from lake.loader import BarsAbsent, LoadError, PartitionQuarantined, load_bars
@@ -680,6 +679,7 @@ class LakeSource:
                 return self._answers.rows[cache_key]
         try:
             table = load_bars(ticker, DAILY, start=day, end=day, adjust="none", lake_root=root.path)
+            rows = table.to_pylist()
         except BarsAbsent:
             row = None
         except PartitionQuarantined as error:
@@ -691,12 +691,12 @@ class LakeSource:
             ) from None
         except MemoryError:
             raise
-        except (pa.ArrowException, OSError) as error:
-            # A damaged file. The error's words hold the mirror's path, so only the log gets them.
+        except Exception as error:
+            # A damaged file. The error's words can hold the mirror's path, so only the log
+            # gets them.
             log.error("data's read of %s failed", key, exc_info=error)
             raise Halt(f"{key} could not be read: {type(error).__name__}") from None
         else:
-            rows = table.to_pylist()
             if len(rows) != 1:
                 raise Halt(
                     f"{ticker} holds {len(rows)} daily rows for the session of {day.isoformat()}"

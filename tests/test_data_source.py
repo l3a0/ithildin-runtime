@@ -983,7 +983,9 @@ def _errors() -> list[Exception]:
         actions.LedgerNotUtf8,
         manifest.ManifestError,
         pa.ArrowInvalid,
+        pa.ArrowNotImplementedError,
         OSError,
+        KeyError,
     ):
         error = cls.__new__(cls)
         Exception.__init__(error, f"a planted {cls.__name__}")
@@ -1012,10 +1014,22 @@ def test_8_a_partition_whose_footer_undercounts_its_rows_halts_naming_it(
     sha = hashlib.sha256((lake / key).read_bytes()).hexdigest()
     with pytest.raises(Halt) as halt:
         make(lake, tmp_path).read(close(LAST))
-    assert f"{key} could not be read: ArrowInvalid" in halt.value.reason
-    assert sha in halt.value.reason
-    assert str(tmp_path) not in halt.value.reason
+    assert halt.value.reason == (
+        f"{key} could not be read: ArrowInvalid. "
+        f"Read from {key} at SHA-256 {sha}, bucket version {sha}"
+    )
     assert "counts 2 rows, and 1 decoded" in caplog.text
+
+
+def test_8_a_value_that_is_no_text_halts_naming_its_partition(
+    lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reader returns the table, and only turning the value into Python fails."""
+    ends = pa.array([0, 1], pa.int32()).buffers()[1]
+    text = pa.StringArray.from_buffers(1, ends, pa.py_buffer(b"\xff"))
+    monkeypatch.setattr(source, "load_bars", lambda *a, **k: pa.table({"ticker": text}))
+    with pytest.raises(Halt, match=r"date=.*\.parquet could not be read: UnicodeDecodeError\."):
+        make(lake, tmp_path).read(close(LAST))
 
 
 @pytest.mark.parametrize("error", [MemoryError(), pa.ArrowMemoryError("x")])
