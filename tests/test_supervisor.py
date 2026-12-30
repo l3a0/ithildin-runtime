@@ -183,7 +183,7 @@ BUT_SEND = [stage for stage in STAGES if stage != "execution/send"]
 
 
 class Timer:
-    """A timer that moves only when the supervisor waits."""
+    """A timer that moves only when the supervisor waits, or a read tried again pauses."""
 
     def __init__(self, at: datetime) -> None:
         self.at = at
@@ -198,6 +198,10 @@ class Timer:
     def after(self, seconds: float) -> object:
         raise NotImplementedError
 
+    def pause(self, seconds: float) -> None:
+        """Move the monotonic clock alone, so a store that never answers reaches a deadline."""
+        self.mono += seconds
+
 
 class World:
     def __init__(self, root: Path, at: datetime = CLOSE + STOP_AFTER_CLOSE) -> None:
@@ -209,7 +213,7 @@ class World:
         self.storage = Storage(
             self.store,
             timer=self.timer,
-            pause=lambda seconds: None,
+            pause=self.timer.pause,
             retry=Retry(timedelta(seconds=1), 0.01, 0.01),
             alerts=self.alerts,
             owner_step="nothing to do: a test",
@@ -540,14 +544,10 @@ def _unstored_firing(world: World) -> tuple[str, bytes, HaltRecord]:
     halt names it as `Storage.halt_record` does for every halt after it.
     """
     timer = Timer(world.timer.at)
-
-    def pause(seconds: float) -> None:
-        timer.mono += seconds
-
     storage = Storage(
         _RefusesTheStop(world.root),
         timer=timer,
-        pause=pause,
+        pause=timer.pause,
         retry=Retry(timedelta(seconds=1), 0.01, 0.01),
         alerts=world.alerts,
         owner_step="nothing to do: a test",
