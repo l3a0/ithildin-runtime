@@ -51,7 +51,7 @@ __all__ = ["LINE_BYTES", "REASON_END", "LogAlerts", "RecordedAlerts"]
 # the host's journal settings leave as it is.
 LINE_BYTES = 40_000
 
-# The characters kept from the end of a reason that is cut.
+# The most characters kept from the end of a reason that is cut.
 REASON_END = 2_000
 
 # The characters whose whole run a cut takes at each edge: `SPLIT_RUN` in

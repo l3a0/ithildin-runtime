@@ -809,8 +809,10 @@ SPLIT_KEYS = (
     "Zq7Kx2Vb9Lm4Tn8R",
     *PLANTED[:2],
     "AbCdEfGhIjKlMnOpQrStUvWxYz" * 3,
-    # A secret in hexadecimal is known by its name alone, which the split can cut off.
+    # A secret in hexadecimal is known by its name alone, which the split can cut off, and
+    # nothing of a long one is known by its shape.
     f"TOKEN={'0a1b2c3d' * 8}",
+    "0a1b2c3d" * 20,
 )
 
 
@@ -877,6 +879,7 @@ def test_a_line_ended_early_with_nothing_to_follow_keeps_its_words(
 def test_a_priority_journald_does_not_use_is_left_out(said) -> None:
     assert provision.journal_line(record(MESSAGE="x", PRIORITY=said)).priority == ""
     assert provision.journal_line(record(MESSAGE="x", PRIORITY="7")).priority == "7"
+    assert provision.journal_line(record(MESSAGE="x", PRIORITY="0")).priority == "0"
 
 
 @pytest.mark.parametrize("text", ["\x01" * LINE_MAX, "é " * 200_000, "a \\" * 100_000])
