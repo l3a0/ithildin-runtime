@@ -234,7 +234,7 @@ class GhCli:
                         raise ValueError("the archive's files are larger than their bound")
                 archive.extractall(into, filter="data")
             (folder,) = into.iterdir()
-        except (tarfile.TarError, OSError, EOFError, ValueError) as error:
+        except (tarfile.TarError, OSError, EOFError, KeyError, ValueError) as error:
             raise Unreachable(
                 f"GitHub's archive of the repository at {ref} could not be unpacked "
                 f"({type(error).__name__})"

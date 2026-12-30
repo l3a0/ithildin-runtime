@@ -35,6 +35,7 @@
     uv run --locked --extra ithildin ithildin bundle set --environment <e> \
         --image|--bundle <sha256>|--folder <path> --reason <why>
     uv run --locked --extra ithildin ithildin sample open --registration <n> [--check]
+    uv run --locked --extra ithildin ithildin sample verify
     uv run --locked --extra ithildin ithildin sample withdraw --registration <n> --reason <why>
 
 docs/what-a-person-runs.md's `### The commands` says what each command is for
@@ -50,8 +51,8 @@ account in `accounts.py`, a drill's
 record in `drills.py`, the pause on promotion to paper in `pauses.py`, the move of
 an environment's pin and the lift of a block in `pins.py`, the choice of the
 image's strategies or a bundle's in `bundles.py`, the opening of a
-registered sample on paper in `samples.py`, and the lifting of a run's false
-halt in `unhalts.py`. The commands #356 adds
+registered sample on paper in `samples.py`, with the repository that approves a bundle's in
+`approving.py`, and the lifting of a run's false halt in `unhalts.py`. The commands #356 adds
 join it here. The two stops in
 `switches.py` write their blob before anything else but the opening of the
 account's session, which asks STS to assume the account's role once, so a stop
@@ -140,6 +141,7 @@ from .accounts import account_open
 from .alarms import Lines, alarm_explain, since_of, unread
 from .alarms import group as _alarm_group
 from .alarms import policy as _logs_policy
+from .approving import Approving, approving
 from .bundles import bundle_set
 from .clears import Tools, halt_clear, stop_clear
 from .dashboard import Board, Unservable, serve
@@ -151,7 +153,7 @@ from .reads import halt_explain, status
 from .release_check import GhCli, Refused, Unreachable
 from .restarts import COMPONENTS, restart_off, restart_on
 from .restarts import policy as _restart_policy
-from .samples import sample_open, sample_withdraw
+from .samples import sample_open, sample_verify, sample_withdraw
 from .switches import (
     STOP_REASON,
     Nothing,
@@ -300,6 +302,7 @@ def _parser() -> argparse.ArgumentParser:
     begun = samples.add_parser("open", allow_abbrev=False)
     begun.add_argument("--registration", required=True)
     begun.add_argument("--check", action="store_true")
+    samples.add_parser("verify", allow_abbrev=False)
     withdrawn = samples.add_parser("withdraw", allow_abbrev=False)
     withdrawn.add_argument("--registration", required=True)
     _reason(withdrawn, True)
@@ -530,6 +533,7 @@ def main(
     loggers: Callable[[Account], Lines] = _loggers,
     parameters: Callable[[Account], Any] = _parameters,
     hosts: Callable[[Account], Host] = _hosts,
+    approver: Callable[[], Approving] = approving,
     serving: Callable[[Board, int, Callable[[str], None]], None] = serve,
     ask: Callable[[str], str] = _ask,
     out: TextIO | None = None,
@@ -635,11 +639,14 @@ def main(
                 why = given.reason.strip()
                 if not why:
                     raise _Usage("--reason gives no reason")
-                sample_withdraw(tools(paper), paper, given.registration, why, say)
+                sample_withdraw(tools(paper), approver, paper, given.registration, why, say)
+                return DONE
+            if given.command == "verify":
+                sample_verify(readers(paper), paper, say)
                 return DONE
 
             made = (readers if given.check else tools)(paper)
-            sample_open(made, shadow, paper, given.registration, given.check, say)
+            sample_open(made, shadow, approver, paper, given.registration, given.check, say)
             return DONE
         place = _place(given.account)
         if given.group == "account":

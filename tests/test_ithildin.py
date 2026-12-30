@@ -579,6 +579,22 @@ def _archive(*files: str, link: str | None = None) -> bytes:
     return made.getvalue()
 
 
+def test_an_archive_whose_link_leads_nowhere_is_told_without_its_folders_name(tmp_path) -> None:
+    """GitHub names that folder after the repository, which may be one no line names."""
+    made = io.BytesIO()
+    with tarfile.open(fileobj=made, mode="w:gz") as archive:
+        member = tarfile.TarInfo("someone-kept-abc/link")
+        member.type, member.linkname = tarfile.LNKTYPE, "someone-kept-abc/gone"
+        archive.addfile(member)
+
+    def gh(command, **given):
+        return subprocess.CompletedProcess(command, 0, made.getvalue(), b"")
+
+    with pytest.raises(Unreachable, match="could not be unpacked") as raised:
+        GhCli(run=gh).tree("main", tmp_path)
+    assert "someone" not in str(raised.value)
+
+
 def test_gh_hands_out_the_files_of_one_commit(tmp_path) -> None:
     asked: list[list[str]] = []
 
