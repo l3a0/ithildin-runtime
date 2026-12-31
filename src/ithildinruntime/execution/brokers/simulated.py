@@ -46,9 +46,10 @@ One whose number another call took starts over on what it then reads. A read of
 the log the store does not answer is tried again until 20 seconds after the call
 began. A submit over such a log stores nothing once those 20 seconds, or the
 order's last moment, have passed, whatever it waited for, and is `not_sent`,
-since its checks were read before the wait. No such test stops a cancel or a
-read. Only a test loads a log whose reads are sent once. A late order there is
-answered by the account's own rules, which may reject it.
+since its checks were read before the wait. Where the store still refuses the log
+at the 20 seconds, the call raises instead, and the order is in doubt. No such
+test stops a cancel or a read. Only a test loads a log whose reads are sent once.
+A late order there is answered by the account's own rules, which may reject it.
 
 Where shadow hands it the process's request budget, each call takes one token
 before it does anything, since the simulated account answers each list in one
