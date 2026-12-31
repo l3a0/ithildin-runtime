@@ -33,6 +33,7 @@ How one decision is read, in order.
 | Two or more rows | The decision halts, naming the session |
 | `PartitionQuarantined` | The decision halts, naming the partition |
 | Any other `LoadError`, `ConfigError`, a ledger error, `ManifestError` | The decision halts |
+| Any other error but `MemoryError`, as from a damaged file | The decision halts |
 
 A bar's values stay as received. Each price goes through
 `core.from_received`, and a price with more places than `Price` declares is
@@ -678,6 +679,7 @@ class LakeSource:
                 return self._answers.rows[cache_key]
         try:
             table = load_bars(ticker, DAILY, start=day, end=day, adjust="none", lake_root=root.path)
+            rows = table.to_pylist()
         except BarsAbsent:
             row = None
         except PartitionQuarantined as error:
@@ -687,8 +689,17 @@ class LakeSource:
                 f"marketlake's reader refused {ticker} on {day.isoformat()}: "
                 f"{type(error).__name__}: {error}"
             ) from None
+        except MemoryError:
+            raise
+        except Exception as error:
+            # A damaged partition, or a damaged ledger the reader checks it against, so the halt
+            # blames neither. The words can hold the mirror's path, so only the log gets them.
+            log.error("data's read of %s failed", key, exc_info=error)
+            raise Halt(
+                f"marketlake's reader failed on {ticker} on {day.isoformat()}: "
+                f"{type(error).__name__}"
+            ) from None
         else:
-            rows = table.to_pylist()
             if len(rows) != 1:
                 raise Halt(
                     f"{ticker} holds {len(rows)} daily rows for the session of {day.isoformat()}"
