@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import logging
 import re
 import sys
 import tempfile
@@ -448,6 +449,10 @@ def main(
     """Run the command. A test hands in the files it made up for the tracked ones."""
     timer = SystemTimer()
     hidden = {CHECKOUT: "<checkout>"}
+    # `data` logs a damaged file's traceback, which holds folders. Python writes a log no
+    # handler takes to stderr, beside the one line, so this takes it.
+    unwritten, package = logging.NullHandler(), logging.getLogger("ithildinruntime")
+    package.addHandler(unwritten)
     try:
         given = _arguments(argv)
         lake = given.lake.absolute()
@@ -481,6 +486,8 @@ def main(
         said = error.reason if isinstance(error, Halt) else f"{type(error).__name__}: {error}"
         print(f"stress_move: {_one_line(said, hidden)}", file=err or sys.stderr)
         return 1
+    finally:
+        package.removeHandler(unwritten)
     return 0
 
 
