@@ -97,7 +97,7 @@ override_data {
 variables {
   environment = "shadow"
   name_prefix = "ithildin-shadow"
-  capacity    = 0
+  capacity    = 1
   host_files = {
     "ithildin_host.py"                     = "d329be9e3aea365ba02a318d9392e22abd64076bb7e33eaaacd8b3f29b7f6de8"
     "ithildin_provision.py"                = "9afbc07eff35a28137e045624516e27201e86b89d3727b6ebecf0e6b49f65b0e"
