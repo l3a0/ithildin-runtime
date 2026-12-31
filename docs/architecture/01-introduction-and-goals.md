@@ -228,8 +228,7 @@ comparisons are strict.
 
 A rule that depends on what was filled cannot be worked out from prices. Such a
 strategy [reads its holdings
-instead](05-building-blocks.md#a-model-may-read-its-own-strategys-holdings), which
-[#993](https://github.com/l3a0/ithildin-runtime/issues/993) builds.
+instead](05-building-blocks.md#a-model-may-read-its-own-strategys-holdings).
 
 **Table:** How far back each walk reads, with made-up z-scores
 

@@ -757,7 +757,18 @@ def _sold(
     world.day(DAYS[1], [(HELD, USO)])
     world.day(DAYS[2], [])
     world.prepare(close_of(DAYS[3]))
-    made = fill("x::1", "x-1", -sold, SOLD_AT, USO, at=when, received_at=when)
+    return world, *confirmed(world, -sold, SOLD_AT, USO, when)
+
+
+def confirmed(
+    world: RecoverWorld, qty: object, price: object, instrument: str, when: datetime
+) -> tuple[Fill, int]:
+    """A broker's own trade at `when`, confirmed as `CHAN`'s, and the entry that brought it in.
+
+    The broker's reads at the next recover hold it too.
+    """
+    qty, price = Decimal(qty), Decimal(price)
+    made = fill("x::1", "x-1", qty, price, instrument, at=when, received_at=when)
     kept = world._record(unmatched_fill(made))
     switched = world._record(StrategyOffEntry(gates.CHAN, '"off-1"', AT, "a trade", BY))
     body = confirmation((kept,), gates.CHAN, account=SIM_ACCOUNT)
@@ -766,9 +777,9 @@ def _sold(
         outside_fill(kept, off=switched, strategy=gates.CHAN, record=sha256_of(body))
     )
     calls = world.log.calls
-    edits = {calls + 1: EditPosition(USO, -sold), calls + 2: EditCash(sold * SOLD_AT)}
+    edits = {calls + 1: EditPosition(instrument, qty), calls + 2: EditCash(-qty * price)}
     world.faults = replace(world.faults, events=edits)
-    return world, made, seq
+    return made, seq
 
 
 def _the_days_loss(world: RecoverWorld) -> Decimal:

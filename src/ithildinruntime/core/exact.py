@@ -25,11 +25,12 @@ from decimal import (
     InvalidOperation,
     Overflow,
 )
+from fractions import Fraction
 
 from .codec import MAX_DIGITS, CodecError, from_received
 from .halt import Halt
 
-__all__ = ["exact_product", "exact_total", "finite", "quotient", "rounded", "worth"]
+__all__ = ["exact_product", "exact_total", "finite", "nearest", "quotient", "rounded", "worth"]
 
 # A product here takes at most four factors. A worst loss is a size, a price and the
 # stress move. Two limits on a target are compared across their divisors, such as a
@@ -109,3 +110,12 @@ def rounded(what: str, value: Decimal, n: int, rounding: str = ROUND_HALF_EVEN) 
         return from_received(result)
     except (DecimalException, CodecError) as error:
         raise Halt(f"{what} cannot be recorded at {n} places: {error}") from error
+
+
+def nearest(what: str, value: Fraction, n: int) -> Decimal:
+    """An exact fraction rounded once, half to even, at `n` places for a record."""
+    units = Decimal(round(value * 10**n))
+    try:
+        return rounded(what, _exact().scaleb(units, -n), n)
+    except DecimalException as error:
+        raise Halt(f"{what} cannot be recorded at {n} places: {type(error).__name__}") from error

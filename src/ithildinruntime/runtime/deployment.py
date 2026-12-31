@@ -73,11 +73,13 @@ from types import MappingProxyType
 from ithildinruntime.adapters.time_servers import TimeServer
 from ithildinruntime.core import (
     ACCOUNTS,
+    ALPHA_COMPONENT,
     BUNDLE_STRATEGIES,
     DRILL_STRATEGIES,
     IMAGE_SCHEDULES,
     IMAGE_STRATEGIES,
     NO_BYTES,
+    RECOVER_STAGE,
     STRATEGIES,
     BeforeClose,
     EventKind,
@@ -434,10 +436,11 @@ def stage_table(strategies: Iterable[StrategyConfig]) -> Table:
     """
     strategies = tuple(strategies)
     rows = (
+        # Recover comes before the models, because one that reads its holdings reads its result.
         DATA_ROW,
+        RECOVER_ROW,
         *alpha_rows(strategies),
         *cost_rows(strategies),
-        RECOVER_ROW,
         RISK_ROW,
         portfolio_row(strategies),
         SEND_ROW,
@@ -450,16 +453,23 @@ def stage_table(strategies: Iterable[StrategyConfig]) -> Table:
 
 
 def listed_routes(deployment: str) -> tuple[Route, ...]:
-    """The rules a strategy of a bundle needs, for every id one may take, 4 to an id.
+    """The rules a strategy of a bundle needs, for every id one may take, 4 to an id, and alpha's
+    rule for recover's result.
 
-    A rule names a strategy only in its stages' names, so the ids alone give them.
+    A rule names a strategy only in its stages' names, so the ids alone give the first. A
+    strategy that reads its own holdings needs the last, so it is listed whether or not one
+    asks, and an alpha worker whose strategies ask for none drops its events.
     """
-    listed = [StrategyConfig(name, NO_BYTES, (), {}, "") for name in BUNDLE_STRATEGIES]
+    listed = [
+        StrategyConfig(name, NO_BYTES, (), {}, "", reads_holdings=True)
+        for name in BUNDLE_STRATEGIES
+    ]
     named = {f"/{part}/{name}/" for part in ("alpha", "cost") for name in BUNDLE_STRATEGIES}
     return tuple(
         route
         for route in routes(stage_table(listed), deployment)
         if any(part in route.key for part in named)
+        or (route.reader == ALPHA_COMPONENT and route.key.endswith(f"/{RECOVER_STAGE}/result.json"))
     )
 
 

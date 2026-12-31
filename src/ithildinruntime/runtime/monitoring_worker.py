@@ -41,8 +41,10 @@ from datetime import datetime
 from pathlib import Path
 
 from ithildinruntime.core import (
+    ALPHA_COMPONENT,
     CLOSE_STAGE,
     MONITORING_STAGE,
+    RECOVER_STAGE,
     REPLAY_STAGE,
     REPORT_STAGE,
     SEND_STAGE,
@@ -298,6 +300,11 @@ class MonitoringWorker:
                 ran={d.at: d.strategies for d in plan.decisions},
                 send=SEND_STAGE,
                 send_inputs=table.stage(SEND_STAGE).inputs,
+                holders=[
+                    row.name
+                    for row in table.stages_of(ALPHA_COMPONENT)
+                    if RECOVER_STAGE in row.inputs
+                ],
                 deployment=deployment,
                 run=plan.run,
                 release=plan.release,

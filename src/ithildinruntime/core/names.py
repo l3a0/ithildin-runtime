@@ -40,6 +40,7 @@ __all__ = [
     "DATA_STAGE",
     "EMITTED_OUTPUT",
     "FORECAST_OUTPUT",
+    "HOLDINGS_OUTPUT",
     "MONITORING_STAGE",
     "PORTFOLIO_STAGE",
     "REPLAY_OUTPUT",
@@ -114,6 +115,8 @@ SETTINGS_OUTPUT = "settings"
 # replay reads to tell a decision from before #659's account check.
 RECOVER_SETTINGS_FORMAT = 3
 BOOK_OUTPUT = "book"
+# Stored only where a strategy of the run reads its own holdings.
+HOLDINGS_OUTPUT = "holdings"
 VALUATION_OUTPUT = "valuation"
 CAPS_OUTPUT = "caps"
 PORTFOLIO_STAGE = "portfolio"

@@ -18,6 +18,7 @@ from ithildinruntime.core import (
     CAPS_OUTPUT,
     CONSTRAINTS_OUTPUT,
     DATA_STAGE,
+    HOLDINGS_OUTPUT,
     RECOVER_STAGE,
     RISK_STAGE,
     SETTINGS_OUTPUT,
@@ -33,6 +34,7 @@ from ithildinruntime.core import (
     FoundOrder,
     Halt,
     HardCaps,
+    HoldingsRead,
     OrderIntent,
     OrderLookup,
     Outcome,
@@ -67,6 +69,8 @@ FILES = {
     SETTINGS_OUTPUT: AccountSettings,
     VALUATION_OUTPUT: Valuation,
 }
+# Stored only where a strategy of the run reads its own holdings.
+READ_BY = {**FILES, HOLDINGS_OUTPUT: HoldingsRead}
 
 
 class Waits:
@@ -143,6 +147,7 @@ class RecoverWorld(SimWorld):
         brokers: Callable[[datetime], Broker] | Halt | None = None,
         holds_settings: bool = False,
         may_skip_whitelist: bool = False,
+        readers: Iterable[str] = (),
     ) -> RecoverStage:
         return RecoverStage(
             account or self.account,
@@ -159,6 +164,7 @@ class RecoverWorld(SimWorld):
             config_hashes=self.hashes,
             holds_settings=holds_settings,
             may_skip_whitelist=may_skip_whitelist,
+            readers=tuple(readers),
         )
 
     def attempt(self, stage: RecoverStage | None = None) -> DecisionResult:
@@ -248,7 +254,7 @@ class RecoverWorld(SimWorld):
         return output_key(DEPLOYMENT, self.run, self.at, RECOVER_STAGE, name)
 
     def file(self, name: str) -> OutputFile:
-        return decode_output(self.store.blobs[self.key(name)], FILES[name])
+        return decode_output(self.store.blobs[self.key(name)], READ_BY[name])
 
     def entry(self, name: str):
         (found,) = self.file(name).entries

@@ -50,7 +50,7 @@ It works in this order.
    checked against the SHA-256 its result lists. Storage reads an output only
    through the result that lists it, so each file goes with its result.
 7. **The stages**: the send stage and every stage it reads, at any remove,
-   which are each model's, recover, risk and portfolio construction, in the
+   which are recover, each model's, risk and portfolio construction, in the
    table's order. The table lists each stage after every stage it reads, so
    each one runs after its inputs are stored, as the run ran it (#565). Any
    other stage is skipped, and a stage the send stage reads

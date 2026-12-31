@@ -65,7 +65,8 @@ times they read, a quote's age and whether their alarm went out are set aside,
 since shadow reads the wall clock and sends alarms, and the replay does
 neither. Any other pair differs, so a form of words this misses pages rather
 than reading as a match. A record of the journal reaches recover, risk,
-portfolio and the send stage alone, since a model stage reads data alone.
+portfolio and the send stage, and the model stage of a strategy that reads its
+own holdings, since every other model stage reads data alone.
 "From the decision on" means after the last entry the replay's journal copy
 holds, which the journal's order decides rather than the time an entry
 carries. These explain one.
@@ -396,6 +397,7 @@ class _Reads:
     account: str | None
     replayer: Replayer | None
     ran: Mapping[datetime, tuple[str, ...]]
+    holders: tuple[str, ...]
     tell: Callable[[str], None] | None = None
 
 
@@ -406,7 +408,9 @@ class ReplayStage:
     decision from the others. An empty one makes every decision its session's
     last. `ran` gives the strategies each of them runs, so a switch-off under a
     name none of them runs explains nothing. `send` is the send stage's name and
-    `send_inputs` the stages its row reads. `slow_after` is how long a
+    `send_inputs` the stages its row reads. `holders` names each model's stage
+    that reads its strategy's own holdings, which a record of the journal can
+    reach. `slow_after` is how long a
     comparison may take before it pages, `now` reads the wall clock and
     `monotonic` the clock its time is measured on.
     `compares` is true on shadow, and on paper, whose stage is `PaperReplayStage`.
@@ -426,6 +430,7 @@ class ReplayStage:
         ran: Mapping[datetime, tuple[str, ...]],
         send: str,
         send_inputs: Iterable[str],
+        holders: Iterable[str],
         deployment: str,
         run: str,
         release: str,
@@ -457,6 +462,7 @@ class ReplayStage:
             account,
             replayer,
             dict(ran),
+            tuple(holders),
             tell,
         )
         self._run = StageRun(
@@ -777,7 +783,7 @@ class _Comparing:
         bound = _bound(at, stage.decisions)
         # The send stage reads the off switch of every strategy of the run, whoever decides at `at`.
         ran = frozenset().union(*stage.ran.values())
-        standing = _explaining(shadow, at, bound, stage.send, halts, ran)
+        standing = _explaining(shadow, at, bound, stage.send, halts, ran, stage.holders)
         return _verdict(at, differences, standing)
 
     def _stored(self, at: datetime, made: Replayed) -> dict[str, DecisionResult] | DecisionCompared:
@@ -1013,6 +1019,7 @@ def _explaining(
     send_stage: str,
     halts: Mapping[str, tuple[str | None, str | None]],
     ran: Collection[str],
+    holders: Collection[str],
 ) -> list[_Explaining]:
     """Each record of shadow's standing at the decision at `at`, with what it can explain.
 
@@ -1022,14 +1029,16 @@ def _explaining(
 
     A switch-off counts only under a name in `ran`, the strategies the run runs. `ithildin
     strategy off` stores and journals one under any name, and one under another stops nothing.
+    `holders` names each model's stage that reads its strategy's own holdings.
     """
     through = _through(shadow, at)
     found: list[_Explaining] = []
     # Each replayed stage's halt on shadow and on the replay, of which the send stage's counts.
     ours, theirs = halts.get(send_stage, (None, None))
     # The stages that read the journal, where a hold, a pull, a stop or a takeover can reach.
-    # A model stage reads data alone, so none of these causes its halt.
-    journal = frozenset({RECOVER_STAGE, RISK_STAGE, PORTFOLIO_STAGE, send_stage})
+    # A model stage reads data alone, so none of these causes its halt, unless its strategy reads
+    # its own holdings, which recover's halt then reaches.
+    journal = frozenset({RECOVER_STAGE, RISK_STAGE, PORTFOLIO_STAGE, send_stage, *holders})
     stopped, not_replay = _shadow_stopped(journal), _not_replay(journal)
     if ours is not None and theirs is not None:
         found.append(_Explaining("the halt shadow's send stage stored", _in_orders))

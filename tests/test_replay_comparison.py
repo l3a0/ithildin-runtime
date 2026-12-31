@@ -125,6 +125,7 @@ class Day:
             ran={},
             send=SEND_STAGE,
             send_inputs=INPUTS,
+            holders=(),
             deployment=DEPLOYMENT,
             run=self.run,
             release=RELEASE,

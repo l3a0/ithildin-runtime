@@ -282,6 +282,9 @@ class Replaying:
             send=SEND_STAGE,
             ran={**(others or {}), at: tuple(s.name for s in self.table.strategies)},
             send_inputs=self.table.stage(SEND_STAGE).inputs,
+            holders=[
+                row.name for row in self.table.stages_of("alpha") if RECOVER_STAGE in row.inputs
+            ],
             deployment=DEPLOYMENT,
             run=RUN,
             release=RELEASE,

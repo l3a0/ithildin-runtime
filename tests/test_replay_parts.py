@@ -153,10 +153,11 @@ def explained(
     found: _Shadow,
     difference: _Difference,
     send: tuple[str | None, str | None] = (None, None),
+    holders: tuple[str, ...] = (),
 ) -> list[str]:
     """What explains `difference` among the records of `found` standing at `AT`."""
     halts = {SEND: send, "risk": ("risk's", None)}
-    standing = _explaining(found, AT, CLOSE, SEND, halts, RAN)
+    standing = _explaining(found, AT, CLOSE, SEND, halts, RAN, holders)
     return [one.said for one in standing if one.explains(difference)]
 
 
@@ -194,8 +195,11 @@ def test_a_record_that_stops_shadow_explains_where_shadow_stopped_until_cleared(
     # A record that stops shadow causes nothing where the replay stopped and shadow went on.
     assert explained(alone, REPLAY_STOPPED) == []
     assert explained(alone, REPLAY_HALTED) == []
-    # A model stage reads data alone, so no record of the journal causes its halt.
+    # A model stage reads data alone, so no record of the journal causes its halt, unless its
+    # strategy reads its own holdings.
     assert explained(alone, MODEL_HALTED) == []
+    assert len(explained(alone, MODEL_HALTED, holders=(MODEL_HALTED.stage,))) == 1
+    assert explained(alone, MODEL_HALTED, holders=("alpha/another",)) == []
     assert len(explained(alone, RISK_HALTED)) == 1
     for stage in ("execution/recover", "portfolio"):
         halted = _Difference(f"{stage} stored a halt on shadow alone", _Side.SHADOW, stage=stage)
@@ -288,6 +292,8 @@ def test_a_takeover_or_broker_record_from_the_decision_on_explains_all_but_a_rep
     assert len(explained(shadow((AT, record)), SHADOW_HALTED)) == 1
     assert explained(shadow((DURING, record)), REPLAY_STOPPED) == []
     assert explained(shadow((DURING, record)), MODEL_HALTED) == []
+    asking = (MODEL_HALTED.stage,)
+    assert len(explained(shadow((DURING, record)), MODEL_HALTED, holders=asking)) == 1
     assert len(explained(shadow((DURING, record)), FIELDS)) == 1
     # One journaled before the decision is in the replay's journal copy too.
     assert explained(shadow((BEFORE, record)), SHADOW_STOPPED) == []
@@ -377,7 +383,7 @@ def test_the_bound_is_the_plans_next_decision_or_the_close_whichever_is_earlier(
 
 def test_every_difference_needs_a_record_that_explains_it() -> None:
     hold = shadow((BEFORE, HoldEntry(FIRING, "the book differs")))
-    standing = _explaining(hold, AT, CLOSE, SEND, {}, RAN)
+    standing = _explaining(hold, AT, CLOSE, SEND, {}, RAN, ())
     one = _verdict(AT, (SHADOW_STOPPED,), standing)
     assert one.end is Compared.EXPLAINED and "the hold at entry 1 explains" in one.why
     two = _verdict(AT, (SHADOW_STOPPED, REPLAY_HALTED), standing)
@@ -428,7 +434,7 @@ def test_every_order_and_verdict_that_differs_is_its_own_difference() -> None:
     alone = _orders_differ((), (_order(ONE, "chan_bollinger", 5), _order(TWO, "other", 5)))
     assert [d.orders for d in alone] == [{ONE}, {TWO}]
     off = shadow((BEFORE, StrategyOffEntry("chan_bollinger", "tag", BEFORE, "a drill", BY)))
-    standing = _explaining(off, AT, CLOSE, SEND, {}, RAN)
+    standing = _explaining(off, AT, CLOSE, SEND, {}, RAN, ())
     assert _verdict(AT, alone, standing).end is Compared.DIFFERS
     assert [d.strategies for d in found] == [{"chan_bollinger"}, {"other"}, {"other"}]
 
@@ -500,7 +506,7 @@ def test_the_session_keeps_its_fullest_folder_by_share_of_its_limit() -> None:
 
 def test_a_record_that_explains_the_first_difference_leaves_the_second_unexplained() -> None:
     off = shadow((BEFORE, StrategyOffEntry("chan_bollinger", "tag", BEFORE, "a drill", BY)))
-    standing = _explaining(off, AT, CLOSE, SEND, {}, RAN)
+    standing = _explaining(off, AT, CLOSE, SEND, {}, RAN, ())
     first = _Difference(
         "one", _Side.SHADOW, orders=frozenset({ONE}), strategies=frozenset({"chan_bollinger"})
     )

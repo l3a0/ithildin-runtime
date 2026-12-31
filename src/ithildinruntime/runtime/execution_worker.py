@@ -364,6 +364,7 @@ class ExecutionWorker:
             config_hashes=table.hashes_for(stage.name),
             holds_settings=_holds_settings(mode),
             may_skip_whitelist=_may_skip_whitelist(mode),
+            readers=[one.name for one in table.strategies if one.reads_holdings],
         )
 
         self.send: SendStage | None = None

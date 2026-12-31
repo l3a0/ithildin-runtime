@@ -64,6 +64,32 @@
       }
     },
     {
+      "name": "alpha-668cc3780d13",
+      "reader": "alpha",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/execution/recover/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
       "name": "alpha-9ac0210e76a6",
       "reader": "alpha",
       "pattern": {
