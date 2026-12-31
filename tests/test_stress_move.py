@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import io
+import logging
 import os
 import re
 import subprocess
@@ -551,7 +552,10 @@ BROKEN: dict[str, tuple[Callable[[Path], None], str]] = {
     "unreadable": (_unreadable, f"Too many levels of symbolic links: '<lake>/{BAD_KEY}'"),
     "torn": (_torn, "manifest.jsonl does not end in a newline"),
     "torn-inside": (_torn_line, "manifest.jsonl cannot be read: TornLedger: <mirror>/roots/"),
-    "corrupt": (_corrupt, "Could not open Parquet input source '<mirror>/roots/"),
+    "corrupt": (
+        _corrupt,
+        f"reader failed on USO on {DAYS[3]}: ArrowInvalid. Read from {BAD_KEY} at SHA-256 ",
+    ),
     "no-ledger": (_no_ledger, "quarantine.jsonl is a reader file the bucket does not hold"),
 }
 
@@ -563,6 +567,18 @@ def test_3_a_broken_lake_is_refused_on_one_line_naming_no_folder(
     broke, why = BROKEN[name]
     broke(lake)
     refused(Ran(tmp_path, lake, *ARGS), why, tmp_path)
+
+
+def test_3_a_refusal_logs_no_traceback_beside_its_line(
+    lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Python writes a log to stderr when no handler takes it, and pytest's handlers hide that."""
+    _corrupt(lake)
+    with monkeypatch.context() as patch:
+        patch.setattr(logging.getLogger(), "handlers", [])
+        ran = Ran(tmp_path, lake, *ARGS)
+    refused(ran, "reader failed on USO", tmp_path)
+    assert capsys.readouterr().err == ""
 
 
 def test_3_the_mirror_is_removed_after_a_run_and_after_a_refusal(
