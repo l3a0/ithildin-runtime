@@ -13,7 +13,8 @@ the stress move's window.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -43,6 +44,7 @@ from ithildinruntime.core import (
     Mode,
     OrderIntent,
     Snapshot,
+    StoreUnavailable,
     Valuation,
     encode_output,
     fall_from_peak,
@@ -89,7 +91,7 @@ from tests.support.journals import (
     verdict,
 )
 from tests.test_daily_report import TABLE, Day
-from tests.test_monitoring import World
+from tests.test_monitoring import World, _Item
 
 D = Decimal
 MON, TUE, WED, THU, FRI = (date(2026, 11, 30), *(date(2026, 12, d) for d in (1, 2, 3, 4)))
@@ -807,6 +809,133 @@ def test_a_journal_the_store_does_not_answer_still_writes_the_report_and_pages(
     )
     assert "could not be read: StoreUnavailable" in report.missing[0].why
     assert len(figure_pages(world)) == 5
+
+
+def test_a_dropped_read_of_the_journal_leaves_the_report_as_it_is_with_none_dropped(
+    tmp_path: Path,
+) -> None:
+    """#988: a report is stored for good, so one closed connection may not leave it short.
+
+    Each read of the journal is dropped in turn, one a world, until a report
+    makes fewer reads than that. A list and a read are dropped alike.
+    """
+    prefix = f"journal/{ACCOUNT}/"
+    counting = threading.Lock()
+
+    def reported(drop: int) -> tuple[DailyReport, int, list[str]]:
+        world = World(tmp_path / str(drop))
+        account = Account.in_world(world)
+        account.traded(MON, 10, "200")
+        session = Session(world, MON).stored()
+        reads = 0
+
+        def dropping(call: Callable) -> Callable:
+            def made(key: str, *rest: object) -> object:
+                nonlocal reads
+                if key.startswith(prefix):
+                    # A longer journal is read side by side, in threads.
+                    with counting:
+                        reads += 1
+                        dropped = reads == drop
+                    if dropped:
+                        raise StoreUnavailable(key, "no answer: ConnectionClosedError")
+                return call(key, *rest)
+
+            return made
+
+        world.store.get = dropping(world.store.get)  # type: ignore[method-assign]
+        world.store.list = dropping(world.store.list)  # type: ignore[method-assign]
+        return session.report(), reads, figure_pages(world)
+
+    want, made, paged = reported(0)
+    assert missing(want) == {} and made > 1
+    drop = 0
+    while True:
+        drop += 1
+        report, reads, pages = reported(drop)
+        assert (report, pages) == (want, paged), drop
+        if reads < drop:
+            break
+    assert drop > made
+
+
+def test_a_read_dropped_long_after_another_leaves_no_figure_missing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read of every entry has a deadline of its own, whatever an earlier read used up."""
+    from ithildinruntime.monitoring import report as module
+
+    account = Account.in_world(world)
+    account.traded(MON, 10, "200")
+    session = Session(world, MON).stored()
+    stage, said = session.stage(), []
+    stage._tell = said.append  # noqa: SLF001
+    real, full = world.store.list, []
+    dropped: list[bool] = []
+
+    def every(journal: Journal, entries: Iterable) -> object:
+        full.append(True)
+        world.timer.move(60)
+        return positions(journal, entries)
+
+    def dropping(prefix: str, after: str | None) -> object:
+        # The first list of the session's window, and the first of the read of every entry.
+        if prefix.startswith("journal/") and bool(full) not in dropped:
+            dropped.append(bool(full))
+            raise StoreUnavailable(prefix, "no answer: ConnectionClosedError")
+        return real(prefix, after)
+
+    monkeypatch.setattr(module, "positions", every)
+    world.store.list = dropping  # type: ignore[method-assign]
+    assert session.runs.report(session.at, stage).halt is None
+    assert missing(session.runs.written(session.at)) == {}
+    assert dropped == [False, True]
+    # The fault under way was told once, and a read of the journal is what it names.
+    assert said and said[0].startswith("S3 did not answer a read of journal/")
+
+
+def test_a_report_that_halted_says_it_is_alive_before_it_reads_the_rest_of_the_journal(
+    world: World,
+) -> None:
+    """A read that waited its whole deadline can be why it halted, and this one may wait too."""
+    Account.in_world(world)
+    session = Session(world, MON).stored()
+    stage, done = session.stage(), []
+
+    def halts(*given: object) -> DailyReport:
+        done.append("halted")
+        raise Halt("the report could not be made")
+
+    stage._report = halts  # noqa: SLF001
+    stage._page_journal = lambda read, day: done.append("journal")  # noqa: SLF001
+    assert stage(_Item(session.at), lambda: done.append("alive")).halt is not None
+    assert done[done.index("halted") :][:3] == ["halted", "alive", "journal"]
+
+
+def test_the_report_says_it_is_alive_at_each_entry_it_reads(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The receive loop stops the heartbeat 30 seconds after a handler last reported."""
+    from ithildinruntime.monitoring import report as module
+
+    account = Account.in_world(world)
+    account.traded(MON, 10, "200")
+    session = Session(world, MON).stored()
+    said: list[int] = []
+    entries: list[int] = []
+
+    def counted(journal: Journal, given: Iterable) -> object:
+        before = len(said)
+        read = []
+        for one in given:
+            read.append(one)
+            entries.append(len(said) - before)
+        return positions(journal, read)
+
+    monkeypatch.setattr(module, "positions", counted)
+    result = session.stage()(_Item(session.at), lambda: said.append(1))
+    assert result.halt is None and len(entries) > 1
+    assert entries == list(range(1, len(entries) + 1))
 
 
 def test_the_worst_loss_reads_the_stress_move_held_to_the_records_and_rounds_up(

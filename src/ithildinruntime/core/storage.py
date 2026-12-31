@@ -275,25 +275,37 @@ class Patient:
         self._lock = threading.Lock()
         # When this look's first refused read was asked, or `None` while none was refused.
         self._since: float | None = None
+        # When the call this look serves began, where `renew` was told.
+        self._began: float | None = None
         # Whether the fault under way was told, which lasts until a look is refused nothing.
         self._told = False
 
-    def renew(self) -> None:
-        """Start a new look, whose reads have the whole deadline again."""
+    def monotonic(self) -> float:
+        """The clock the deadline is measured on, for a caller to hand `renew` its start."""
+        return self._storage._timer.monotonic()
+
+    def renew(self, began: float | None = None) -> None:
+        """Start a new look, whose reads have the whole deadline again.
+
+        With `began`, a reading of `monotonic`, the deadline counts from there
+        instead of from the first refused read, for a look that serves a call
+        with a time limit of its own.
+        """
         with self._lock:
             self._told = self._since is not None
             self._since = None
+            self._began = began
 
     def _refused(self, key: str, asked: float, answer: str) -> float:
         """When the look's tries began, for a read of `key` asked at `asked` and refused."""
         with self._lock:
             if self._since is not None:
                 return self._since
-            self._since = asked
+            since = self._since = asked if self._began is None else self._began
             told, self._told = self._told, True
         if self._tell is not None and not told:
             self._tell(f"S3 did not answer a read of {key}, so it is tried again: {answer}")
-        return asked
+        return since
 
     def get(self, key: str) -> bytes:
         if self._folder is not None and key.rpartition("/")[0] + "/" != self._folder:
@@ -408,6 +420,27 @@ class Storage:
         a reader that carries on without that blob.
         """
         return Patient(self._store, self, folder, tell)
+
+    def repeat[R](self, what: str, call: Callable[[], R], tell: Callable[[str], None]) -> R:
+        """Make `call`, a write of `what` that is safe to repeat, until S3 answers it.
+
+        It is for a write through a store of the caller's own, such as a
+        `Journal`'s, whose loss no later call makes up for. `call` has to write
+        the same bytes at the same key each time, so one whose answer was lost
+        is found by the next. It is tried again until the deadline, and S3's
+        last refusal is then raised as it came. No breaker counts it. `tell` is
+        handed one line at the first refusal.
+        """
+        told = False
+
+        def refused(key: str, asked: float, answer: str) -> float:
+            nonlocal told
+            if not told:
+                told = True
+                tell(f"S3 did not answer a write of {key}, so it is tried again: {answer}")
+            return asked
+
+        return self._patiently(what, call, refused)
 
     def _patiently[R](
         self, key: str, call: Callable[[], R], refused: Callable[[str, float, str], float]

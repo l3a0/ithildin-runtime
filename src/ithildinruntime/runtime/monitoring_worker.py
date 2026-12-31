@@ -141,6 +141,11 @@ class MonitoringWorker:
         """
         instance = f"monitoring@{deployment}-{secrets.token_hex(4)}"
         record = _guarded(record)
+
+        def again(line: str) -> None:
+            """Say that a read is tried again, since a wait nobody can see reads as a hang."""
+            record(f"ithildin-monitoring: {line}")
+
         self.pages = Pages(
             storage=storage,
             store=store,
@@ -261,17 +266,17 @@ class MonitoringWorker:
                 run=plan.run,
                 release=plan.release,
                 config_hashes=table.hashes_for(reported.name),
-                store=store,
                 account=account,
                 mode=mode,
                 records=read_records(stress_moves),
+                tell=again,
             )
         if REPLAY_STAGE in {stage.name for stage in table.stages}:
             replayed = table.stage(REPLAY_STAGE)
             replayer = (
                 Replayer(
                     mode=mode,
-                    source=store,
+                    source=_TriedAgain(storage, again),
                     root=replay_root,
                     account=account,
                     deployment=deployment,
@@ -308,10 +313,25 @@ class MonitoringWorker:
                 monotonic=timer.monotonic,
                 slow_after=REPLAY_SLOW_AFTER,
                 compares=compares,
-                store=store,
                 account=account,
                 replayer=replayer,
+                tell=again,
             )
+
+
+class _TriedAgain:
+    """The run's bucket as the replayer reads it, each read with a deadline of its own.
+
+    A decision whose input could not be read is stored as not compared for good,
+    so one read S3 drops may not decide it.
+    """
+
+    def __init__(self, storage: Storage, tell: Callable[[str], None] | None = None) -> None:
+        self._storage = storage
+        self._tell = tell
+
+    def get(self, key: str) -> bytes:
+        return self._storage.patient(tell=self._tell).get(key)
 
 
 def _guarded(record: Callable[[str], None]) -> Callable[[str], None]:

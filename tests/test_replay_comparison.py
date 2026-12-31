@@ -21,12 +21,14 @@ from ithildinruntime.core import (
     RECOVER_STAGE,
     REPLAY_OUTPUT,
     REPLAY_STAGE,
+    REPORT_STAGE,
     SEND_STAGE,
     BeforeClose,
     BlobHeader,
     DecisionResult,
     HaltRecord,
     Mode,
+    StoreUnavailable,
     build_plan,
     decode_output,
     output_key,
@@ -447,7 +449,13 @@ def test_the_worker_runs_the_comparison_on_shadow_and_paper_alone(
     ],
 )
 def test_the_worker_builds_a_replayer_on_shadow_and_paper_with_an_account_and_a_folder(
-    world: World, tmp_path: Path, mode: Mode, account: str | None, root: bool, replays: bool
+    world: World,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: Mode,
+    account: str | None,
+    root: bool,
+    replays: bool,
 ) -> None:
     from ithildinruntime.runtime.monitoring_worker import MonitoringWorker
 
@@ -471,6 +479,26 @@ def test_the_worker_builds_a_replayer_on_shadow_and_paper_with_an_account_and_a_
     # The replay reads settings and builds its broker by its mode, so another mode's would misread.
     if replays:
         assert handler._reads.replayer._mode is mode  # noqa: SLF001
+        # The replayer's own reads are tried again too, so one S3 drops ends no comparison (#988).
+        real, asked = world.store.get, []
+
+        def dropping(key: str) -> bytes:
+            asked.append(key)
+            if len(asked) == 1:
+                raise StoreUnavailable(key, "no answer: ConnectionClosedError")
+            return real(key)
+
+        world.store.create("runs/one.json", b"one", sha256_of(b"one"))
+        with monkeypatch.context() as patched:
+            patched.setattr(world.store, "get", dropping)
+            assert handler._reads.replayer._source.get("runs/one.json") == b"one"  # noqa: SLF001
+        assert len(asked) == 2
+        # A wait nobody can see reads as a hang, so the host's journal has a line for it.
+        (line,) = world.lines
+        assert line.startswith("ithildin-monitoring: S3 did not answer a read of runs/one.json")
+        for tell in (handler._reads.tell, made.handlers[REPORT_STAGE]._tell):  # noqa: SLF001
+            tell("one line")
+        assert world.lines[1:] == ["ithildin-monitoring: one line"] * 2
     assert isinstance(handler, PaperReplayStage) is (mode is Mode.PAPER)
     ran = {d.at: d.strategies for d in day.plan.decisions}
     assert handler._reads.ran == ran and all(ran.values())  # noqa: SLF001

@@ -196,6 +196,15 @@ def not_after(at: datetime) -> Iterator[None]:
         _local.not_after = before
 
 
+def last_moment() -> datetime | None:
+    """The moment `not_after` set for this thread, or `None` outside it.
+
+    An adapter that waits between a submit's token and what it sends reads it, so
+    that wait carries no order past the moment either.
+    """
+    return _local.not_after
+
+
 def reserving[**P, R](method: Callable[P, R]) -> Callable[P, R]:
     """`method`, run with every request it makes drawn on the reserve, as `reserved` says."""
 

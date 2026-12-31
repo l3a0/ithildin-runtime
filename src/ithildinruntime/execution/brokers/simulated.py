@@ -42,7 +42,14 @@ that needs a price, and each market order on its way that needs its quote, to th
 next call that reads one. A call then does its own part, stores one blob where anything changed, and
 answers. Where its create fails, nothing this
 process remembers has changed, and the next call finds whether the blob landed.
-One whose number another call took starts over on what it then reads.
+One whose number another call took starts over on what it then reads. A read of
+the log the store does not answer is tried again until 20 seconds after the call
+began. A submit over such a log stores nothing once those 20 seconds, or the
+order's last moment, have passed, whatever it waited for, and is `not_sent`,
+since its checks were read before the wait. Where the store still refuses the log
+at the 20 seconds, the call raises instead, and the order is in doubt. No such
+test stops a cancel or a read. Only a test loads a log whose reads are sent once.
+A late order there is answered by the account's own rules, which may reject it.
 
 Where shadow hands it the process's request budget, each call takes one token
 before it does anything, since the simulated account answers each list in one
@@ -97,7 +104,7 @@ from ithildinruntime.core import (
     read_order_id,
     require_utc,
 )
-from ithildinruntime.core.budget import Budget, HeldBack, forget
+from ithildinruntime.core.budget import Budget, HeldBack, forget, last_moment
 
 from .faults import (
     CancelFault,
@@ -133,7 +140,7 @@ _CONTENDED = "contended_log"
 # How many times a call starts over on a number another call took.
 _STARTS_OVER = 100
 # The seconds a call's token may take, as Alpaca's adapter's `CALL_DEADLINE`, which
-# tests/test_request_budget.py holds it to.
+# tests/test_request_budget.py holds it to. A submit sends no write later than that after it began.
 CALL_TIME = 20.0
 # The longest reason a rejection gives, so its answer stays well inside the journal's raw limit,
 # past which the order path reads an answer as in doubt. A quote's faults quote what it received.
@@ -174,6 +181,10 @@ class _Unpriced(Exception):
         super().__init__(why)
         self.asked = instrument, session
         self.why = why
+
+
+class _TooLate(Exception):
+    """A submit whose wait went past the time its order could still be placed."""
 
 
 class SimulatedBroker:
@@ -236,6 +247,7 @@ class SimulatedBroker:
                 events, answer = self._enter(entered, events, now, fault)
             return events, lambda: self._answered(intent, fault, answer)
 
+        began = self._log.began()
         if not self._spent("send_order", moves=True):
             return Ack(Outcome.NOT_SENT, None, None, b"", self._clock.now())
         self._counted()
@@ -247,16 +259,20 @@ class SimulatedBroker:
                 f"the order {intent.client_order_id} is of the decision at {_time(sent_at)}, and "
                 f"the prices of account {self.alias} are of {_time(self._prices.decision_at)}"
             )
-        return self._call(enter)
+        try:
+            return self._call(enter, began, placing=True)
+        except _TooLate:
+            return Ack(Outcome.NOT_SENT, None, None, b"", self._clock.now())
 
     def cancel(self, broker_order_id: str) -> Ack:
+        began = self._log.began()
         if not self._spent("cancel_order", moves=True):
             return Ack(Outcome.NOT_SENT, None, None, b"", self._stamp()[0])
         self._counted()
         lost: list[type[StoreError]] = []
         while len(lost) <= _STARTS_OVER:
             with self._log.lock:
-                self._log.catch_up()
+                self._log.catch_up(began)
                 now, clock = self._stamp()
                 order = self._log.orders.get(broker_order_id)
                 if order is None:
@@ -372,6 +388,7 @@ class SimulatedBroker:
     ) -> tuple[datetime, R, bool]:
         """Do what is due and give a part of the account, and whether a fault cuts it short."""
         log = self._log
+        began = log.began()
         if not self._spent(name):
             raise BrokerUnavailable(name, HeldBack)
         self._counted()
@@ -382,7 +399,7 @@ class SimulatedBroker:
         if fault is ReadFault.FAILS or (until is not None and self._clock.now() < until):
             raise BrokerUnavailable(name, TimeoutError)
         now, found = self._call(
-            lambda now, events: (events, lambda: (now, part(log))), name in _OF_ORDERS
+            lambda now, events: (events, lambda: (now, part(log))), began, name in _OF_ORDERS
         )
         return now, found, fault is ReadFault.SHORT
 
@@ -404,9 +421,16 @@ class SimulatedBroker:
             self._log.calls += 1
 
     def _call[R](
-        self, work: Callable[[datetime, SimEvents], _Done[R]], of_orders: bool = False
+        self,
+        work: Callable[[datetime, SimEvents], _Done[R]],
+        began: float | None,
+        of_orders: bool = False,
+        placing: bool = False,
     ) -> R:
         """Do what is due and then `work`, store both as one call, and answer.
+
+        `began` is when the call began, which the log's reads are tried again from.
+        `placing` marks a submit, which stores nothing once it is too late.
 
         `work` gives every event of the call and what reads its answer once they
         are stored. A close or a quote it needs is read with the log let go, so a price that
@@ -416,7 +440,9 @@ class SimulatedBroker:
         while len(lost) <= _STARTS_OVER:
             try:
                 with self._log.lock:
-                    now, due = self._due(of_orders)
+                    now, due = self._due(of_orders, began)
+                    if placing and self._too_late(now, began):
+                        raise _TooLate
                     events, answer = work(now, due)
                     changed = events != SimEvents()
                     taken = self._log.append(events, now, now) if changed else None
@@ -435,6 +461,18 @@ class SimulatedBroker:
                 except Halt as halt:
                     raise Halt(f"{unpriced.why}: {halt.reason}") from None
         raise BrokerUnavailable(_CONTENDED, lost[-1])
+
+    def _too_late(self, now: datetime, began: float | None) -> bool:
+        """Whether an order placed at `now` lands past its last moment or past `CALL_TIME`.
+
+        The order path read the switches, the halts and the quote's age before this call,
+        and nothing reads them again. Any wait counts, for the log, for a call that holds
+        it or for a price. A log whose reads are sent once, which only a test loads, is not judged.
+        """
+        if began is None:
+            return False
+        last = last_moment()
+        return (last is not None and now > last) or self._log.lasted(began) > CALL_TIME
 
     def _close_price(self, instrument: InstrumentId, session: date, why: str) -> Decimal | None:
         """A session's close as this decision's prices give it, read ahead of the log's lock."""
@@ -468,11 +506,11 @@ class SimulatedBroker:
                 )
         return now
 
-    def _due(self, of_orders: bool) -> tuple[datetime, SimEvents]:
+    def _due(self, of_orders: bool, began: float | None) -> tuple[datetime, SimEvents]:
         """The call's time, and every event that comes before the call's own."""
         log = self._log
         # The log first, since another process can store a call while the clock is read.
-        log.catch_up()
+        log.catch_up(began)
         try:
             now = self._now()
         except Halt:

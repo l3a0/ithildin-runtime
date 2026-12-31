@@ -143,7 +143,11 @@ class SimWorld:
         return self.store if self.sim_store is None else self.sim_store
 
     def restart(self, sim_writer: str | None = None) -> None:
-        """End the process and start another over the same store."""
+        """End the process and start another over the same store.
+
+        This log sends each read once, so a late submit meets the account's own rules.
+        Shadow's log tries its reads again, and there the same submit is never sent.
+        """
         self.log = SimulatedAccount.load(self.sim, ACCOUNT, sim_writer or self.sim_writer)
         self.account = Account(
             store=self.store,  # type: ignore[arg-type]

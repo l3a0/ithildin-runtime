@@ -279,6 +279,28 @@ def doubled(root: Path, ticker: str, day: date) -> str:
     return key
 
 
+def undercounted(root: Path, key: str) -> None:
+    """Lower the row count of a doubled partition's one row group from 2 to 1, and record it.
+
+    The manifest then lists the damaged bytes, as it does where a file is damaged
+    before marketlake hashes it. The footer's compact encoding writes a row
+    group's byte size and then its row count, each behind the header 0x16, and
+    a count of 2 as 0x04. The file's own total keeps 2.
+    """
+    raw = bytearray((root / key).read_bytes())
+    size = pq.read_metadata(root / key).row_group(0).total_byte_size
+    varint, left = b"", size << 1
+    while left >= 0x80:
+        varint, left = varint + bytes([left & 0x7F | 0x80]), left >> 7
+    entry = b"\x16" + varint + bytes([left]) + b"\x16\x04"
+    assert raw.count(entry) == 1
+    raw[raw.index(entry) + len(entry) - 1] = 0x02
+    rewrite(root, key, bytes(raw))
+    metadata = pq.read_metadata(root / key)
+    assert (metadata.num_rows, metadata.row_group(0).num_rows) == (2, 1)
+    record(root, key, rows=2)
+
+
 def quote_row(ticker: str, minute: datetime, /, **changes: object) -> dict[str, object]:
     """One captured quote, landed a second after its minute, with any column changed.
 

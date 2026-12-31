@@ -495,7 +495,6 @@ class ReleaseReplay:
             setting.send_inputs,
             self._deployment,
             run.run,
-            self._store,
             self._account,
             None,
             {},

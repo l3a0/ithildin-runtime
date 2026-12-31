@@ -45,6 +45,7 @@ from ithildinruntime.core import (
     Snapshot,
     StageKind,
     Storage,
+    StoreUnavailable,
     cancel_cutoff,
     caps_key,
     decode_output,
@@ -57,6 +58,7 @@ from ithildinruntime.core import (
     output_key,
     result_key,
     sha256_of,
+    sim_account_key,
 )
 from ithildinruntime.core.broker_step import NO_SITE, site_step
 from ithildinruntime.core.budget import instance_share
@@ -134,12 +136,15 @@ class Case:
         closes = {i: dict.fromkeys(DAYS, 100) for i in (gates.GLD, gates.USO)}
         self.world = SimWorld(closes)
 
+    # How long a read the store refuses is tried again, on the machine's own clock.
+    deadline = timedelta(seconds=2)
+
     def storage_over(self, store: FolderStore) -> Storage:
         return Storage(
             store,
             timer=SystemTimer(),
             pause=lambda s: None,
-            retry=Retry(timedelta(seconds=2), 0.05, 0.2),
+            retry=Retry(self.deadline, 0.05, 0.2),
             alerts=self.alarms,
             owner_step="the broker's site",
         )
@@ -277,6 +282,39 @@ def test_9_a_backtest_over_a_folder_recovers_through_the_loop(case: Case, monkey
     assert [made[2].decision_at for made in built] == [AT[0], AT[0], AT[1], AT[1]]
     assert all(made[3] == Faults() for made in built)
     assert isinstance(clock, HistoryClock) and faults.events == faults.reads == faults.orders == {}
+
+
+@pytest.mark.parametrize("call", ["list", "get"])
+def test_a_dropped_read_of_the_simulators_log_halts_no_recover(
+    case: Case, call: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#988: after a restart recover reads the whole log, and one closed connection halted it."""
+    # The 20 seconds a worker has, so a stalled machine does not end the tries.
+    case.deadline = timedelta(seconds=20)
+    case.opened()
+    folder = sim_account_key(ACCOUNT, 1).rpartition("/")[0] + "/"
+    dropped: list[str] = []
+    real = getattr(case.store, call)
+
+    def dropping(key: str, *rest: object) -> object:
+        if key.startswith(folder) and not dropped:
+            dropped.append(key)
+            raise StoreUnavailable(key, "no answer: ConnectionClosedError")
+        return real(key, *rest)
+
+    setattr(case.store, call, dropping)
+    worker = case.worker()
+    case.data(0)
+    with running({"execution": case.loop({**worker.handlers, SEND_STAGE: send})}) as started:
+        assert started.wait_for(lambda: case.stored(CLOSE_STAGE, 0), 20)
+    assert len(dropped) == 1
+    for stage in (RECOVER_STAGE, CLOSE_STAGE):
+        result = case.read(stage, 0)
+        assert result.halt is None, result.halt
+    assert case.alarms.reasons == []
+    said = [line for line in capsys.readouterr().err.splitlines() if "did not answer" in line]
+    assert len(said) == 1, said
+    assert said[0].startswith(f"ithildin-execution: S3 did not answer a read of {dropped[0]}")
 
 
 def s3_store() -> S3Store:

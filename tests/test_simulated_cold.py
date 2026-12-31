@@ -6,6 +6,7 @@ call at a time. Each fault here has another behind it.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -17,11 +18,14 @@ from ithildinruntime.core import (
     BlobMissing,
     BrokerUnavailable,
     Halt,
+    Retry,
+    Storage,
     StoreUnavailable,
     sim_account_key,
 )
 from ithildinruntime.execution.brokers.log import SimEdit, SimEvents, SimulatedAccount
 from tests.support.journals import Memory
+from tests.support.order_world import Alarms, Clock
 from tests.support.side_by_side import (
     Failing,
     Holding,
@@ -154,3 +158,91 @@ def test_a_halt_stops_the_reads_behind_it(store: Memory) -> None:
     # As the journal's own test says, nothing but the reader's close can have stopped the rest.
     assert len(held.asked) <= 2 + AT_ONCE
     assert "canonical" in raised.value.reason
+
+
+# A read the store drops, tried again (#988)
+
+# What the entry points build `Storage` with.
+WITHIN = Retry(timedelta(seconds=20), 0.5, 4.0)
+
+
+class _Dropping:
+    """A store that drops its `drop`th read, a list or a get, counted from 1."""
+
+    def __init__(self, store: object, drop: int) -> None:
+        self._store = store
+        self._drop = drop
+        self._lock = threading.Lock()
+        self.reads = 0
+        self.dropped: list[str] = []
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._store, name)
+
+    def _read(self, key: str) -> None:
+        with self._lock:
+            self.reads += 1
+            if self.reads != self._drop:
+                return
+            self.dropped.append(key)
+        raise StoreUnavailable(key, "no answer: ConnectionClosedError")
+
+    def get(self, key: str) -> bytes:
+        self._read(key)
+        return self._store.get(key)  # type: ignore[attr-defined]
+
+    def list(self, prefix: str, after: str | None) -> list[str]:
+        self._read(prefix)
+        return self._store.list(prefix, after)  # type: ignore[attr-defined]
+
+
+def patient(store: object, clock: Clock) -> SimulatedAccount:
+    """The log as an execution worker builds it, whose reads are tried again."""
+    storage = Storage(
+        store,  # type: ignore[arg-type]
+        timer=clock,  # type: ignore[arg-type]
+        pause=clock.wait,
+        retry=WITHIN,
+        alerts=Alarms(),
+        owner_step="nothing to do: a test",
+    )
+    return SimulatedAccount.load(store, ACCOUNT, "c" * 32, storage.patient())  # type: ignore[arg-type]
+
+
+class _Misses(Memory):
+    """A store whose list leaves out one call, as one taken while another process adds can."""
+
+    def list(self, prefix: str, after: str | None) -> list[str]:
+        return [k for k in super().list(prefix, after) if k != sim_account_key(ACCOUNT, 3)]
+
+
+@pytest.mark.parametrize("kind", [Memory, _Misses])
+def test_no_one_dropped_read_fails_a_cold_read(kind: type[Memory]) -> None:
+    """Each read is dropped in turn, one a restart, until a restart makes fewer reads."""
+    made = kind()
+    SimulatedAccount.open(made, ACCOUNT, Decimal(1))
+    log = SimulatedAccount.load(made, ACCOUNT, WRITER)
+    log.catch_up()
+    for n in range(2, 6):
+        edit = SimEdit(n, Decimal(n), None, None, None)
+        now = AT + timedelta(minutes=n)
+        assert log.append(SimEvents(edits=(edit,)), now, now) is None
+    drop = 0
+    while True:
+        drop += 1
+        dropping = _Dropping(made, drop)
+        log = patient(dropping, Clock(AT))
+        log.catch_up()
+        assert (log.number, log.account_now.cash) == (5, 5), drop
+        if not dropping.dropped:
+            break
+        # The number after the last holds nothing, which is an answer and is asked for once.
+        assert dropping.reads == 1 + 5 + 1 + 1, drop
+    assert drop == 1 + 5 + 1 + 1
+
+
+def test_a_log_with_no_patient_store_reads_once(store: Memory) -> None:
+    dropping = _Dropping(store, 1)
+    with pytest.raises(BrokerUnavailable):
+        cold(dropping).catch_up()
+    assert dropping.reads == 1
