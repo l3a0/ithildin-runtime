@@ -1053,6 +1053,7 @@ def test_the_traceback_paths_of_the_sweep_are_the_ones_planted_here() -> None:
         "ithildinruntime/data/mirror.py",
         "ithildinruntime/data/sealed.py",
         "ithildinruntime/data/segments.py",
+        "ithildinruntime/data/source.py",
     ]
 
 

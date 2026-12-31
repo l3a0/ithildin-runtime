@@ -90,11 +90,9 @@ jobs:
       # checks CLAUDE.md names. They run here rather than in the docs
       # job so a local `pytest` catches them too.
       #
-      # `-n auto` starts one worker per physical core, as `psutil` counts them. That is
-      # four on an arm64 runner. An x64 runner's four CPUs are two cores with two threads
-      # each, so the same command started two workers there. `loadgroup` hands out tests one
-      # at a time, except that each `xdist_group` goes to one worker whole, so the replication
-      # run that takes minutes is built once.
+      # `-n auto` starts one worker per CPU the job may run on, which is four on an arm64
+      # runner. `loadgroup` hands out tests one at a time, except that each `xdist_group`
+      # goes to one worker whole, so the replication run that takes minutes is built once.
       - name: Run the test suite
         run: uv run pytest -n auto --dist loadgroup
 

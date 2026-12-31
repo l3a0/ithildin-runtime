@@ -10,6 +10,9 @@ account` says what a blob holds. In short:
   from the one before it, whoever wrote it. So an answer the store lost, and a
   call of another process that takes turns on the account, are both in the next
   answer.
+- A worker hands the log a store that tries a read again, so one read S3 drops
+  fails no call. The tries end `core.Storage`'s 20 second deadline after the call
+  began, as Alpaca's adapter ends each of its calls, whatever the call waited for.
 - A create moves what this process remembers only once the store acknowledged it.
   One that finds its number taken has changed nothing, and its call starts over.
 """
@@ -41,6 +44,7 @@ from ithildinruntime.core import (
     KeyExists,
     Money,
     OrderType,
+    Patient,
     Quantity,
     StoreError,
     TimeInForce,
@@ -253,6 +257,9 @@ class SimulatedAccount:
     account: str
     store: BlobStore = field(repr=False)
     writer: str = field(repr=False)
+    # The same store, whose reads are tried again. `catch_up` starts each call's look on it, and
+    # `append` reads through the same look.
+    patient: Patient | None = field(default=None, repr=False)
     # Held through a call's own part, because the receive loop runs its handlers in threads. No
     # price is read while it is held.
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -273,13 +280,16 @@ class SimulatedAccount:
     _listed: bool = field(default=False, repr=False)
 
     @classmethod
-    def load(cls, store: BlobStore, account: str, writer: str) -> SimulatedAccount:
+    def load(
+        cls, store: BlobStore, account: str, writer: str, patient: Patient | None = None
+    ) -> SimulatedAccount:
         """The log of `account`, unread. `writer` is drawn afresh for each, 32 hex characters.
 
         Two processes that share one build the same bytes under one clock, and
-        each would read one order's answer as its own.
+        each would read one order's answer as its own. `patient` is `store` with
+        its reads tried again, and without it each read is sent once.
         """
-        return cls(account, store, writer)
+        return cls(account, store, writer, patient)
 
     @staticmethod
     def open(store: BlobStore, account: str, cash: Decimal) -> bool:
@@ -328,32 +338,50 @@ class SimulatedAccount:
         first = _key(account, _OPENING)
         return bool(store.list(first.rpartition("/")[0] + "/", first))
 
-    def catch_up(self) -> None:
+    def began(self) -> float | None:
+        """When a call begins, which it reads before it waits for anything and hands `catch_up`."""
+        return None if self.patient is None else self.patient.monotonic()
+
+    def lasted(self, began: float | None) -> float:
+        """The seconds since `began`, and zero for a log whose reads are sent once."""
+        if self.patient is None or began is None:
+            return 0.0
+        return self.patient.monotonic() - began
+
+    def catch_up(self, began: float | None = None) -> None:
         """Take in every call stored since the newest one this process knows.
 
         The first time lists the whole log, so a gap is seen. After that it asks
         for the next number until there is none, which costs one read each time.
+
+        A read the store does not answer is tried again until the deadline, counted
+        from `began`, or from the first such read without it. So a call that waited
+        for the log while another tried its reads again does not wait as long again.
         """
         if not _WRITER.fullmatch(self.writer):
             raise Halt(f"the simulated account {self.account}'s writer is no writer")
+        store: BlobStore = self.store
+        if self.patient is not None:
+            self.patient.renew(began)
+            store = self.patient
         try:
             if not self._listed:
-                self._read_whole()
-            while (data := _there(self.store, _key(self.account, self.number + 1))) is not None:
+                self._read_whole(store)
+            while (data := _there(store, _key(self.account, self.number + 1))) is not None:
                 self._keep(self._checked(self.number + 1, data))
         except StoreError as error:
             raise BrokerUnavailable(_UNREACHED, error) from None
 
-    def _read_whole(self) -> None:
+    def _read_whole(self, store: BlobStore) -> None:
         prefix = _key(self.account, _OPENING).rpartition("/")[0] + "/"
         newest = _key(self.account, self.number) if self.number else None
-        with closing(read_ahead(self.store.get, self.store.list(prefix, newest))) as blobs:
+        with closing(read_ahead(store.get, store.list(prefix, newest))) as blobs:
             for key, take in blobs:
                 # A folder listed while another process adds to it can show a call and miss the
                 # one before it, so the missing one is asked for by its own key before its gap
                 # halts.
                 while key != (wanted := _key(self.account, self.number + 1)):
-                    data = _there(self.store, wanted)
+                    data = _there(store, wanted)
                     if data is None:
                         raise Halt(
                             f"the simulated account {self.account}'s call {self.number + 1} is "
@@ -398,7 +426,7 @@ class SimulatedAccount:
                 self.store.create(key, data, sha256_of(data))
             except KeyExists:
                 # These same bytes are this create's own, whose first answer was lost.
-                if _get(self.store, key) != data:
+                if _get(self.store if self.patient is None else self.patient, key) != data:
                     return KeyExists
         except Conflict:
             # S3 says it raced another write and did not land.

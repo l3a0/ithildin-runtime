@@ -47,7 +47,9 @@ stored none.
    release file. Workers this machine released before, on a restart in the
    session, run on with no supervisor, and no other worker starts. It journals
    no pause, because the check did not finish, and the next start runs it all
-   again.
+   again. A store that does not answer is a failure only once the tries end, at
+   the store's 20 second deadline, for the journal's reads and for the pause's
+   write.
 
 A machine that changed mid-session pages under `MACHINE_CHANGED` with its
 steps and names no position or order. That is a start whose plan is stored and
@@ -93,6 +95,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from functools import partial
 from pathlib import Path
 
 from ithildinruntime.core import (
@@ -483,7 +486,7 @@ def _hold(
             count=unclean.count,
         )
     for unclean in reversed(found):
-        view = _pause(journal, view, deployment, unclean, names, now)
+        view = _pause(storage, journal, view, deployment, unclean, names, now, say)
         raise_(UNCLEAN_HOLD, _alarm(mode, deployment, unclean, names, today, sessions, now()))
     return tuple(found)
 
@@ -699,14 +702,22 @@ def clears_of(journal: Journal) -> Mapping[str, tuple[str | None, ...]] | None:
 
 
 def _pause(
+    storage: Storage,
     journal: Journal,
     view: View,
     deployment: str,
     unclean: Unclean,
     strategies: Sequence[str],
     now: Callable[[], datetime],
+    say: Callable[[str], None],
 ) -> View:
-    """Journal the stop as a pause once, viewing again where another writer took the number."""
+    """Journal the stop as a pause once, viewing again where another writer took the number.
+
+    A write the store does not answer is tried again until the store's deadline.
+    Each try builds the same bytes at the same number, its time read once here,
+    so a try that landed with its answer lost is found, and no second pause is
+    written.
+    """
     for _ in range(_TRIES):
         boots, ended, _ = _covered(view, deployment, unclean.run)
         if (unclean.ended and ended) or (unclean.boots and set(unclean.boots) <= boots):
@@ -721,8 +732,9 @@ def _pause(
             unclean.boots,
             unclean.ended,
         )
+        what = f"entry {view.through.seq + 1} of journal {view.account}"
         try:
-            _, view = journal.record(view, entry, now())
+            _, view = storage.repeat(what, partial(journal.record, view, entry, now()), say)
             return view
         except NumberTaken:
             view = journal.view()

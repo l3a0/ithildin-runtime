@@ -207,7 +207,7 @@ either bucket is called, because a quote read under no maximum is stale.
 ##### How segments become one quote of each instrument
 
 The data worker reads an unsealed day through the one reader marketlake
-publishes, in [Read an unsealed day](https://github.com/l3a0/marketlake/blob/2d41793ab92028cf3b746a681394bb3df6db4ee0/README.md#read-an-unsealed-day).
+publishes, in [Read an unsealed day](https://github.com/l3a0/marketlake/blob/6ee29a0e5a9c1315ce3febe85405f47ed1567935/README.md#read-an-unsealed-day).
 The reader comes from marketlake's package, a dependency at a pinned commit. The
 read takes five steps. `data/source.py` holds the first, `data/segments.py` the
 second to the fourth, and `data/cycles.py` the walk and the last, which the read
@@ -596,8 +596,8 @@ seals at close+15, and its repair by hand can seal a day still open, which the
 gate would trade on as healthy with no comparison owed. The row is a data row,
 or the gap row tagged `spot_close` that marketlake writes when the close's
 capture fails. marketlake writes that gap row only at or after the close, so a
-day that holds one was sealed after it. Its code at `8565362`, marketlake's
-`main` on 2026-11-26, holds that rule, and its README does not state it, which [l3a0/marketlake#1050](https://github.com/l3a0/marketlake/issues/1050)
+day that holds one was sealed after it. Its code at `6ee29a0`, the
+pinned commit, holds that rule, and its README does not state it, which [l3a0/marketlake#1050](https://github.com/l3a0/marketlake/issues/1050)
 asks it to. The read learns of the row from `NoSpotClose.tagged_gaps`, the
 count of such rows, and substitutes no close price for it. The check refused
 none of the 22 recorded sessions of SPY or QQQ that hold a data row of the

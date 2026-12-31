@@ -393,10 +393,10 @@ class _Reads:
     send_inputs: tuple[str, ...]
     deployment: str
     plan_run: str
-    store: BlobStore | None
     account: str | None
     replayer: Replayer | None
     ran: Mapping[datetime, tuple[str, ...]]
+    tell: Callable[[str], None] | None = None
 
 
 class ReplayStage:
@@ -410,9 +410,9 @@ class ReplayStage:
     comparison may take before it pages, `now` reads the wall clock and
     `monotonic` the clock its time is measured on.
     `compares` is true on shadow, and on paper, whose stage is `PaperReplayStage`.
-    `store` and `account` give the account's journal, and `replayer` runs a
-    decision again. Without all three, a decision whose send stage read every
-    input is not compared.
+    `account` names the account whose journal `storage` holds, and `replayer`
+    runs a decision again. Without both, a decision whose send stage read every
+    input is not compared. `tell` takes a line where a read is tried again.
     """
 
     def __init__(
@@ -434,9 +434,9 @@ class ReplayStage:
         monotonic: Callable[[], float],
         slow_after: timedelta,
         compares: bool,
-        store: BlobStore | None = None,
         account: str | None = None,
         replayer: Replayer | None = None,
+        tell: Callable[[str], None] | None = None,
     ) -> None:
         self._pages = pages
         self._decisions = tuple(decisions)
@@ -454,10 +454,10 @@ class ReplayStage:
             tuple(send_inputs),
             deployment,
             run,
-            store,
             account,
             replayer,
             dict(ran),
+            tell,
         )
         self._run = StageRun(
             storage,
@@ -635,7 +635,7 @@ class _Comparing:
                 if found.halt is not None:
                     return self._early(at, name, found.halt.reason)
         replayer, account = stage.replayer, stage.account
-        if replayer is None or account is None or stage.store is None:
+        if replayer is None or account is None:
             why = (
                 f"{stage.send} read every input, so it may have planned orders, and this "
                 f"{UNNAMED} or no folder to replay the decision in"
@@ -671,7 +671,8 @@ class _Comparing:
             stage = self._stage
             account = stage.account
             try:
-                read = Journal(stage.store, account).read()  # type: ignore[arg-type]
+                # Tried again as a result is, since a comparison is stored once and for good.
+                read = Journal(stage.storage.patient(tell=stage.tell), account).read()  # type: ignore[arg-type]
                 found = []
                 for entry in read:
                     found.append((entry, record_of(entry)))

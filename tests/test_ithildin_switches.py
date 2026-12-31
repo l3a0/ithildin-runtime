@@ -66,6 +66,7 @@ from tests.support.journals import (
     read,
     unmatched_fill,
 )
+from tests.support.queues import Alarms, storage
 from tests.test_ithildin import (
     COMMIT,
     HALT,
@@ -658,11 +659,13 @@ def test_the_modes_with_no_broker_are_the_ones_execution_builds_none_for() -> No
     from ithildinruntime.execution.brokers.faults import Faults
     from ithildinruntime.runtime.execution_worker import _brokers
 
+    store = Memory()
+    of = storage(store, Alarms())
     built = {
         mode
         for mode in (Mode.SHADOW, Mode.PAPER)
         if not isinstance(
-            _brokers(mode, None, None, "a", None, "d", "2026-11-03", Faults(), key=lambda: "k"),
+            _brokers(mode, store, of, "a", None, "d", "2026-11-03", Faults(), key=lambda: "k"),
             Halt,
         )
     }

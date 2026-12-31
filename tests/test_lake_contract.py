@@ -12,7 +12,8 @@ a row, so a change it allows passes. One goes further and holds that a damaged
 quarantine ledger is refused. marketlake's own suite covers the reader's checks
 beyond these cases.
 
-1. `lake.loader.load_bars`, its `LoadError` family and the columns it returns.
+1. `lake.loader.load_bars`, its `LoadError` family, the columns it returns, and
+   its refusal of a file whose footer counts fewer rows than it holds.
 2. `lake.paths.is_reader_file`, and `lake.paths.parse_bars_rel`, which inverts
    `LakePaths.bars_partition_path`.
 3. `lake.manifest.latest_entries`, for each file's SHA-256.
@@ -32,12 +33,11 @@ beyond these cases.
    by their docstrings, beside `captured_by`. l3a0/marketlake#1050 asks for
    `tagged_gaps` to be published, and for the rule that no row tagged
    `spot_close` is written before the equity close, which the read relies on
-   from marketlake's code, read at `8565362` with its writers unchanged since
-   the pin. A raise of the pin re-reads it, as
-   docs/architecture/07-deployment.md's `#### What says the marketlake pin is
-   due a raise` says, and `scripts/check_lake_pin.py` prints that step
-   wherever it says to raise the pin or to wait for a deploy. A writer change
-   deployed before a raise goes unseen until then.
+   from marketlake's code, read at `6ee29a0`, the pinned commit. A raise of
+   the pin re-reads it, as docs/architecture/07-deployment.md's `#### What says
+   the marketlake pin is due a raise` says, and `scripts/check_lake_pin.py`
+   prints that step wherever it says to raise the pin or to wait for a deploy.
+   A writer change deployed before a raise goes unseen until then.
 10. pyarrow's version. The check of the pin, `scripts/check_lake_pin.py`, is what
    compares it with the one marketlake's `uv.lock` holds at the pinned commit.
 """
@@ -45,10 +45,12 @@ beyond these cases.
 from __future__ import annotations
 
 import hashlib
+import tomllib
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from lake import journal
 from lake.battery import build_entry
@@ -130,6 +132,22 @@ def test_23_load_bars_reads_one_session_and_names_where_each_row_came_from(
     (row,) = table.to_pylist()
     assert (row["origin"], row["basis"], row["close"]) == ("imported", "adjusted", 159.37)
     assert row["source_as_of"] == "2012-04-10"
+
+
+def test_23_load_bars_refuses_a_partition_whose_footer_undercounts_its_rows(lake: Path) -> None:
+    """pyarrow 26 alone reads the counted row and drops the other, with no error."""
+    key = lakes.doubled(lake, "GLD", lakes.LAST_SESSION)
+    lakes.undercounted(lake, key)
+    assert pq.read_table(lake / key).num_rows == 1
+    with pytest.raises(pa.ArrowInvalid, match="counts 2 rows, and 1 decoded"):
+        load_bars(
+            "GLD",
+            "1d",
+            start=lakes.LAST_SESSION,
+            end=lakes.LAST_SESSION,
+            adjust="none",
+            lake_root=lake,
+        )
 
 
 def test_23_load_bars_answers_a_session_with_no_partition_with_bars_absent(
@@ -590,8 +608,15 @@ def test_unsealed_the_pinned_reader_reads_up_to_version_2() -> None:
 
 
 def test_unsealed_the_installed_pyarrow_is_the_pinned_one() -> None:
-    """marketlake's uv.lock holds it at 2d41793, the pinned commit, and the two move together."""
-    assert pa.__version__ == "25.0.1"
+    """marketlake's uv.lock holds it at 6ee29a0, the pinned commit, and the two move together.
+
+    Both are asserted, so a pull request that moves either one alone fails here.
+    `scripts/check_lake_pin.py` compares the two with marketlake itself, after a merge.
+    """
+    lock = tomllib.loads((Path(__file__).parents[1] / "uv.lock").read_text())
+    (pinned,) = [p for p in lock["package"] if p["name"] == "marketlake"]
+    assert pinned["source"]["git"].endswith("#6ee29a0e5a9c1315ce3febe85405f47ed1567935")
+    assert pa.__version__ == "26.0.1"
 
 
 # The sealed day, which #132's read relies on through `load_quotes`, `SnapAbsent`

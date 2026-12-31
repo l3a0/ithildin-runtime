@@ -80,7 +80,7 @@ leaves each figure that needs the book missing, which pages.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
@@ -102,7 +102,6 @@ from ithildinruntime.core import (
     AfterClose,
     Alarm,
     BlobRef,
-    BlobStore,
     Book,
     CodecError,
     Constraints,
@@ -113,6 +112,7 @@ from ithildinruntime.core import (
     JournalEntry,
     Mode,
     Money,
+    Patient,
     Progress,
     Rate,
     SessionTable,
@@ -381,8 +381,9 @@ class ReportStage:
 
     `decisions` is every decision time of the plan, which tells a session's last
     decision from the others. An empty one makes every decision its session's
-    last. `store` and `account` give the journal the figures read, and
+    last. `storage` and `account` give the journal the figures read, and
     `records` the tracked stress records the worst loss holds the caps to.
+    `tell` takes a line where a read of the journal is tried again.
     """
 
     def __init__(
@@ -397,17 +398,17 @@ class ReportStage:
         run: str,
         release: str,
         config_hashes: Mapping[str, str],
-        store: BlobStore,
         account: str | None,
         mode: Mode,
         records: StressRecords,
+        tell: Callable[[str], None] | None = None,
     ) -> None:
         self._storage = storage
+        self._tell = tell
         self._pages = pages
         self._decisions = tuple(decisions)
         self._deployment = deployment
         self._plan_run = run
-        self._store = store
         self._account = account
         self._mode = Mode(mode)
         self._records = records
@@ -426,7 +427,10 @@ class ReportStage:
         at = item.decision_at
         decision = self._run.decision(at, report)
         account = self._account
-        read = None if account is None else Comparison(Journal(self._store, account))
+        # One store for every read of the journal, whose deadline they share, since a report that
+        # a dropped read left short is stored for good.
+        reads = self._storage.patient(tell=self._tell)
+        read = None if account is None else Comparison(Journal(reads, account))
         try:
             sessions = load_sessions()
             session = sessions.opened_by(at)
@@ -438,11 +442,12 @@ class ReportStage:
                 kept = decision.keep(
                     REPORT_OUTPUT,
                     DailyReport,
-                    self._report(decision, sessions, session.day, at, read),
+                    self._report(decision, sessions, session.day, at, reads, read, report),
                 )
             finally:
                 # Whatever the report did, since no other check reads every entry.
                 if read is not None:
+                    report()
                     self._page_journal(read, session.day)
             written, ref = kept.entry, kept.ref
         except Halt as halt:
@@ -525,11 +530,13 @@ class ReportStage:
         sessions: SessionTable,
         day: date,
         at: datetime,
+        reads: Patient,
         read: Comparison | None,
+        report: Progress,
     ) -> DailyReport:
         """The report of the session of `day`: the reconciliation, then the journal's figures."""
         close_halt, after_close, missing = self._reconciliation(decision, day, at)
-        figures = _Figures(self, decision, sessions, day, at, read)
+        figures = _Figures(self, decision, sessions, day, at, reads, read, report)
         return DailyReport(
             session=day,
             account=self._account,
@@ -685,10 +692,11 @@ def _unread(account: str, error: Halt | StoreError) -> str:
 
 
 def _up_to(
-    through: int, entries: Iterable[tuple[JournalEntry, str]]
+    through: int, entries: Iterable[tuple[JournalEntry, str]], report: Progress
 ) -> Iterator[tuple[JournalEntry, str]]:
-    """`entries` through number `through`, asking for none after it."""
+    """`entries` through number `through`, asking for none after it, and reporting each."""
     for one in entries:
+        report()
         yield one
         if one[0].seq >= through:
             return
@@ -704,9 +712,13 @@ class _Figures:
         sessions: SessionTable,
         day: date,
         at: datetime,
+        reads: Patient,
         read: Comparison | None,
+        report: Progress,
     ) -> None:
         self._stage = stage
+        self._reads = reads
+        self._report = report
         self._comparison = read
         self._decision = decision
         self._sessions = sessions
@@ -729,7 +741,7 @@ class _Figures:
                 self._gap(figure, why, by_construction=False)
             return
         try:
-            journal = Journal(stage._store, account)  # noqa: SLF001
+            journal = Journal(self._reads, account)
             view = self._through_session(journal)
         except (Halt, StoreError) as error:
             for figure in _JOURNAL_FIGURES:
@@ -900,9 +912,13 @@ class _Figures:
     def _positions(self, journal: Journal, view: View, through: int, previous: _Previous) -> None:
         """The positions past the window and the closed results, from one read of the positions."""
         assert self._comparison is not None
+        # A read the session's window met refused is answered by now, so this read starts its own
+        # deadline, and one more dropped in it is tried again too.
+        self._reads.renew()
         try:
             # The one full read a day, which the comparison of the checkpoints shares and finishes.
-            found = positions(journal, _up_to(through, self._comparison.entries))
+            entries = _up_to(through, self._comparison.entries, self._report)
+            found = positions(journal, entries)
         except (Halt, StoreError) as error:
             why = _unread(view.account, error)
             self._gap(PAST_WINDOW, why, by_construction=False)

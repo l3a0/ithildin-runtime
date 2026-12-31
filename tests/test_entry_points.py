@@ -376,14 +376,14 @@ def test_a_slow_report_stores_the_same_results(
     waited: list[bool] = []
     report, previous = ReportStage._report, ReportStage._previous
 
-    def late(self, decision, sessions, day, at, read):  # noqa: ANN001, ANN202
+    def late(self, decision, sessions, day, at, *rest):  # noqa: ANN001, ANN202
         if at != AT[0]:
-            return report(self, decision, sessions, day, at, read)
+            return report(self, decision, sessions, day, at, *rest)
         end = time.monotonic() + 60
         while not closed.exists() and time.monotonic() < end:
             time.sleep(0.01)
         waited.append(closed.exists())
-        made = report(self, decision, sessions, day, at, read)
+        made = report(self, decision, sessions, day, at, *rest)
         looked.wait(1)
         return made
 

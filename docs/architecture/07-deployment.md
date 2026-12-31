@@ -1027,6 +1027,7 @@ The grant and the mirror cover every file marketlake's `is_reader_file` names, i
 | No segment of an instrument, no row captured by the cut 15 seconds before the decision, or no capture every instrument has | The snapshot is stored and the decision halts, naming each prefix or partition and what it held |
 | A quotes partition of the decision's day listed beside an instrument's that is not, or one with no row of the session's equity close, neither a data row nor a gap row tagged `spot_close` | The snapshot is stored and the decision halts, naming the partition |
 | A partition that fails the check against the manifest's checksum | The decision halts. For a quotes partition of the decision's day, the snapshot is stored first |
+| A bar partition that matches the manifest's checksum and cannot be read, such as one damaged before marketlake hashed it | The decision halts, naming the partition |
 | A capture segment whose bytes do not hash to the SHA-256 the bucket stored, on a second download too | The snapshot is stored with what else was read, and the decision halts |
 | An absent or unreadable file that `is_reader_file` names | The decision stops |
 | A quarantined partition in the lookback | A test expects it to halt |
@@ -1282,9 +1283,9 @@ digest that fails.
   an environment variable.
 - marketlake's package is pinned to one commit by a direct URL in
   `pyproject.toml`, since it has no tags or releases, and `uv.lock` pins the
-  rest. Its dependencies enter the image with it, schwab-py among them, which
-  nothing here imports. [l3a0/marketlake#1024](https://github.com/l3a0/marketlake/issues/1024)
-  asks for an install that carries only the reader.
+  rest. A plain install of it brings only the packages its reader needs, which
+  are exchange-calendars, pyarrow and pyyaml. schwab-py and duckdb, which only
+  its capture host needs, stay out of the image.
 - pyarrow, the library that reads and writes marketlake's files, is pinned
   beside that commit to the version marketlake's `uv.lock` holds at it, which
   the capture host installs. A row read before the seal equals the sealed row
@@ -1299,7 +1300,7 @@ digest that fails.
 
 #### What says the marketlake pin is due a raise
 
-marketlake's contract, [How a consumer pins it](https://github.com/l3a0/marketlake/blob/2d41793ab92028cf3b746a681394bb3df6db4ee0/README.md#how-a-consumer-pins-it),
+marketlake's contract, [How a consumer pins it](https://github.com/l3a0/marketlake/blob/6ee29a0e5a9c1315ce3febe85405f47ed1567935/README.md#how-a-consumer-pins-it),
 has a consumer watch marketlake's `main`, because every commit the capture host
 runs is on `main` first. `.github/workflows/lake-pin.yml` compares `main` with
 the pin after each merge here, by hand, and on GitHub's schedule ahead of each
@@ -1341,8 +1342,8 @@ it, and checks none of it. The runtime relies on the rule all the same until
 [l3a0/marketlake#1050](https://github.com/l3a0/marketlake/issues/1050) puts it
 in marketlake's contract. The price is that the guard against a day sealed while
 still open rests on how marketlake writes that row, as
-[`### 2026-11-26` in design.md's decisions](../design.md#2026-11-26) records. At marketlake `8565362`, its
-`main` on 2026-11-26, two writers write such a row, and both write it at or
+[`### 2026-11-26` in design.md's decisions](../design.md#2026-11-26) records. At marketlake `6ee29a0`, the
+pinned commit, two writers write such a row, and both write it at or
 after the equity close.
 
 1. The capture cycle of the equity close's own minute.
