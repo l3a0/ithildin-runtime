@@ -25,6 +25,7 @@ from ithildinruntime.core import (
     Halt,
     Instrument,
     InstrumentId,
+    KeyExists,
     OutputFile,
     Retry,
     StageKind,
@@ -1048,6 +1049,81 @@ def test_a_patient_look_has_one_deadline_for_all_its_reads(spec: StoreSpec) -> N
     with pytest.raises(StoreUnavailable):
         patient.get("journal/a/2.json")
     assert len(lines) == 2 and "journal/a/2.json" in lines[1]
+
+
+def test_a_look_that_serves_a_call_counts_its_deadline_from_the_calls_start(
+    spec: StoreSpec,
+) -> None:
+    """#988: a call that waited 25 of the 30 seconds has 5 left for its reads."""
+    dropping = _Dropping(spec.open(), 10**6)
+    storage, timer, _ = _storage(dropping)
+    patient = storage.patient()
+    began = patient.monotonic()
+    timer.elapsed += 25
+    patient.renew(began)
+    with pytest.raises(StoreUnavailable):
+        patient.get("journal/a/1.json")
+    deadline = RETRY.deadline.total_seconds()
+    assert dropping.calls > 1
+    assert deadline <= timer.elapsed - began <= deadline + RETRY.longest_pause
+    # A look with no start of its own counts from its first refused read again.
+    patient.renew()
+    again, dropping.calls = timer.elapsed, 0
+    with pytest.raises(StoreUnavailable):
+        patient.get("journal/a/1.json")
+    assert dropping.calls > 1 and timer.elapsed - again >= deadline
+
+
+def test_a_repeated_write_is_made_again_until_it_is_answered() -> None:
+    """#988: a refused write is tried again and told once, and its answer is given."""
+    storage, timer, alarms = _storage(_EachOnce())
+    counted: list[str | None] = []
+    storage.count_by(counted.append)
+    lines: list[str] = []
+    made: list[int] = []
+
+    def write() -> str:
+        made.append(1)
+        if len(made) < 4:
+            raise StoreUnavailable("journal/a/2.json", "no answer: ConnectionClosedError")
+        return "stored"
+
+    assert storage.repeat("entry 2 of journal a", write, lines.append) == "stored"
+    assert len(made) == 4 and len(timer.pauses) == 3
+    assert lines == [
+        "S3 did not answer a write of entry 2 of journal a, so it is tried again: "
+        "StoreUnavailable: no answer: ConnectionClosedError"
+    ]
+    assert alarms.reasons == [] and counted == []
+
+
+def test_a_repeated_write_past_the_deadline_raises_the_stores_own_refusal() -> None:
+    storage, timer, alarms = _storage(_EachOnce())
+    lines: list[str] = []
+
+    def write() -> None:
+        raise StoreUnavailable("journal/a/2.json", "no answer: ConnectionClosedError")
+
+    with pytest.raises(StoreUnavailable) as raised:
+        storage.repeat("entry 2 of journal a", write, lines.append)
+    assert raised.value.key == "journal/a/2.json"
+    deadline = RETRY.deadline.total_seconds()
+    assert deadline <= timer.elapsed <= deadline + RETRY.longest_pause
+    assert len(lines) == 1 and alarms.reasons == []
+
+
+def test_a_repeated_write_that_is_answered_no_is_made_once() -> None:
+    """Another writer's blob at the key is an answer, so its caller hears it at once."""
+    storage, timer, _ = _storage(_EachOnce())
+    made: list[int] = []
+
+    def write() -> None:
+        made.append(1)
+        raise KeyExists("journal/a/2.json", "exists")
+
+    with pytest.raises(KeyExists):
+        storage.repeat("entry 2 of journal a", write, [].append)
+    assert made == [1] and timer.pauses == []
 
 
 def test_a_patient_store_of_one_folder_sends_a_get_outside_it_once(spec: StoreSpec) -> None:

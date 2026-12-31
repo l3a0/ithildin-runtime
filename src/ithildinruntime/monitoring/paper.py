@@ -262,7 +262,7 @@ class _PaperComparing(_Comparing):
         """A match where paper sent nothing past the halt, which the journal says."""
         self._emitted[at] = DecisionEmitted(at, Emitted.HALTED, (), None, ())
         stage = self._stage
-        if stage.store is None or stage.account is None:
+        if stage.account is None:
             why = (
                 f"{name} stored a halt, and this {UNNAMED}, so whether "
                 "an order was sent past it cannot be read"
@@ -376,7 +376,7 @@ class _PaperComparing(_Comparing):
         stage = self._stage
         key = result_key(stage.deployment, stage.plan_run, at, stage.send)
         try:
-            stored_at = stage.store.head(key).stored_at  # type: ignore[union-attr]
+            stored_at = stage.storage.patient(tell=stage.tell).head(key).stored_at
         except StoreError as error:
             why = f"the time {key} was stored could not be read: {type(error).__name__}"
             raise ReplayUnreadable(why) from None
