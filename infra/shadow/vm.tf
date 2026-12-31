@@ -5,7 +5,7 @@ locals {
   # How many VMs the group keeps. 1 runs shadow. 0 takes the VM down without removing the
   # group, which is the rollback the apply role can carry out, since it deletes nothing.
   # docs/what-a-person-runs.md's "Roll back a bad apply on shadow" says when to set it.
-  vm_capacity = 0
+  vm_capacity = 1
 
   # The host's files, each with its SHA-256 from this checkout, which is main's head. The
   # commit that last changed these files holds the same files, and the VM fetches them from
