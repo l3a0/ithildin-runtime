@@ -1052,8 +1052,8 @@ locals {
     },
     {
       # The group, its launch hook and its tags, by its name. A group created with a hook
-      # puts the hook in a second call and sets the group's size in a third, an update. Its
-      # hours are two scheduled actions, which this writes and never deletes.
+      # puts the hook in a second call and sets the group's size in a third, an update. It
+      # may write the group's scheduled actions, which are to hold its hours, and delete none.
       Sid    = "ManageTheVMsGroupAndRefresh"
       Effect = "Allow"
       Action = [

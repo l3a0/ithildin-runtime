@@ -515,6 +515,7 @@ ROWS = [
             ("autoscaling:DeleteAutoScalingGroup", VM_GROUP),
             ("autoscaling:DeleteLifecycleHook", VM_GROUP),
             ("autoscaling:DeleteScheduledAction", VM_GROUP),
+            ("autoscaling:BatchDeleteScheduledAction", VM_GROUP),
             ("autoscaling:CancelInstanceRefresh", VM_GROUP),
             ("ec2:TerminateInstances", ec2("instance/i-1")),
             ("ec2:DeleteLaunchTemplate", ec2("launch-template/lt-1")),
@@ -682,6 +683,9 @@ ROWS = [
             ("ec2:AuthorizeSecurityGroupEgress", ec2("security-group/sg-1")),
             ("autoscaling:PutLifecycleHook", VM_GROUP),
             ("autoscaling:PutScheduledUpdateGroupAction", VM_GROUP),
+            ("autoscaling:BatchPutScheduledUpdateGroupAction", VM_GROUP),
+            ("autoscaling:DeleteScheduledAction", VM_GROUP),
+            ("autoscaling:BatchDeleteScheduledAction", VM_GROUP),
         )
     ],
 ]
