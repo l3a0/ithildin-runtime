@@ -501,6 +501,12 @@ ROWS = [
     # nothing it creates for the VM or the session-ready check.
     ("apply", "autoscaling:StartInstanceRefresh", VM_GROUP, True),
     ("apply", "autoscaling:PutLifecycleHook", VM_GROUP, True),
+    # It writes the group's hours and reads them back, and deletes none of them.
+    ("apply", "autoscaling:PutScheduledUpdateGroupAction", VM_GROUP, True),
+    ("apply", "autoscaling:PutScheduledUpdateGroupAction", group(OTHER_VM), False),
+    ("apply", "autoscaling:DescribeScheduledActions", "*", True),
+    ("drift", "autoscaling:DescribeScheduledActions", "*", True),
+    ("drift", "autoscaling:PutScheduledUpdateGroupAction", VM_GROUP, False),
     ("apply", "autoscaling:StartInstanceRefresh", group(OTHER_VM), False),
     ("apply", "autoscaling:CompleteLifecycleAction", VM_GROUP, False),
     *[
@@ -508,6 +514,7 @@ ROWS = [
         for action, resource in (
             ("autoscaling:DeleteAutoScalingGroup", VM_GROUP),
             ("autoscaling:DeleteLifecycleHook", VM_GROUP),
+            ("autoscaling:DeleteScheduledAction", VM_GROUP),
             ("autoscaling:CancelInstanceRefresh", VM_GROUP),
             ("ec2:TerminateInstances", ec2("instance/i-1")),
             ("ec2:DeleteLaunchTemplate", ec2("launch-template/lt-1")),
@@ -674,6 +681,7 @@ ROWS = [
             ("ec2:CreateVpc", ec2("vpc/vpc-1")),
             ("ec2:AuthorizeSecurityGroupEgress", ec2("security-group/sg-1")),
             ("autoscaling:PutLifecycleHook", VM_GROUP),
+            ("autoscaling:PutScheduledUpdateGroupAction", VM_GROUP),
         )
     ],
 ]

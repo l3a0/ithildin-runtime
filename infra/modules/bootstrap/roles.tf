@@ -949,6 +949,7 @@ locals {
         "autoscaling:DescribeLifecycleHooks",
         "autoscaling:DescribeInstanceRefreshes",
         "autoscaling:DescribeScalingActivities",
+        "autoscaling:DescribeScheduledActions",
         "autoscaling:DescribeTags",
         "cloudwatch:DescribeAlarms",
       ]
@@ -1051,13 +1052,15 @@ locals {
     },
     {
       # The group, its launch hook and its tags, by its name. A group created with a hook
-      # puts the hook in a second call and sets the group's size in a third, an update.
+      # puts the hook in a second call and sets the group's size in a third, an update. Its
+      # hours are two scheduled actions, which this writes and never deletes.
       Sid    = "ManageTheVMsGroupAndRefresh"
       Effect = "Allow"
       Action = [
         "autoscaling:CreateAutoScalingGroup",
         "autoscaling:UpdateAutoScalingGroup",
         "autoscaling:PutLifecycleHook",
+        "autoscaling:PutScheduledUpdateGroupAction",
         "autoscaling:CreateOrUpdateTags",
         "autoscaling:StartInstanceRefresh",
       ]

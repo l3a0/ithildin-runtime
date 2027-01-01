@@ -2233,6 +2233,22 @@ Where [PR #983](https://github.com/l3a0/ithildin-runtime/pull/983) merged before
 
 Where another merge's change waits for the same apply, the plan shows that change too. On a bootstrap, name each one before applying, and stop on any that no merged pull request means. On a bucket, stop with nothing applied where the store check names any statement but the two above.
 
+#### Grant each VM's schedule
+
+Shadow's and paper's VMs are to run only in the hours they have work, on a schedule their Auto Scaling groups hold, as [#1008](https://github.com/l3a0/ithildin-runtime/issues/1008) says. The role that applies each VM has to be able to write that schedule, and it and the drift check have to be able to read it. Without the grants, the apply of the change that adds the schedule stops partway, and leaves a new version of the VM's template that never rolled out.
+
+Take these steps once, after the merge that adds the grants and before the merge that adds the schedule. Run them while no drill runs on shadow or on paper. The owner takes them, or a session the owner has told in chat to take them.
+
+The drift check compares `main` with each account, so it may page for test, shadow and paper between the merge and the applies, as [When the drift check finds a difference](#when-the-drift-check-finds-a-difference) says. Take the steps soon after the merge.
+
+1. **Apply shadow's bootstrap** from a checkout of `main`, as [Change a role's grant or the bucket's settings](#change-a-roles-grant-or-the-buckets-settings) says. Expect two policies to change. The apply role's VM policy, `ithildin-shadow-apply-vm`, gains `autoscaling:PutScheduledUpdateGroupAction` and `autoscaling:DescribeScheduledActions`. The drift role's policy gains `autoscaling:DescribeScheduledActions`.
+2. **Apply paper's bootstrap** the same way, with the commands [Change a role's grant or the bucket's settings on paper](#change-a-roles-grant-or-the-buckets-settings-on-paper) gives. Expect the same two changes, the first on the VM change role's policy, `ithildin-paper-vm-change-vm`.
+3. **Apply test's bootstrap**, as step 5 of [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it) says, from `main`. Expect the drift role's policy alone to change. Test has no VM, and its drift role shares the other two's list of reads.
+4. **Run the drift check** with `gh workflow run drift.yml --repo l3a0/ithildin-runtime`, and expect `pass: compared` for all three.
+5. **Record it** as a dated line on [#1008](https://github.com/l3a0/ithildin-runtime/issues/1008), because the change that adds the schedule may not merge before it.
+
+Stop on a plan that changes anything else, with nothing applied, and find which merge the other change comes from.
+
 #### Clear a lock a failed apply leaves on shadow
 
 1. Check in [the Infra workflow's runs](https://github.com/l3a0/ithildin-runtime/actions/workflows/infra.yml) that no `tofu apply (shadow)` job is still running.

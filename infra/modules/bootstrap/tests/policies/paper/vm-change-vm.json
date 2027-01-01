@@ -75,6 +75,7 @@
         "autoscaling:DescribeLifecycleHooks",
         "autoscaling:DescribeInstanceRefreshes",
         "autoscaling:DescribeScalingActivities",
+        "autoscaling:DescribeScheduledActions",
         "autoscaling:DescribeTags",
         "cloudwatch:DescribeAlarms"
       ],
@@ -230,6 +231,7 @@
         "autoscaling:CreateAutoScalingGroup",
         "autoscaling:UpdateAutoScalingGroup",
         "autoscaling:PutLifecycleHook",
+        "autoscaling:PutScheduledUpdateGroupAction",
         "autoscaling:CreateOrUpdateTags",
         "autoscaling:StartInstanceRefresh"
       ],

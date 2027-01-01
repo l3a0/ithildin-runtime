@@ -247,6 +247,7 @@ locals {
           "autoscaling:DescribeLifecycleHooks",
           "autoscaling:DescribeInstanceRefreshes",
           "autoscaling:DescribeScalingActivities",
+          "autoscaling:DescribeScheduledActions",
           "autoscaling:DescribeTags",
           "autoscaling:DescribeWarmPool",
           "autoscaling:DescribeTrafficSources",
