@@ -37,7 +37,7 @@ from ithildinruntime.runtime.deployment import (
     stop_calendar,
     timer_calendar,
 )
-from ithildinruntime.runtime.forwarder import ONCE_WITHIN, RUNTIME_UNIT
+from ithildinruntime.runtime.forwarder import ONCE_ENDS, ONCE_WITHIN, RUNTIME_UNIT
 from ithildinruntime.runtime.settings import RUNNER_VARIABLES
 from ithildinruntime.runtime.supervisor.deadline import PAGE_AGAIN_LATER, STALL_AFTER_CLOSE
 from ithildinruntime.runtime.units import (
@@ -992,10 +992,13 @@ def test_the_last_pages_run_the_forwarder_once_from_its_own_cursor(name: str) ->
     assert "--read-only" in line and "--cap-drop ALL" in line
     # The program ends itself first, then `timeout` ends one that cannot, then systemd.
     assert line.endswith(f"timeout {units.LAST_PAGES_ENDS} ithildin-forwarder --once'")
-    assert ONCE_WITHIN < units.LAST_PAGES_ENDS < units.LAST_PAGES_TIMEOUT
+    assert ONCE_WITHIN < ONCE_ENDS < units.LAST_PAGES_ENDS < units.LAST_PAGES_TIMEOUT
     assert setting(text, "TimeoutStartSec") == [f"{units.LAST_PAGES_TIMEOUT}s"]
     # A release from before `--once` follows the journal until `timeout` ends it with 124.
     assert setting(text, "SuccessExitStatus") == ["124"]
+    # A failure starts again each minute, with no limit, while the VM is up.
+    assert setting(text, "Restart") == ["on-failure"] and setting(text, "RestartSec") == ["60"]
+    assert setting(text, "StartLimitIntervalSec") == ["0"]
     # Its own lines page nothing, or a page about a page would follow each.
     assert not RUNTIME_UNIT.fullmatch("ithildin-last-pages.service")
 

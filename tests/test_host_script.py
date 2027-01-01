@@ -2138,9 +2138,10 @@ def test_the_last_pages_failure_says_what_it_means_and_holds_its_repeats() -> No
     happened = host.outcome_of(unit, down)
     title, body = host.alarm_text(unit, "shadow", down)
     assert title == f"ithildin shadow: {unit} failed"
-    assert "an alarm line may have paged nobody" in body
-    assert f"systemctl reset-failed {unit}" in body
-    # Nineteen evening tries can each start it, so a cause that lasts pages once an hour.
+    assert "an alarm line may have paged nobody. It tries again each minute" in body
+    # systemd starts it again each minute, so a cause that lasts pages once an hour.
+    waiting = {"ActiveState": "activating", "SubState": "auto-restart", "Result": "exit-code"}
+    assert host.outcome_of(unit, waiting | {"NRestarts": "3"}) == happened == "last pages"
     assert host.due(None, happened, 100.0)
     assert not host.due({"outcome": happened, "at": 100.0}, happened, 700.0)
     assert host.due({"outcome": happened, "at": 100.0}, happened, 100.0 + host.REPEAT)

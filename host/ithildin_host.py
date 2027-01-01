@@ -32,7 +32,8 @@ pages none of it.
    provisioning step's page carries the last line host/ithildin_provision.py
    wrote after its prefix, which says why and is never an alarm line, and the
    credential writer, shadow's evening step and paper's overnight replay, whose
-   timers run them again, are held as a restart is. So a
+   timers run them again, are held as a restart is, and so is the last send of the
+   waiting pages. So a
    crash loop cannot spend the push server's daily limit while each read of its
    state gets the same answer, and pages on each switch where systemd answers only
    some reads. Any other unit that stays down or reached its limit pages each time. It
@@ -385,7 +386,8 @@ EVENING = frozenset({"ithildin-after-sweep.service"})
 NIGHT = frozenset({"ithildin-release-replay.service"})
 
 # The send of the alarm lines still waiting once the run's forwarder has stopped, which the
-# run's stop and each of shadow's evening tries starts, so its failure can repeat as theirs does.
+# run's stop and each of shadow's evening tries starts, and systemd starts again each minute
+# after a failure.
 LAST_PAGES = frozenset({"ithildin-last-pages.service"})
 
 
@@ -408,7 +410,7 @@ def outcome_of(unit: str, state: Mapping[str, str], blocked: Sequence[str] = ())
         return "evening"
     if happened == "down" and unit in NIGHT:
         return "night"
-    if happened == "down" and unit in LAST_PAGES:
+    if happened in ("down", "restarts") and unit in LAST_PAGES:
         return "last pages"
     return "timer" if happened == "down" and unit in TIMED else happened
 
@@ -433,8 +435,8 @@ _OUTCOMES = {
     ),
     "last pages": (
         "failed",
-        "so an alarm line may have paged nobody, and only the run's stop or an evening try"
-        " starts it again",
+        "so an alarm line may have paged nobody. It tries again each minute while the VM is up."
+        " Read the lines with `ithildin alarm explain` on the laptop",
     ),
     "down": ("failed and stays down", "and systemd does not restart it"),
     "restarts": ("failed and restarts", "and systemd restarts it"),

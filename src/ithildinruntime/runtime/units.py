@@ -84,7 +84,8 @@ writes, so the timers, the restart caps and the mounts have one source.
    it gets the reader of the VMs the Auto Scaling group has ended, which runs
    that script's `ended` as root from boot to shutdown and keeps execution's
    list of them. On paper alone, the overnight replay's unit runs that script's
-   `release-replay` before its container.
+   `release-replay` before its container. And it gets `LAST_PAGES_UNIT`, which
+   pages the lines still waiting once the run's forwarder has stopped.
    The pin check is part of `ithildin.target`, and the supervisor's and the
    forwarder's units require it, so a run starts on a checked pin and keeps it
    until the stop. CI's one machine has none of them, because its units check
@@ -133,7 +134,7 @@ from .deployment import (
     stop_calendar,
     timer_calendar,
 )
-from .forwarder import ONCE_WITHIN
+from .forwarder import ONCE_ENDS
 
 __all__ = [
     "ALARM_TIMEOUT",
@@ -1231,7 +1232,7 @@ def _schedule(place: Environment) -> dict[str, str]:
 LAST_PAGES_UNIT = "ithildin-last-pages.service"
 # How long its program may run inside the container, past the program's own limit, and how long
 # systemd lets the unit run, which leaves Docker time to start and remove the container.
-LAST_PAGES_ENDS = round(ONCE_WITHIN) + 10
+LAST_PAGES_ENDS = round(ONCE_ENDS) + 5
 LAST_PAGES_TIMEOUT = LAST_PAGES_ENDS + 50
 
 
@@ -1241,7 +1242,8 @@ def _last_pages(place: Environment) -> str:
     The stop's service starts it as it ends, and so does each evening try, because a VM that
     stops at the end of its hours takes the lines nobody read with it. It reads on from the
     forwarder's own cursor, so it skips a start while the forwarder runs, and where this VM
-    has no pin and so has run nothing.
+    has no pin and so has run nothing. One that fails starts again each minute for as long as
+    the VM is up, from the first line that has not gone.
     """
     (own,) = (box for box in _containers(place) if box.component == "forwarder")
     box = replace(
@@ -1250,6 +1252,7 @@ def _last_pages(place: Environment) -> str:
         beats=False,
         # A release from before `--once` follows the journal and never ends, having sent the
         # lines that waited, so the limit ends it with 124 and the unit reads that as done.
+        # A release with it ends itself sooner, so 124 never hides a run of its own that hung.
         program=f"timeout {LAST_PAGES_ENDS} ithildin-forwarder --once",
         name="ithildin-last-pages",
         switch=False,
@@ -1260,10 +1263,13 @@ def _last_pages(place: Environment) -> str:
         f"Documentation={_DOCS}",
         "Wants=docker.service",
         "After=docker.service",
+        "StartLimitIntervalSec=0",
         _ALARM,
         "",
         "[Service]",
         "Type=oneshot",
+        "Restart=on-failure",
+        "RestartSec=60",
         f"TimeoutStartSec={LAST_PAGES_TIMEOUT}s",
         "SuccessExitStatus=124",
         f"ExecCondition=/usr/bin/test -s {_PIN}/pin",

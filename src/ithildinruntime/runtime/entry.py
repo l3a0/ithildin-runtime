@@ -118,8 +118,8 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from functools import partial
@@ -217,6 +217,7 @@ from .deployment import (
 )
 from .execution_worker import ExecutionWorker, SwitchWorker
 from .forwarder import (
+    ONCE_ENDS,
     FileDayCount,
     Forwarder,
     ForwarderState,
@@ -1826,6 +1827,34 @@ def _forwarder_line(alarm: Alarm) -> None:
     LogAlerts("forwarder").alarm(alarm)
 
 
+@contextmanager
+def _ends_within(seconds: float) -> Iterator[None]:
+    """End the process with an error where the block still runs after `seconds`.
+
+    A thread ends it, because a call that hangs, such as a push's name lookup, lets
+    no exception in, and the push catches every `Exception` of its own.
+    """
+
+    done = threading.Event()
+
+    def end() -> None:
+        if done.wait(seconds):
+            return
+        print(
+            f"ithildin-forwarder: still running after {seconds:.0f} seconds, so a line may "
+            "have paged nobody",
+            file=sys.stderr,
+            flush=True,
+        )
+        os._exit(1)
+
+    threading.Thread(target=end, name="ends-within", daemon=True).start()
+    try:
+        yield
+    finally:
+        done.set()
+
+
 def forwarder_main() -> None:
     """Forward the runtime's alarm lines until the journal ends, which ends with an error.
 
@@ -1837,7 +1866,8 @@ def forwarder_main() -> None:
         _refuse("forwarder", error)
     if "--once" in sys.argv[1:]:
         try:
-            forwarder_for(settings, follow=False).once()
+            with _ends_within(ONCE_ENDS):
+                forwarder_for(settings, follow=False).once()
         except (JournalEnded, NotSent) as error:
             raise SystemExit(f"ithildin-forwarder: {error}") from None
         return

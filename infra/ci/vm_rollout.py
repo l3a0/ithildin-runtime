@@ -214,8 +214,6 @@ class Versions(NamedTuple):
     newest: str
     # The version each of the group's VMs was launched from.
     running: tuple[str, ...]
-    # The group's desired capacity.
-    capacity: int
 
 
 def versions(group: str, template: str, call: Aws = aws) -> Versions:
@@ -234,7 +232,6 @@ def versions(group: str, template: str, call: Aws = aws) -> Versions:
             str(vm.get("LaunchTemplate", {}).get("Version", ""))
             for vm in first.get("Instances", [])
         ),
-        capacity=int(first.get("DesiredCapacity", 0)),
     )
 
 

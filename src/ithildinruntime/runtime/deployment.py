@@ -183,7 +183,8 @@ AFTER_SWEEP_EVERY = timedelta(minutes=10)
 # is also past the stop of paper's VM hours, so no try starts as the VM ends.
 RELEASE_REPLAY_FIRST = ExchangeTime(time(18, 0))
 # The last start of the night, and how often it starts.
-# A promotion lands from 18:00 in winter and 19:00 in summer, so a release waits minutes.
+# A promotion lands in the evening, once paper's VM has stopped, so a release waits until the VM
+# starts at 05:00.
 RELEASE_REPLAY_LAST = ExchangeTime(time(7, 45))
 RELEASE_REPLAY_EVERY = timedelta(minutes=15)
 # When a try ends between two decisions, and how long after its end the program ends itself where

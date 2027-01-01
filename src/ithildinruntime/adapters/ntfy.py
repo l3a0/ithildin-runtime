@@ -361,6 +361,10 @@ class Pager:
         cause.paged, cause.since_page = at, 0
         return self._send(component, alarm, at, again)
 
+    def again(self, component: str, alarm: Alarm, at: datetime) -> Sent:
+        """Post once more a page the push server just refused, which counts as no repeat."""
+        return self._send(component, alarm, at, "")
+
     def _forget(self, at: datetime) -> None:
         """Drop each cause that has ended, so a fault that keeps naming new causes holds no memory.
 

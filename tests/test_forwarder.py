@@ -27,6 +27,8 @@ from ithildinruntime.adapters.ntfy import Refusal, Sent
 from ithildinruntime.core import Alarm, Kind
 from ithildinruntime.runtime import entry
 from ithildinruntime.runtime.forwarder import (
+    ONCE_AGAIN,
+    ONCE_WITHIN,
     Entry,
     FileDayCount,
     Forwarder,
@@ -822,15 +824,60 @@ def test_once_pages_every_waiting_line_from_the_cursor_and_ends(settings_file, t
     assert (tmp_path / "state" / "cursor").read_text() == "c2"
 
 
-def test_once_fails_where_a_push_was_refused_after_trying_every_line(settings_file) -> None:
+class Waits:
+    """A clock that only a wait moves, and that runs `then` as its `at`th wait ends."""
+
+    def __init__(self, at: int = 0, then=lambda: None) -> None:
+        self.now, self.waits, self.at, self.then = 0.0, 0, at, then
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+        self.waits += 1
+        if self.waits == self.at:
+            self.then()
+
+
+def two_waiting(settings_file, clock: Waits) -> tuple[Forwarder, Topic, Journal]:
     journal, topic = Journal(), Topic()
-    topic.status = 429
     for n in range(2):
         journal.add(
-            "ithildin-data.service", line("data", "x", Kind(f"test.k{n}", "Alarms of data", "X"))
+            "ithildin-data.service",
+            line("data", "x", Kind(f"test.k{n}", "Alarms of data", f"X{n}")),
         )
-    with pytest.raises(NotSent, match="refused 2 of the waiting pages"):
-        forwarder(settings_file, journal, topic).once()
+    made = forwarder(settings_file, journal, topic)
+    made._clock, made._sleep = clock, clock.sleep
+    topic.status = 429
+    return made, topic, journal
+
+
+def test_once_offers_a_refused_page_again_until_it_goes(settings_file, tmp_path) -> None:
+    clock = Waits(at=3, then=lambda: setattr(topic, "status", 200))
+    made, topic, journal = two_waiting(settings_file, clock)
+    made.once()
+    # Refused three times and sent on the fourth, with no words of a repeat.
+    assert [body.split("\n")[0] for body in topic.bodies] == ["shadow data: X0"] * 4 + [
+        "shadow data: X1"
+    ]
+    assert clock.now == 3 * ONCE_AGAIN
+    assert (tmp_path / "state" / "cursor").read_text() == "c1"
+
+
+def test_once_fails_where_a_page_is_still_refused_and_leaves_it_for_the_next_run(
+    settings_file, tmp_path
+) -> None:
+    clock = Waits()
+    made, topic, journal = two_waiting(settings_file, clock)
+    with pytest.raises(NotSent, match="still refused a page after 90 seconds"):
+        made.once()
+    assert ONCE_WITHIN - 2 * ONCE_AGAIN <= clock.now < ONCE_WITHIN
+    # The cursor stays before the refused line, so the next run starts at it.
+    assert not (tmp_path / "state" / "cursor").exists()
+    topic.status, topic.bodies = 200, []
+    forwarder(settings_file, journal, topic).once()
+    assert len(topic.bodies) == 2
 
 
 def test_once_fails_where_its_time_runs_out_and_keeps_its_place(settings_file, tmp_path) -> None:
@@ -882,3 +929,31 @@ def test_the_command_reads_once_only_when_told(settings_file, monkeypatch) -> No
         entry.forwarder_main()
     assert ended.value.code not in (0, None)
     assert seen == ["run True", "once False"]
+
+
+def test_once_ends_with_an_error_where_a_push_hangs_past_every_limit(settings_file) -> None:
+    # The unit's own limit ends it with 124, which the unit reads as done, so the run has to
+    # end itself first and with another code.
+    program = (
+        "import sys, time\n"
+        "from ithildinruntime.runtime import entry\n"
+        "class Hung:\n"
+        "    def once(self):\n"
+        "        try:\n"
+        "            time.sleep(60)\n"
+        "        except BaseException:\n"
+        "            time.sleep(60)\n"
+        "entry.forwarder_for = lambda settings, follow=True: Hung()\n"
+        "entry.ONCE_ENDS = 0.5\n"
+        "sys.argv = ['ithildin-forwarder', '--once']\n"
+        "entry.forwarder_main()\n"
+    )
+    ended = subprocess.run(
+        [sys.executable, "-c", program],
+        env={**os.environ, "ITHILDIN_SETTINGS": str(settings_file)},
+        capture_output=True,
+        text=True,
+        timeout=40,
+    )
+    assert ended.returncode == 1
+    assert "a line may have paged nobody" in ended.stderr

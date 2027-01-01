@@ -1854,6 +1854,17 @@ def test_the_time_a_refresh_waits_for_a_vm_counts_against_its_limit() -> None:
     assert 2000 <= clock.now <= 2000 + 2 * rollout.POLL
 
 
+def test_the_time_a_refresh_waits_for_a_vm_counts_against_its_leg(tmp_path, monkeypatch) -> None:
+    """The leg ends before the apply role's hour does, whatever the wait for a VM took."""
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    clock = Clock()
+    aws = stopped(sized(1, 2, "Pending:Wait"))
+    aws.answers["describe-instance-refreshes"] = [{"InstanceRefreshes": [{"Status": "InProgress"}]}]
+    found = rollout.refresh("g", "lt-1", "7", 4500, aws, clock, clock.sleep, before=6, leg=2900)
+    assert found == rollout.STILL_WAITING
+    assert 2900 <= clock.now <= 2900 + 2 * rollout.POLL
+
+
 def test_a_create_raises_a_group_its_hours_hold_at_none() -> None:
     """A capacity back from 0 moves the group's maximum alone, so nothing else starts a VM."""
     clock = Clock()

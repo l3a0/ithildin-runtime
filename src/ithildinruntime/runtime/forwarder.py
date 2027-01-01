@@ -97,6 +97,7 @@ from .alarms import FORWARDER_UNREAD
 
 __all__ = [
     "BEAT_EVERY",
+    "ONCE_ENDS",
     "ONCE_WITHIN",
     "STUCK_AFTER",
     "RUNTIME_UNIT",
@@ -119,6 +120,11 @@ STUCK_AFTER = 30.0
 # The seconds `--once` may take before it ends with an error, short of the limit the unit that
 # runs it sets on the container, in runtime/units.py.
 ONCE_WITHIN = 90.0
+# How long such a run may go on at all, where a push or the journal's reader hangs. It ends
+# before the unit's own limit, whose code the unit reads as done for an older release.
+ONCE_ENDS = ONCE_WITHIN + 5
+# How long it waits before it offers the push server a refused page again.
+ONCE_AGAIN = 5.0
 
 # The runtime's units, one per component and an instance after an `@`, the log shipper's,
 # which runs on the host and pages through this forwarder too, shadow's evening step after
@@ -377,6 +383,7 @@ class Forwarder:
         beat_every: float = BEAT_EVERY,
         stuck_after: float = STUCK_AFTER,
         clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
         record: Callable[[Alarm], None] = lambda alarm: None,
     ) -> None:
         self._journal = journal
@@ -387,6 +394,7 @@ class Forwarder:
         self._beat_every = beat_every
         self._stuck_after = stuck_after
         self._clock = clock
+        self._sleep = sleep
         # When the entry in hand was taken, or None between entries.
         self._since: float | None = None
 
@@ -428,21 +436,29 @@ class Forwarder:
     def once(self, within: float = ONCE_WITHIN) -> None:
         """Handle each entry that waits after the saved cursor, then end.
 
-        It raises `NotSent` where a push was refused, or where `within` seconds pass with
-        entries left, so its unit fails and the host pages instead.
+        A page the push server refuses is offered again every `ONCE_AGAIN` seconds. It raises
+        `NotSent` where `within` seconds pass with a page or an entry left, so its unit fails
+        and the host pages instead. The cursor then stays before what is left, for the next run.
         """
         began = self._clock()
-        refused = 0
         for entry in self._journal(self._state.cursor()):
             if self._clock() - began >= within:
                 raise NotSent(f"lines still waited after {within:.0f} seconds")
-            refused += self.handle(entry) is Sent.REFUSED
+            sent = self.handle(entry)
+            while sent is Sent.REFUSED:
+                if self._clock() - began + ONCE_AGAIN >= within:
+                    raise NotSent(
+                        f"the push server still refused a page after {within:.0f} seconds"
+                    )
+                self._sleep(ONCE_AGAIN)
+                sent = self.handle(entry, again=True)
             self._state.save_cursor(entry.cursor)
-        if refused:
-            raise NotSent(f"the push server refused {refused} of the waiting pages")
 
-    def handle(self, entry: Entry) -> Sent | None:
-        """Page one entry where it is a runtime unit's alarm, and say what became of it."""
+    def handle(self, entry: Entry, again: bool = False) -> Sent | None:
+        """Page one entry where it is a runtime unit's alarm, and say what became of it.
+
+        With `again` the push server has just refused its page, which is posted once more.
+        """
         component = runtime_component(entry.unit)
         if component is None:
             return None
@@ -468,7 +484,8 @@ class Forwarder:
                     f"a line of {entry.unit} starts ALARM and is not an alarm of this release's "
                     "form, so the page shows none of it",
                 )
-        return self._pager.offer(component, alarm, entry.at)
+        page = self._pager.again if again else self._pager.offer
+        return page(component, alarm, entry.at)
 
     def _unread(self, entry: Entry, said: str) -> Alarm:
         """The forwarder's own alarm on an entry it cannot read, written to its own unit first.

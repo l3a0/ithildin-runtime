@@ -3,10 +3,13 @@ Description=ithildin: page the alarm lines still waiting once the forwarder has 
 Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md
 Wants=docker.service
 After=docker.service
+StartLimitIntervalSec=0
 OnFailure=ithildin-alarm@%n.service
 
 [Service]
 Type=oneshot
+Restart=on-failure
+RestartSec=60
 TimeoutStartSec=150s
 SuccessExitStatus=124
 ExecCondition=/usr/bin/test -s /run/ithildin/pin/pin

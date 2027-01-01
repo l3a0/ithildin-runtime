@@ -357,7 +357,7 @@ locals {
 }
 
 output "vm" {
-  description = "What the apply job's refresh step reads: the group, the launch template and its newest version."
+  description = "What the apply job's refresh step reads, which is the group, the launch template, its newest version and the hook's timeout, and what a caller's tests read."
   value = {
     group           = aws_autoscaling_group.vm.name
     capacity        = var.capacity

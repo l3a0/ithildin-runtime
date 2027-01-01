@@ -18,8 +18,8 @@ sign-in to the VM.
    shows when it arrived, usually a second or a minute after the line. So the
    read starts `MARGIN` before `--since`, and the first line names that start
    in UTC, so a time given in the phone's own zone shows at once. A page can
-   also arrive hours or days later, once the forwarder restarts or the next
-   session starts, which `CLOSING` says.
+   also arrive hours or days later, once the forwarder restarts or, where the VM
+   was kept up, the next session starts, which `CLOSING` says.
 3. **One line a journal line.** Each line names the account, the line's UTC time
    and the unit that wrote it. An `ALARM` line `core.Alarm.from_line` reads
    prints its component, its cause, its reason and its row. Any other line it
