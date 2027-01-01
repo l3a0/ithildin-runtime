@@ -37,7 +37,7 @@ from ithildinruntime.runtime.deployment import (
     stop_calendar,
     timer_calendar,
 )
-from ithildinruntime.runtime.forwarder import RUNTIME_UNIT
+from ithildinruntime.runtime.forwarder import ONCE_WITHIN, RUNTIME_UNIT
 from ithildinruntime.runtime.settings import RUNNER_VARIABLES
 from ithildinruntime.runtime.supervisor.deadline import PAGE_AGAIN_LATER, STALL_AFTER_CLOSE
 from ithildinruntime.runtime.units import (
@@ -119,6 +119,7 @@ def test_the_target_holds_every_unit_and_the_workers_start_on_the_release_file()
                 "systemd/ithildin-shipper.service",
                 "systemd/ithildin-ended.service",
                 "systemd/ithildin-after-sweep.service",
+                "systemd/ithildin-last-pages.service",
             )
             assert setting(text, "PartOf") == ([] if outside else ["ithildin.target"]), name
 
@@ -628,6 +629,7 @@ def test_cis_vm_layer_differs_from_shadow_only_in_its_folders_registry_and_provi
     shipping = {
         "systemd/ithildin-ended.service",
         "systemd/ithildin-shipper.service",
+        "systemd/ithildin-last-pages.service",
         "journald.conf.d/ithildin.conf",
     }
     # Shadow's alone: the evening step after marketlake's sweep, which CI's one machine has no
@@ -663,6 +665,12 @@ def test_cis_vm_layer_differs_from_shadow_only_in_its_folders_registry_and_provi
             at = lines.index('bucket = "ithildin-runtime-shadow"')
             lines[at : at + 2] = [f'folder = "{CONTAINER_PATHS["store"]}"']
             assert units._caps(ENVIRONMENTS["ci"]).splitlines() == lines
+            continue
+        if name == "systemd/ithildin-stop.service":
+            # CI's machine is not stopped with lines unread, so its stop sends none at its end.
+            sends = ("TimeoutStopSec=", "ExecStopPost=")
+            lines = [line for line in SHADOW[name].splitlines() if not line.startswith(sends)]
+            assert text.splitlines() == lines
             continue
         assert text == SHADOW[name], name
     env = dict(
@@ -943,7 +951,53 @@ def test_the_evening_step_ends_inside_its_slot_and_leaves_no_container_behind() 
     names = [f"ithildin-after-sweep-{step}" for step in ("data", "execution", "supervisor")]
     assert setting(text, "ExecStartPre") == [f"-/usr/bin/docker rm --force {n}" for n in names]
     # A container a timeout left running is removed, so it cannot write beside the next try.
-    assert setting(text, "ExecStopPost") == [f"-/usr/bin/docker rm --force {n}" for n in names]
+    # Then the try's alarm lines are paged, by a unit the try does not wait for.
+    assert setting(text, "ExecStopPost") == [
+        *(f"-/usr/bin/docker rm --force {n}" for n in names),
+        "-/usr/bin/systemctl start --no-block ithildin-last-pages.service",
+    ]
+
+
+LAST_PAGES = "systemd/ithildin-last-pages.service"
+
+
+@pytest.mark.parametrize("name", ["shadow", "paper"])
+def test_the_stop_ends_by_paging_the_lines_its_units_wrote_as_they_stopped(name: str) -> None:
+    text = host_files(ENVIRONMENTS[name])["systemd/ithildin-stop.service"]
+    # `ExecStopPost` runs whether the stop succeeded or not, and with no `--no-block` a start
+    # that follows the stop finds the journal's one reader gone.
+    assert setting(text, "ExecStopPost") == [
+        "-/usr/bin/systemctl start ithildin-last-pages.service"
+    ]
+    (waits,) = setting(text, "TimeoutStopSec")
+    assert int(waits.removesuffix("s")) > units.LAST_PAGES_TIMEOUT
+    assert LAST_PAGES not in CI and "last-pages" not in CI["systemd/ithildin-stop.service"]
+
+
+@pytest.mark.parametrize("name", ["shadow", "paper"])
+def test_the_last_pages_run_the_forwarder_once_from_its_own_cursor(name: str) -> None:
+    text = host_files(ENVIRONMENTS[name])[LAST_PAGES]
+    assert setting(text, "Type") == ["oneshot"]
+    assert setting(text, "OnFailure") == ["ithildin-alarm@%n.service"]
+    # It skips a VM that ran nothing, and a start while the run's forwarder reads the journal.
+    assert setting(text, "ExecCondition") == [
+        "/usr/bin/test -s /run/ithildin/pin/pin",
+        "/bin/sh -c '! /usr/bin/systemctl is-active --quiet ithildin-forwarder.service'",
+    ]
+    (line,) = setting(text, "ExecStart")
+    (own,) = setting(unit_file("forwarder", RELEASE), "ExecStart")
+    mounts = {m for m in re.findall(r"--mount (\S+)", own) if BEATS not in m}
+    assert set(re.findall(r"--mount (\S+)", line)) == mounts
+    assert f"--user {USERS['forwarder']}:{USERS['forwarder']}" in line
+    assert "--read-only" in line and "--cap-drop ALL" in line
+    # The program ends itself first, then `timeout` ends one that cannot, then systemd.
+    assert line.endswith(f"timeout {units.LAST_PAGES_ENDS} ithildin-forwarder --once'")
+    assert ONCE_WITHIN < units.LAST_PAGES_ENDS < units.LAST_PAGES_TIMEOUT
+    assert setting(text, "TimeoutStartSec") == [f"{units.LAST_PAGES_TIMEOUT}s"]
+    # A release from before `--once` follows the journal until `timeout` ends it with 124.
+    assert setting(text, "SuccessExitStatus") == ["124"]
+    # Its own lines page nothing, or a page about a page would follow each.
+    assert not RUNTIME_UNIT.fullmatch("ithildin-last-pages.service")
 
 
 def test_a_vm_with_no_pin_skips_the_evening_try_without_failing_it() -> None:
@@ -975,9 +1029,9 @@ def test_the_replays_timer_tries_every_fifteen_minutes_of_every_night() -> None:
         hour, minutes, seconds = clock.split(":")
         assert seconds == "00"
         times += [int(hour) * 60 + int(m) for m in minutes.split(",")]
-    # From 17:45 to 07:45, by the minutes since noon.
+    # From 18:00 to 07:45, by the minutes since noon.
     since_noon = sorted((m - 720) % 1440 for m in times)
-    assert since_noon == list(range(345, 345 + 14 * 60 + 1, 15))
+    assert since_noon == list(range(360, 360 + 13 * 60 + 45 + 1, 15))
 
 
 def test_the_replay_starts_no_container_without_a_pin_its_own_check_wrote() -> None:

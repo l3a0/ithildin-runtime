@@ -133,6 +133,7 @@ from .deployment import (
     stop_calendar,
     timer_calendar,
 )
+from .forwarder import ONCE_WITHIN
 
 __all__ = [
     "ALARM_TIMEOUT",
@@ -1179,8 +1180,18 @@ def _timer(description: str, calendar: str | tuple[str, ...], unit: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _schedule() -> dict[str, str]:
+def _schedule(place: Environment) -> dict[str, str]:
     start, stop = SESSION_TIMER.local, SESSION_STOP.local
+    # On AWS the stop ends by paging the lines its own units wrote as they stopped, whether it
+    # succeeded or not. It waits for that, so a start after it finds one reader of the journal.
+    sends = (
+        (
+            f"TimeoutStopSec={LAST_PAGES_TIMEOUT + 10}s",
+            f"ExecStopPost=-/usr/bin/systemctl start {LAST_PAGES_UNIT}",
+        )
+        if place.machine is None
+        else ()
+    )
     boot = _oneshot(
         "start the run's units at a boot inside a weekday's window",
         f"{_COMMAND} boot --start {start:%H:%M:%S} --stop {stop:%H:%M:%S} --zone America/New_York",
@@ -1209,10 +1220,60 @@ def _schedule() -> dict[str, str]:
             f"{_COMMAND} stop --within {STOP_WAITS}",
             # The stop waits on its units past the longest stop of any, and systemd's own
             # timeout falls after that, so the stop removes the release file before it.
-            service=(f"TimeoutStartSec={STOP_WAITS + _STOP_ALLOWANCE}s",),
+            service=(f"TimeoutStartSec={STOP_WAITS + _STOP_ALLOWANCE}s", *sends),
         ),
         "ithildin-boot.service": boot,
     }
+
+
+# The unit that sends the alarm lines still waiting once the run's forwarder has stopped. Its
+# name is none the forwarder reads, so its own lines page nothing.
+LAST_PAGES_UNIT = "ithildin-last-pages.service"
+# How long its program may run inside the container, past the program's own limit, and how long
+# systemd lets the unit run, which leaves Docker time to start and remove the container.
+LAST_PAGES_ENDS = round(ONCE_WITHIN) + 10
+LAST_PAGES_TIMEOUT = LAST_PAGES_ENDS + 50
+
+
+def _last_pages(place: Environment) -> str:
+    """The forwarder run once, for the lines written after the run's forwarder stopped.
+
+    The stop's service starts it as it ends, and so does each evening try, because a VM that
+    stops at the end of its hours takes the lines nobody read with it. It reads on from the
+    forwarder's own cursor, so it skips a start while the forwarder runs, and where this VM
+    has no pin and so has run nothing.
+    """
+    (own,) = (box for box in _containers(place) if box.component == "forwarder")
+    box = replace(
+        own,
+        mounts=tuple(mount for mount in own.mounts if not mount.target.startswith(BEATS)),
+        beats=False,
+        # A release from before `--once` follows the journal and never ends, having sent the
+        # lines that waited, so the limit ends it with 124 and the unit reads that as done.
+        program=f"timeout {LAST_PAGES_ENDS} ithildin-forwarder --once",
+        name="ithildin-last-pages",
+        switch=False,
+    )
+    lines = [
+        "[Unit]",
+        "Description=ithildin: page the alarm lines still waiting once the forwarder has stopped",
+        f"Documentation={_DOCS}",
+        "Wants=docker.service",
+        "After=docker.service",
+        _ALARM,
+        "",
+        "[Service]",
+        "Type=oneshot",
+        f"TimeoutStartSec={LAST_PAGES_TIMEOUT}s",
+        "SuccessExitStatus=124",
+        f"ExecCondition=/usr/bin/test -s {_PIN}/pin",
+        "ExecCondition=/bin/sh -c '! /usr/bin/systemctl is-active --quiet "
+        "ithildin-forwarder.service'",
+        f"ExecStartPre=-{_DOCKER} rm --force {box.container}",
+        f"ExecStart=/bin/sh -c '{_docker_run(place, box)}'",
+        f"ExecStopPost=-{_DOCKER} rm --force {box.container}",
+    ]
+    return "\n".join(lines) + "\n"
 
 
 # The evening step's units, on shadow alone. runtime/after_sweep.py says what each step does.
@@ -1248,7 +1309,8 @@ def _after_sweep(place: Environment) -> dict[str, str]:
     pin step holds no pin, so `ExecCondition` skips the try without failing it, since no
     run of that VM has a plan to fill. A step that fails stops the rest and pages through the
     unit's `OnFailure` handler, and `ExecStopPost` removes every step's container, so one a
-    timeout left running cannot write the journal beside the next try.
+    timeout left running cannot write the journal beside the next try. Then it starts
+    `LAST_PAGES_UNIT`, which pages the try's alarm lines, and does not wait for it.
     """
     boxes = {box.component: box for box in _containers(place)}
     lines: list[str] = []
@@ -1289,6 +1351,7 @@ def _after_sweep(place: Environment) -> dict[str, str]:
             *pre,
             *lines,
             *post,
+            f"ExecStopPost=-/usr/bin/systemctl start --no-block {LAST_PAGES_UNIT}",
         ]
     )
     return {
@@ -1314,7 +1377,7 @@ RELEASE_REPLAY_TIMEOUT = round((RELEASE_REPLAY_SLICE + RELEASE_REPLAY_GRACE).tot
 
 
 def release_replay_calendar() -> tuple[str, ...]:
-    """The timer's calendar: every 15 minutes of each night, 17:45 to 07:45 New York.
+    """The timer's calendar: every 15 minutes of each night, 18:00 to 07:45 New York.
 
     Every night counts, a weekend's included, since a release can reach paper on any of them.
     """
@@ -1833,11 +1896,12 @@ def host_files(place: Environment) -> dict[str, str]:
     files["systemd/ithildin-watchdog.service"] = _watchdog_unit()
     files["systemd/ithildin-alarm@.service"] = _alarm_unit()
     files.update({f"systemd/{name}": text for name, text in _targets(place).items()})
-    files.update({f"systemd/{name}": text for name, text in _schedule().items()})
+    files.update({f"systemd/{name}": text for name, text in _schedule(place).items()})
     if place.machine is None:
         files.update({f"systemd/{name}": text for name, text in _provisioning().items()})
         files["systemd/ithildin-shipper.service"] = _shipper_unit(place)
         files["systemd/ithildin-ended.service"] = _ended_unit()
+        files[f"systemd/{LAST_PAGES_UNIT}"] = _last_pages(place)
         files["journald.conf.d/ithildin.conf"] = _journald()
         files["machine.toml"] = _machine(place)
         if place.mode is Mode.SHADOW:

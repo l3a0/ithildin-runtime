@@ -23,13 +23,34 @@ variable "name_prefix" {
 }
 
 variable "capacity" {
-  description = "How many VMs the group keeps. 1 runs the environment. 0 takes the VM down without removing the group, which is the rollback the VM change credential can carry out, since it deletes nothing."
+  description = "How many VMs the group keeps in the hours it runs. 1 runs the environment. 0 takes the VM down without removing the group, whatever the hours say, which is the rollback the VM change credential can carry out, since it deletes nothing."
   type        = number
   nullable    = false
 
   validation {
     condition     = contains([0, 1], var.capacity)
     error_message = "capacity is 0 or 1. The group's maximum of 2 leaves room for a refresh's new VM beside the old one, and nothing here scales it."
+  }
+}
+
+variable "hours" {
+  description = "When the VM runs, in New York time: start, on weekdays, and stop, every day, each as HH:MM. null runs it all day and night. The stop runs at weekends too, so a VM a person or an apply started outside the hours also ends."
+  type = object({
+    start = string
+    stop  = string
+  })
+  default = null
+
+  validation {
+    condition     = var.hours == null ? true : alltrue([for at in [var.hours.start, var.hours.stop] : can(regex("^([01][0-9]|2[0-3]):[0-5][0-9]$", at))])
+    error_message = "hours gives start and stop as HH:MM on a 24-hour clock, such as 08:30."
+  }
+
+  # HH:MM sorts as a clock does, and sort() compares text. Two actions of one group may not
+  # share a time either.
+  validation {
+    condition     = var.hours == null ? true : var.hours.start != var.hours.stop && sort([var.hours.start, var.hours.stop])[0] == var.hours.start
+    error_message = "hours starts before it stops, on the same day."
   }
 }
 

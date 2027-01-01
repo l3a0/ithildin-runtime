@@ -18,3 +18,4 @@ ExecStart=/bin/sh -c 'd=$$(/usr/bin/timeout 10 /usr/bin/python3 /usr/lib/ithildi
 ExecStopPost=-/usr/bin/docker rm --force ithildin-after-sweep-data
 ExecStopPost=-/usr/bin/docker rm --force ithildin-after-sweep-execution
 ExecStopPost=-/usr/bin/docker rm --force ithildin-after-sweep-supervisor
+ExecStopPost=-/usr/bin/systemctl start --no-block ithildin-last-pages.service

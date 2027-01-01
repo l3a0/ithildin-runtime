@@ -189,6 +189,8 @@ PAGE_ROUTES: Mapping[str, PageRoute] = MappingProxyType(
                         "ForwarderState",
                         "JournalEnded",
                         "Journalctl",
+                        "NotSent",
+                        "ONCE_WITHIN",
                         "RUNTIME_UNIT",
                         "STUCK_AFTER",
                         "_GROUP_READS",

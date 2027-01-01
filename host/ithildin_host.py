@@ -384,6 +384,10 @@ EVENING = frozenset({"ithildin-after-sweep.service"})
 # Paper's overnight replay, whose timer tries again every 15 minutes until 07:45 New York.
 NIGHT = frozenset({"ithildin-release-replay.service"})
 
+# The send of the alarm lines still waiting once the run's forwarder has stopped, which the
+# run's stop and each of shadow's evening tries starts, so its failure can repeat as theirs does.
+LAST_PAGES = frozenset({"ithildin-last-pages.service"})
+
 
 def outcome_of(unit: str, state: Mapping[str, str], blocked: Sequence[str] = ()) -> str:
     """`outcome`, with a timer-run unit that stays down read as one its timer runs again,
@@ -404,6 +408,8 @@ def outcome_of(unit: str, state: Mapping[str, str], blocked: Sequence[str] = ())
         return "evening"
     if happened == "down" and unit in NIGHT:
         return "night"
+    if happened == "down" and unit in LAST_PAGES:
+        return "last pages"
     return "timer" if happened == "down" and unit in TIMED else happened
 
 
@@ -417,13 +423,18 @@ _OUTCOMES = {
     ),
     "night": (
         "failed",
-        "and its timer tries again every 15 minutes from 17:45"
+        "and its timer tries again every 15 minutes from 18:00"
         " until its last try at 07:45 New York",
     ),
     "night unstarted": (
         "did not start",
-        "and its timer tries again every 15 minutes from 17:45"
+        "and its timer tries again every 15 minutes from 18:00"
         " until its last try at 07:45 New York",
+    ),
+    "last pages": (
+        "failed",
+        "so an alarm line may have paged nobody, and only the run's stop or an evening try"
+        " starts it again",
     ),
     "down": ("failed and stays down", "and systemd does not restart it"),
     "restarts": ("failed and restarts", "and systemd restarts it"),
@@ -756,7 +767,8 @@ def due(record: Mapping[str, object] | None, happened: str, now: float) -> bool:
     failure always reaches the owner. A unit that restarts can fail again on its own, and
     so can one whose state could not be read, since nothing shows it does not restart, and
     so can the credential writer, shadow's evening step and paper's overnight replay, whose own
-    timers run them again, so a repeat of any of these is held for `REPEAT`, which bounds a crash
+    timers run them again, and the last send of waiting pages, which the evening step starts, so a
+    repeat of any of these is held for `REPEAT`, which bounds a crash
     loop. Another unit
     that stays down or reached its limit fails again only after a person or a timer starts
     it, and each such failure is news. This is the host's own rule, beside `adapters/ntfy.Pager`,
@@ -773,6 +785,7 @@ def due(record: Mapping[str, object] | None, happened: str, now: float) -> bool:
         "timer unstarted",
         "evening",
         "night",
+        "last pages",
         "night unstarted",
     )
     base = happened.removesuffix(" at the broker")

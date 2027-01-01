@@ -216,7 +216,14 @@ from .deployment import (
     what_runs,
 )
 from .execution_worker import ExecutionWorker, SwitchWorker
-from .forwarder import FileDayCount, Forwarder, ForwarderState, Journalctl
+from .forwarder import (
+    FileDayCount,
+    Forwarder,
+    ForwarderState,
+    Journalctl,
+    JournalEnded,
+    NotSent,
+)
 from .loop import Beside, Handler, Kept, ReceiveLoop, Table, routes
 from .monitoring_worker import MonitoringWorker
 from .portfolio_worker import portfolio_handler
@@ -1786,8 +1793,13 @@ def monitoring_main() -> None:
     )
 
 
-def forwarder_for(settings: ForwarderSettings, post: Post = https_post) -> Forwarder:
-    """The host's forwarder for the environment `settings` names, posting through `post`."""
+def forwarder_for(
+    settings: ForwarderSettings, post: Post = https_post, follow: bool = True
+) -> Forwarder:
+    """The host's forwarder for the environment `settings` names, posting through `post`.
+
+    With `follow` false its journal ends at the last line written, as `--once` needs.
+    """
     state = ForwarderState(settings.state)
     pager = _pager(
         settings.environment.name,
@@ -1798,7 +1810,7 @@ def forwarder_for(settings: ForwarderSettings, post: Post = https_post) -> Forwa
         record=_forwarder_line,
     )
     return Forwarder(
-        journal=Journalctl(directory=settings.journal).entries,
+        journal=Journalctl(directory=settings.journal, follow=follow).entries,
         pager=pager,
         state=state,
         beat=_beat(settings.heartbeat),
@@ -1815,11 +1827,20 @@ def _forwarder_line(alarm: Alarm) -> None:
 
 
 def forwarder_main() -> None:
-    """Forward the runtime's alarm lines until the journal ends, which ends with an error."""
+    """Forward the runtime's alarm lines until the journal ends, which ends with an error.
+
+    With `--once` it pages the lines that wait, then ends.
+    """
     try:
         settings = read_forwarder_settings()
     except SettingError as error:
         _refuse("forwarder", error)
+    if "--once" in sys.argv[1:]:
+        try:
+            forwarder_for(settings, follow=False).once()
+        except (JournalEnded, NotSent) as error:
+            raise SystemExit(f"ithildin-forwarder: {error}") from None
+        return
     forwarder_for(settings).run()
 
 

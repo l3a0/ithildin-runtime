@@ -724,8 +724,8 @@ def test_6_a_session_stopped_halfway_stores_nothing(sampled: Sampled) -> None:
 @pytest.mark.parametrize(
     ("local", "ends"),
     [
-        (time(17, 44), None),
-        (time(17, 45), time(18, 30)),
+        (time(17, 59), None),
+        (time(18, 0), time(18, 45)),
         (time(23, 30), time(0, 15)),
         (time(7, 45), time(8, 30)),
         (time(8, 0), time(8, 40)),
@@ -791,7 +791,7 @@ def test_6_a_start_outside_the_night_does_nothing(sampled: Sampled, local: time)
     sampled.session(0)
     assert sampled.replayed(B, at_night(sampled.days[0], local)) == 0
     assert sampled.keys() == [] and not (sampled.root / "state" / "done").exists()
-    assert "is outside 17:45 to 08:40 New York" in sampled.said[-1]
+    assert "is outside 18:00 to 08:40 New York" in sampled.said[-1]
 
 
 def test_6_a_decision_that_never_returns_ends_the_program_after_its_grace(

@@ -33,6 +33,7 @@ from ithildinruntime.runtime.forwarder import (
     ForwarderState,
     Journalctl,
     JournalEnded,
+    NotSent,
     entry_of,
     runtime_component,
 )
@@ -800,3 +801,84 @@ def test_the_real_journal_hands_over_a_long_alarm_whole(settings_file) -> None:
     journal.add("ithildin-data.service", got[0])
     forwarder(settings_file, journal, topic).run()
     assert [body.split("\n")[0] for body in topic.bodies] == ["shadow data: A stall"]
+
+
+# The lines that wait once the run's forwarder has stopped, for #1008
+
+
+def test_once_pages_every_waiting_line_from_the_cursor_and_ends(settings_file, tmp_path) -> None:
+    journal, topic = Journal(), Topic()
+    journal.add("ithildin-data.service", line("data", "paged before the stop"))
+    forwarder(settings_file, journal, topic).run()
+    journal.add("sshd.service", "noise")
+    journal.add(
+        "ithildin-after-sweep.service",
+        line("execution", "a try halted", Kind("test.halt", "Alarms of execution", "A halt")),
+    )
+    forwarder(settings_file, journal, topic).once()
+    assert len(topic.bodies) == 2
+    assert topic.bodies[1].startswith("shadow after-sweep: A halt\n")
+    # The morning's forwarder, or the next try's, reads on from there and pages nothing twice.
+    assert (tmp_path / "state" / "cursor").read_text() == "c2"
+
+
+def test_once_fails_where_a_push_was_refused_after_trying_every_line(settings_file) -> None:
+    journal, topic = Journal(), Topic()
+    topic.status = 429
+    for n in range(2):
+        journal.add(
+            "ithildin-data.service", line("data", "x", Kind(f"test.k{n}", "Alarms of data", "X"))
+        )
+    with pytest.raises(NotSent, match="refused 2 of the waiting pages"):
+        forwarder(settings_file, journal, topic).once()
+
+
+def test_once_fails_where_its_time_runs_out_and_keeps_its_place(settings_file, tmp_path) -> None:
+    journal, topic = Journal(), Topic()
+    for _ in range(3):
+        journal.add("sshd.service", "noise")
+    made = forwarder(settings_file, journal, topic)
+    ticks = iter([0.0, 1.0, 90.0])
+    made._clock = lambda: next(ticks)
+    with pytest.raises(NotSent, match="still waited after 90 seconds"):
+        made.once()
+    assert (tmp_path / "state" / "cursor").read_text() == "c0"
+
+
+@pytest.mark.parametrize("code", [0, 3])
+def test_a_journal_read_once_ends_cleanly_only_where_journalctl_did(tmp_path, code) -> None:
+    script = tmp_path / "journal.py"
+    script.write_text(f"import sys\nsys.exit({code})\n")
+    reader = Journalctl(command=(sys.executable, str(script)), follow=False)
+    assert "--follow" not in reader.arguments(None) and "--boot" in reader.arguments(None)
+    if code == 0:
+        assert list(reader.entries(None)) == []
+    else:
+        with pytest.raises(JournalEnded, match="exit code 3"):
+            list(reader.entries(None))
+
+
+def test_the_command_reads_once_only_when_told(settings_file, monkeypatch) -> None:
+    seen: list[str] = []
+
+    class Stub:
+        def __init__(self, follow: bool) -> None:
+            self.follow = follow
+
+        def run(self) -> None:
+            seen.append(f"run {self.follow}")
+
+        def once(self) -> None:
+            seen.append(f"once {self.follow}")
+            raise NotSent("the push server refused 1 of the waiting pages")
+
+    monkeypatch.setenv("ITHILDIN_SETTINGS", str(settings_file))
+    monkeypatch.setattr(entry, "forwarder_for", lambda settings, follow=True: Stub(follow))
+    monkeypatch.setattr(sys, "argv", ["ithildin-forwarder"])
+    entry.forwarder_main()
+    monkeypatch.setattr(sys, "argv", ["ithildin-forwarder", "--once"])
+    # An end that is no success fails the unit, whose `OnFailure` handler pages.
+    with pytest.raises(SystemExit, match="refused 1") as ended:
+        entry.forwarder_main()
+    assert ended.value.code not in (0, None)
+    assert seen == ["run True", "once False"]

@@ -200,6 +200,11 @@ run "shadows_vm_is_one_vm_named_for_shadow_from_a_numbered_template_version" {
   }
 
   assert {
+    condition     = output.vm.capacity == 1 && output.vm.hours.start == "08:30" && output.vm.hours.stop == "22:00"
+    error_message = "Shadow's VM is not one VM that runs from 08:30 to 22:00 New York time."
+  }
+
+  assert {
     condition     = output.vm.image == "ami-0b4ed0000000000a1" && output.vm.image_key == "ba0b3eef8660769e"
     error_message = "Shadow's VM does not boot the image the lookup found by the key rendered for #486."
   }

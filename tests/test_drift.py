@@ -363,7 +363,10 @@ class Fake:
             if operation == "describe-auto-scaling-groups":
                 group = {
                     "LaunchTemplate": {"Version": self.vm["named"]},
-                    "Instances": [{"LaunchTemplate": {"Version": self.vm["running"]}}],
+                    "DesiredCapacity": 0 if self.vm.get("stopped") else 1,
+                    "Instances": []
+                    if self.vm.get("stopped")
+                    else [{"LaunchTemplate": {"Version": self.vm["running"]}}],
                 }
                 groups = [] if self.vm.get("gone") else [group]
                 return drift.Done(0, json.dumps({"AutoScalingGroups": groups}), "")
@@ -820,6 +823,15 @@ def test_a_vm_group_or_vm_off_the_codes_version_is_a_difference(versions, off, t
     assert _check("shadow", fake, tmp_path).status == drift.FOUND
     assert fake.metrics == {"Differences": 1, "Ran": 1}
     assert f"  shadow: {off}" in fake.report
+
+
+def test_a_vm_its_hours_have_stopped_is_no_difference(tmp_path) -> None:
+    """Outside the VM's hours the group holds none, and the code states no size for it."""
+    fake = Fake(vm={"stopped": "yes"})
+    assert _check("shadow", fake, tmp_path).status == drift.PASS
+    module = (ROOT / "infra" / "modules" / "vm" / "vm.tf").read_text()
+    group = module[module.index('resource "aws_autoscaling_group" "vm" {') :]
+    assert "desired_capacity" not in re.sub(r"#.*", "", group[: group.index("\n}\n")])
 
 
 @pytest.mark.parametrize(

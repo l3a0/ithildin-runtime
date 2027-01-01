@@ -2095,7 +2095,7 @@ def test_the_overnight_replay_pages_as_a_timer_run_unit_and_holds_its_repeats() 
     down = {"ActiveState": "failed", "Result": "exit-code", "NRestarts": "0"}
     title, body = host.alarm_text(unit, "paper", down, "release pin not trusted: x")
     assert title == f"ithildin paper: {unit} failed"
-    assert "tries again every 15 minutes from 17:45 until its last try at 07:45 New York" in body
+    assert "tries again every 15 minutes from 18:00 until its last try at 07:45 New York" in body
     happened = host.outcome_of(unit, down)
     # A night whose every try fails pages about once an hour, not once a try.
     assert host.due(None, happened, 100.0)
@@ -2129,6 +2129,21 @@ def test_the_overnight_replays_page_quotes_its_provisioning_step_where_that_fail
     lines = f"{picked}\nithildin-release-replay: a page has no record that it went\n"
     (body,) = provisioning_page(tmp_path / "w", unit, {"run2": lines})
     assert "It said" not in body and host.REPLAY_PICKED not in body
+
+
+def test_the_last_pages_failure_says_what_it_means_and_holds_its_repeats() -> None:
+    unit = units.LAST_PAGES_UNIT
+    assert host.LAST_PAGES == {unit}
+    down = {"ActiveState": "failed", "Result": "exit-code", "NRestarts": "0"}
+    happened = host.outcome_of(unit, down)
+    title, body = host.alarm_text(unit, "shadow", down)
+    assert title == f"ithildin shadow: {unit} failed"
+    assert "an alarm line may have paged nobody" in body
+    assert f"systemctl reset-failed {unit}" in body
+    # Nineteen evening tries can each start it, so a cause that lasts pages once an hour.
+    assert host.due(None, happened, 100.0)
+    assert not host.due({"outcome": happened, "at": 100.0}, happened, 700.0)
+    assert host.due({"outcome": happened, "at": 100.0}, happened, 100.0 + host.REPEAT)
 
 
 def test_the_evening_step_pages_as_a_timer_run_unit_and_holds_its_repeats() -> None:

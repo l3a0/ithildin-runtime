@@ -178,9 +178,10 @@ AFTER_SWEEP_LAST = ExchangeTime(time(21, 40))
 # How often the timer tries, which is also how long one try may take before the next.
 AFTER_SWEEP_EVERY = timedelta(minutes=10)
 # On paper, when a newer release's replay of an open sample's sessions first starts, on the
-# exchange's clock. It is `SESSION_STOP` and the 780 seconds `ithildin-stop.service` may take,
-# so the replay never runs beside a session's workers.
-RELEASE_REPLAY_FIRST = ExchangeTime(time(17, 45))
+# exchange's clock. It is past `SESSION_STOP`, the 780 seconds `ithildin-stop.service` may take
+# and the send of the last alarm lines, so the replay never runs beside a session's workers. It
+# is also past the stop of paper's VM hours, so no try starts as the VM ends.
+RELEASE_REPLAY_FIRST = ExchangeTime(time(18, 0))
 # The last start of the night, and how often it starts.
 # A promotion lands from 18:00 in winter and 19:00 in summer, so a release waits minutes.
 RELEASE_REPLAY_LAST = ExchangeTime(time(7, 45))

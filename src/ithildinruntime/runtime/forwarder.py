@@ -44,6 +44,13 @@ forwarder that reads it ship together. #202 builds its unit.
    the restart. #260's drills fire a line through it, and a line sent through it
    on a schedule is proposed on #268.
 
+8. **It can send what waits and end.** Once the day's stop has ended the forwarder, a line
+   the stop or shadow's evening step writes has no reader, and a VM that stops at the end of
+   its hours takes its journal with it. So `ithildin-last-pages.service` runs
+   `ithildin-forwarder --once` after each, which pages every line past the cursor and ends.
+   It fails where a push was refused or its time ran out, and its unit's `OnFailure` handler
+   pages that from the host.
+
 The marker of a refused push holds the latest refusal and is never removed:
 monitoring withholds its ping from that refusal until it has recorded a
 withhold after it, and for an hour from that withhold, as `monitoring/ping.py`
@@ -90,6 +97,7 @@ from .alarms import FORWARDER_UNREAD
 
 __all__ = [
     "BEAT_EVERY",
+    "ONCE_WITHIN",
     "STUCK_AFTER",
     "RUNTIME_UNIT",
     "Entry",
@@ -98,6 +106,7 @@ __all__ = [
     "ForwarderState",
     "Journalctl",
     "JournalEnded",
+    "NotSent",
     "entry_of",
     "runtime_component",
 ]
@@ -107,12 +116,15 @@ __all__ = [
 # applies to each socket operation rather than to the whole call.
 BEAT_EVERY = 10.0
 STUCK_AFTER = 30.0
+# The seconds `--once` may take before it ends with an error, short of the limit the unit that
+# runs it sets on the container, in runtime/units.py.
+ONCE_WITHIN = 90.0
 
 # The runtime's units, one per component and an instance after an `@`, the log shipper's,
 # which runs on the host and pages through this forwarder too, shadow's evening step after
-# marketlake's sweep, and paper's overnight replay, whose lines both wait in the journal until
-# the next morning's forwarder reads them. The forwarder's own, `ithildin-forwarder.service`, is
-# left out.
+# marketlake's sweep, and paper's overnight replay. The evening step's lines are paged by
+# `--once` as each try ends, and the replay's by the morning's forwarder on the same VM.
+# The forwarder's own, `ithildin-forwarder.service`, is left out.
 RUNTIME_UNIT = re.compile(
     r"ithildin-(supervisor|data|alpha|cost|risk|portfolio|execution|monitoring|shipper"
     r"|after-sweep|release-replay)"
@@ -122,6 +134,10 @@ RUNTIME_UNIT = re.compile(
 
 class JournalEnded(Exception):
     """The journal reader stopped, or gave an entry that is not one."""
+
+
+class NotSent(Exception):
+    """A line that waited in the journal may have reached nobody."""
 
 
 @dataclass(frozen=True)
@@ -166,11 +182,17 @@ def runtime_component(unit: str | None) -> str | None:
 
 
 class Journalctl:
-    """The host's journal, read and followed through `journalctl` after a cursor."""
+    """The host's journal, read through `journalctl` after a cursor, and followed by default."""
 
-    def __init__(self, command: Sequence[str] = ("journalctl",), directory: Path | None = None):
+    def __init__(
+        self,
+        command: Sequence[str] = ("journalctl",),
+        directory: Path | None = None,
+        follow: bool = True,
+    ):
         self._command = tuple(command)
         self._directory = directory
+        self._follow = follow
 
     def arguments(self, after: str | None) -> list[str]:
         args = [
@@ -182,8 +204,7 @@ class Journalctl:
             # are always written.
             "--all",
             "--output-fields=MESSAGE,_SYSTEMD_UNIT",
-            "--follow",
-            "--no-tail",
+            *(("--follow", "--no-tail") if self._follow else ()),
             "--no-pager",
             "--boot",
             # Only what a process wrote to its standard output or error, which is how every
@@ -213,6 +234,8 @@ class Journalctl:
                     raise JournalEnded("journalctl gave a line that is not JSON") from None
                 yield entry_of(record)
             code = reader.wait()
+        if not self._follow and code == 0:
+            return
         raise JournalEnded(f"journalctl ended with exit code {code}")
 
 
@@ -401,6 +424,22 @@ class Forwarder:
                 self._since = None
         finally:
             stop.set()
+
+    def once(self, within: float = ONCE_WITHIN) -> None:
+        """Handle each entry that waits after the saved cursor, then end.
+
+        It raises `NotSent` where a push was refused, or where `within` seconds pass with
+        entries left, so its unit fails and the host pages instead.
+        """
+        began = self._clock()
+        refused = 0
+        for entry in self._journal(self._state.cursor()):
+            if self._clock() - began >= within:
+                raise NotSent(f"lines still waited after {within:.0f} seconds")
+            refused += self.handle(entry) is Sent.REFUSED
+            self._state.save_cursor(entry.cursor)
+        if refused:
+            raise NotSent(f"the push server refused {refused} of the waiting pages")
 
     def handle(self, entry: Entry) -> Sent | None:
         """Page one entry where it is a runtime unit's alarm, and say what became of it."""

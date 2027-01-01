@@ -23,7 +23,7 @@ This page is section 7 of [the architecture](00-README.md), in the order of the 
 
 Losing a VM costs the platform nothing it must keep. The VM keeps no state that matters, and the storage is S3, so everything the platform must keep sits in the runtime's bucket. An Auto Scaling group replaces a lost VM by starting a new one on the release the run uses, as [An environment scales out to a cluster of three VMs](#rule-11-an-environment-scales-out-to-a-cluster-of-three-vms) says.
 
-The deployment diagram below shows which machine each piece runs on and what crosses the machine's edge. It draws one environment, shadow, paper or live. Shadow and paper each have one VM in slice 1, and live gets one once it is built. Each scales out to a cluster of three and has a bucket and roles of its own, as `### Four environments` says.
+The deployment diagram below shows which machine each piece runs on and what crosses the machine's edge. It draws one environment, shadow, paper or live. Shadow and paper each have one VM in slice 1, which runs only in the hours it has work, as [The hours each VM runs](#the-hours-each-vm-runs) says. Live gets one once it is built. Each scales out to a cluster of three and has a bucket and roles of its own, as `### Four environments` says.
 
 The figure below is a C4 deployment diagram.
 
@@ -502,7 +502,7 @@ The local release file the supervisor writes holds three lines: the release, the
 
 | Unit | What it runs |
 | --- | --- |
-| `ithildin.target` | Wants the supervisor, the forwarder, the watchdog and the release file's path unit. Every unit but the handler, the boot service, the start and stop timers and their services, shadow's evening timer and its service, and paper's overnight timer and its service is part of it, so stopping it stops them all |
+| `ithildin.target` | Wants the supervisor, the forwarder, the watchdog and the release file's path unit. Every unit but the handler, the boot service, the start and stop timers and their services, shadow's evening timer and its service, the last send of waiting pages, and paper's overnight timer and its service is part of it, so stopping it stops them all |
 | `ithildin-supervisor.service` | The supervisor's container, on the digest in the pin file |
 | `ithildin-<component>@1.service` and `@2` | Each worker's two containers, on the digest the local release file's first line names |
 | `ithildin-forwarder.service` | The forwarder's container, on the digest in the pin file |
@@ -513,7 +513,8 @@ The local release file the supervisor writes holds three lines: the release, the
 | `ithildin-stop.timer` | Each weekday at 17:30 New York time, `stop_calendar()`'s line, stops `ithildin.target`, waits until each of its units has stopped, for a bound past the longest unit's own stop, then removes the run's release file, and fails and pages where a unit is still running, or keeps that file and fails where systemd cannot say which units run, so no worker started by hand before the next run starts on the last run's release |
 | `ithildin-boot.service` | At a boot on a weekday between those two times, starts the run as the start timer does, and at any other boot starts nothing |
 | `ithildin-after-sweep.timer` and its service, on shadow alone | Every ten minutes of a weekday evening, from 18:40 to 21:40 New York time, `after_sweep_calendar()`'s lines, runs data's, execution's and the supervisor's step of the evening read in one container each, in order, as each component's own user on the digest in the pin file, which the stop leaves in place. Each try fills shadow's orders on the close once marketlake's sweep has stored the close, as [After the sweep, on shadow](06-runtime.md#after-the-sweep-on-shadow) says. Its service is not part of `ithildin.target`, takes no restart switch and no heartbeat, and pages at once through the handler above where it fails or runs past 540 seconds, once an hour while that repeats. A VM that holds no pin, as one booted after the morning's pin step, skips the try without a page |
-| `ithildin-release-replay.timer` and its service, on paper alone | Every 15 minutes from 17:45 to 07:45 New York time, every night of the week, `release_replay_calendar()`'s lines, reads paper's pin through the host's provisioning step, checks and pulls that release's image, and runs the overnight replay of an open sample in one container as monitoring's user, as [A new release over an open sample, on paper](06-runtime.md#a-new-release-over-an-open-sample-on-paper) says. It keeps the digest in a file of its own, so the pin file a run starts on never moves. A night whose work is done starts no container. Its service is not part of `ithildin.target`, takes no restart switch and no heartbeat, and pages through the handler above where it fails or a unit it requires holds it back, once an hour while that repeats |
+| `ithildin-last-pages.service`, on shadow and paper | Starts once `ithildin-stop.service` has stopped the run, and after each of shadow's evening tries, and runs `ithildin-forwarder --once`, which pages the alarm lines the forwarder had not reached and ends. It starts only where the forwarder is stopped and the VM holds a pin. It takes 150 seconds at most and no heartbeat, and a failure pages through the handler above, once an hour while that repeats |
+| `ithildin-release-replay.timer` and its service, on paper alone | Every 15 minutes from 18:00 to 07:45 New York time, every night of the week, `release_replay_calendar()`'s lines, on a VM that is up, which is from 05:00 on weekdays, reads paper's pin through the host's provisioning step, checks and pulls that release's image, and runs the overnight replay of an open sample in one container as monitoring's user, as [A new release over an open sample, on paper](06-runtime.md#a-new-release-over-an-open-sample-on-paper) says. It keeps the digest in a file of its own, so the pin file a run starts on never moves. A night whose work is done starts no container. Its service is not part of `ithildin.target`, takes no restart switch and no heartbeat, and pages through the handler above where it fails or a unit it requires holds it back, once an hour while that repeats |
 
 #### What a container's restart switch refuses
 
@@ -935,14 +936,15 @@ An `OnFailure` handler on the host sends its alarm, with the reason, to the envi
 5. It failed and its state could not be read.
 6. For the credential writer, it failed, or did not start, and its timer runs it again.
 7. For shadow's evening step, it failed, and its timer tries again every 10 minutes from 18:40 until its last try at 21:40 New York.
-8. For paper's overnight replay, it failed or did not start, and its timer tries again every 15 minutes from 17:45 until its last try at 07:45 New York.
+8. For paper's overnight replay, it failed or did not start, and its timer tries again every 15 minutes from 18:00 until its last try at 07:45 New York.
+9. For the last send of waiting pages, it failed, so an alarm line may have paged nobody.
 
 A unit did not start where a unit it requires failed, is restarting after a failure, or did not start itself, so systemd ran nothing of it and left it inactive rather than failed. The handler calls a unit that reads inactive one that did not start only where it finds such a unit it requires. Its page names that unit and quotes no line or result of the earlier run. The pin check, and the supervisor and forwarder that require it, give the run's stop and start as the remedy, since starting one alone starts no run.
 
 A crash loop pages once an hour while each read of its state gets the same answer, by the host's own rule, so it cannot spend the push server's daily limit. The rule is the host's own, beside the forwarder's pager, because the handler must page when the image or the forwarder is what failed, and it times on the monotonic clock.
 
 1. The first failure of a unit in a run pages.
-2. A unit that fails and restarts again pages again only an hour after its last page, so execution's crash loop pages once an hour for each instance rather than once a restart. A unit whose state could not be read is held the same way, since it may be restarting. Only an exact repeat of the last page is held, so a unit whose reads switch between answered and unread pages on each switch. A unit that stays down, did not start or reached its limit is never held, because it fails again only after a person or a timer starts it, and each such failure is news. The credential writer, shadow's evening step and paper's overnight replay are the exceptions. The timers of the writer and the replay run them again every 15 minutes, and the evening step's every 10 minutes, so their repeats are held as a restart's are.
+2. A unit that fails and restarts again pages again only an hour after its last page, so execution's crash loop pages once an hour for each instance rather than once a restart. A unit whose state could not be read is held the same way, since it may be restarting. Only an exact repeat of the last page is held, so a unit whose reads switch between answered and unread pages on each switch. A unit that stays down, did not start or reached its limit is never held, because it fails again only after a person or a timer starts it, and each such failure is news. The credential writer, shadow's evening step, paper's overnight replay and the last send of waiting pages are the exceptions. The timers of the writer and the replay run them again every 15 minutes, and the evening step's every 10 minutes, which starts the last send again too, so their repeats are held as a restart's are.
 3. A new outcome pages at once, such as a unit that restarted and then reached its start limit. The handler reads the unit's state again after each page and pages once more where it changed meanwhile, because systemd merges a failure that comes while the handler still runs into the run already going.
 4. The morning start clears what was paged, so the next run's first failure of each unit pages again.
 
@@ -968,7 +970,9 @@ On AWS the handler writes as the VM's own role, through the instance metadata se
 
 A timer stops `ithildin.target` after the run's end, behind the supervisor's own stop, waits until each of its units has stopped, then removes the run's local release file, and fails and pages where a unit still runs past its bound, or keeps that file and fails where systemd cannot say which units run, and a unit stopped that way stays down until the next day's timer starts the target. The forwarder takes no SIGTERM of its own, so its unit counts the 143 that `--init` reports for a stop as a clean end, and the stop pages nothing. Execution's units count 143 as a clean end too. Execution takes SIGTERM and ends with 0, but only once its process has started, and its unit restarts it about every 36 seconds from the run's stop to 17:30, so the stop can land in the first seconds of a start. The price is that a SIGTERM systemd did not send, landing in those seconds during a session, restarts execution with no page of that exit. The restart still counts toward the 3 past which execution comes up halted. A start checks that count only once it has the run's plan, so a signal that ended every start before then would bring no page from the host, and nothing the platform runs sends one. The run's end is the later of the close and the plan's last ping-only entry, so on an early close the units run until after the full day's ping, and on a weekday market holiday until after its ping. The supervisor stalls the run an hour after that, by `STALL_AFTER_CLOSE`, so 17:00 on a full day, and the stop timer runs at 17:30, half an hour later, which `tests/test_host_units.py` holds against every day of the session table.
 
-A VM that boots, such as a replacement the group starts, starts `ithildin.target` when the time falls on a weekday between 09:00 and 17:30 New York time, so its supervisor reads the run's plan, and starts nothing outside that window. Which release it starts is the pin step's, which [#323](https://github.com/l3a0/ithildin-runtime/issues/323) builds.
+The forwarder stops with the run, so an alarm line written in its last seconds would wait for the next morning's forwarder. The VM ends before then, and its journal with it. So the stop's last act is to start `ithildin-last-pages.service`, which pages every line still waiting and ends. Each of shadow's evening tries does the same. Where the push server refuses a page, the unit tries again for up to 90 seconds and then fails, and the host's handler pages that. The log shipper still writes the line itself to the log store.
+
+A VM that boots outside the morning's start, such as a replacement the group starts, starts `ithildin.target` when the time falls on a weekday between 09:00 and 17:30 New York time, so its supervisor reads the run's plan, and starts nothing outside that window. Which release it starts is the pin step's, which [#323](https://github.com/l3a0/ithildin-runtime/issues/323) builds.
 
 ### Rule 8: the runtime has a VM of its own
 
@@ -1394,6 +1398,8 @@ The items below describe the cluster. These parts of them hold for the group of 
 
 **The group replaces a lost VM.** A VM that fails EC2's status checks or stops is terminated and replaced from the group's launch template. That template holds the VM image and the provisioning step that, at boot, writes each worker user a credential file only that user can read, as [The broker key lives in a secret store](#rule-3-the-broker-key-lives-in-a-secret-store) says. The replacement starts in the same zone while that zone is up and in another when it is not.
 
+The group replaces a VM in the hours it runs, and holds none outside them, as [The hours each VM runs](#the-hours-each-vm-runs) says.
+
 So a replacement needs no person to start. Mid-session its execution trades, unless its restart switch is absent or cannot be read, and its supervisor pages that the machine changed and holds no strategy. A replacement like this one, for a failed status check, is no deploy, so it counts toward a limit of 1 a session, and a second one holds every strategy so a person looks at a fault that keeps recurring. A launch by an instance refresh counts toward no limit. Both are as [A release is checked where it runs](../design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault) says.
 
 #### Item 2: which release a VM that starts mid-session runs
@@ -1451,7 +1457,7 @@ sequenceDiagram
 
 ##### When a refresh may run
 
-A refresh may run at any time in every environment, during a session too. The new VM starts beside the old one, and takes over a send stage the old one left unfinished, as [Item 3](#item-3-when-a-vm-counts-as-gone-and-when-a-vm-fences-itself) says. Where one apply raises the capacity from 0 and makes a new launch template version, the refresh starts once the first VM is in service.
+A refresh may run at any time in every environment, during a session too. The new VM starts beside the old one, and takes over a send stage the old one left unfinished, as [Item 3](#item-3-when-a-vm-counts-as-gone-and-when-a-vm-fences-itself) says. Where one apply raises the capacity from 0 and makes a new launch template version, the refresh starts once the first VM is in service. Outside the VM's hours the group holds no VM, and the rollout starts one first, as [What an apply does outside the hours](#what-an-apply-does-outside-the-hours) says.
 
 No other apply waits for a time of day either. Shadow's and paper's run as soon as they are merged or the owner runs them, and live's run as soon as the owner approves them. [Infrastructure code: when a change that can stop a cancel applies](../design.md#infrastructure-code-when-a-change-that-can-stop-a-cancel-applies) names the checks that stand between a bad one and a cancel.
 
@@ -1569,6 +1575,51 @@ An app release never rolls out this way, because two releases in one run write d
 
 **Auto Scaling's own events reach the alert channel.** An EventBridge rule in each environment's account matches Auto Scaling's instance refresh failed, instance refresh cancelled, rollback started, rollback succeeded and rollback failed events, and its instance launch events, and sends each to the environment's push topic, as this doc proposes for [#11](https://github.com/l3a0/ithildin-runtime/issues/11). These alarms start in AWS rather than on a VM, so they reach the owner while no VM is up.
 
+#### The hours each VM runs
+
+A VM costs the same idle as busy, and shadow's and paper's have work in about two fifths of a week. So each runs only in the hours below, from Monday to Friday, and its group holds no VM the rest of the time.
+
+**Table:** The hours each VM runs, in New York time
+
+| VM | Starts | Stops | What the hours hold |
+| --- | --- | --- | --- |
+| Shadow | 08:30 | 22:00 | The run from 09:00 to 17:30, and the evening step, whose last try starts at 21:40 and has sent its alarms by 21:55 |
+| Paper | 05:00 | 17:55 | The overnight replay until 08:45, and the run, whose stop is over and has sent its alarms by 17:47 |
+
+`tests/test_vm_hours.py` works both stops out from the units' own limits, so a longer step or an earlier stop fails a test. Live runs day and night until its own gate decides otherwise.
+
+##### What starts and stops a VM
+
+Each group carries two of Auto Scaling's own timers, `ithildin-<environment>-vm-start` and `ithildin-<environment>-vm-stop`. The start raises the group's size to 1 and the stop lowers it to 0. AWS runs both, so nothing on a VM or in GitHub has to be up for them. AWS says a timer can act up to two minutes late.
+
+1. **Every morning is a new VM.** The start launches one from the group's template, as a replacement would. It boots before the run's 09:00 start, so its supervisor finds no plan for the day and the start pages nothing, holds no strategy and counts toward no limit on replacements.
+2. **The stop runs at weekends too.** A VM that a person or an apply started outside the hours therefore ends by itself.
+3. **The stop asks nothing on the VM.** It ends the VM whether or not work is under way, so the hours leave room for the longest the work may take. A person whose work runs past the stop protects the VM from it first, as [Run a VM outside its hours](../what-a-person-runs.md#run-a-vm-outside-its-hours) says.
+
+##### One setting holds the hours
+
+`vm_hours` in `infra/shadow/vm.tf` and in `infra/paper/vm/vm.tf` holds each VM's start and stop. Set to `null`, it runs that VM all day and night. The group's configuration names a smallest and a largest size and no current one. So an apply leaves a stopped VM stopped, and the drift check reads neither state as a difference.
+
+##### How a failed morning start reaches the owner
+
+1. **A VM that fails its own checks** pages from the VM within minutes of its boot, through the host's handler, which leaves most of the half hour before shadow's run and four hours before paper's.
+2. **A VM that never comes**, such as where AWS has no machine to give, pages nobody itself. [The session-ready check](#what-the-session-ready-check-catches) pages at 09:30, when no report has come. The first decision is at 10:00.
+
+[Drill a failed morning start on shadow](../what-a-person-runs.md#drill-a-failed-morning-start-on-shadow) tries the second.
+
+##### What an apply does outside the hours
+
+An apply that changes the VM's template raises the group's size to 1, waits up to 15 minutes for that VM, and then refreshes the group as at any other time. A bad image or start-up file therefore fails and rolls back at the merge rather than at the next morning's start. The refresh runs even where that first VM did not come up, because the version it started on may be what the apply mends. The new VM runs until the next stop. An apply that leaves the template alone starts nothing.
+
+A promotion moves paper's pin in storage and needs no VM. The next morning's VM reads it.
+
+##### What the hours cost
+
+1. Each morning depends on AWS giving the group a machine. On one day it did not, paper or shadow would miss decisions until it did.
+2. Work at night or at a weekend starts with a command and a wait for a new VM.
+3. An open sample's replay has the morning rather than the whole night, as [How long it may take](06-runtime.md#how-long-it-may-take) says.
+4. An evening's merge that changes the VM runs it until the next stop, at about 7 US cents an hour.
+
 #### How big each VM is
 
 [#11](https://github.com/l3a0/ithildin-runtime/issues/11) measures slice 1's use and sizes the machine so measured use stays at or under half its memory, as [Design ahead](../design.md#design-ahead-and-write-down-where-the-build-stops) asks.
@@ -1577,7 +1628,7 @@ An app release never rolls out this way, because two releases in one run write d
 
 | VM | Containers it runs | Machine | Price |
 | --- | --- | --- | --- |
-| Slice 1's one VM | 16, about 1.6 GB at an estimated 100 MB each, and about 1.9 GiB measured on shadow | `t4g.large`, 8 GiB, in unlimited CPU credit mode, with a 20 GB gp3 root volume, on shadow | 0.0672 US dollars an hour on demand in us-east-1, by the AWS Pricing API read on 2026-12-03. With the root volume and the public address, about 54.31 US dollars a month, and CPU above the 30 percent baseline at 0.04 US dollars per vCPU-hour. A `t4g.medium` with 4 GiB held 78% of its memory in use with every container idle, past the half that the sizing rule above allows, so shadow's VM is a `t4g.large`. Paper's machine is chosen in [#397](https://github.com/l3a0/ithildin-runtime/issues/397). [#11](https://github.com/l3a0/ithildin-runtime/issues/11) measures the first VM's memory and disk |
+| Slice 1's one VM | 16, about 1.6 GB at an estimated 100 MB each, and about 1.9 GiB measured on shadow | `t4g.large`, 8 GiB, in unlimited CPU credit mode, with a 20 GB gp3 root volume, on shadow | 0.0672 US dollars an hour on demand in us-east-1, by the AWS Pricing API read on 2026-12-03. With the root volume and the public address, about 54.31 US dollars a month day and night. In the hours above, about 22 a month for shadow and about 21 for paper, so about 43 for the two in place of about 109. CPU above the 30 percent baseline adds 0.04 US dollars per vCPU-hour. A `t4g.medium` with 4 GiB held 78% of its memory in use with every container idle, past the half that the sizing rule above allows, so shadow's VM is a `t4g.large`. Paper's machine is chosen in [#397](https://github.com/l3a0/ithildin-runtime/issues/397). [#11](https://github.com/l3a0/ithildin-runtime/issues/11) measures the first VM's memory and disk |
 | Each of the cluster's three VMs | 8 | A 2 GB machine such as `t4g.small` | Roughly 2 cents an hour |
 
 Both machines the table names are burstable: each earns CPU credits and spends them to run above a baseline, which [AWS's baseline table](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-credits-baseline-concepts.html) puts at 30% of each vCPU for `t4g.large` and 20% for `t4g.small`. So the measure of load counts CPU beside memory, shadow shows whether the named machine holds, and the machine stays as named.
@@ -1586,7 +1637,7 @@ Monitoring judges CPU against one baseline in every environment, `CPU_BASELINE` 
 
 #### What one VM risks until the cluster
 
-Until load calls for the cluster, losing the VM or its zone stops the environment until the group starts a replacement. The replacement pages that the machine changed and trades on, with the same exception as [Item 1](#item-1-how-a-lost-vm-is-replaced), and a second such replacement in the session holds every strategy. A send stage the old VM left unfinished is taken over once the group has ended that VM, and later decisions send, as [Who takes over a dead send stage](../design.md#rule-9-fifth-item-who-takes-over-a-dead-send-stage) says with its exception. A decision that falls due while no VM runs is missed.
+Until load calls for the cluster, losing the VM or its zone stops the environment until the group starts a replacement. The replacement pages that the machine changed and trades on, with the same exception as [Item 1](#item-1-how-a-lost-vm-is-replaced), and a second such replacement in the session holds every strategy. A send stage the old VM left unfinished is taken over once the group has ended that VM, and later decisions send, as [Who takes over a dead send stage](../design.md#rule-9-fifth-item-who-takes-over-a-dead-send-stage) says with its exception. A decision that falls due while no VM runs is missed. The morning's start carries the same risk, as [What the hours cost](#what-the-hours-cost) says.
 
 #### What scaling out costs, and what comes past it
 
@@ -2153,7 +2204,7 @@ An organization trail records every account's API calls in one place, for the dr
 
 #### The price of four environments
 
-The first price is the VMs, which grow in three stages.
+The first price is the VMs, at the figures in [How big each VM is](#how-big-each-vm-is), and their number grows in three stages.
 
 **Table:** How many VMs the environments run
 
