@@ -10,8 +10,8 @@ locals {
   vm_capacity = 1
 
   # When paper's VM runs, in New York time, from Monday to Friday, or null for all day and
-  # night. A release reaches paper overnight, so its replay runs from 05:00 until 08:40, and
-  # the run starts at 09:00. The run's stop at 17:30 is over by 17:47 at the latest, as
+  # night. A release reaches paper overnight, so its replay runs from 05:00 until 08:40, which
+  # design.md proposes to the owner, and the run starts at 09:00. The run's stop at 17:30 is over by 17:47 at the latest, as
   # tests/test_vm_hours.py works out.
   vm_hours = { start = "05:00", stop = "17:55" }
 

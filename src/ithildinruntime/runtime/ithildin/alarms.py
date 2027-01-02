@@ -91,10 +91,10 @@ _ACTION = "logs:FilterLogEvents"
 # Where a person reads a line the group does not hold.
 FALLBACK = "docs/what-a-person-runs.md's `#### Where an alarm's reason is read`"
 # The line that ends each account's listing. A page can reach the phone hours or days after
-# its line, since the forwarder pages a backlog once it restarts and a page written outside a
-# session once the next one starts. Its line is then no earlier than 00:00 UTC on the weekday
-# before the page, which is before that weekday's 09:00 New York start, unless the forwarder
-# was down longer. The newest line may not be shipped yet.
+# its line, since the forwarder pages a backlog once it restarts, and a line written outside a
+# session once the next one starts where the VM is still up. Its line is then no earlier than
+# 00:00 UTC on the weekday before the page, which is before that weekday's 09:00 New York
+# start, unless the forwarder was down longer. The newest line may not be shipped yet.
 CLOSING = (
     "listing ends. A page can arrive hours or days after its line, so where its reason is "
     'missing, run it again with --since "<YYYY-MM-DD of the weekday before the page in UTC, '

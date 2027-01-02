@@ -1159,8 +1159,8 @@ The host's log shipper writes each platform unit's lines from the host's journal
 
 To stop the shipper at once, as when a line carries a credential the withholding missed, follow these six steps. The run goes on throughout, since the shipper is no part of it.
 
-1. Open a Session Manager session on the VM as [Work on shadow's VM](#work-on-shadows-vm) says, and run `sudo touch /var/lib/ithildin/shipper.stop`. The shipper's unit names this file, so no start on this VM passes until a person removes it, a reboot's included. The file ends with the VM, and the next VM's shipper starts at boot and sends what this one saved. So at once [keep this VM up past its stop](#keep-a-vm-up-past-a-stop), merge nothing that replaces it, and take its protection off only after step 6.
-2. Run `sudo systemctl kill --signal=SIGKILL ithildin-shipper.service; sudo systemctl stop ithildin-shipper.service`. It ends the shipper with no further write and cancels the restart systemd would make on its own 30 seconds later. A plain `systemctl stop` alone would write for minutes first. The kill pages "ithildin-shipper.service failed and restarts", which is expected, unless the shipper paged a restart within the hour.
+1. Open a Session Manager session on the VM as [Work on shadow's VM](#work-on-shadows-vm) says, and run `sudo touch /var/lib/ithildin/shipper.stop`. The shipper's unit names this file, so no start on this VM passes until a person removes it, a reboot's included. The file ends with the VM, so step 2 keeps the VM up.
+2. Run `sudo systemctl kill --signal=SIGKILL ithildin-shipper.service; sudo systemctl stop ithildin-shipper.service`. It ends the shipper with no further write and cancels the restart systemd would make on its own 30 seconds later. A plain `systemctl stop` alone would write for minutes first. The kill pages "ithildin-shipper.service failed and restarts", which is expected, unless the shipper paged a restart within the hour. Then at once [keep this VM up past its stop](#keep-a-vm-up-past-a-stop), and merge nothing that replaces it until steps 4 and 5 are done. A new VM's shipper starts at boot and sends what this one saved.
 3. Tell the owner the unit, boot id and `cursor` of each line that may carry the credential, in every unit that may have written it, never its text, so the credential reaches no chat, ticket or shell history. The owner runs steps 4 and 5 for each such unit, in that order, because a new VM's shipper sends each saved batch to the log store. Step 6 restarts the shipper once, and the owner runs its search for each line's cursor. The stored event where a line was found carries all three, as its stream's name and its `cursor` field. On the VM, `sudo journalctl -u <unit> -o json --output-fields=_SYSTEMD_UNIT --since <time> --until <time>` around a line's time prints each entry's cursor and boot id with no message text.
 4. The owner deletes each batch saved in the environment's bucket that holds any line of that unit, whether or not it was sent, because a line nobody found may carry the credential too. The bucket keeps an earlier version of a sent batch for a day or two, so the first command reads every version. It prints the name and version of each batch that holds a line of the unit, and never a line. The second command deletes one. Only the owner's role may do either.
 
@@ -1173,7 +1173,7 @@ To stop the shipper at once, as when a line carries a credential the withholding
 
    The shipper sends a saved batch as it was saved, with no second withholding, so finish this step before step 6. A batch can hold other units' lines. Deleting one that was not sent leaves its other lines only in the journal of the VM that wrote them, for up to seven days while that VM lives.
 5. The owner deletes each stream of that unit that may hold the credential. The owner lists them with `aws logs describe-log-streams --log-group-name /ithildin/<e>/host --log-stream-name-prefix <unit>/ --profile ithildin-<e>`, and deletes each with `aws logs delete-log-stream --log-group-name /ithildin/<e>/host --log-stream-name <unit>/<boot id> --profile ithildin-<e>`, which only the owner's role may do.
-6. The fix teaches the withholding the leaked form, so the shipper withholds every copy it ships after it starts again, since it resumes from its saved place and ships each line since. Once the fix is on the VM, run `sudo rm /var/lib/ithildin/shipper.stop` and `sudo systemctl start ithildin-shipper.service`. Once the lag has caught up, the owner searches the unit's streams for any copy of the line that came back with `aws logs filter-log-events --log-group-name /ithildin/<e>/host --log-stream-name-prefix <unit>/ --filter-pattern '"<cursor>"' --query 'events[].logStreamName' --output text --profile ithildin-<e>`. It prints only stream names, never the line, and the owner deletes each stream it prints, withheld or not, because a copy can hold a withheld part beside a whole credential. It usually prints nothing, because the shipper's saved place lies past a line it had already shipped.
+6. The fix teaches the withholding the leaked form, so the shipper withholds every copy it ships after it starts again, since it resumes from its saved place and ships each line since. Once steps 4 and 5 are done, merge the fix. Its rollout ends this VM, and the lines its shipper had not sent go with it. The new VM has no stop file, so its shipper starts at boot with the fix. In a drill, which merges no fix, run `sudo rm /var/lib/ithildin/shipper.stop` and `sudo systemctl start ithildin-shipper.service` on this VM instead, and then take its protection off. Once the lag has caught up, the owner searches the unit's streams for any copy of the line that came back with `aws logs filter-log-events --log-group-name /ithildin/<e>/host --log-stream-name-prefix <unit>/ --filter-pattern '"<cursor>"' --query 'events[].logStreamName' --output text --profile ithildin-<e>`. It prints only stream names, never the line, and the owner deletes each stream it prints, withheld or not, because a copy can hold a withheld part beside a whole credential. It usually prints nothing, because the shipper's saved place lies past a line it had already shipped.
 
 A new VM starts with no stop file and sends what an older one saved. So take steps 1 and 2 on a VM that starts before step 4 is done, whatever its units write, and repeat all the steps on one whose unit may write the credential before the fix. The host's own journal keeps the line until journald's size or age bound removes it, readable by root and the shipper's group only. [The log store's drills](halts-and-drills.md) list the drill of these steps.
 
@@ -2790,7 +2790,7 @@ To move the pin forward again to a digest a rollback blocked, the owner first li
 
 Where the earlier digest pins another dead-man schedule or grace, set paper's check back to it before the next session, as [Set the dead-man check's schedule](#set-the-dead-man-checks-schedule) says.
 
-A release from before [#918](https://github.com/l3a0/ithildin-runtime/issues/918) holds no `ithildin-release-replay` program, and paper's VM runs its overnight replay on whatever image the pin names. Pinned back past that merge, every try fails and pages once an hour from 18:00 to 07:45 New York time while the VM is up. So turn the replay off for as long as the pin stays back, by [Turn paper's overnight replay off and on](#turn-papers-overnight-replay-off-and-on). A rollback while a sample is open owes the sample a replay as a new release does, and the first release forward again settles both.
+A release from before [#918](https://github.com/l3a0/ithildin-runtime/issues/918) holds no `ithildin-release-replay` program, and paper's VM runs its overnight replay on whatever image the pin names. Pinned back past that merge, every try fails and pages once an hour from 18:00 to 07:45 New York time while the VM is up. So turn the replay off each weekday for as long as the pin stays back, by [Turn paper's overnight replay off and on](#turn-papers-overnight-replay-off-and-on). A rollback while a sample is open owes the sample a replay as a new release does, and the first release forward again settles both.
 
 The drill of paper's rollback gates leaving paper, so it stays with the rows on [#11](https://github.com/l3a0/ithildin-runtime/issues/11).
 
@@ -3403,9 +3403,17 @@ aws autoscaling set-desired-capacity --profile ithildin-shadow --region us-east-
 
 Take these steps on the session-ready check's page, or whenever a VM should be up and none is. They name shadow. For paper, use `--profile ithildin-paper` and the group `ithildin-paper-vm`.
 
-1. Read the group with the command of step 4 of [Keep a VM up past a stop](#keep-a-vm-up-past-a-stop). `1` and `1` means a VM is there, so the fault is on it or in its run. Go on from `ithildin status` and [Open a session on shadow's VM](#open-a-session-on-shadows-vm).
-2. Where it prints `0` and `0`, the morning's timer did not run. [Start a VM](#start-a-vm-outside-its-hours).
-3. Where it prints `1` and `0`, or the VM there is not in service, read why each launch failed.
+1. Read the size the group asks for and the state of its VM.
+
+   ```bash
+   aws autoscaling describe-auto-scaling-groups --profile ithildin-shadow --region us-east-1 --auto-scaling-group-names ithildin-shadow-vm --query 'AutoScalingGroups[0].[DesiredCapacity,Instances[0].LifecycleState]' --output text
+   ```
+
+   - `1` and `InService`: a VM is there, so the fault is on it or in its run. Go on from `ithildin status` and [Open a session on shadow's VM](#open-a-session-on-shadows-vm).
+   - `0`: the morning's timer did not run. [Start a VM](#start-a-vm-outside-its-hours).
+   - `1` and anything else, such as `None` or `Pending:Wait`: a launch failed, or is about to. Take step 2.
+
+2. Read why each launch failed. A VM in `Pending:Wait` has run its start-up data, or still runs it, and the launch hook ends it an hour after its launch.
 
    ```bash
    aws autoscaling describe-scaling-activities --profile ithildin-shadow --region us-east-1 --auto-scaling-group-name ithildin-shadow-vm --max-items 5 --query 'Activities[].[StartTime,StatusCode,StatusMessage]' --output text
@@ -3413,7 +3421,7 @@ Take these steps on the session-ready check's page, or whenever a VM should be u
 
    - **No capacity** at AWS: the group goes on asking, so there is nothing to run. The session starts once a VM comes, up to 17:30.
    - **The launch hook was abandoned or ran out of time:** the start-up data failed. The group launches another VM by itself. Where that one fails too, take [Clear a failed VM rollout](#clear-a-failed-vm-rollout), whose step 1 reads the VM's own output.
-4. A VM that comes up between 09:00 and 17:30 starts the day's run by itself. Expect `ithildin status` to show it.
+3. A VM that comes up between 09:00 and 17:30 starts the day's run by itself. Expect `ithildin status` to show it.
 
 #### Change a VM's hours
 
@@ -3421,7 +3429,7 @@ The hours are `vm_hours` in `infra/shadow/vm.tf` and in `infra/paper/vm/vm.tf`, 
 
 1. **To change a start or a stop**, write the new time. `tests/test_vm_hours.py` fails where the VM would stop before its work is over.
 2. **To go back to all day and night**, set `vm_hours` to `null`, and change the tests that expect the hours, which are `tests/test_vm_hours.py`, `tests/test_shadow_vm.py` and `infra/shadow/tests/shadow.tftest.hcl` for shadow, and `tests/test_vm_hours.py` and the tests under `infra/paper/vm/tests/` for paper. This is also the way back from a fault in the hours. Never revert the pull request that added them. The revert's apply would delete the timers, which its role may not do, so it would stop part of the way with the stop still running every day. Where that has happened, merge the hours back, and then set `null`.
-3. **The first run after a change can still come at the old time.** The provider sends each timer's next run back to AWS with the new hours, and the new time follows from there. Where the apply lands just as that run falls due, AWS can refuse a time already past, so re-run the apply.
+3. **The first run after a change can still come at the old time.** The provider sends each timer's next run back to AWS with the new hours, and the new time follows from there. Where the apply lands just as that run falls due, AWS can refuse a time already past, so re-run the apply. Coming back from `null`, the first stop is at 23:00.
 
 #### Drill a failed morning start on shadow
 
@@ -3463,7 +3471,7 @@ This drill shows that a line written once the forwarder has stopped still reache
    sudo systemctl start ithildin-last-pages.service
    ```
 
-3. Cut the containers off from every HTTPS server for 15 minutes at most. The host itself keeps its connection, and the log shipper catches up afterwards.
+3. Cut the containers off from every HTTPS server for 15 minutes at most. The host itself keeps its connection.
 
    ```bash
    sudo systemd-run --on-active=15min --unit drill-push /usr/sbin/iptables -w 30 -D DOCKER-USER -p tcp --dport 443 -j DROP && sudo iptables -w 30 -I DOCKER-USER -p tcp --dport 443 -j DROP
@@ -3491,7 +3499,7 @@ This drill shows that a line written once the forwarder has stopped still reache
 
 1. Merge a pull request that sets `vm_hours` to `null` in `infra/shadow/vm.tf`, as [Change a VM's hours](#change-a-vms-hours) says, and expect its `tofu apply (shadow)` to pass.
 2. After 22:00 that day, read the group with the command of step 4 of [Keep a VM up past a stop](#keep-a-vm-up-past-a-stop), and expect `1` and `1`.
-3. Merge the hours back, and expect `0` and `0` after the next 22:00.
+3. Merge the hours back, and expect `0` and `0` after the next 23:00, because the first stop after `null` comes an hour late.
 
 #### Read the VM after a memory or CPU page
 

@@ -1230,9 +1230,11 @@ def _schedule(place: Environment) -> dict[str, str]:
 # The unit that sends the alarm lines still waiting once the run's forwarder has stopped. Its
 # name is none the forwarder reads, so its own lines page nothing.
 LAST_PAGES_UNIT = "ithildin-last-pages.service"
-# How long its program may run inside the container, past the program's own limit, and how long
-# systemd lets the unit run, which leaves Docker time to start and remove the container.
-LAST_PAGES_ENDS = round(ONCE_ENDS) + 5
+# How long its program may run inside the container, and how long systemd lets the unit run,
+# which leaves Docker time to start and remove the container. The first counts from the
+# program's start and the program's own limit only from the end of its imports, so the 30
+# seconds between them leave room for a slow start.
+LAST_PAGES_ENDS = round(ONCE_ENDS) + 30
 LAST_PAGES_TIMEOUT = LAST_PAGES_ENDS + 50
 
 

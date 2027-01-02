@@ -327,13 +327,17 @@ resource "aws_autoscaling_group" "vm" {
 # Both always exist, because the VM change credential may not delete one. With no hours set,
 # each only writes the capacity again. Either way a capacity of 0 starts nothing.
 #
+# A timer whose hours change still runs next at its old time, since the provider sends that
+# time back to AWS. So with no hours both times fall at night, where a stop set again ends no
+# VM in a session.
+#
 # Protecting a VM from scale-in keeps it up past a stop, as docs/what-a-person-runs.md's
 # "Run a VM outside its hours" says.
 resource "aws_autoscaling_schedule" "start" {
   scheduled_action_name  = "${local.vm_name}-start"
   autoscaling_group_name = aws_autoscaling_group.vm.name
   time_zone              = "America/New_York"
-  recurrence             = var.hours == null ? "0 12 * * *" : "${local.start_cron} * * 1-5"
+  recurrence             = var.hours == null ? "30 22 * * *" : "${local.start_cron} * * 1-5"
   desired_capacity       = var.capacity
   # -1 leaves the group's own minimum and maximum as they are.
   min_size = -1
@@ -344,7 +348,7 @@ resource "aws_autoscaling_schedule" "stop" {
   scheduled_action_name  = "${local.vm_name}-stop"
   autoscaling_group_name = aws_autoscaling_group.vm.name
   time_zone              = "America/New_York"
-  recurrence             = var.hours == null ? "0 13 * * *" : "${local.stop_cron} * * *"
+  recurrence             = var.hours == null ? "0 23 * * *" : "${local.stop_cron} * * *"
   desired_capacity       = var.hours == null ? var.capacity : 0
   min_size               = -1
   max_size               = -1

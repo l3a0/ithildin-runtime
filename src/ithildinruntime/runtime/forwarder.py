@@ -48,8 +48,11 @@ forwarder that reads it ship together. #202 builds its unit.
    the stop or shadow's evening step writes has no reader, and a VM that stops at the end of
    its hours takes its journal with it. So `ithildin-last-pages.service` runs
    `ithildin-forwarder --once` after each, which pages every line past the cursor and ends.
-   It fails where a push was refused or its time ran out, and its unit's `OnFailure` handler
-   pages that from the host.
+   It offers a refused page again until its time runs out, and fails where a line is left. It
+   also fails once, having sent what waits, where the run's forwarder had a push refused that
+   no earlier `--once` has told of, because that page is not sent again and the marker ends
+   with the VM. Its unit's `OnFailure` handler pages each failure from the host, and systemd
+   starts the unit again a minute later.
 
 The marker of a refused push holds the latest refusal and is never removed:
 monitoring withholds its ping from that refusal until it has recorded a
@@ -278,6 +281,7 @@ class ForwarderState:
         self._cursor = directory / "cursor"
         self.refused_file = directory / "refused.json"
         self.count_file = directory / "pages.json"
+        self._told = directory / "told.json"
 
     def cursor(self) -> str | None:
         try:
@@ -319,6 +323,23 @@ class ForwarderState:
         if at.utcoffset() is None:
             raise ValueError("the marker of a refused push holds a time with no offset")
         return at
+
+    def untold(self) -> bool:
+        """Whether the marker holds a refusal `tell` has not copied."""
+        return self._held(self.refused_file) != self._held(self._told)
+
+    def tell(self) -> None:
+        """Copy the marker, so the refusal it holds reads as told."""
+        held = self._held(self.refused_file)
+        if held is not None:
+            _write(self._told, held)
+
+    @staticmethod
+    def _held(path: Path) -> str | None:
+        try:
+            return path.read_text(errors="replace")
+        except FileNotFoundError:
+            return None
 
     def count(self) -> FileDayCount:
         """The forwarder's count of pages a day, which monitoring reads through its group."""
@@ -439,9 +460,33 @@ class Forwarder:
         A page the push server refuses is offered again every `ONCE_AGAIN` seconds. It raises
         `NotSent` where `within` seconds pass with a page or an entry left, so its unit fails
         and the host pages instead. The cursor then stays before what is left, for the next run.
+        It raises `NotSent` too, once and after sending what waits, where `run` had a push
+        refused, because `run` goes on past such a page.
         """
+        untold = self._state.untold()
+        try:
+            self._send_waiting(within)
+        finally:
+            # A refusal of this run's own is offered again, here or by the next run, so it is
+            # told of already. Where `run` left one, only a run that sent the rest tells of it.
+            if not untold:
+                self._state.tell()
+        if untold:
+            self._state.tell()
+            raise NotSent("the push server refused a page earlier, which is not sent again")
+
+    def _send_waiting(self, within: float) -> None:
         began = self._clock()
+        # A line written while a refused page waits is past the end of the read in hand, so the
+        # journal is read again until a read finds nothing.
+        while self._send_read(began, within):
+            pass
+
+    def _send_read(self, began: float, within: float) -> bool:
+        """Handle each entry of one read of the journal, and say whether it held any."""
+        found = False
         for entry in self._journal(self._state.cursor()):
+            found = True
             if self._clock() - began >= within:
                 raise NotSent(f"lines still waited after {within:.0f} seconds")
             sent = self.handle(entry)
@@ -451,14 +496,12 @@ class Forwarder:
                         f"the push server still refused a page after {within:.0f} seconds"
                     )
                 self._sleep(ONCE_AGAIN)
-                sent = self.handle(entry, again=True)
+                sent = self._pager.again()
             self._state.save_cursor(entry.cursor)
+        return found
 
-    def handle(self, entry: Entry, again: bool = False) -> Sent | None:
-        """Page one entry where it is a runtime unit's alarm, and say what became of it.
-
-        With `again` the push server has just refused its page, which is posted once more.
-        """
+    def handle(self, entry: Entry) -> Sent | None:
+        """Page one entry where it is a runtime unit's alarm, and say what became of it."""
         component = runtime_component(entry.unit)
         if component is None:
             return None
@@ -484,8 +527,7 @@ class Forwarder:
                     f"a line of {entry.unit} starts ALARM and is not an alarm of this release's "
                     "form, so the page shows none of it",
                 )
-        page = self._pager.again if again else self._pager.offer
-        return page(component, alarm, entry.at)
+        return self._pager.offer(component, alarm, entry.at)
 
     def _unread(self, entry: Entry, said: str) -> Alarm:
         """The forwarder's own alarm on an entry it cannot read, written to its own unit first.

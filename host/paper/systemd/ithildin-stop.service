@@ -6,6 +6,6 @@ OnFailure=ithildin-alarm@%n.service
 [Service]
 Type=oneshot
 TimeoutStartSec=780s
-TimeoutStopSec=160s
+TimeoutStopSec=185s
 ExecStopPost=-/usr/bin/systemctl start ithildin-last-pages.service
 ExecStart=/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py stop --within 660

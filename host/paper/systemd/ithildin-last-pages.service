@@ -10,10 +10,10 @@ OnFailure=ithildin-alarm@%n.service
 Type=oneshot
 Restart=on-failure
 RestartSec=60
-TimeoutStartSec=150s
+TimeoutStartSec=175s
 SuccessExitStatus=124
 ExecCondition=/usr/bin/test -s /run/ithildin/pin/pin
 ExecCondition=/bin/sh -c '! /usr/bin/systemctl is-active --quiet ithildin-forwarder.service'
 ExecStartPre=-/usr/bin/docker rm --force ithildin-last-pages
-ExecStart=/bin/sh -c 'd=$$(/usr/bin/timeout 10 /usr/bin/python3 /usr/lib/ithildin/ithildin_host.py digest /run/ithildin/pin/pin) || { echo "ithildin: no one sha256 digest was read from /run/ithildin/pin/pin in time" >&2; exit 2; }; exec /usr/bin/docker run --name ithildin-last-pages --rm --init --pull never --log-driver none --user 60109:60109 --group-add "$$(getent group systemd-journal | cut -d: -f3)" --cap-drop ALL --security-opt no-new-privileges --read-only --network bridge --ipc private --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m --env HOME=/tmp --env ITHILDIN_SETTINGS=/run/ithildin/own/settings.toml --mount type=bind,source=/run/ithildin/own/forwarder,target=/run/ithildin/own,readonly --mount type=bind,source=/run/ithildin/forwarder,target=/run/ithildin/forwarder --mount type=bind,source=/var/log/journal,target=/run/ithildin/journal,readonly "ghcr.io/l3a0/ithildin-runtime@$$d" timeout 100 ithildin-forwarder --once'
+ExecStart=/bin/sh -c 'd=$$(/usr/bin/timeout 10 /usr/bin/python3 /usr/lib/ithildin/ithildin_host.py digest /run/ithildin/pin/pin) || { echo "ithildin: no one sha256 digest was read from /run/ithildin/pin/pin in time" >&2; exit 2; }; exec /usr/bin/docker run --name ithildin-last-pages --rm --init --pull never --log-driver none --user 60109:60109 --group-add "$$(getent group systemd-journal | cut -d: -f3)" --cap-drop ALL --security-opt no-new-privileges --read-only --network bridge --ipc private --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m --env HOME=/tmp --env ITHILDIN_SETTINGS=/run/ithildin/own/settings.toml --mount type=bind,source=/run/ithildin/own/forwarder,target=/run/ithildin/own,readonly --mount type=bind,source=/run/ithildin/forwarder,target=/run/ithildin/forwarder --mount type=bind,source=/var/log/journal,target=/run/ithildin/journal,readonly "ghcr.io/l3a0/ithildin-runtime@$$d" timeout 125 ithildin-forwarder --once'
 ExecStopPost=-/usr/bin/docker rm --force ithildin-last-pages

@@ -1231,7 +1231,7 @@ The first session after a release that turns the comparison on for paper pages o
 
 ### A new release over an open sample, on paper
 
-A registered sample judges one strategy, and paper takes new releases while the sample runs. A release that changes one of that strategy's orders changes what the sample measures, so design.md's [A strategy is judged over a sample, and runs unchanged through it](../design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) asks each release for a replay of the sample's sessions. That replay runs on paper's VM before a session opens, from 05:00 on weekdays, in `monitoring/release_replay.py`, with the replayer of [How a decision is replayed](#how-a-decision-is-replayed). It holds back no promotion, no rollback and no session.
+A registered sample judges one strategy, and paper takes new releases while the sample runs. A release that changes one of that strategy's orders changes what the sample measures, so design.md's [A strategy is judged over a sample, and runs unchanged through it](../design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) asks each release for a replay of the sample's sessions. That replay runs on paper's VM before a session opens, from 05:00 on weekdays as this doc proposes, in `monitoring/release_replay.py`, with the replayer of [How a decision is replayed](#how-a-decision-is-replayed). It holds back no promotion, no rollback and no session.
 
 The figure below is a C4 dynamic diagram of one night.
 

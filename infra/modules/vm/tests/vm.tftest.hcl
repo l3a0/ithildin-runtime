@@ -703,8 +703,8 @@ run "no_hours_run_the_vm_all_day_and_night" {
   }
 
   assert {
-    condition     = aws_autoscaling_schedule.start.recurrence != aws_autoscaling_schedule.stop.recurrence
-    error_message = "With no hours the two timers share a time, which AWS refuses."
+    condition     = aws_autoscaling_schedule.start.recurrence == "30 22 * * *" && aws_autoscaling_schedule.stop.recurrence == "0 23 * * *"
+    error_message = "With no hours a timer runs at another time. AWS refuses two at one time, and the stop's old time is its next run once the hours are set again, so it must fall outside every session."
   }
 }
 
