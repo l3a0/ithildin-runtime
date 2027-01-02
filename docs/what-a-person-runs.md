@@ -2258,11 +2258,11 @@ The drift check compares `main` with each account every 15 minutes, so expect it
    - First take the two checks above again, and stop where either fails.
    - Expect two policies to change. The apply role's VM policy, `ithildin-shadow-apply-vm`, gains `autoscaling:PutScheduledUpdateGroupAction` and `autoscaling:DescribeScheduledActions`. The drift role's policy gains `autoscaling:DescribeScheduledActions`.
    - Check that the alarm topic still has its subscription, as [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it-1) says.
-2. **Apply paper's bootstrap** the same way, signed in again and in a tab holding paper's keys, with the commands [Change a role's grant or the bucket's settings on paper](#change-a-roles-grant-or-the-buckets-settings-on-paper) gives. Expect four policies to change, and no other.
-   - The VM change role's policy, `ithildin-paper-vm-change-vm`, and the drift role's gain what shadow's two gained.
-   - The promotion role's policy gains `autoscaling:SetDesiredCapacity` on paper's VM group.
-   - The VM role's policy gains the same, and `autoscaling:DescribeInstanceRefreshes`.
-   - That section ends with a sign-out.
+2. **Apply paper's bootstrap** the same way, signed in again and in a tab holding paper's keys, with the commands [Change a role's grant or the bucket's settings on paper](#change-a-roles-grant-or-the-buckets-settings-on-paper) gives. That section ends with a sign-out. Expect four policies to change, and no other.
+   1. The VM change role's policy, `ithildin-paper-vm-change-vm`, gains what shadow's gained.
+   2. The drift role's gains what shadow's gained.
+   3. The promotion role's policy gains `autoscaling:SetDesiredCapacity` on paper's VM group.
+   4. The VM role's policy gains the same, and `autoscaling:DescribeInstanceRefreshes`.
 3. **Apply test's bootstrap** from `main`. Sign in again and export test's keys, as [Reach the test account](#reach-the-test-account) says, then take step 5 of [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it) and its check of the alarm topic's subscription. Expect the drift role's policy alone to change. Test has no VM, and its drift role shares the other two's list of reads.
 4. **Run the drift check** with `gh workflow run drift.yml --repo l3a0/ithildin-runtime`, and expect `pass: compared` for all three.
 5. **Record it** once step 4 passed for all three, as a dated line on [#1008](https://github.com/l3a0/ithildin-runtime/issues/1008), because the change that adds the schedule may not merge before it. Where step 4 gives anything else, record nothing and take [When the drift check finds a difference](#when-the-drift-check-finds-a-difference). Then sign out, as the last step of [Reach the test account](#reach-the-test-account) says.
