@@ -74,6 +74,7 @@ from ithildinruntime.runtime.deployment import (
     SESSION_STOP,
     SESSION_TIMER,
 )
+from ithildinruntime.runtime.supervisor import retiring
 from tests.support import trading
 from tests.support.bundles import answer, made
 from tests.support.sampling import SAMPLE, A, B, C, Clock, Sampled, at_night
@@ -724,12 +725,12 @@ def test_6_a_session_stopped_halfway_stores_nothing(sampled: Sampled) -> None:
 @pytest.mark.parametrize(
     ("local", "ends"),
     [
-        (time(17, 44), None),
-        (time(17, 45), time(18, 30)),
+        (time(17, 59), None),
+        (time(18, 0), time(18, 45)),
         (time(23, 30), time(0, 15)),
-        (time(7, 45), time(8, 30)),
-        (time(8, 0), time(8, 40)),
-        (time(8, 40), None),
+        (time(7, 0), time(7, 45)),
+        (time(7, 15), time(7, 45)),
+        (time(7, 45), None),
         (time(12, 0), None),
     ],
 )
@@ -753,9 +754,12 @@ def test_6_every_bound_sits_between_a_sessions_stop_and_the_next_ones_start() ->
     # The longest systemd lets the stop of a session's run take.
     stop = units.STOP_WAITS + units._STOP_ALLOWANCE
     assert minutes(SESSION_STOP) * 60 + stop <= minutes(RELEASE_REPLAY_FIRST) * 60
-    # The program ends itself by 08:45, whenever its try started, as every page here says.
+    # The program ends itself by 07:50, whenever its try started, as every page here says.
     ended = minutes(RELEASE_REPLAY_STOP) + RELEASE_REPLAY_GRACE.total_seconds() / 60
-    assert minutes(RELEASE_REPLAY_LAST) < ended == 8 * 60 + 45 < minutes(SESSION_TIMER)
+    assert minutes(RELEASE_REPLAY_LAST) < ended == 7 * 60 + 50 < minutes(SESSION_TIMER)
+    # The supervisor's page names the last try, and its package imports nothing of `runtime`.
+    page = Path(retiring.__file__).read_text()
+    assert f"after {RELEASE_REPLAY_LAST.local:%H:%M} New York this morning" in page
     own = (RELEASE_REPLAY_SLICE + RELEASE_REPLAY_GRACE).total_seconds()
     assert max(own, units.RELEASE_REPLAY_CHECK) < units.RELEASE_REPLAY_TIMEOUT
     assert RELEASE_REPLAY_EVERY == timedelta(minutes=15)
@@ -786,12 +790,12 @@ def test_6_a_try_ends_by_its_own_clock_between_two_sessions(
         assert settled(sampled, 1).replayed == 2
 
 
-@pytest.mark.parametrize("local", [time(12), time(17, 44), time(8, 40)])
+@pytest.mark.parametrize("local", [time(12), time(17, 44), time(7, 45)])
 def test_6_a_start_outside_the_night_does_nothing(sampled: Sampled, local: time) -> None:
     sampled.session(0)
     assert sampled.replayed(B, at_night(sampled.days[0], local)) == 0
     assert sampled.keys() == [] and not (sampled.root / "state" / "done").exists()
-    assert "is outside 17:45 to 08:40 New York" in sampled.said[-1]
+    assert "is outside 18:00 to 07:45 New York" in sampled.said[-1]
 
 
 def test_6_a_decision_that_never_returns_ends_the_program_after_its_grace(
@@ -809,9 +813,9 @@ def test_6_a_decision_that_never_returns_ends_the_program_after_its_grace(
 
 @pytest.mark.parametrize(
     ("start", "longest"),
-    [(time(20), 50 * 60), (time(8, 3), 42 * 60), (time(8, 39), 6 * 60)],
+    [(time(20), 50 * 60), (time(7, 8), 42 * 60), (time(7, 44), 6 * 60)],
 )
-def test_6_the_program_ends_itself_by_0845_whenever_the_try_started(
+def test_6_the_program_ends_itself_by_0750_whenever_the_try_started(
     sampled: Sampled, start: time, longest: int
 ) -> None:
     now = at_night(sampled.days[0], start)

@@ -363,7 +363,10 @@ class Fake:
             if operation == "describe-auto-scaling-groups":
                 group = {
                     "LaunchTemplate": {"Version": self.vm["named"]},
-                    "Instances": [{"LaunchTemplate": {"Version": self.vm["running"]}}],
+                    "DesiredCapacity": 0 if self.vm.get("stopped") else 1,
+                    "Instances": []
+                    if self.vm.get("stopped")
+                    else [{"LaunchTemplate": {"Version": self.vm["running"]}}],
                 }
                 groups = [] if self.vm.get("gone") else [group]
                 return drift.Done(0, json.dumps({"AutoScalingGroups": groups}), "")
@@ -822,6 +825,26 @@ def test_a_vm_group_or_vm_off_the_codes_version_is_a_difference(versions, off, t
     assert f"  shadow: {off}" in fake.report
 
 
+def test_the_public_summary_is_the_same_whether_or_not_papers_vm_runs(tmp_path) -> None:
+    """Paper's VM runs late at night only for a replay, so the count would show an open sample."""
+    seen = []
+    for state in ({"running": "2"}, {"stopped": "yes"}):
+        fake = Fake(vm={"named": "2", **state})
+        seen.append((_check("paper", fake, tmp_path).summary, fake.metrics["Differences"]))
+    # The count itself goes to the account's metric and report, which are private.
+    assert [count for _, count in seen] == [2, 1]
+    assert seen[0][0] == seen[1][0] and seen[0][0].startswith("differences:")
+
+
+def test_a_vm_its_hours_have_stopped_is_no_difference(tmp_path) -> None:
+    """Outside the VM's hours the group holds none, and the code states no size for it."""
+    fake = Fake(vm={"stopped": "yes"})
+    assert _check("shadow", fake, tmp_path).status == drift.PASS
+    module = (ROOT / "infra" / "modules" / "vm" / "vm.tf").read_text()
+    group = module[module.index('resource "aws_autoscaling_group" "vm" {') :]
+    assert "desired_capacity" not in re.sub(r"#.*", "", group[: group.index("\n}\n")])
+
+
 @pytest.mark.parametrize(
     ("status", "code"), [(drift.PASS, 0), (drift.FOUND, 0), (drift.NO_RESULT, 2)]
 )
@@ -838,7 +861,7 @@ def test_the_job_fails_only_on_no_result(status, code, monkeypatch, tmp_path) ->
 def test_the_summary_names_no_address_and_no_value(tmp_path) -> None:
     fake = Fake(plans={"shadow": _changed()})
     outcome = _check("shadow", fake, tmp_path)
-    assert outcome.summary == "differences: 1 found in 3 roots, outside an apply"
+    assert outcome.summary == "differences: found, 3 roots compared, outside an apply"
 
 
 @pytest.mark.parametrize(

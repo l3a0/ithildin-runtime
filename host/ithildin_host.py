@@ -32,7 +32,8 @@ pages none of it.
    provisioning step's page carries the last line host/ithildin_provision.py
    wrote after its prefix, which says why and is never an alarm line, and the
    credential writer, shadow's evening step and paper's overnight replay, whose
-   timers run them again, are held as a restart is. So a
+   timers run them again, are held as a restart is, and so is the last send of the
+   waiting pages. So a
    crash loop cannot spend the push server's daily limit while each read of its
    state gets the same answer, and pages on each switch where systemd answers only
    some reads. Any other unit that stays down or reached its limit pages each time. It
@@ -381,8 +382,13 @@ TIMED = frozenset({"ithildin-credentials.service"})
 # Shadow's evening step, whose timer tries again every 10 minutes until 21:40 New York, so a
 # failure repeats each try while its cause lasts, up to 19 times an evening.
 EVENING = frozenset({"ithildin-after-sweep.service"})
-# Paper's overnight replay, whose timer tries again every 15 minutes until 07:45 New York.
+# Paper's overnight replay, whose timer tries again every 15 minutes until 07:00 New York.
 NIGHT = frozenset({"ithildin-release-replay.service"})
+
+# The send of the alarm lines still waiting once the run's forwarder has stopped, which the
+# run's stop and each of shadow's evening tries starts, and systemd starts again each minute
+# after a failure.
+LAST_PAGES = frozenset({"ithildin-last-pages.service"})
 
 
 def outcome_of(unit: str, state: Mapping[str, str], blocked: Sequence[str] = ()) -> str:
@@ -404,6 +410,8 @@ def outcome_of(unit: str, state: Mapping[str, str], blocked: Sequence[str] = ())
         return "evening"
     if happened == "down" and unit in NIGHT:
         return "night"
+    if happened in ("down", "restarts") and unit in LAST_PAGES:
+        return "last pages"
     return "timer" if happened == "down" and unit in TIMED else happened
 
 
@@ -417,13 +425,18 @@ _OUTCOMES = {
     ),
     "night": (
         "failed",
-        "and its timer tries again every 15 minutes from 17:45"
-        " until its last try at 07:45 New York",
+        "and its timer tries again every 15 minutes from 18:00"
+        " until its last try at 07:00 New York",
     ),
     "night unstarted": (
         "did not start",
-        "and its timer tries again every 15 minutes from 17:45"
-        " until its last try at 07:45 New York",
+        "and its timer tries again every 15 minutes from 18:00"
+        " until its last try at 07:00 New York",
+    ),
+    "last pages": (
+        "failed",
+        "so an alarm line may have paged nobody. It tries again each minute while the VM is up."
+        " Read the lines with `ithildin alarm explain` on the laptop",
     ),
     "down": ("failed and stays down", "and systemd does not restart it"),
     "restarts": ("failed and restarts", "and systemd restarts it"),
@@ -756,9 +769,9 @@ def due(record: Mapping[str, object] | None, happened: str, now: float) -> bool:
     failure always reaches the owner. A unit that restarts can fail again on its own, and
     so can one whose state could not be read, since nothing shows it does not restart, and
     so can the credential writer, shadow's evening step and paper's overnight replay, whose own
-    timers run them again, so a repeat of any of these is held for `REPEAT`, which bounds a crash
-    loop. Another unit
-    that stays down or reached its limit fails again only after a person or a timer starts
+    timers run them again, and the last send of waiting pages, which systemd starts again each
+    minute, so a repeat of any of these is held for `REPEAT`, which bounds a crash loop. Another
+    unit that stays down or reached its limit fails again only after a person or a timer starts
     it, and each such failure is news. This is the host's own rule, beside `adapters/ntfy.Pager`,
     because the handler must page when the image or the forwarder is what failed, so it
     runs without the package. It times on the monotonic clock, which a reboot restarts
@@ -773,6 +786,7 @@ def due(record: Mapping[str, object] | None, happened: str, now: float) -> bool:
         "timer unstarted",
         "evening",
         "night",
+        "last pages",
         "night unstarted",
     )
     base = happened.removesuffix(" at the broker")

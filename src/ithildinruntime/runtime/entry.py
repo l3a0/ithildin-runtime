@@ -118,8 +118,8 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from functools import partial
@@ -216,7 +216,15 @@ from .deployment import (
     what_runs,
 )
 from .execution_worker import ExecutionWorker, SwitchWorker
-from .forwarder import FileDayCount, Forwarder, ForwarderState, Journalctl
+from .forwarder import (
+    ONCE_ENDS,
+    FileDayCount,
+    Forwarder,
+    ForwarderState,
+    Journalctl,
+    JournalEnded,
+    NotSent,
+)
 from .loop import Beside, Handler, Kept, ReceiveLoop, Table, routes
 from .monitoring_worker import MonitoringWorker
 from .portfolio_worker import portfolio_handler
@@ -1786,8 +1794,13 @@ def monitoring_main() -> None:
     )
 
 
-def forwarder_for(settings: ForwarderSettings, post: Post = https_post) -> Forwarder:
-    """The host's forwarder for the environment `settings` names, posting through `post`."""
+def forwarder_for(
+    settings: ForwarderSettings, post: Post = https_post, follow: bool = True
+) -> Forwarder:
+    """The host's forwarder for the environment `settings` names, posting through `post`.
+
+    With `follow` false its journal ends at the last line written, as `--once` needs.
+    """
     state = ForwarderState(settings.state)
     pager = _pager(
         settings.environment.name,
@@ -1798,7 +1811,7 @@ def forwarder_for(settings: ForwarderSettings, post: Post = https_post) -> Forwa
         record=_forwarder_line,
     )
     return Forwarder(
-        journal=Journalctl(directory=settings.journal).entries,
+        journal=Journalctl(directory=settings.journal, follow=follow).entries,
         pager=pager,
         state=state,
         beat=_beat(settings.heartbeat),
@@ -1814,12 +1827,50 @@ def _forwarder_line(alarm: Alarm) -> None:
     LogAlerts("forwarder").alarm(alarm)
 
 
+@contextmanager
+def _ends_within(seconds: float) -> Iterator[None]:
+    """End the process with an error where the block still runs after `seconds`.
+
+    A thread ends it, because a call that hangs, such as a push's name lookup, lets
+    no exception in, and the push catches every `Exception` of its own.
+    """
+
+    done = threading.Event()
+
+    def end() -> None:
+        if done.wait(seconds):
+            return
+        print(
+            f"ithildin-forwarder: still running after {seconds:.0f} seconds, so a line may "
+            "have paged nobody",
+            file=sys.stderr,
+            flush=True,
+        )
+        os._exit(1)
+
+    threading.Thread(target=end, name="ends-within", daemon=True).start()
+    try:
+        yield
+    finally:
+        done.set()
+
+
 def forwarder_main() -> None:
-    """Forward the runtime's alarm lines until the journal ends, which ends with an error."""
+    """Forward the runtime's alarm lines until the journal ends, which ends with an error.
+
+    With `--once` it pages the lines that wait, then ends.
+    """
     try:
         settings = read_forwarder_settings()
     except SettingError as error:
         _refuse("forwarder", error)
+    if "--once" in sys.argv[1:]:
+        try:
+            with _ends_within(ONCE_ENDS):
+                forwarder_for(settings, follow=False).once()
+        except (JournalEnded, NotSent) as error:
+            raise SystemExit(f"ithildin-forwarder: {error}") from None
+        return
     forwarder_for(settings).run()
 
 

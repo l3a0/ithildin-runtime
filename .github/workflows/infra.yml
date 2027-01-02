@@ -439,13 +439,15 @@ jobs:
           tofu -chdir=infra/shadow apply -input=false -lock-timeout=5m \
             "$RUNNER_TEMP/shadow.tfplan" > /dev/null
 
-      # The wait outlasts the launch hook's heartbeat by 15 minutes, and fails the job, which
+      # The wait outlasts the launch hook's heartbeat by 15 minutes, which the start of a first
+      # VM can use up where the hours hold none, and fails the job, which
       # GitHub emails the owner, unless the VM is in service or the refresh succeeded. Every
       # apply ends by checking that the group runs the template's newest version and, while
-      # its capacity is above 0, that a VM is in service. The apply role's sessions last an
+      # its size is above 0, that a VM is in service. The apply role's sessions last an
       # hour at most, shorter than the wait, so the wait runs in two legs, each on
       # credentials renewed just before it. The first leg stops after LEG seconds and hands
-      # the rest of the wait to `Finish rolling the VM out`.
+      # the rest of the wait to `Finish rolling the VM out`. Where the VM's hours have stopped
+      # it, the rollout starts one first, which runs until the next stop.
       - name: Renew the credentials for the rollout
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
@@ -476,7 +478,7 @@ jobs:
           code=0
           if [ "$ROLLOUT" = create ]; then
             python3 infra/ci/vm_rollout.py wait-create --group "$group" --limit "$limit" \
-              --leg "$LEG" || code=$?
+              --leg "$LEG" --environment shadow || code=$?
             # The first VM starts on the version the group names, which is older where the same
             # plan changed the template, so it is refreshed to the version this apply made, in
             # what is left of the leg and of the limit. A refresh with nothing to do only checks.
@@ -521,7 +523,7 @@ jobs:
           # starts later than the first leg's end.
           if [ "$ROLLOUT" = create ] && [ -z "$REFRESH" ]; then
             python3 infra/ci/vm_rollout.py wait-create --group "$GROUP" --limit "$LIMIT" \
-              --waited "$WAITED"
+              --waited "$WAITED" --environment shadow
             python3 infra/ci/vm_rollout.py check --group "$GROUP" --template "$TEMPLATE" \
               --environment shadow
           else
@@ -840,13 +842,16 @@ jobs:
           tofu -chdir=infra/paper/vm apply -input=false -lock-timeout=5m \
             "$RUNNER_TEMP/paper-vm.tfplan" > /dev/null
 
-      # The wait outlasts the launch hook's heartbeat by 15 minutes, and fails the job, which
+      # The wait outlasts the launch hook's heartbeat by 15 minutes, which the start of a first
+      # VM can use up where the hours hold none, and fails the job, which
       # GitHub emails the owner, unless the VM is in service or the refresh succeeded. Every
       # apply ends by checking that the group runs the template's newest version and, while
-      # its capacity is above 0, that a VM is in service. The VM change role's sessions last
+      # its size is above 0, that a VM is in service. The VM change role's sessions last
       # an hour at most, shorter than the wait, so the wait runs in two legs, each on
       # credentials renewed just before it. The first leg stops after LEG seconds and hands
-      # the rest of the wait to `Finish rolling the VM out`.
+      # the rest of the wait to `Finish rolling the VM out`. Where the VM's hours have stopped
+      # it, the rollout starts one first, which runs until its night's work is done. Each
+      # rollout here takes 15 minutes or more, as `evenly` in vm_rollout.py says.
       - name: Renew the credentials for the rollout
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
@@ -877,7 +882,7 @@ jobs:
           code=0
           if [ "$ROLLOUT" = create ]; then
             python3 infra/ci/vm_rollout.py wait-create --group "$group" --limit "$limit" \
-              --leg "$LEG" || code=$?
+              --leg "$LEG" --environment paper || code=$?
             # The first VM starts on the version the group names, which is older where the same
             # plan changed the template, so it is refreshed to the version this apply made, in
             # what is left of the leg and of the limit. A refresh with nothing to do only checks.
@@ -922,7 +927,7 @@ jobs:
           # starts later than the first leg's end.
           if [ "$ROLLOUT" = create ] && [ -z "$REFRESH" ]; then
             python3 infra/ci/vm_rollout.py wait-create --group "$GROUP" --limit "$LIMIT" \
-              --waited "$WAITED"
+              --waited "$WAITED" --environment paper
             python3 infra/ci/vm_rollout.py check --group "$GROUP" --template "$TEMPLATE" \
               --environment paper
           else

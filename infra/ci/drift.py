@@ -36,8 +36,11 @@ write only its own report and its two metrics. A run does five things.
    alarm pages.
 
 The repository is public, so the job's log and step summary say only pass, differences or
-no result, with counts and the name of a root that could not be compared, and never an
-account, an ARN, an address or a value. What OpenTofu and the AWS CLI print goes to the
+no result, with the count of roots and the name of one that could not be compared, and never
+an account, an ARN, an address or a value. They leave out how many differences a run found. A
+VM off its version adds one where it runs, and whether paper's VM runs at night can show that a
+registered sample is open. They can still show it where a VM runs an older version than the one
+its group names, which takes a change by hand. What OpenTofu and the AWS CLI print goes to the
 report in the account, never to the log. Standard library only, so the workflow runs it
 with the runner's own `python3`.
 
@@ -553,7 +556,7 @@ def check(environment: str, given: Mapping[str, str], scratch: Path, call: Run =
     if differences:
         return Outcome(
             FOUND,
-            f"differences: {differences} found in {compared} roots, outside an apply",
+            f"differences: found, {compared} roots compared, outside an apply",
         )
     return Outcome(
         PASS, f"pass: compared {compared} roots" + (", an apply in flight" if in_flight else "")

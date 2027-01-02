@@ -117,6 +117,11 @@ run "papers_vm_is_a_group_named_for_paper" {
   }
 
   assert {
+    condition     = output.vm.hours.start == "08:30" && output.vm.hours.stop == "08:00"
+    error_message = "Paper's VM does not start at 08:30 on weekdays and stop by 08:00 each day, New York time."
+  }
+
+  assert {
     condition     = output.vm.image == "ami-0b4ed0000000000c3" && output.vm.image_key == "ba0b3eef8660769e"
     error_message = "Paper's VM does not boot the image its lookup found by the key shadow's image has for the same inputs."
   }

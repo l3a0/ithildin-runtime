@@ -35,7 +35,7 @@ def plan(before: int | None = None, **changes: list[str]) -> dict:
         if k == "template" and before is not None:
             change["before"] = {"latest_version": before}
         if k == "group" and "create" in v:
-            change["after"] = {"desired_capacity": 1}
+            change["after"] = {"max_size": 2}
         rows.append({"address": names[k], "change": change})
     return {"resource_changes": rows}
 
@@ -162,7 +162,18 @@ class Aws:
 
 def group_with(*states: tuple[str, str]) -> dict:
     instances = [{"LifecycleState": s, "HealthStatus": h} for s, h in states]
-    return {"AutoScalingGroups": [{"Instances": instances}]}
+    return {"AutoScalingGroups": [{"DesiredCapacity": 1, "MaxSize": 2, "Instances": instances}]}
+
+
+def sized(size: int, most: int = 2, *states: str) -> dict:
+    """A group of a stated size and maximum, each VM healthy in the state given."""
+    instances = [{"LifecycleState": s, "HealthStatus": "Healthy"} for s in states]
+    return {
+        "AutoScalingGroups": [{"DesiredCapacity": size, "MaxSize": most, "Instances": instances}]
+    }
+
+
+SERVING = group_with(("InService", "Healthy"))
 
 
 def test_the_first_vm_counts_only_once_it_is_in_service() -> None:
@@ -190,6 +201,7 @@ def test_a_first_vm_that_never_comes_up_fails_the_job_at_the_limit() -> None:
 def refreshing(*statuses: str) -> Aws:
     return Aws(
         {
+            "describe-auto-scaling-groups": [SERVING],
             "start-instance-refresh": [{"InstanceRefreshId": "r-1"}],
             "describe-instance-refreshes": [
                 {"InstanceRefreshes": [{"Status": s}]} for s in statuses
@@ -202,7 +214,9 @@ def test_a_refresh_names_the_version_the_apply_made_and_rolls_back_on_its_own() 
     clock = Clock()
     aws = refreshing("Pending", "InProgress", "Successful")
     assert rollout.refresh("g", "lt-1", "7", 3900, aws, clock, clock.sleep) == 0
-    start = aws.calls[0]
+    # A VM already serves, so the refresh starts with no wait and no change of the size.
+    read, start = aws.calls[:2]
+    assert read[1] == "describe-auto-scaling-groups"
     assert start[:2] == ["autoscaling", "start-instance-refresh"]
     desired = json.loads(start[start.index("--desired-configuration") + 1])
     assert desired == {"LaunchTemplate": {"LaunchTemplateId": "lt-1", "Version": "7"}}
@@ -211,7 +225,87 @@ def test_a_refresh_names_the_version_the_apply_made_and_rolls_back_on_its_own() 
         "AutoRollback": True,
         "MinHealthyPercentage": 100,
         "MaxHealthyPercentage": 200,
+        # Without it a VM protected to outlast a stop would hold a refresh for an hour.
+        "ScaleInProtectedInstances": "Refresh",
     }
+
+
+def at_night(up: bool, boot: float = 240.0) -> Aws:
+    """Paper's group, with a VM up, or with none until `boot` seconds after a start."""
+    clock = Clock()
+    began: list[float] = [] if not up else [-boot]
+
+    def call(args):
+        aws.calls.append(list(args))
+        if args[1] == "update-auto-scaling-group":
+            began.append(clock.now)
+        elif args[1] == "start-instance-refresh":
+            return {"InstanceRefreshId": "r-1"}
+        elif args[1] == "describe-instance-refreshes":
+            return {"InstanceRefreshes": [{"Status": "Successful"}]}
+        elif args[1] == "describe-launch-templates":
+            return {"LaunchTemplates": [{"LatestVersionNumber": 6}]}
+        serves = bool(began) and clock.now - began[0] >= boot
+        vm = {"LifecycleState": "InService", "HealthStatus": "Healthy"}
+        group = {
+            "LaunchTemplate": {"Version": "5"},
+            "DesiredCapacity": int(bool(began)),
+            "MaxSize": 2,
+            "Instances": [vm] * serves,
+        }
+        return {"AutoScalingGroups": [group]}
+
+    aws = Aws({})
+    aws.__dict__["clock"], aws.__dict__["call"] = clock, call
+    return aws
+
+
+def test_papers_public_log_is_the_same_whether_or_not_a_vm_was_up(capsys) -> None:
+    """A VM up at night shows that a replay is owed, so that a registered sample is open."""
+    seen = []
+    for up in (True, False):
+        for wait in ("refresh", "create"):
+            aws = at_night(up)
+            if wait == "refresh":
+                code = rollout.refresh(
+                    *("g", "lt-1", "6", 4500, aws.call, aws.clock, aws.clock.sleep),
+                    before=5,
+                    environment="paper",
+                )
+            else:
+                code = rollout.wait_create(
+                    *("g", 4500, aws.call, aws.clock, aws.clock.sleep), environment="paper"
+                )
+            out, err = capsys.readouterr()
+            assert code == 0 and aws.clock.now >= rollout.STARTING
+            # GitHub stamps each line with its time, so the time a wait takes shows too.
+            seen.append((wait, out, err, aws.clock.now))
+    assert seen[:2] == seen[2:]
+    # A VM that never comes up says nothing of itself before the refresh either.
+    aws = at_night(up=False, boot=10_000)
+    rollout.refresh(
+        *("g", "lt-1", "6", 4500, aws.call, aws.clock, aws.clock.sleep),
+        before=5,
+        environment="paper",
+    )
+    assert ("refresh", *capsys.readouterr(), aws.clock.now) == seen[0]
+    # The refresh counts the seconds `wait-create` took, and a second leg those of the first.
+    aws = at_night(up=True)
+    rollout.refresh(
+        *("g", "lt-1", "6", 4500, aws.call, aws.clock, aws.clock.sleep),
+        before=5,
+        waited=rollout.STARTING,
+        environment="paper",
+    )
+    assert aws.clock.now < rollout.STARTING
+    aws = at_night(up=True)
+    wait = ("g", 4500, aws.call, aws.clock, aws.clock.sleep)
+    assert rollout.wait_create(*wait, waited=rollout.STARTING, environment="paper") == 0
+    assert aws.clock.now == 0
+    # On shadow nothing can be read from it, so a rollout goes on once a VM serves.
+    aws = at_night(up=True)
+    rollout.refresh("g", "lt-1", "6", 4500, aws.call, aws.clock, aws.clock.sleep, before=5)
+    assert aws.clock.now < rollout.STARTING
 
 
 @pytest.mark.parametrize("status", ["RollbackSuccessful", "RollbackFailed", "Failed", "Cancelled"])
@@ -244,6 +338,7 @@ def described(named: str, newest: str, capacity: int = 1, healthy: int = 1) -> A
                         {
                             "LaunchTemplate": {"Version": named},
                             "DesiredCapacity": capacity,
+                            "MaxSize": 2,
                             "Instances": instances,
                         }
                     ]
@@ -270,7 +365,11 @@ def test_an_apply_fails_while_the_group_runs_an_older_version_whatever_refreshes
 
 def test_an_apply_fails_while_no_vm_is_in_service() -> None:
     """A re-run after a first VM that never came up, or after the capacity went back up."""
-    assert rollout.check("g", "lt-1", described("5", "5", capacity=1, healthy=0)) == 1
+    clock = Clock()
+    aws = described("5", "5", capacity=1, healthy=0)
+    assert rollout.check("g", "lt-1", aws, clock=clock, sleep=clock.sleep) == 1
+    # It gives a VM the group is starting its time first, and no more.
+    assert rollout.STARTING <= clock.now <= rollout.STARTING + rollout.POLL
 
 
 def test_a_group_taken_down_on_purpose_passes() -> None:
@@ -284,8 +383,8 @@ def test_raising_the_capacity_waits_for_the_vm_as_a_create_does() -> None:
                 "address": rollout.GROUP,
                 "change": {
                     "actions": ["update"],
-                    "before": {"desired_capacity": 0},
-                    "after": {"desired_capacity": 1},
+                    "before": {"max_size": 0},
+                    "after": {"max_size": 2},
                 },
             }
         ]
@@ -296,15 +395,15 @@ def test_raising_the_capacity_waits_for_the_vm_as_a_create_does() -> None:
     assert rollout.classify(capacity) == ("none", 0)
     # A capacity the plan does not know yet is absent from after, marked in after_unknown,
     # and may be 1, so a raise from 0 waits for the VM.
-    change["before"], change["after"] = {"desired_capacity": 0}, {}
-    change["after_unknown"] = {"desired_capacity": True}
+    change["before"], change["after"] = {"max_size": 0}, {}
+    change["after_unknown"] = {"max_size": True}
     assert rollout.classify(capacity) == ("create", 0)
     # Only a capacity marked true is unknown. One marked false is known, and 0 stays 0.
-    change["after"], change["after_unknown"] = {"desired_capacity": 0}, {"desired_capacity": False}
+    change["after"], change["after_unknown"] = {"max_size": 0}, {"max_size": False}
     assert rollout.classify(capacity) == ("none", 0)
-    change["after"], change["after_unknown"] = {}, {"desired_capacity": True}
+    change["after"], change["after_unknown"] = {}, {"max_size": True}
     # Where a VM already runs, the template's change still decides.
-    change["before"] = {"desired_capacity": 1}
+    change["before"] = {"max_size": 2}
     template = {"address": rollout.TEMPLATE, "change": {"actions": ["update"]}}
     template["change"]["before"] = {"latest_version": 4}
     capacity["resource_changes"].append(template)
@@ -318,7 +417,7 @@ def test_a_group_created_with_no_vm_waits_for_none() -> None:
         "resource_changes": [
             {
                 "address": rollout.GROUP,
-                "change": {"actions": ["create"], "before": None, "after": {"desired_capacity": 0}},
+                "change": {"actions": ["create"], "before": None, "after": {"max_size": 0}},
             }
         ]
     }
@@ -331,7 +430,7 @@ def test_a_group_created_with_no_vm_waits_for_none() -> None:
         "none",
         7,
     )
-    created["resource_changes"][0]["change"]["after"]["desired_capacity"] = 1
+    created["resource_changes"][0]["change"]["after"]["max_size"] = 2
     assert rollout.classify(created) == ("create", 0)
 
 
@@ -341,7 +440,7 @@ def test_a_group_created_at_a_capacity_the_plan_does_not_know_waits_for_its_vm()
         "actions": ["create"],
         "before": None,
         "after": {},
-        "after_unknown": {"desired_capacity": True},
+        "after_unknown": {"max_size": True},
     }
     plan_ = {"resource_changes": [{"address": rollout.GROUP, "change": change}]}
     assert rollout.classify(plan_) == ("create", 0)
@@ -554,6 +653,7 @@ with open(os.environ["CALLS"], "a") as log:
 group = {
     "LaunchTemplate": {"Version": os.environ["NAMED"]},
     "DesiredCapacity": 1,
+    "MaxSize": 2,
     "Instances": [{"LifecycleState": "InService", "HealthStatus": "Healthy"}],
 }
 newest = int(os.environ["NEWEST"])
@@ -667,7 +767,9 @@ def test_the_cli_sends_each_command_to_its_own_function(monkeypatch) -> None:
     monkeypatch.setattr(rollout, "wait_create", lambda *a, **k: seen.append(("wait", a, k)) or 0)
     monkeypatch.setattr(rollout, "check", lambda *a, **k: seen.append(("check", a, k)) or 0)
     monkeypatch.setattr(rollout, "refresh", lambda *a, **k: seen.append(("refresh", a, k)) or 0)
-    rollout.main(["wait-create", "--group", "g", "--limit", "9", "--leg", "4"])
+    rollout.main(
+        ["wait-create", "--group", "g", "--limit", "9", "--leg", "4", "--environment", "paper"]
+    )
     rollout.main(["check", "--group", "g", "--template", "lt", "--environment", "paper"])
     rollout.main(
         [
@@ -707,7 +809,7 @@ def test_the_cli_sends_each_command_to_its_own_function(monkeypatch) -> None:
         ]
     )
     assert seen == [
-        ("wait", ("g", 9.0), {"leg": 4.0, "waited": 0.0}),
+        ("wait", ("g", 9.0), {"leg": 4.0, "waited": 0.0, "environment": "paper"}),
         ("check", ("g", "lt"), {"environment": "paper"}),
         (
             "refresh",
@@ -1036,12 +1138,7 @@ def test_a_create_with_no_new_version_starts_no_refresh(tmp_path: Path) -> None:
 def test_a_refresh_counts_the_time_the_rollout_already_spent() -> None:
     """A refresh after a first VM's wait ends at the rollout's limit, not a whole limit on."""
     clock = Clock()
-    aws = Aws(
-        {
-            "start-instance-refresh": [{"InstanceRefreshId": "r-1"}],
-            "describe-instance-refreshes": [{"InstanceRefreshes": [{"Status": "InProgress"}]}],
-        }
-    )
+    aws = refreshing("InProgress")
     code = rollout.refresh("g", "lt", "7", 4500, aws, clock, clock.sleep, waited=4000)
     assert code == 1
     assert clock.now <= 500 + rollout.POLL
@@ -1656,8 +1753,8 @@ def test_a_template_change_on_a_group_of_no_vm_refreshes_it() -> None:
         "address": rollout.GROUP,
         "change": {
             "actions": ["no-op"],
-            "before": {"desired_capacity": 0},
-            "after": {"desired_capacity": 0},
+            "before": {"max_size": 0},
+            "after": {"max_size": 0},
         },
     }
     template = {
@@ -1675,14 +1772,16 @@ def test_a_refresh_of_a_group_of_no_vm_passes_only_once_the_group_names_the_new_
     fails until it does, so a refresh that does not move an empty group fails closed.
     """
     clock = Clock()
-    aws = Aws(
-        {
-            "start-instance-refresh": [{"InstanceRefreshId": "r-1"}],
-            "describe-instance-refreshes": [{"InstanceRefreshes": [{"Status": "Successful"}]}],
-        }
-    )
+    aws = refreshing("Successful")
+    # A capacity of 0 is a maximum of 0, which the rollout never raises.
+    aws.answers["describe-auto-scaling-groups"] = [sized(0, 0)]
     assert rollout.refresh("g", "lt-1", "4", 4500, aws, clock, clock.sleep, before=3) == 0
-    assert [c[1] for c in aws.calls] == ["start-instance-refresh", "describe-instance-refreshes"]
+    assert clock.now == 0
+    assert [c[1] for c in aws.calls] == [
+        "describe-auto-scaling-groups",
+        "start-instance-refresh",
+        "describe-instance-refreshes",
+    ]
     moved = described("4", "4", capacity=0, healthy=0)
     assert rollout.check("g", "lt-1", moved, environment="paper") == 0
     left = described("3", "4", capacity=0, healthy=0)
@@ -1782,3 +1881,124 @@ def test_every_run_of_an_apply_reads_main_s_head_before_its_role(tmp_path: Path,
         if head == other and fetched == 0:
             # The diff reads exactly the paths a push run watches, as on.push.paths names them.
             assert f"diff --quiet {same} {other} -- {_watched_pathspec()}" in calls
+
+
+# -- a VM its hours have stopped -------------------------------------------------------------
+
+
+def raised(aws: Aws) -> list[list[str]]:
+    return [c for c in aws.calls if c[1] == "update-auto-scaling-group"]
+
+
+def stopped(*later: dict, **more: list[dict]) -> Aws:
+    """A group its hours have stopped, then as `later` says once the rollout raised it."""
+    aws = refreshing("Successful")
+    aws.answers["describe-auto-scaling-groups"] = [sized(0), *later]
+    aws.answers["update-auto-scaling-group"] = [{}]
+    return aws
+
+
+def test_a_refresh_starts_a_vm_first_where_the_hours_hold_none() -> None:
+    clock = Clock()
+    aws = stopped(sized(1, 2, "Pending:Wait"), SERVING)
+    assert rollout.refresh("g", "lt-1", "7", 4500, aws, clock, clock.sleep, before=6) == 0
+    (call,) = raised(aws)
+    assert call == [
+        "autoscaling",
+        "update-auto-scaling-group",
+        "--auto-scaling-group-name",
+        "g",
+        "--desired-capacity",
+        "1",
+    ]
+    names = [c[1] for c in aws.calls]
+    # The refresh, which can roll back, starts only once that VM is in service.
+    assert names.index("update-auto-scaling-group") < names.index("start-instance-refresh")
+    assert clock.now == 2 * rollout.POLL
+
+
+def test_a_refresh_goes_on_where_the_version_the_group_names_brings_no_vm_up() -> None:
+    """That version may be the fault this apply mends, so waiting for it would end no outage."""
+    clock = Clock()
+    aws = stopped(sized(1, 2, "Pending:Wait"))
+    assert rollout.refresh("g", "lt-1", "7", 4500, aws, clock, clock.sleep, before=6) == 0
+    assert rollout.STARTING <= clock.now <= rollout.STARTING + rollout.POLL
+    assert "start-instance-refresh" in [c[1] for c in aws.calls]
+
+
+def test_the_time_a_refresh_waits_for_a_vm_counts_against_its_limit() -> None:
+    clock = Clock()
+    aws = stopped(sized(1, 2, "Pending:Wait"))
+    aws.answers["describe-instance-refreshes"] = [{"InstanceRefreshes": [{"Status": "InProgress"}]}]
+    assert rollout.refresh("g", "lt-1", "7", 2000, aws, clock, clock.sleep, before=6) == 1
+    assert 2000 <= clock.now <= 2000 + 2 * rollout.POLL
+
+
+def test_the_time_a_refresh_waits_for_a_vm_counts_against_its_leg(tmp_path, monkeypatch) -> None:
+    """The leg ends before the apply role's hour does, whatever the wait for a VM took."""
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    clock = Clock()
+    aws = stopped(sized(1, 2, "Pending:Wait"))
+    aws.answers["describe-instance-refreshes"] = [{"InstanceRefreshes": [{"Status": "InProgress"}]}]
+    found = rollout.refresh("g", "lt-1", "7", 4500, aws, clock, clock.sleep, before=6, leg=2900)
+    assert found == rollout.STILL_WAITING
+    assert 2900 <= clock.now <= 2900 + 2 * rollout.POLL
+
+
+def test_a_create_raises_a_group_its_hours_hold_at_none() -> None:
+    """A capacity back from 0 moves the group's maximum alone, so nothing else starts a VM."""
+    clock = Clock()
+    aws = stopped(SERVING)
+    assert rollout.wait_create("g", 300, aws, clock, clock.sleep) == 0
+    assert len(raised(aws)) == 1
+
+
+def test_a_stop_that_falls_inside_the_wait_is_raised_again() -> None:
+    clock = Clock()
+    # The VM the stop is ending still reads as in service, and does not count.
+    aws = stopped(sized(1, 2, "Pending:Wait"), sized(0, 2, "InService"), SERVING)
+    assert rollout.wait_create("g", 300, aws, clock, clock.sleep) == 0
+    assert len(raised(aws)) == 2 and clock.now == 3 * rollout.POLL
+
+
+def test_a_check_passes_a_group_its_hours_stopped_and_starts_nothing() -> None:
+    aws = described("5", "5", capacity=0, healthy=0)
+    assert rollout.check("g", "lt-1", aws) == 0
+    assert not raised(aws)
+
+
+@pytest.mark.parametrize("later", [SERVING, sized(0)])
+def test_a_check_waits_for_a_vm_the_hours_are_starting(later) -> None:
+    """An apply can land as the start action runs, or as the stop does."""
+    clock = Clock()
+    aws = described("5", "5", healthy=0)
+    aws.answers["describe-auto-scaling-groups"] += [sized(1, 2, "Pending:Wait"), later]
+    assert rollout.check("g", "lt-1", aws, clock=clock, sleep=clock.sleep) == 0
+    assert clock.now == rollout.POLL
+    assert not raised(aws)
+
+
+def bounds(before: tuple[int, int], after: tuple[int, int]) -> dict:
+    names = ("min_size", "max_size")
+    change = {
+        "actions": ["update"],
+        "before": {**dict(zip(names, before, strict=True)), "desired_capacity": 0},
+        "after": {**dict(zip(names, after, strict=True)), "desired_capacity": 0},
+    }
+    return {"resource_changes": [{"address": rollout.GROUP, "change": change}]}
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        # The change that first sets the hours, which leaves a running VM as it is.
+        ((1, 2), (0, 2), "none"),
+        # Back to all day and night, which AWS answers by starting a VM.
+        ((0, 2), (1, 2), "create"),
+        # Taken down, and back.
+        ((0, 2), (0, 0), "none"),
+        ((0, 0), (0, 2), "create"),
+    ],
+)
+def test_the_plan_reads_the_groups_bounds(before, after, expected) -> None:
+    assert rollout.classify(bounds(before, after)) == (expected, 0)

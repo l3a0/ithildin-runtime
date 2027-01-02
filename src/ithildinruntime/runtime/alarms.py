@@ -14,6 +14,7 @@ from ithildinruntime.core.broker_step import ON_SHADOW, READ_REASON, RESTS_ALONE
 __all__ = [
     "EXECUTION_HALTED",
     "EXECUTION_SLOW_START",
+    "FORWARDER_REFUSED",
     "FORWARDER_UNREAD",
     "PLAN_UNRUN",
     "SETTING",
@@ -88,6 +89,9 @@ EXECUTION_SLOW_START = Kind(
 )
 
 # The forwarder's own. `adapters.ntfy` holds the alarm on the channel's load
+FORWARDER_REFUSED = Kind(
+    "forwarder.refused", _CHANNEL, "A page the push server refused during the run"
+)
 FORWARDER_UNREAD = Kind(
     "forwarder.unread", _CHANNEL, "A line of a runtime unit that the forwarder cannot read"
 )

@@ -8,26 +8,39 @@ names the job and the runbook's steps in what it prints.
 
 1. `classify` reads the job's saved plan, as `tofu show -json` prints it, and prints what
    the apply will do to the VM, `create`, `refresh` or `none`, and the template's newest
-   version before the apply. `create` is a plan that creates the group with a VM or raises
-   its capacity, a capacity the plan does not know yet counting as a VM, and `refresh` one
-   that changes the launch template of a group that exists. A group the plan creates at a
-   capacity of 0 reads as `none`, since no VM comes to wait for. A template change on a
-   group of no VM reads as `refresh`, as on a group with one. No run has yet measured a
-   refresh of a group with no VM, and since `check` fails until the group names the newest
-   version, a refresh that does not move such a group fails closed.
+   version before the apply. It reads the group's bounds rather than its size, because the
+   VM's hours move the size and the configuration does not state it. `create` is a plan that
+   creates a group that may hold a VM, or raises a bound, as a capacity back from 0 and a
+   return to all day and night do. A bound the plan does not know yet counts as raised.
+   `refresh` is one that changes the launch template of a group that exists. A group the
+   plan creates at a capacity of 0, which is a maximum of 0, reads as `none`, since no VM
+   comes to wait for.
    It refuses a plan that deletes, replaces or forgets the group, the template or a
    resource of the VM's network. The VM change credential could not carry out a delete, and a forget
    leaves the old one running outside the state, beside a new one where the plan also
    creates it. Its error has one line for each address it refuses.
 2. `wait-create` waits, after such an apply, until the group's VM is in service, which it
-   is only once the VM completed its launch hook.
+   is only once the VM completed its launch hook. Outside the VM's hours the group holds no
+   VM, so it raises the group's size to 1 first. That VM runs until the group's next stop, or on
+   paper until its night's work is done. On paper this takes `STARTING` seconds or more, as
+   `evenly` says.
 3. `refresh` starts an instance refresh when the apply made a newer template version than
    the plan saw, with that version as its desired configuration, automatic rollback and a
    maximum healthy percentage of 200, and waits for it to end. It fails unless AWS reports
-   it `Successful`. A change to the template's tags alone makes no version, and then it
-   only checks, as `check` does.
+   it `Successful`. Where no VM is in service, as outside the VM's hours, it first raises
+   the group's size to 1 and gives that VM `STARTING` seconds. So a bad template or image
+   fails and rolls back at the merge rather than at the next morning's start. It refreshes
+   after that time whether or not the VM came up, because the version the group names may be
+   the fault the apply mends. On paper it gives those seconds whether or not a VM is in
+   service, as `evenly` says, so the job's public log is the same either way
+   where the VM comes up in that time. A group at a
+   capacity of 0 may hold no VM, so it is refreshed as it is. No run has yet measured that,
+   and since `check` fails until the group names the newest version, a refresh that does not
+   move such a group fails closed. A change to the template's tags alone makes no version,
+   and then it only checks, as `check` does.
 4. `check`, after every other apply, fails unless the group names the template's newest
-   version and, where its capacity is above 0, holds a healthy VM in service. So a
+   version and, where its size is above 0, holds a healthy VM in service. A VM the hours have
+   just started is given `STARTING` seconds to get there. So a
    rollout that failed, rolled back, timed out or never started keeps failing every later
    apply of that environment's VM until a merge makes a newer version that rolls out. It
    never starts a refresh itself, because the newest version may be one a refresh already
@@ -67,11 +80,10 @@ from typing import NamedTuple
 GROUP = "module.vm.aws_autoscaling_group.vm"
 TEMPLATE = "module.vm.aws_launch_template.vm"
 # Every kind infra/modules/vm declares that leaves the state only by a delete: the VM's
-# network, its template and its group. The VM change credential may delete none of them, so a plan
-# that deletes, replaces or forgets one is refused at any address, before the apply
-# creates anything.
-# A later change that drops or mistypes a moved block then stops here rather than part way
-# through the apply. A revert of the move into
+# network, its template, its group and the group's two timers. The VM change credential may
+# delete none of them, so a plan that deletes, replaces or forgets one is refused at any
+# address, before the apply creates anything. A later change that drops or mistypes a moved
+# block then stops here rather than part way through the apply. A revert of the move into
 # infra/modules/vm keeps this, as docs/what-a-person-runs.md's "Roll back a bad apply on
 # shadow" says. tests/test_vm_rollout.py holds the list to the module. The image build's
 # records are left out: they leave the state by a forget, as they are meant to.
@@ -85,11 +97,15 @@ KINDS = (
     "aws_security_group",
     "aws_launch_template",
     "aws_autoscaling_group",
+    "aws_autoscaling_schedule",
 )
 # The actions a plan may take on a resource of those kinds. A delete, a replace and a
 # forget are each refused.
 ALLOWED = {"no-op", "read", "create", "update"}
 POLL = 30.0
+# How long `check` and `refresh` wait for a VM the group is starting, such as one the hours
+# started as the apply ran. A VM's provisioning takes minutes.
+STARTING = 900.0
 # AWS's terminal states of an instance refresh.
 ENDED = {"Successful", "Failed", "Cancelled", "RollbackSuccessful", "RollbackFailed"}
 # The exit code of a wait whose leg ended while its limit had time left, EX_TEMPFAIL.
@@ -176,20 +192,19 @@ def classify(plan: dict, environment: str = "shadow") -> tuple[str, int]:
     before = (changes.get(TEMPLATE, {}).get("before") or {}).get("latest_version") or 0
     group = changes.get(GROUP, {})
     if "create" in group.get("actions", []):
-        # A group the plan creates at a capacity it states as 0 has no VM to wait for, and
+        # A group the plan creates with a maximum it states as 0 has no VM to wait for, and
         # it names the template's newest version from the start, so check passes on it
-        # whatever the template does. A capacity the plan does not know yet is absent from
+        # whatever the template does. A maximum the plan does not know yet is absent from
         # after, and counts as a VM.
-        stated = (group.get("after") or {}).get("desired_capacity")
+        stated = (group.get("after") or {}).get("max_size")
         return ("none" if stated == 0 else "create"), int(before)
-    capacity = [(group.get(k) or {}).get("desired_capacity") or 0 for k in ("before", "after")]
-    # As for a create, a capacity the plan does not know yet counts as a VM, so a raise from
-    # 0. Where a VM already runs, the template's change still decides.
-    unknown = (group.get("after_unknown") or {}).get("desired_capacity") is True
-    if group.get("actions") == ["update"] and (
-        (unknown and capacity[0] == 0) or capacity[1] > capacity[0]
-    ):
-        return "create", int(before)
+    if group.get("actions") == ["update"]:
+        for bound in ("min_size", "max_size"):
+            was, now = ((group.get(k) or {}).get(bound) or 0 for k in ("before", "after"))
+            unknown = (group.get("after_unknown") or {}).get(bound) is True
+            # As for a create, a bound the plan does not know yet counts as raised from 0.
+            if now > was or (unknown and was == 0):
+                return "create", int(before)
     if changes.get(TEMPLATE, {}).get("actions") == ["update"]:
         return "refresh", int(before)
     return "none", int(before)
@@ -204,8 +219,6 @@ class Versions(NamedTuple):
     newest: str
     # The version each of the group's VMs was launched from.
     running: tuple[str, ...]
-    # The group's desired capacity.
-    capacity: int
 
 
 def versions(group: str, template: str, call: Aws = aws) -> Versions:
@@ -224,12 +237,22 @@ def versions(group: str, template: str, call: Aws = aws) -> Versions:
             str(vm.get("LaunchTemplate", {}).get("Version", ""))
             for vm in first.get("Instances", [])
         ),
-        capacity=int(first.get("DesiredCapacity", 0)),
     )
 
 
-def check(group: str, template: str, call: Aws = aws, environment: str = "shadow") -> int:
-    """Fail unless the group runs the template's newest version, with a VM in service."""
+def check(
+    group: str,
+    template: str,
+    call: Aws = aws,
+    environment: str = "shadow",
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> int:
+    """Fail unless the group runs the template's newest version, with a VM in service.
+
+    A group the hours have stopped has a size of 0, and passes with no VM. One whose VM is
+    still starting is waited for, up to `STARTING` seconds.
+    """
     read = versions(group, template, call)
     named, newest = read.named, read.newest
     if not named or not newest:
@@ -243,22 +266,76 @@ def check(group: str, template: str, call: Aws = aws, environment: str = "shadow
             file=sys.stderr,
         )
         return 1
-    if read.capacity > 0 and not in_service(group, call):
-        print(f"{group}: runs version {newest}, and no VM is in service", file=sys.stderr)
-        return 1
+    start = clock()
+    # The size is read again on each pass, because the hours can stop the group meanwhile.
+    while (now := state(group, call)).size > 0 and not now.in_service:
+        if clock() - start >= STARTING:
+            print(f"{group}: runs version {newest}, and no VM is in service", file=sys.stderr)
+            return 1
+        sleep(POLL)
     print(f"{group}: runs the template's newest version, {newest}")
     return 0
 
 
-def in_service(group: str, call: Aws) -> bool:
+class State(NamedTuple):
+    """How many VMs the group is to hold now, the most it may hold, and whether one serves."""
+
+    size: int
+    most: int
+    in_service: bool
+
+
+def state(group: str, call: Aws) -> State:
     found = call(
         ["autoscaling", "describe-auto-scaling-groups", "--auto-scaling-group-names", group]
     )
     groups = found.get("AutoScalingGroups", [])
-    return bool(groups) and any(
-        i.get("LifecycleState") == "InService" and i.get("HealthStatus") == "Healthy"
-        for i in groups[0].get("Instances", [])
+    first = groups[0] if groups else {}
+    return State(
+        size=int(first.get("DesiredCapacity", 0)),
+        # A group that cannot be read counts as one that may hold a VM, so it is waited for.
+        most=int(first.get("MaxSize", 1)),
+        in_service=any(
+            i.get("LifecycleState") == "InService" and i.get("HealthStatus") == "Healthy"
+            for i in first.get("Instances", [])
+        ),
     )
+
+
+def started(group: str, call: Aws) -> State:
+    """The group's state, raising its size to 1 first where the hours hold no VM.
+
+    Each pass of a wait calls it, so a stop that falls inside the wait is raised again. A
+    group whose maximum is 0 was taken down on purpose and is left alone. It prints nothing,
+    because the job's log is public, and whether paper holds a VM at night can show that a
+    registered sample is open.
+    """
+    now = state(group, call)
+    if now.size == 0 and now.most > 0:
+        call(
+            [
+                "autoscaling",
+                "update-auto-scaling-group",
+                "--auto-scaling-group-name",
+                group,
+                "--desired-capacity",
+                "1",
+            ]
+        )
+        # A VM still ending from the last stop can read as in service, and it serves nobody.
+        return now._replace(size=1, in_service=False)
+    return now
+
+
+def evenly(environment: str) -> float:
+    """How long a rollout gives the group's VM whether or not one is up already.
+
+    GitHub stamps each line of the job's public log with its time. Paper's VM stays up at night
+    only for a replay an open sample owes, so a rollout that went on at once where it found a VM
+    would show one is open. On paper each rollout takes the same `STARTING` seconds. A rollout
+    that fails, or whose VM takes longer to start, can still show that no VM was up before it.
+    """
+    return STARTING if environment == "paper" else 0.0
 
 
 def carry_on(group: str, waited: float, **more: str) -> int:
@@ -283,12 +360,15 @@ def wait_create(
     sleep: Callable[[float], None] = time.sleep,
     leg: float | None = None,
     waited: float = 0.0,
+    environment: str = "shadow",
 ) -> int:
+    """Wait for the group's VM, starting one where the hours hold none."""
     left = limit - waited
     span = left if leg is None else min(leg, left)
     start = clock()
     while clock() - start <= span:
-        if in_service(group, call):
+        now = started(group, call)
+        if now.in_service and waited + clock() - start >= evenly(environment):
             print(f"{group}: its first VM is in service")
             return 0
         sleep(POLL)
@@ -322,14 +402,32 @@ def refresh(
         raise SystemExit(f"the refresh names no numbered template version: {version!r}")
     if before is not None and int(version) <= before:
         print(f"{group}: the apply made no new template version, so no refresh starts")
-        return check(group, template, call, environment)
+        return check(group, template, call, environment, clock, sleep)
     if unless_named and versions(group, template, call).named == version:
         # A group the plan created names the newest version from the start.
         print(f"{group}: the group already names template version {version}, so no refresh starts")
-        return check(group, template, call, environment)
+        return check(group, template, call, environment, clock, sleep)
+    began = clock()
+    if evenly(environment):
+        print(
+            f"{group}: the refresh starts after {int(STARTING)} seconds, whatever the group holds"
+        )
+    # `waited` is what `wait-create` took, which it took evenly.
+    even = began + evenly(environment) - waited
+    while (now := started(group, call)).most > 0 and (not now.in_service or clock() < even):
+        if clock() - began >= STARTING:
+            if not evenly(environment):
+                print(f"{group}: no VM came up on the version it names, so it is refreshed anyway")
+            break
+        sleep(POLL)
+    spent = clock() - began
+    waited, leg = waited + spent, None if leg is None else max(leg - spent, 0.0)
     desired = {"LaunchTemplate": {"LaunchTemplateId": template, "Version": version}}
     preferences = {"AutoRollback": True, "MinHealthyPercentage": 100, "MaxHealthyPercentage": 200}
-    started = call(
+    # A VM a person protected to keep it past a stop is replaced like any other, rather than
+    # holding the release for an hour and failing it.
+    preferences |= {"ScaleInProtectedInstances": "Refresh"}
+    answer = call(
         [
             "autoscaling",
             "start-instance-refresh",
@@ -341,7 +439,7 @@ def refresh(
             json.dumps(preferences),
         ]
     )
-    refresh_id = started["InstanceRefreshId"]
+    refresh_id = answer["InstanceRefreshId"]
     print(f"{group}: started a refresh to template version {version}")
     return wait_refresh(
         group, refresh_id, version, limit, call, clock, sleep, leg=leg, waited=waited
@@ -420,14 +518,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     checking.add_argument("--group", required=True)
     checking.add_argument("--template", required=True)
     # Each command that prints the job's name or a runbook heading names its environment.
-    for named in (classifying, rolling, checking):
+    for named in (classifying, waiting, rolling, checking):
         named.add_argument("--environment", required=True, choices=sorted(JOBS))
     args = parser.parse_args(argv)
     if args.command == "classify":
         print(*classify(json.load(sys.stdin), args.environment))
         return 0
     if args.command == "wait-create":
-        return wait_create(args.group, args.limit, leg=args.leg, waited=args.waited)
+        return wait_create(
+            args.group,
+            args.limit,
+            leg=args.leg,
+            waited=args.waited,
+            environment=args.environment,
+        )
     if args.command == "check":
         return check(args.group, args.template, environment=args.environment)
     if args.command == "wait-refresh":

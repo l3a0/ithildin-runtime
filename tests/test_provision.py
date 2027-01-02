@@ -117,6 +117,9 @@ class Fake:
         # The status of an activity by its description, `Successful` where none is named.
         self.status_of: dict[str, str] = {}
         self.pages: list[dict[str, str]] = []
+        # The group's instance refreshes, newest first, and its answer to a new size.
+        self.refreshes: list[str] = ["Successful", "Failed"]
+        self.sized: tuple[int, bytes] = (200, xml("SetDesiredCapacityResponse", ""))
         # Statuses a service answers first, before its usual answer, such as a 503.
         self.first: dict[str, list[int]] = {}
         self.asked: list[urllib.request.Request] = []
@@ -167,6 +170,19 @@ class Fake:
         if host == "autoscaling.us-east-1.amazonaws.com":
             if form["Action"] == "DescribeScalingActivities":
                 return self.scaling_activities(form)
+            if form["Action"] == "DescribeInstanceRefreshes":
+                assert form["AutoScalingGroupName"] == MACHINE.group
+                members = "".join(
+                    f"<member><Status>{one}</Status><StatusReason>Waiting</StatusReason></member>"
+                    for one in self.refreshes
+                )
+                return 200, xml(
+                    "DescribeInstanceRefreshesResponse",
+                    f"<DescribeInstanceRefreshesResult><InstanceRefreshes>{members}"
+                    "</InstanceRefreshes></DescribeInstanceRefreshesResult>",
+                )
+            if form["Action"] == "SetDesiredCapacity":
+                return self.sized
             assert form["Action"] == "CompleteLifecycleAction"
             return self.hook
         raise AssertionError(f"no stand-in for {host}")
@@ -223,6 +239,19 @@ class Fake:
             if ".s3." in r.full_url
         ]
 
+    def sizes(self) -> list[tuple[str, str]]:
+        """Each size the script gave a group, with the group's name."""
+        forms = [
+            dict(urllib.parse.parse_qsl((r.data or b"").decode()))
+            for r in self.asked
+            if "autoscaling." in r.full_url
+        ]
+        return [
+            (form["AutoScalingGroupName"], form["DesiredCapacity"])
+            for form in forms
+            if form["Action"] == "SetDesiredCapacity"
+        ]
+
 
 HOST_RELEASE = (ROOT / ".ubuntu-version").read_text().strip()
 
@@ -250,8 +279,11 @@ class Commands:
         *,
         release: str = HOST_RELEASE,
         images: tuple[str, ...] = (),
+        states: Mapping[str, str] | None = None,
     ) -> None:
         self.failing = failing
+        # What systemd says of a unit, `inactive` where none is named.
+        self.states = states or {}
         self.code = code
         # The image's own os-release, and the runtime's images Docker lists beside the
         # one the check admits.
@@ -268,6 +300,11 @@ class Commands:
         out = ""
         if not failed and argv[:2] == ["/usr/bin/docker", "create"]:
             out = "c0ffee\n"
+        elif not failed and argv[:2] == ["systemctl", "show"]:
+            assert argv[2:4] == ["--property=Id", "--property=ActiveState"]
+            out = "\n\n".join(
+                f"Id={unit}\nActiveState={self.states.get(unit, 'inactive')}" for unit in argv[4:]
+            )
         elif not failed and argv[:3] == ["/usr/bin/docker", "cp", "-L"]:
             Path(argv[4]).write_text(f'NAME="Ubuntu"\nVERSION_ID="{self.release}"\n')
         elif not failed and argv[:3] == ["/usr/bin/docker", "image", "ls"]:
@@ -2153,7 +2190,7 @@ def test_a_night_already_done_starts_no_container(tmp_path: Path, words: str, st
 def test_root_follows_no_link_the_replays_container_left(tmp_path: Path) -> None:
     root = _replaying(tmp_path)
     secret = tmp_path / "secret"
-    secret.write_text(f"{provision.replay_night(NOW)} {DIGEST}")
+    secret.write_text(f"{provision.replay_night(NOW)} {provision.what_ran(DIGEST, 'image')}")
     (root / "state" / "ithildin-release-replay" / "done").symlink_to(secret)
     assert provision.write_replay_pin(MACHINE, aws(Fake()), Commands(), root) == DIGEST
 
@@ -2219,15 +2256,251 @@ def test_the_command_writes_the_replays_pin(
 ) -> None:
     machine_files(tmp_path, monkeypatch)
     (provision.RUN / "release-replay").mkdir()
-    done = provision.main(
+    fake = Fake()
+    assert _try(fake) == 0
+    assert (provision.RUN / "release-replay" / "pin").read_text() == DIGEST + "\n"
+    # The night's work is still to do, so the VM stays.
+    assert fake.sizes() == []
+
+
+def _try(fake: Fake, commands: Commands | None = None) -> int:
+    """One try of the night, as its unit starts it."""
+    return provision.main(
         ["release-replay"],
-        opener=Fake(),
-        runner=Commands(),
+        opener=fake,
+        runner=commands or Commands(),
         pause=lambda seconds: None,
         clock=lambda: NOW,
     )
-    assert done == 0
-    assert (provision.RUN / "release-replay" / "pin").read_text() == DIGEST + "\n"
+
+
+@pytest.fixture
+def night_done(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A VM whose container has written that the night's work under this pin is done."""
+    machine_files(tmp_path, monkeypatch)
+    for name in ("release-replay", "state/ithildin-release-replay"):
+        (provision.RUN / name).mkdir(parents=True)
+    _done(provision.RUN, f"{provision.replay_night(NOW)} {provision.what_ran(DIGEST, 'image')}")
+
+
+@pytest.mark.usefixtures("night_done")
+def test_a_try_that_finds_the_night_done_ends_the_vm(capsys: pytest.CaptureFixture[str]) -> None:
+    fake = Fake()
+    assert _try(fake) == 0
+    assert fake.sizes() == [(MACHINE.group, "0")]
+    assert "the night is done, so the group ends this VM" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("night_done")
+@pytest.mark.parametrize("state", ["active", "activating", "deactivating", "reloading"])
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "ithildin-start.service",
+        "ithildin-supervisor.service",
+        "ithildin-forwarder.service",
+        "ithildin-stop.service",
+        "ithildin-last-pages.service",
+    ],
+)
+def test_the_vm_stays_while_the_run_or_its_last_pages_still_work(unit: str, state: str) -> None:
+    fake = Fake()
+    assert _try(fake, Commands(states={unit: state})) == 0
+    assert fake.sizes() == []
+    # A unit that failed works no more.
+    assert _try(fake, Commands(states={unit: "failed"})) == 0
+    assert fake.sizes() == [(MACHINE.group, "0")]
+
+
+@pytest.mark.usefixtures("night_done")
+def test_the_vm_stays_where_systemd_does_not_say_what_works(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake = Fake()
+    assert _try(fake, Commands(failing=("systemctl",))) == 1
+    assert fake.sizes() == [] and "units could not be read" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("night_done")
+@pytest.mark.parametrize(
+    "unit", ["execution@1.service", "execution@2.service", "monitoring@2.service"]
+)
+def test_the_vm_stays_while_a_unit_of_the_run_still_works(
+    unit: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    caps = tmp_path / "paper-caps.toml"
+    caps.write_text(units.host_files(ENVIRONMENTS["paper"])["caps.toml"])
+    monkeypatch.setattr(provision, "VM_CAPS", caps)
+    fake = Fake()
+    assert _try(fake, Commands(states={f"ithildin-{unit}": "deactivating"})) == 0
+    assert fake.sizes() == []
+    # The path unit that watches for a release's layer is no work in hand.
+    assert _try(fake, Commands(states={"ithildin-release.path": "active"})) == 0
+    assert fake.sizes() == [(MACHINE.group, "0")]
+
+
+@pytest.mark.usefixtures("night_done")
+@pytest.mark.parametrize("moved", ["release/pin.json", "release/bundle.json"])
+def test_a_release_that_lands_as_the_vm_ends_gets_a_vm(
+    moved: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The promotion job writes the pin and sets the size to 1, both just before the 0 here."""
+    fake = Fake()
+    change = {
+        "release/pin.json": {"digest": OTHER},
+        "release/bundle.json": {"strategies": "b" * 64},
+    }
+
+    def promoted(request, timeout):
+        if b"SetDesiredCapacity" in (request.data or b"") and not fake.sizes():
+            held = json.loads(fake.objects[moved][1]) | change[moved]
+            fake.objects[moved] = (200, json.dumps(held).encode())
+        return fake(request, timeout)
+
+    assert _try(promoted) == 0
+    assert fake.sizes() == [(MACHINE.group, "0"), (MACHINE.group, "1")]
+    assert "its group runs a VM again" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("night_done")
+@pytest.mark.parametrize(
+    ("pin", "answer", "said"),
+    [
+        ("release/pin.json", (403, b"<Code>AccessDenied</Code>"), "release/pin.json with 403"),
+        (
+            "release/bundle.json",
+            (403, b"<Code>AccessDenied</Code>"),
+            "release/bundle.json with 403",
+        ),
+        ("release/pin.json", (404, b""), "release/pin.json"),
+    ],
+)
+def test_a_pin_that_cannot_be_read_again_leaves_the_group_a_vm(
+    pin: str, answer: tuple[int, bytes], said: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A release may have landed, so a later try ends the VM, and this one fails and pages."""
+    fake = Fake()
+
+    def unreadable(request, timeout):
+        if b"SetDesiredCapacity" in (request.data or b"") and not fake.sizes():
+            fake.objects[pin] = answer
+        return fake(request, timeout)
+
+    assert _try(unreadable) == 1
+    assert fake.sizes() == [(MACHINE.group, "0"), (MACHINE.group, "1")]
+    assert said in capsys.readouterr().out.splitlines()[-1]
+
+
+@pytest.mark.usefixtures("night_done")
+@pytest.mark.parametrize(
+    ("lost", "pin", "said"),
+    [
+        ("0", None, "autoscaling did not answer"),
+        ("1", (404, b""), "the group may stay without a VM"),
+        ("1", (200, json.dumps({"digest": OTHER}).encode()), "a release arrived as the VM ended"),
+    ],
+)
+def test_a_size_aws_gives_no_answer_on_never_reads_as_done(
+    lost: str, pin: tuple[int, bytes] | None, said: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """AWS may have set the 0 whose answer was lost, so the group is given its VM back."""
+    fake = Fake()
+
+    def unanswered(request, timeout):
+        sent = (request.data or b"").decode()
+        if "SetDesiredCapacity" in sent and f"DesiredCapacity={lost}" in sent:
+            fake.asked.append(request)
+            raise TimeoutError
+        if "SetDesiredCapacity" in sent and pin:
+            fake.objects["release/pin.json"] = pin
+        return fake(request, timeout)
+
+    assert _try(unanswered) == 1
+    assert fake.sizes()[0] == (MACHINE.group, "0")
+    assert fake.sizes()[-1] == (MACHINE.group, "1")
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert said in last
+    assert ("the group may stay without a VM" in last) == (lost == "1")
+
+
+@pytest.mark.usefixtures("night_done")
+def test_a_fault_nobody_foresaw_as_the_vm_ends_gives_its_group_a_vm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake, done = Fake(), iter([True])
+
+    def breaks(*_: object) -> bool:
+        for answer in done:
+            return answer
+        raise KeyError("unforeseen")
+
+    monkeypatch.setattr(provision, "night_done", breaks)
+    assert _try(fake) == 1
+    assert fake.sizes() == [(MACHINE.group, "0"), (MACHINE.group, "1")]
+
+
+@pytest.mark.usefixtures("night_done")
+@pytest.mark.parametrize(
+    "status", ["Pending", "InProgress", "Baking", "Cancelling", "RollbackInProgress", "New"]
+)
+def test_the_vm_stays_while_its_group_replaces_vms(status: str) -> None:
+    fake = Fake()
+    fake.refreshes = [status, "Successful"]
+    assert _try(fake) == 0
+    assert fake.sizes() == []
+
+
+@pytest.mark.usefixtures("night_done")
+def test_every_way_a_refresh_ends_lets_the_vm_end() -> None:
+    fake = Fake()
+    fake.refreshes = [
+        "Successful",
+        "Failed",
+        "Cancelled",
+        "RollbackSuccessful",
+        "RollbackFailed",
+    ]
+    assert _try(fake) == 0
+    assert fake.sizes() == [(MACHINE.group, "0")]
+
+
+def _refuses(code: str, message: str) -> tuple[int, bytes]:
+    return 400, (
+        f"<ErrorResponse><Error><Code>{code}</Code><Message>{message}</Message></Error>"
+        "</ErrorResponse>"
+    ).encode()
+
+
+@pytest.mark.usefixtures("night_done")
+def test_a_group_that_runs_day_and_night_keeps_its_vm(capsys: pytest.CaptureFixture[str]) -> None:
+    fake = Fake()
+    fake.sized = _refuses(
+        "ValidationError",
+        "New SetDesiredCapacity value 0 is below min value 1 for the AutoScalingGroup.",
+    )
+    assert _try(fake) == 0
+    assert "its group keeps one day and night" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("night_done")
+@pytest.mark.parametrize("code", ["AccessDenied", "ValidationError"])
+def test_a_size_aws_refuses_fails_the_try_so_it_pages(
+    code: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = Fake()
+    fake.sized = _refuses(code, f"{ACCOUNT} may not")
+    assert _try(fake) == 1
+    said = capsys.readouterr().out
+    assert code in said and ACCOUNT not in said
+
+
+def test_the_units_a_night_waits_for_are_papers() -> None:
+    # The release carries the run's own units there, and the host the rest.
+    files = {**units.host_files(ENVIRONMENTS["paper"]), **units.release_files()}
+    named = {Path(name).name for name in files}
+    counts = {"supervisor": 1, "forwarder": 1, "execution": 2, "monitoring": 2}
+    waits = {*provision.NIGHT_WAITS_FOR, *provision.run_units(counts)}
+    assert {re.sub("@[0-9]+", "@", name) for name in waits} <= named
 
 
 @pytest.mark.parametrize("error", [OSError("gone"), http.client.IncompleteRead(b"half")])

@@ -13,7 +13,7 @@ this order.
    `RELEASE_REPLAY_STOP` comes. A try that stops early loses no more than the session it was on,
    since each session's result is stored as it ends. The next try starts under the pin that then
    stands, so a release promoted meanwhile waits for one try at most. Where one decision never
-   returns, the program ends itself `RELEASE_REPLAY_GRACE` later, so none is left by 08:45.
+   returns, the program ends itself `RELEASE_REPLAY_GRACE` later, so none is left by 07:50.
 3. Once nothing is left it writes the night, and the release with any bundle it runs, to `done`
    in its own state folder, which the host reads before it starts a container for the rest of
    that night.

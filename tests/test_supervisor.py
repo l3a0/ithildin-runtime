@@ -135,8 +135,10 @@ from ithildinruntime.runtime.supervisor.hold import (
     COMPONENT,
     UNPLANNED_LIMIT,
     Launch,
+    Starts,
     book_steps,
     read_launch,
+    replaced,
 )
 from ithildinruntime.runtime.supervisor.marks import Marks
 from tests.support.journals import (
@@ -3418,6 +3420,27 @@ def test_another_boots_start_with_no_plan_stored_pages_nothing(world: World) -> 
     _start_on(world, "boot-old")
     world.supervisor(boot="boot-new").run(TODAY)
     assert world.held() == [] and world.pauses() == [] and _changed_pages(world) == []
+
+
+@pytest.mark.parametrize("other_boot", [False, True])
+def test_a_vm_its_hours_started_before_the_run_counts_toward_nothing(
+    world: World, other_boot: bool
+) -> None:
+    """A VM's hours start a new machine each morning, which no instance refresh launched.
+
+    The day's plan is not stored yet, so no run changed machine. So it pages nothing, holds
+    nothing and leaves the session's one unplanned replacement unspent, a second machine
+    before the plan included, such as one that took over from a start that failed.
+    """
+    world.opened()
+    world.ran()
+    world.results()
+    if other_boot:
+        _start_on(world, "boot-old")
+    launch = Launch(_instance("x"), "other")
+    world.supervisor(boot="boot-new", launch=launch).run(TODAY)
+    assert world.held() == [] and world.pauses() == [] and _changed_pages(world) == []
+    assert replaced(Starts(False, ("boot-old",), False, launch=launch)) is None
 
 
 def test_the_halt_names_the_runs_last_journaled_decision(world: World) -> None:

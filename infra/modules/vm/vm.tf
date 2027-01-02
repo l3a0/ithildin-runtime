@@ -277,11 +277,13 @@ resource "aws_launch_template" "vm" {
 resource "aws_autoscaling_group" "vm" {
   name                = local.vm_name
   vpc_zone_identifier = [aws_subnet.vm.id]
-  min_size            = var.capacity
-  desired_capacity    = var.capacity
-  # Room for a refresh's new VM beside the old one, at a maximum healthy percentage of
-  # 200. Nothing here scales the group.
-  max_size          = 2
+  # The group's size is not stated, because the hours below move it. An apply then leaves a
+  # stopped VM stopped, and the drift check reads neither size as a difference. AWS raises
+  # the size to a minimum above it and lowers it to a maximum below it. So a VM that runs all
+  # day and night is a minimum of 1, and a capacity of 0 is a maximum of 0.
+  min_size = var.hours == null ? var.capacity : 0
+  # Room for a refresh's new VM beside the old one, at a maximum healthy percentage of 200.
+  max_size          = var.capacity == 0 ? 0 : 2
   health_check_type = "EC2"
 
   # The provider would wait ten minutes for capacity, less than the hook's chain, and a
@@ -317,11 +319,53 @@ resource "aws_autoscaling_group" "vm" {
   }
 }
 
+# -- the hours ----------------------------------------------------------------------
+
+# Two of Auto Scaling's own timers on the group's size, in New York time through daylight
+# saving. The start raises it to the capacity, and the stop lowers it to none.
+#
+# Both always exist, because the VM change credential may not delete one. With no hours set,
+# each only writes the capacity again. Either way a capacity of 0 starts nothing.
+#
+# A timer whose hours change still runs next at its old time, since the provider sends that
+# time back to AWS. So with no hours both times fall at night, where a stop set again ends no
+# VM in a session.
+#
+# Protecting a VM from scale-in keeps it up past a stop, as docs/what-a-person-runs.md's
+# "Run a VM outside its hours" says.
+resource "aws_autoscaling_schedule" "start" {
+  scheduled_action_name  = "${local.vm_name}-start"
+  autoscaling_group_name = aws_autoscaling_group.vm.name
+  time_zone              = "America/New_York"
+  recurrence             = var.hours == null ? "30 22 * * *" : "${local.start_cron} * * 1-5"
+  desired_capacity       = var.capacity
+  # -1 leaves the group's own minimum and maximum as they are.
+  min_size = -1
+  max_size = -1
+}
+
+resource "aws_autoscaling_schedule" "stop" {
+  scheduled_action_name  = "${local.vm_name}-stop"
+  autoscaling_group_name = aws_autoscaling_group.vm.name
+  time_zone              = "America/New_York"
+  recurrence             = var.hours == null ? "0 23 * * *" : "${local.stop_cron} * * *"
+  desired_capacity       = var.hours == null ? var.capacity : 0
+  min_size               = -1
+  max_size               = -1
+}
+
+locals {
+  # "08:30" as cron's "30 8", its minute and then its hour.
+  start_cron = try(join(" ", [for part in reverse(split(":", var.hours.start)) : tonumber(part)]), "")
+  stop_cron  = try(join(" ", [for part in reverse(split(":", var.hours.stop)) : tonumber(part)]), "")
+}
+
 output "vm" {
-  description = "What the apply job's refresh step reads: the group, the launch template and its newest version."
+  description = "What the apply job's refresh step reads, which is the group, the launch template, its newest version and the hook's timeout, and what a caller's tests read."
   value = {
     group           = aws_autoscaling_group.vm.name
-    capacity        = aws_autoscaling_group.vm.desired_capacity
+    capacity        = var.capacity
+    hours           = var.hours
     launch_template = aws_launch_template.vm.id
     latest_version  = aws_launch_template.vm.latest_version
     hook_timeout    = local.hook_timeout

@@ -321,7 +321,7 @@ flowchart LR
 | 3. Send | Execution, then monitoring | Orders at the broker and the heartbeat's ping | A failed check, a refused order or an order in doubt |
 | After the close | Execution, then monitoring, then the supervisor | A result on each open order, the session's daily report and its comparison with a replay of the same day, a judgement of each request's outcome once it leaves flight, thirty minutes after the close or after the next session's close for an order on the close still working, then the run's stop | A read that fails or runs late, which pages the owner, or a difference, which halts and pages |
 | After the sweep, on shadow alone | Data, then execution, then the supervisor, each in a container of the evening step | A fill of each order on the close still working, at the session's official close, and a match that judges the decision it ended | A close marketlake has not stored by the last try at 21:40, which halts and pages, and leaves the order for the next session's first recover |
-| Overnight, on paper alone | Monitoring's overnight job | A comparison of an open sample's orders under paper's newest release with the recorded ones | An order that differs, which pages, or 08:40, after which it goes on the next night |
+| Overnight, on paper alone | Monitoring's overnight job | A comparison of an open sample's orders under paper's newest release with the recorded ones | An order that differs, which pages, or 07:45, after which it goes on the next night |
 
 ### The whole decision in order
 
@@ -999,7 +999,7 @@ The step leaves the rule on [When a request leaves flight](#when-a-request-leave
 The step has four prices.
 
 1. Up to nineteen tries a weekday evening, each starting three containers. Data reads marketlake at each try until one fills, and each later try ends having read nothing. Nobody has measured what that costs the VM.
-2. An alarm the step writes, such as the last try's halt, waits in the host's journal until the next morning's forwarder sends it, because the forwarder runs only during the run. A VM refreshed overnight starts a new journal, so that alarm is lost, and the next session's first recover halts on the missing close and pages again. A step that fails outright, a try past its 540-second limit included, pages at once through the unit's own failure handler, which needs no forwarder. A failure that repeats each try is paged once an hour.
+2. The forwarder runs only during the run, so an alarm the step writes, such as the last try's halt, needs a sender of its own. Each try ends by starting `ithildin-last-pages.service`, which pages the lines that wait and ends, as [What stops the units after the run's end](07-deployment.md#what-stops-the-units-after-the-runs-end) says. A line written in a try's last second can wait for the next try. After the last try nothing reads it, so it stays in the log store, while the halt it tells of is stored and holds the next session's start. A step that fails outright, a try past its 540-second limit included, pages at once through the unit's own failure handler, which needs no forwarder. A failure that repeats each try is paged once an hour.
 3. Nothing in CI runs the timer, because CI's one machine has no lake or session to run it on. The tests run each step's code on CI's folders, and the first evening on shadow is the timer's first run. [Drill shadow's evening step](../what-a-person-runs.md#drill-shadows-evening-step) is the drill of both pages.
 4. The fill reads the close as stored at the try. Where marketlake restates the bar later, the fill keeps the price it read, and the replay of the run shows the difference.
 
@@ -1231,20 +1231,24 @@ The first session after a release that turns the comparison on for paper pages o
 
 ### A new release over an open sample, on paper
 
-A registered sample judges one strategy, and paper takes new releases while the sample runs. A release that changes one of that strategy's orders changes what the sample measures, so design.md's [A strategy is judged over a sample, and runs unchanged through it](../design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) asks each release for a replay of the sample's sessions. That replay runs overnight on paper's VM, in `monitoring/release_replay.py`, with the replayer of [How a decision is replayed](#how-a-decision-is-replayed). It holds back no promotion, no rollback and no session.
+A registered sample judges one strategy, and paper takes new releases while the sample runs. A release that changes one of that strategy's orders changes what the sample measures, so design.md's [A strategy is judged over a sample, and runs unchanged through it](../design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) asks each release for a replay of the sample's sessions. That replay runs overnight on paper's VM, as soon as paper takes the release, in `monitoring/release_replay.py`, with the replayer of [How a decision is replayed](#how-a-decision-is-replayed). It holds back no promotion, no rollback and no session.
 
 The figure below is a C4 dynamic diagram of one night.
 
 ```mermaid
 sequenceDiagram
     autonumber
+    participant R as The promotion job
+    participant G as Paper's VM group
     participant T as The host's timer
     participant P as The host's provisioning step
     participant J as The replay's container
     participant B as Paper's bucket
     participant O as The owner's phone
     participant V as The supervisor, next session
-    T->>P: starts a try every 15 minutes, 17:45 to 07:45 New York
+    R->>B: writes paper's pin with the new release
+    R->>G: asks for a VM where none is up
+    T->>P: starts a try every 15 minutes from 18:00 to 07:00
     P->>B: reads which release paper's pin names
     P->>P: checks and pulls that release's image
     P->>J: starts it as monitoring's own user
@@ -1262,6 +1266,8 @@ sequenceDiagram
     else every order is the same
         J->>B: stores that this release settles what is owed
     end
+    T->>P: starts the next try
+    P->>P: finds the night's work done and ends the VM
 ```
 
 #### What each release is compared with
@@ -1306,18 +1312,18 @@ A difference found after paper traded on the release ends the sample too, since 
 
 #### How a night runs
 
-1. **The timer.** `ithildin-release-replay.timer` starts a try every 15 minutes from 17:45 to 07:45 New York time, every night of the week. The run's stop is over by 17:45. A try still running when the next is due is left alone.
-2. **The host's step.** `ithildin_provision.py release-replay` reads the release's pin and the strategies' pin from the bucket. A [strategy bundle](../design.md#where-a-strategy-comes-from) can change an order as an image can, so the job counts an image with another bundle as another release, in every record, key and page. Where the night's work under that release is done it starts no container. Otherwise it checks the release's record and its attestation and pulls its image, as the morning's pin step does. It writes the digest to a file of its own, `/run/ithildin/release-replay/pin`, and leaves alone the pin file a run starts on.
+1. **The timer.** `ithildin-release-replay.timer` starts a try every 15 minutes from 18:00 to 07:00 New York time, every night of the week, on a VM that is up. The day's VM stays up for the evening's first tries, and a release that arrives later starts a new one, as [How paper's VM starts and ends at night](07-deployment.md#how-papers-vm-starts-and-ends-at-night) says. The run's stop is over by 18:00. A try still running when the next is due is left alone.
+2. **The host's step.** `ithildin_provision.py release-replay` reads the release's pin and the strategies' pin from the bucket. A [strategy bundle](../design.md#where-a-strategy-comes-from) can change an order as an image can, so the job counts an image with another bundle as another release, in every record, key and page. Where the night's work under that release is done it starts no container and ends the VM. Otherwise it checks the release's record and its attestation and pulls its image, as the morning's pin step does. It writes the digest to a file of its own, `/run/ithildin/release-replay/pin`, and leaves alone the pin file a run starts on.
 3. **The container.** It runs as monitoring's own user, with monitoring's settings and credentials and a state folder of its own.
-4. **One try.** A read the store does not answer ends it, and the next one reads again. Otherwise it replays for at most 45 minutes, `RELEASE_REPLAY_SLICE`, and no later than 08:40. Where one decision never returns, the program ends itself 5 minutes later, `RELEASE_REPLAY_GRACE`. Each session's result is stored as it ends, so the next try starts at the first session with none. A release promoted meanwhile waits for one try at most.
-5. **The morning.** The job reads nothing once a session has started. A try stops between two decisions at 08:40, and the program ends itself by 08:45 where one never returns, whenever the try started. The host ends a program that could not end itself, such as one whose container never starts, 51 minutes after it began it. The run starts at 09:00. systemd starts the next try as soon as one that outlasted its slot ends, so a try can start as late as 08:40, and a container that never starts can then hold its unit past 09:00, with the run beside it. Its program has not started then, so it reads and writes nothing.
+4. **One try.** A read the store does not answer ends it, and the next one reads again. Otherwise it replays for at most 45 minutes, `RELEASE_REPLAY_SLICE`, and no later than 07:45. Where one decision never returns, the program ends itself 5 minutes later, `RELEASE_REPLAY_GRACE`. Each session's result is stored as it ends, so the next try starts at the first session with none. A release promoted meanwhile waits for one try at most.
+5. **The morning.** The job reads nothing once a session has started. A try stops between two decisions at 07:45, and the program ends itself by 07:50 where one never returns, whenever the try started. The host ends a program that could not end itself, such as one whose container never starts, 51 minutes after it began it. The group's own timer ends the VM at 08:00, and the run starts on a new one.
 6. **A night that never ran.** A timer that is off, or that no apply brought to the VM, fails nothing by itself. So the supervisor looks once a run, on paper: where an earlier session of an open sample ran on another release than the day's, and no replay under the day's release has stored anything, it pages. It halts nothing.
 
 #### How long it may take
 
 One release's replay of one sample may take 12 hours, `LIMIT`, summed over the sessions it finished on every night. A session the job never finishes adds nothing, so it shows as the unit's failure or as a night that ends with the replay still owed. It pages at 9 hours, and again at the limit, where it stops. That release's replay then stays owed until a later release's settles it.
 
-A sample of 505 sessions is the size to design for. Paper's comparison in the session of 2026-12-28 took 52 seconds for 18 decisions, as [the proof on #908](https://github.com/l3a0/ithildin-runtime/issues/908#issuecomment-8164440642) records, and at that rate 505 sessions take about 7.3 hours, one night's window. Nobody has measured the job itself on the VM, which [#957](https://github.com/l3a0/ithildin-runtime/issues/957) does.
+A sample of 505 sessions is the size to design for. Paper's comparison in the session of 2026-12-28 took 52 seconds for 18 decisions, as [the proof on #908](https://github.com/l3a0/ithildin-runtime/issues/908#issuecomment-8164440642) records, and at that rate 505 sessions take about 7.3 hours. A night of 12 or 13 hours holds that, and a release that arrives after midnight may need a second night. After a Friday night that is Monday's, as [How paper's VM starts and ends at night](07-deployment.md#how-papers-vm-starts-and-ends-at-night) says. Nobody has measured the job itself on the VM, which [#957](https://github.com/l3a0/ithildin-runtime/issues/957) does.
 
 #### How the job pages at night
 
@@ -1330,7 +1336,7 @@ The forwarder, which sends every other component's alarm lines, stops at 17:30. 
 
 #### What the job costs, and what it cannot see
 
-The job adds no role, credential, store or permission. Monitoring's role already reads everything it needs and writes its own part of a run. The price has ten parts.
+The job adds no role, credential or store. Monitoring's role already reads everything it needs and writes its own part of a run. Having the VM up for it takes three permissions on roles that exist, which [How paper's VM starts and ends at night](07-deployment.md#how-papers-vm-starts-and-ends-at-night) names. The price has ten parts.
 
 1. Paper's VM holds one more timer, one more unit and one more command root runs, and they reach it only through a VM apply.
 2. A release that adds a call to the broker, or that reads a field an older session's files lack, cannot replay the sessions before it. They stay owed, and the page says so once.

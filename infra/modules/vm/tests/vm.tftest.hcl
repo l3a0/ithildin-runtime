@@ -98,6 +98,7 @@ variables {
   environment = "shadow"
   name_prefix = "ithildin-shadow"
   capacity    = 1
+  hours       = { start = "08:30", stop = "22:00" }
   host_files = {
     "ithildin_host.py"                     = "d329be9e3aea365ba02a318d9392e22abd64076bb7e33eaaacd8b3f29b7f6de8"
     "ithildin_provision.py"                = "9afbc07eff35a28137e045624516e27201e86b89d3727b6ebecf0e6b49f65b0e"
@@ -117,12 +118,11 @@ run "the_group_is_one_vm_from_a_numbered_template_version_held_by_its_launch_hoo
   assert {
     condition = (
       aws_autoscaling_group.vm.name == "ithildin-shadow-vm"
-      && aws_autoscaling_group.vm.min_size == var.capacity
-      && aws_autoscaling_group.vm.desired_capacity == var.capacity
+      && aws_autoscaling_group.vm.min_size == 0
       && aws_autoscaling_group.vm.max_size == 2
       && aws_autoscaling_group.vm.wait_for_capacity_timeout == "0"
     )
-    error_message = "The group is not ithildin-shadow-vm, keeping the capacity shadow's call gives with room for a refresh's second VM, with the provider's capacity wait off."
+    error_message = "The group is not ithildin-shadow-vm, able to hold no VM outside its hours and a refresh's second VM inside them, with the provider's capacity wait off."
   }
 
   assert {
@@ -631,6 +631,8 @@ run "the_start_up_data_and_the_images_document_are_the_text_last_rendered_to_rol
 
 # -- another environment -----------------------------------------------------------------
 
+# AWS lowers a group's size to its maximum, so 0 ends the VM at the apply, and no start
+# brings one back.
 run "a_group_at_capacity_0_keeps_no_vm" {
   command = plan
 
@@ -639,9 +641,119 @@ run "a_group_at_capacity_0_keeps_no_vm" {
   }
 
   assert {
-    condition     = aws_autoscaling_group.vm.min_size == 0 && aws_autoscaling_group.vm.desired_capacity == 0 && aws_autoscaling_group.vm.max_size == 2
-    error_message = "A capacity of 0 does not take the group to no VM while keeping room for a refresh."
+    condition     = aws_autoscaling_group.vm.min_size == 0 && aws_autoscaling_group.vm.max_size == 0
+    error_message = "A capacity of 0 does not take the group to no VM."
   }
+
+  assert {
+    condition     = aws_autoscaling_schedule.start.desired_capacity == 0 && aws_autoscaling_schedule.stop.desired_capacity == 0
+    error_message = "A group taken down has a start that asks for a VM."
+  }
+}
+
+run "the_hours_start_the_vm_on_weekdays_and_stop_it_every_day_in_new_york_time" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_autoscaling_schedule.start.scheduled_action_name == "ithildin-shadow-vm-start"
+      && aws_autoscaling_schedule.start.recurrence == "30 8 * * 1-5"
+      && aws_autoscaling_schedule.start.desired_capacity == 1
+      && aws_autoscaling_schedule.start.time_zone == "America/New_York"
+    )
+    error_message = "The start does not raise the group to one VM at 08:30 New York time on weekdays."
+  }
+
+  assert {
+    condition = (
+      aws_autoscaling_schedule.stop.scheduled_action_name == "ithildin-shadow-vm-stop"
+      && aws_autoscaling_schedule.stop.recurrence == "0 22 * * *"
+      && aws_autoscaling_schedule.stop.desired_capacity == 0
+      && aws_autoscaling_schedule.stop.time_zone == "America/New_York"
+    )
+    error_message = "The stop does not lower the group to no VM at 22:00 New York time every day."
+  }
+
+  # A bound a timer wrote would differ from the code's until the next apply, and page as drift.
+  assert {
+    condition = alltrue([
+      for timer in [aws_autoscaling_schedule.start, aws_autoscaling_schedule.stop] :
+      timer.min_size == -1 && timer.max_size == -1 && timer.autoscaling_group_name == "ithildin-shadow-vm"
+    ])
+    error_message = "A timer changes the group's minimum or maximum, or is not the VM's group's."
+  }
+}
+
+# The one setting turns the hours off. The timers stay, since the apply may delete neither.
+run "no_hours_run_the_vm_all_day_and_night" {
+  command = plan
+
+  variables {
+    hours = null
+  }
+
+  assert {
+    condition     = aws_autoscaling_group.vm.min_size == 1 && aws_autoscaling_group.vm.max_size == 2
+    error_message = "With no hours the group may hold no VM."
+  }
+
+  assert {
+    condition     = aws_autoscaling_schedule.start.desired_capacity == 1 && aws_autoscaling_schedule.stop.desired_capacity == 1
+    error_message = "With no hours a timer still stops the VM."
+  }
+
+  assert {
+    condition     = aws_autoscaling_schedule.start.recurrence == "30 22 * * *" && aws_autoscaling_schedule.stop.recurrence == "0 23 * * *"
+    error_message = "With no hours a timer runs at another time. AWS refuses two at one time, and the stop's old time is its next run once the hours are set again, so it must fall outside every session."
+  }
+}
+
+run "no_hours_at_capacity_0_keep_no_vm" {
+  command = plan
+
+  variables {
+    hours    = null
+    capacity = 0
+  }
+
+  assert {
+    condition     = aws_autoscaling_group.vm.min_size == 0 && aws_autoscaling_group.vm.max_size == 0 && aws_autoscaling_schedule.start.desired_capacity == 0 && aws_autoscaling_schedule.stop.desired_capacity == 0
+    error_message = "With no hours a capacity of 0 still asks for a VM."
+  }
+}
+
+run "an_hour_that_is_no_time_of_day_is_refused" {
+  command = plan
+
+  variables {
+    hours = { start = "8:30", stop = "24:00" }
+  }
+
+  expect_failures = [var.hours]
+}
+
+# As on paper, whose VM ends itself and whose stop is the latest a night may run.
+run "a_stop_may_fall_before_the_start" {
+  command = plan
+
+  variables {
+    hours = { start = "08:30", stop = "08:00" }
+  }
+
+  assert {
+    condition     = aws_autoscaling_schedule.start.recurrence == "30 8 * * 1-5" && aws_autoscaling_schedule.stop.recurrence == "0 8 * * *"
+    error_message = "The stop does not fall each morning before the start."
+  }
+}
+
+run "hours_that_start_and_stop_at_once_are_refused" {
+  command = plan
+
+  variables {
+    hours = { start = "08:30", stop = "08:30" }
+  }
+
+  expect_failures = [var.hours]
 }
 
 run "a_capacity_above_1_is_refused" {

@@ -79,8 +79,8 @@ def test_the_modules_test_runs_with_the_inputs_shadows_call_gives() -> None:
     """The module's tftest pins each resource of shadow's VM, so it plans with shadow's names.
 
     Shadow's own tftest reads only the module's outputs, so this holds the inputs shadow's
-    call gives to what the module's test plans with: the names and the capacity as literals,
-    and the commit, the lake and the host files as shadow's own variables and checkout. An
+    call gives to what the module's test plans with: the names, the capacity and the hours as
+    literals, and the commit, the lake and the host files as shadow's own variables and checkout. An
     input shadow's call changes without the module's test would otherwise leave that test
     checking a VM shadow does not run.
     """
@@ -92,6 +92,10 @@ def test_the_modules_test_runs_with_the_inputs_shadows_call_gives() -> None:
         assert found == [argument(name)], name
     assert re.findall(r"^  capacity\s*=\s*(\d+)$", block, re.MULTILINE) == [local("vm_capacity")]
     assert argument("capacity") == "local.vm_capacity"
+    # Read whole, since `local` reads a value with no quote in it.
+    (shadow_hours,) = re.findall(r"^  vm_hours\s*=\s*(.+)$", CALL, re.MULTILINE)
+    assert re.findall(r"^  hours\s*=\s*(.+)$", block, re.MULTILINE) == [shadow_hours]
+    assert argument("hours") == "local.vm_hours"
     for name in ("host_commit", "lake_bucket", "lake_prefix"):
         assert argument(name) == f"var.{name}", name
     assert argument("host_files") == "local.host_sha256"
@@ -102,16 +106,21 @@ def test_the_modules_test_runs_with_the_inputs_shadows_call_gives() -> None:
 # the environment's bootstrap or AWS refuses only at the apply, and the module's refusal
 # runs each feed one value, which cannot tell every widening apart.
 INPUT_CHECKS = {
-    "environment": 'can(regex("^[a-z]+$", var.environment))',
-    "name_prefix": 'var.name_prefix == "ithildin-${var.environment}"',
-    "capacity": "contains([0, 1], var.capacity)",
-    "host_files": (
+    "environment": ['can(regex("^[a-z]+$", var.environment))'],
+    "name_prefix": ['var.name_prefix == "ithildin-${var.environment}"'],
+    "capacity": ["contains([0, 1], var.capacity)"],
+    "hours": [
+        "var.hours == null ? true : alltrue([for at in [var.hours.start, var.hours.stop] :"
+        ' can(regex("^([01][0-9]|2[0-3]):[0-5][0-9]$", at))])',
+        "var.hours == null ? true : var.hours.start != var.hours.stop",
+    ],
+    "host_files": [
         "length(var.host_files) > 0 && alltrue([for sha in values(var.host_files) :"
         ' can(regex("^[0-9a-f]{64}$", sha))])'
-    ),
-    "host_commit": 'can(regex("^[0-9a-f]{40}$", var.host_commit))',
-    "lake_bucket": 'can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.lake_bucket))',
-    "lake_prefix": 'can(regex("^[a-z0-9][a-z0-9-]*$", var.lake_prefix))',
+    ],
+    "host_commit": ['can(regex("^[0-9a-f]{40}$", var.host_commit))'],
+    "lake_bucket": ['can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.lake_bucket))'],
+    "lake_prefix": ['can(regex("^[a-z0-9][a-z0-9-]*$", var.lake_prefix))'],
 }
 
 
@@ -127,14 +136,14 @@ def test_the_modules_inputs_are_checked_by_the_conditions_written_here() -> None
 
     The module's tftest has a run per input showing its check refuses a value. This holds
     each check's whole condition, so a check widened in either file fails here. It reads
-    every file of the module, and holds each input to exactly one check on one line.
+    every file of the module, and holds each input to the checks listed, each on one line.
     """
     module = conditions("\n".join(p.read_text() for p in sorted(MODULE.glob("*.tf"))))
-    assert module == {name: [check] for name, check in INPUT_CHECKS.items()}
+    assert module == INPUT_CHECKS
     shadow = conditions((SHADOW / "variables.tf").read_text())
     for name, checks in shadow.items():
         if name in INPUT_CHECKS and checks:
-            assert checks == [INPUT_CHECKS[name]], name
+            assert checks == INPUT_CHECKS[name], name
 
 
 # Each resource infra/shadow's root declared for its VM at cd9bebc, before the move. Shadow's
@@ -172,7 +181,9 @@ def test_shadows_moved_blocks_carry_every_resource_of_its_vm_into_the_module() -
     moved = re.findall(r"^moved \{\n  from = (\S+)\n  to   = (\S+)\n\}", CALL, re.MULTILINE)
     assert len(moved) == CALL.count("moved {")
     assert {source for source, _ in moved} == ROOT_ADDRESSES_BEFORE_THE_MOVE
-    assert {target.removeprefix("module.vm.") for _, target in moved} == declared
+    # The group's two timers came after the move, so shadow's root never held them.
+    timers = {"aws_autoscaling_schedule.start", "aws_autoscaling_schedule.stop"}
+    assert {target.removeprefix("module.vm.") for _, target in moved} == declared - timers
     for source, target in moved:
         assert target == f"module.vm.{source}"
 

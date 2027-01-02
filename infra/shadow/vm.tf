@@ -7,6 +7,11 @@ locals {
   # docs/what-a-person-runs.md's "Roll back a bad apply on shadow" says when to set it.
   vm_capacity = 1
 
+  # When shadow's VM runs, in New York time, from Monday to Friday, or null for all day and
+  # night. The run starts at 09:00. The evening step's last try starts at 21:40, and systemd
+  # ends it and sends its alarms before 21:55, as tests/test_vm_hours.py works out.
+  vm_hours = { start = "08:30", stop = "22:00" }
+
   # The host's files, each with its SHA-256 from this checkout, which is main's head. The
   # commit that last changed these files holds the same files, and the VM fetches them from
   # there. Another environment's host files do not move that commit, so a change to them
@@ -24,6 +29,7 @@ module "vm" {
   environment = "shadow"
   name_prefix = "ithildin-shadow"
   capacity    = local.vm_capacity
+  hours       = local.vm_hours
   host_files  = local.host_sha256
   host_commit = var.host_commit
   lake_bucket = var.lake_bucket

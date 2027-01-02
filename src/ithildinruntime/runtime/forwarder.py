@@ -44,6 +44,16 @@ forwarder that reads it ship together. #202 builds its unit.
    the restart. #260's drills fire a line through it, and a line sent through it
    on a schedule is proposed on #268.
 
+8. **It can send what waits and end.** Once the day's stop has ended the forwarder, a line
+   the stop or shadow's evening step writes has no reader, and a VM that stops at the end of
+   its hours takes its journal with it. So `ithildin-last-pages.service` runs
+   `ithildin-forwarder --once` after each, which pages every line past the cursor and ends.
+   It offers a refused page again until its time runs out, and fails where a line is left. Its
+   unit's `OnFailure` handler pages the failure from the host, and systemd starts the unit
+   again a minute later. Where the run's forwarder had a push refused, that page is not sent
+   again and its marker ends with the VM, so this pages a `FORWARDER_REFUSED` of its own,
+   offered again in the same way until the push server takes it.
+
 The marker of a refused push holds the latest refusal and is never removed:
 monitoring withholds its ping from that refusal until it has recorded a
 withhold after it, and for an hour from that withhold, as `monitoring/ping.py`
@@ -86,10 +96,12 @@ from pathlib import Path
 from ithildinruntime.adapters.ntfy import DayCount, Pager, Refusal, Sent
 from ithildinruntime.core import Alarm, AlarmUnread
 
-from .alarms import FORWARDER_UNREAD
+from .alarms import FORWARDER_REFUSED, FORWARDER_UNREAD
 
 __all__ = [
     "BEAT_EVERY",
+    "ONCE_ENDS",
+    "ONCE_WITHIN",
     "STUCK_AFTER",
     "RUNTIME_UNIT",
     "Entry",
@@ -98,6 +110,7 @@ __all__ = [
     "ForwarderState",
     "Journalctl",
     "JournalEnded",
+    "NotSent",
     "entry_of",
     "runtime_component",
 ]
@@ -107,12 +120,21 @@ __all__ = [
 # applies to each socket operation rather than to the whole call.
 BEAT_EVERY = 10.0
 STUCK_AFTER = 30.0
+# The seconds `--once` may take before it ends with an error, short of the limit the unit that
+# runs it sets on the container, in runtime/units.py.
+ONCE_WITHIN = 90.0
+# How long such a run may go on at all, where a push or the journal's reader hangs. It ends
+# before the unit's own limit, whose code the unit reads as done for an older release.
+ONCE_ENDS = ONCE_WITHIN + 5
+# How long it waits before it offers the push server a refused page again.
+ONCE_AGAIN = 5.0
 
 # The runtime's units, one per component and an instance after an `@`, the log shipper's,
 # which runs on the host and pages through this forwarder too, shadow's evening step after
-# marketlake's sweep, and paper's overnight replay, whose lines both wait in the journal until
-# the next morning's forwarder reads them. The forwarder's own, `ithildin-forwarder.service`, is
-# left out.
+# marketlake's sweep, and paper's overnight replay. The evening step's lines are paged by
+# `--once` as each try ends. The replay's are read by a forwarder that later runs on the same VM,
+# and a VM that ends first takes them with it, so the host's handler pages each failed try itself.
+# The forwarder's own, `ithildin-forwarder.service`, is left out.
 RUNTIME_UNIT = re.compile(
     r"ithildin-(supervisor|data|alpha|cost|risk|portfolio|execution|monitoring|shipper"
     r"|after-sweep|release-replay)"
@@ -122,6 +144,10 @@ RUNTIME_UNIT = re.compile(
 
 class JournalEnded(Exception):
     """The journal reader stopped, or gave an entry that is not one."""
+
+
+class NotSent(Exception):
+    """A line that waited in the journal may have reached nobody."""
 
 
 @dataclass(frozen=True)
@@ -166,11 +192,17 @@ def runtime_component(unit: str | None) -> str | None:
 
 
 class Journalctl:
-    """The host's journal, read and followed through `journalctl` after a cursor."""
+    """The host's journal, read through `journalctl` after a cursor, and followed by default."""
 
-    def __init__(self, command: Sequence[str] = ("journalctl",), directory: Path | None = None):
+    def __init__(
+        self,
+        command: Sequence[str] = ("journalctl",),
+        directory: Path | None = None,
+        follow: bool = True,
+    ):
         self._command = tuple(command)
         self._directory = directory
+        self._follow = follow
 
     def arguments(self, after: str | None) -> list[str]:
         args = [
@@ -182,8 +214,7 @@ class Journalctl:
             # are always written.
             "--all",
             "--output-fields=MESSAGE,_SYSTEMD_UNIT",
-            "--follow",
-            "--no-tail",
+            *(("--follow", "--no-tail") if self._follow else ()),
             "--no-pager",
             "--boot",
             # Only what a process wrote to its standard output or error, which is how every
@@ -213,6 +244,8 @@ class Journalctl:
                     raise JournalEnded("journalctl gave a line that is not JSON") from None
                 yield entry_of(record)
             code = reader.wait()
+        if not self._follow and code == 0:
+            return
         raise JournalEnded(f"journalctl ended with exit code {code}")
 
 
@@ -249,6 +282,7 @@ class ForwarderState:
         self._cursor = directory / "cursor"
         self.refused_file = directory / "refused.json"
         self.count_file = directory / "pages.json"
+        self._told = directory / "told.json"
 
     def cursor(self) -> str | None:
         try:
@@ -290,6 +324,23 @@ class ForwarderState:
         if at.utcoffset() is None:
             raise ValueError("the marker of a refused push holds a time with no offset")
         return at
+
+    def untold(self) -> bool:
+        """Whether the marker holds a refusal `tell` has not copied."""
+        return self._held(self.refused_file) != self._held(self._told)
+
+    def tell(self) -> None:
+        """Copy the marker, so the refusal it holds reads as told."""
+        held = self._held(self.refused_file)
+        if held is not None:
+            _write(self._told, held)
+
+    @staticmethod
+    def _held(path: Path) -> str | None:
+        try:
+            return path.read_text(errors="replace")
+        except FileNotFoundError:
+            return None
 
     def count(self) -> FileDayCount:
         """The forwarder's count of pages a day, which monitoring reads through its group."""
@@ -354,6 +405,7 @@ class Forwarder:
         beat_every: float = BEAT_EVERY,
         stuck_after: float = STUCK_AFTER,
         clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
         record: Callable[[Alarm], None] = lambda alarm: None,
     ) -> None:
         self._journal = journal
@@ -364,6 +416,7 @@ class Forwarder:
         self._beat_every = beat_every
         self._stuck_after = stuck_after
         self._clock = clock
+        self._sleep = sleep
         # When the entry in hand was taken, or None between entries.
         self._since: float | None = None
 
@@ -401,6 +454,62 @@ class Forwarder:
                 self._since = None
         finally:
             stop.set()
+
+    def once(self, within: float = ONCE_WITHIN) -> None:
+        """Handle each entry that waits after the saved cursor, then end.
+
+        A page the push server refuses is offered again every `ONCE_AGAIN` seconds. It raises
+        `NotSent` where `within` seconds pass with a page or an entry left, so its unit fails
+        and the host pages instead. The cursor then stays before what is left, for the next run.
+        `run` goes on past a page the server refused, so where it left one this pages that too,
+        and counts it as told only once the server took that page.
+        """
+        began = self._clock()
+        untold = self._state.untold()
+        try:
+            self._send_waiting(began, within)
+        finally:
+            # A refusal of this run's own is offered again, here or by the next run, so it is
+            # told of already.
+            if not untold:
+                self._state.tell()
+        if untold:
+            alarm = FORWARDER_REFUSED(
+                "the push server refused a page during the run, and that page is not sent again"
+            )
+            try:
+                self._record(alarm)
+            except Exception:
+                # The page below matters more than the line `ithildin alarm explain` reads.
+                pass
+            sent = self._pager.offer("forwarder", alarm, datetime.now(UTC))
+            self._until_sent(sent, began, within)
+            self._state.tell()
+
+    def _send_waiting(self, began: float, within: float) -> None:
+        # A line written while a refused page waits is past the end of the read in hand, so the
+        # journal is read again until a read finds nothing.
+        while self._send_read(began, within):
+            pass
+
+    def _send_read(self, began: float, within: float) -> bool:
+        """Handle each entry of one read of the journal, and say whether it held any."""
+        found = False
+        for entry in self._journal(self._state.cursor()):
+            found = True
+            if self._clock() - began >= within:
+                raise NotSent(f"lines still waited after {within:.0f} seconds")
+            self._until_sent(self.handle(entry), began, within)
+            self._state.save_cursor(entry.cursor)
+        return found
+
+    def _until_sent(self, sent: Sent | None, began: float, within: float) -> None:
+        """Offer the last page again while the push server refuses it, for what time is left."""
+        while sent is Sent.REFUSED:
+            if self._clock() - began + ONCE_AGAIN >= within:
+                raise NotSent(f"the push server still refused a page after {within:.0f} seconds")
+            self._sleep(ONCE_AGAIN)
+            sent = self._pager.again()
 
     def handle(self, entry: Entry) -> Sent | None:
         """Page one entry where it is a runtime unit's alarm, and say what became of it."""

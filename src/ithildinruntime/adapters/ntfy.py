@@ -318,6 +318,8 @@ class Pager:
         self._count = count if count is not None else DayCount()
         self._refused = refused
         self._causes: dict[str, _Cause] = {}
+        # The page the push server last refused, for `again`, or None once one has gone.
+        self._last: tuple[str, Alarm, datetime, str] | None = None
         # The count the last page brought the day to, so a count that jumps past the warning,
         # as a sum with another writer's can, still warns once.
         self._counted: tuple[date, int] | None = None
@@ -361,6 +363,12 @@ class Pager:
         cause.paged, cause.since_page = at, 0
         return self._send(component, alarm, at, again)
 
+    def again(self) -> Sent:
+        """Post the last page once more, word for word, where the push server refused it."""
+        if self._last is None:
+            raise ValueError("no page was refused, so there is none to post again")
+        return self._send(*self._last)
+
     def _forget(self, at: datetime) -> None:
         """Drop each cause that has ended, so a fault that keeps naming new causes holds no memory.
 
@@ -373,6 +381,7 @@ class Pager:
 
     def _send(self, component: str, alarm: Alarm, at: datetime, again: str) -> Sent:
         sent = self._push(alarm.cause, page_of(self._environment, component, alarm, again), at)
+        self._last = None if sent is Sent.SENT else (component, alarm, at, again)
         if sent is not Sent.SENT:
             return sent
         try:

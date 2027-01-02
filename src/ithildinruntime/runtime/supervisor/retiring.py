@@ -687,7 +687,7 @@ class Retiring:
             f"{opened.registration}, "
             f"whose session of {day.isoformat()} ran on "
             f"{on}. Where "
-            "paper's pin moved to it after 07:45 New York this morning, tonight's replay is the "
+            "paper's pin moved to it after 07:00 New York this morning, tonight's replay is the "
             "first. Otherwise the job may not have run",
         )
 
