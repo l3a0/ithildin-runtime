@@ -27,6 +27,7 @@ from ithildinruntime.adapters.alerts import LINE_BYTES
 from ithildinruntime.adapters.ntfy import Refusal, Sent
 from ithildinruntime.core import Alarm, Kind
 from ithildinruntime.runtime import entry
+from ithildinruntime.runtime.alarms import FORWARDER_REFUSED
 from ithildinruntime.runtime.forwarder import (
     ONCE_AGAIN,
     ONCE_WITHIN,
@@ -928,26 +929,73 @@ def test_once_reads_on_to_a_line_written_while_a_page_waited(settings_file, tmp_
     assert (tmp_path / "state" / "cursor").read_text() == "c2"
 
 
-def test_once_fails_once_where_the_run_had_a_page_refused(settings_file) -> None:
+def test_once_pages_that_the_run_had_a_page_refused(settings_file) -> None:
     journal, topic = Journal(), Topic()
     journal.add("ithildin-data.service", line("data", "x", Kind("test.early", "A", "Early")))
     topic.status = 429
     forwarder(settings_file, journal, topic).run()
     topic.status, topic.bodies = 200, []
     journal.add("ithildin-data.service", line("data", "x", Kind("test.late", "A", "Late")))
-    with pytest.raises(NotSent, match="refused a page earlier"):
-        forwarder(settings_file, journal, topic).once()
-    # It sent what waited first, and the next run has nothing to tell.
-    assert [body.split("\n")[0] for body in topic.bodies] == ["shadow data: Late"]
     forwarder(settings_file, journal, topic).once()
+    # It sent what waited first, and the next run has nothing to tell.
+    told = ["shadow data: Late", f"shadow forwarder: {FORWARDER_REFUSED.row}"]
+    assert [body.split("\n")[0] for body in topic.bodies] == told
+    forwarder(settings_file, journal, topic).once()
+    assert len(topic.bodies) == 2
+    # A later refusal is told of in its turn.
+    journal.add("ithildin-data.service", line("data", "x", Kind("test.later", "A", "Later")))
+    topic.status = 429
+    forwarder(settings_file, journal, topic).run()
+    topic.status, topic.bodies = 200, []
+    forwarder(settings_file, journal, topic).once()
+    assert [FORWARDER_REFUSED.row in body for body in topic.bodies] == [True]
+
+
+def test_a_send_that_dies_on_the_page_of_a_refusal_leaves_it_to_the_next_run(settings_file) -> None:
+    made, topic, journal = two_waiting(settings_file, Waits())
+    made.run()
+
+    answers = iter([429])
+
+    def dies(address, body, headers) -> int:
+        """Refuses the page, then dies as it is offered again."""
+        for answer in answers:
+            return answer
+        raise SystemExit("killed")
+
+    dying = forwarder(settings_file, journal, topic)
+    dying._sleep = lambda seconds: None
+    dying._pager._post = dies
+    with pytest.raises(SystemExit):
+        dying.once()
+    topic.status, topic.bodies = 200, []
+    forwarder(settings_file, journal, topic).once()
+    assert [FORWARDER_REFUSED.row in body for body in topic.bodies] == [True]
+
+
+def test_once_keeps_to_its_time_over_every_read(settings_file) -> None:
+    """A unit that writes a line for as long as the send reads does not hold it past its time."""
+    journal, topic, clock = Journal(), Topic(), Waits()
+
+    def another(after) -> object:
+        clock.sleep(ONCE_AGAIN)
+        journal.add("ithildin-data.service", "noise")
+        return iter(list(read(after)))
+
+    made = forwarder(settings_file, journal, topic)
+    read, made._journal, made._clock = made._journal, another, clock
+    with pytest.raises(NotSent, match="still waited after 90 seconds"):
+        made.once()
+    assert clock.now == ONCE_WITHIN
 
 
 def test_a_refusal_of_its_own_is_no_earlier_one(settings_file) -> None:
     made, topic, journal = two_waiting(settings_file, Waits())
     with pytest.raises(NotSent, match="still refused"):
         made.once()
-    topic.status = 200
+    topic.status, topic.bodies = 200, []
     forwarder(settings_file, journal, topic).once()
+    assert not [body for body in topic.bodies if FORWARDER_REFUSED.row in body]
 
 
 def test_a_run_that_cannot_send_leaves_the_earlier_refusal_to_the_next(settings_file) -> None:
@@ -956,9 +1004,25 @@ def test_a_run_that_cannot_send_leaves_the_earlier_refusal_to_the_next(settings_
     journal.add("ithildin-data.service", line("data", "x", Kind("test.late", "A", "Late")))
     with pytest.raises(NotSent, match="still refused"):
         made.once()
-    topic.status = 200
-    with pytest.raises(NotSent, match="refused a page earlier"):
-        forwarder(settings_file, journal, topic).once()
+    topic.status, topic.bodies = 200, []
+    forwarder(settings_file, journal, topic).once()
+    assert FORWARDER_REFUSED.row in topic.bodies[-1]
+
+
+def test_a_refusal_is_told_of_only_once_the_server_takes_that_page(settings_file) -> None:
+    """A push server down from the run's refusal until after the last send of it all."""
+    made, topic, journal = two_waiting(settings_file, Waits())
+    made.run()
+    for _ in range(2):
+        waits = forwarder(settings_file, journal, topic)
+        clock = Waits()
+        waits._clock, waits._sleep = clock, clock.sleep
+        with pytest.raises(NotSent, match="still refused"):
+            waits.once()
+        assert ONCE_WITHIN - 2 * ONCE_AGAIN <= clock.now < ONCE_WITHIN
+    topic.status, topic.bodies = 200, []
+    forwarder(settings_file, journal, topic).once()
+    assert [FORWARDER_REFUSED.row in body for body in topic.bodies] == [True]
 
 
 def test_each_refusal_of_a_page_offered_again_moves_the_marker(settings_file, tmp_path) -> None:

@@ -48,11 +48,11 @@ forwarder that reads it ship together. #202 builds its unit.
    the stop or shadow's evening step writes has no reader, and a VM that stops at the end of
    its hours takes its journal with it. So `ithildin-last-pages.service` runs
    `ithildin-forwarder --once` after each, which pages every line past the cursor and ends.
-   It offers a refused page again until its time runs out, and fails where a line is left. It
-   also fails once, having sent what waits, where the run's forwarder had a push refused that
-   no earlier `--once` has told of, because that page is not sent again and the marker ends
-   with the VM. Its unit's `OnFailure` handler pages each failure from the host, and systemd
-   starts the unit again a minute later.
+   It offers a refused page again until its time runs out, and fails where a line is left. Its
+   unit's `OnFailure` handler pages the failure from the host, and systemd starts the unit
+   again a minute later. Where the run's forwarder had a push refused, that page is not sent
+   again and its marker ends with the VM, so this pages a `FORWARDER_REFUSED` of its own,
+   offered again in the same way until the push server takes it.
 
 The marker of a refused push holds the latest refusal and is never removed:
 monitoring withholds its ping from that refusal until it has recorded a
@@ -96,7 +96,7 @@ from pathlib import Path
 from ithildinruntime.adapters.ntfy import DayCount, Pager, Refusal, Sent
 from ithildinruntime.core import Alarm, AlarmUnread
 
-from .alarms import FORWARDER_UNREAD
+from .alarms import FORWARDER_REFUSED, FORWARDER_UNREAD
 
 __all__ = [
     "BEAT_EVERY",
@@ -461,23 +461,32 @@ class Forwarder:
         A page the push server refuses is offered again every `ONCE_AGAIN` seconds. It raises
         `NotSent` where `within` seconds pass with a page or an entry left, so its unit fails
         and the host pages instead. The cursor then stays before what is left, for the next run.
-        It raises `NotSent` too, once and after sending what waits, where `run` had a push
-        refused, because `run` goes on past such a page.
+        `run` goes on past a page the server refused, so where it left one this pages that too,
+        and counts it as told only once the server took that page.
         """
+        began = self._clock()
         untold = self._state.untold()
         try:
-            self._send_waiting(within)
+            self._send_waiting(began, within)
         finally:
             # A refusal of this run's own is offered again, here or by the next run, so it is
-            # told of already. Where `run` left one, only a run that sent the rest tells of it.
+            # told of already.
             if not untold:
                 self._state.tell()
         if untold:
+            alarm = FORWARDER_REFUSED(
+                "the push server refused a page during the run, and that page is not sent again"
+            )
+            try:
+                self._record(alarm)
+            except Exception:
+                # The page below matters more than the line `ithildin alarm explain` reads.
+                pass
+            sent = self._pager.offer("forwarder", alarm, datetime.now(UTC))
+            self._until_sent(sent, began, within)
             self._state.tell()
-            raise NotSent("the push server refused a page earlier, which is not sent again")
 
-    def _send_waiting(self, within: float) -> None:
-        began = self._clock()
+    def _send_waiting(self, began: float, within: float) -> None:
         # A line written while a refused page waits is past the end of the read in hand, so the
         # journal is read again until a read finds nothing.
         while self._send_read(began, within):
@@ -490,16 +499,17 @@ class Forwarder:
             found = True
             if self._clock() - began >= within:
                 raise NotSent(f"lines still waited after {within:.0f} seconds")
-            sent = self.handle(entry)
-            while sent is Sent.REFUSED:
-                if self._clock() - began + ONCE_AGAIN >= within:
-                    raise NotSent(
-                        f"the push server still refused a page after {within:.0f} seconds"
-                    )
-                self._sleep(ONCE_AGAIN)
-                sent = self._pager.again()
+            self._until_sent(self.handle(entry), began, within)
             self._state.save_cursor(entry.cursor)
         return found
+
+    def _until_sent(self, sent: Sent | None, began: float, within: float) -> None:
+        """Offer the last page again while the push server refuses it, for what time is left."""
+        while sent is Sent.REFUSED:
+            if self._clock() - began + ONCE_AGAIN >= within:
+                raise NotSent(f"the push server still refused a page after {within:.0f} seconds")
+            self._sleep(ONCE_AGAIN)
+            sent = self._pager.again()
 
     def handle(self, entry: Entry) -> Sent | None:
         """Page one entry where it is a runtime unit's alarm, and say what became of it."""

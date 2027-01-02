@@ -25,14 +25,16 @@ names the job and the runbook's steps in what it prints.
 3. `refresh` starts an instance refresh when the apply made a newer template version than
    the plan saw, with that version as its desired configuration, automatic rollback and a
    maximum healthy percentage of 200, and waits for it to end. It fails unless AWS reports
-   it `Successful`. Where no VM is in service, as outside the VM's hours, it first raises the
-   group's size to 1 and gives that VM `STARTING` seconds. So a bad template or image fails
-   and rolls back at the merge rather than at the next morning's start. It refreshes after
-   that time whether or not the VM came up, because the version the group names may be the
-   fault the apply mends. A group at a capacity of 0 may hold no VM, so it is refreshed as it
-   is. No run has yet measured that, and since `check` fails until the group names the newest
-   version, a refresh that does not move such a group fails closed. A change to the
-   template's tags alone makes no version, and then it only checks, as `check` does.
+   it `Successful`. Where no VM is in service, as outside the VM's hours, it first raises
+   the group's size to 1 and gives that VM `STARTING` seconds. So a bad template or image
+   fails and rolls back at the merge rather than at the next morning's start. It refreshes
+   after that time whether or not the VM came up, because the version the group names may be
+   the fault the apply mends. On paper it gives those seconds whether or not a VM is in
+   service, as `evenly` says, so the job's public log is the same either way. A group at a
+   capacity of 0 may hold no VM, so it is refreshed as it is. No run has yet measured that,
+   and since `check` fails until the group names the newest version, a refresh that does not
+   move such a group fails closed. A change to the template's tags alone makes no version,
+   and then it only checks, as `check` does.
 4. `check`, after every other apply, fails unless the group names the template's newest
    version and, where its size is above 0, holds a healthy VM in service. A VM the hours have
    just started is given `STARTING` seconds to get there. So a
@@ -301,7 +303,9 @@ def started(group: str, call: Aws) -> State:
     """The group's state, raising its size to 1 first where the hours hold no VM.
 
     Each pass of a wait calls it, so a stop that falls inside the wait is raised again. A
-    group whose maximum is 0 was taken down on purpose and is left alone.
+    group whose maximum is 0 was taken down on purpose and is left alone. It prints nothing,
+    because the job's log is public, and whether paper holds a VM at night can show that a
+    registered sample is open.
     """
     now = state(group, call)
     if now.size == 0 and now.most > 0:
@@ -315,10 +319,19 @@ def started(group: str, call: Aws) -> State:
                 "1",
             ]
         )
-        print(f"{group}: outside its hours, so the rollout started a VM until the next stop")
         # A VM still ending from the last stop can read as in service, and it serves nobody.
         return now._replace(size=1, in_service=False)
     return now
+
+
+def evenly(environment: str) -> float:
+    """How long a rollout gives the group's VM whether or not one is up already.
+
+    GitHub stamps each line of the job's public log with its time. Paper's VM stays up at night
+    only for a replay an open sample owes, so a rollout that went on at once where it found a VM
+    would show one is open. On paper each rollout takes the same `STARTING` seconds.
+    """
+    return STARTING if environment == "paper" else 0.0
 
 
 def carry_on(group: str, waited: float, **more: str) -> int:
@@ -343,13 +356,15 @@ def wait_create(
     sleep: Callable[[float], None] = time.sleep,
     leg: float | None = None,
     waited: float = 0.0,
+    environment: str = "shadow",
 ) -> int:
     """Wait for the group's VM, starting one where the hours hold none."""
     left = limit - waited
     span = left if leg is None else min(leg, left)
     start = clock()
     while clock() - start <= span:
-        if started(group, call).in_service:
+        now = started(group, call)
+        if now.in_service and waited + clock() - start >= evenly(environment):
             print(f"{group}: its first VM is in service")
             return 0
         sleep(POLL)
@@ -389,9 +404,16 @@ def refresh(
         print(f"{group}: the group already names template version {version}, so no refresh starts")
         return check(group, template, call, environment, clock, sleep)
     began = clock()
-    while (now := started(group, call)).most > 0 and not now.in_service:
+    if evenly(environment):
+        print(
+            f"{group}: the refresh starts after {int(STARTING)} seconds, whatever the group holds"
+        )
+    # `waited` is what `wait-create` took, which it took evenly.
+    even = began + evenly(environment) - waited
+    while (now := started(group, call)).most > 0 and (not now.in_service or clock() < even):
         if clock() - began >= STARTING:
-            print(f"{group}: no VM came up on the version it names, so the refresh starts anyway")
+            if not evenly(environment):
+                print(f"{group}: no VM came up on the version it names, so it is refreshed anyway")
             break
         sleep(POLL)
     spent = clock() - began
@@ -492,14 +514,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     checking.add_argument("--group", required=True)
     checking.add_argument("--template", required=True)
     # Each command that prints the job's name or a runbook heading names its environment.
-    for named in (classifying, rolling, checking):
+    for named in (classifying, waiting, rolling, checking):
         named.add_argument("--environment", required=True, choices=sorted(JOBS))
     args = parser.parse_args(argv)
     if args.command == "classify":
         print(*classify(json.load(sys.stdin), args.environment))
         return 0
     if args.command == "wait-create":
-        return wait_create(args.group, args.limit, leg=args.leg, waited=args.waited)
+        return wait_create(
+            args.group,
+            args.limit,
+            leg=args.leg,
+            waited=args.waited,
+            environment=args.environment,
+        )
     if args.command == "check":
         return check(args.group, args.template, environment=args.environment)
     if args.command == "wait-refresh":

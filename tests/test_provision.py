@@ -2293,7 +2293,16 @@ def test_a_try_that_finds_the_night_done_ends_the_vm(capsys: pytest.CaptureFixtu
 
 @pytest.mark.usefixtures("night_done")
 @pytest.mark.parametrize("state", ["active", "activating", "deactivating", "reloading"])
-@pytest.mark.parametrize("unit", provision.NIGHT_WAITS_FOR)
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "ithildin-start.service",
+        "ithildin-supervisor.service",
+        "ithildin-forwarder.service",
+        "ithildin-stop.service",
+        "ithildin-last-pages.service",
+    ],
+)
 def test_the_vm_stays_while_the_run_or_its_last_pages_still_work(unit: str, state: str) -> None:
     fake = Fake()
     assert _try(fake, Commands(states={unit: state})) == 0
@@ -2314,6 +2323,47 @@ def test_the_vm_stays_where_systemd_does_not_say_what_works(
 
 @pytest.mark.usefixtures("night_done")
 @pytest.mark.parametrize(
+    "unit", ["execution@1.service", "execution@2.service", "monitoring@2.service"]
+)
+def test_the_vm_stays_while_a_unit_of_the_run_still_works(
+    unit: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    caps = tmp_path / "paper-caps.toml"
+    caps.write_text(units.host_files(ENVIRONMENTS["paper"])["caps.toml"])
+    monkeypatch.setattr(provision, "VM_CAPS", caps)
+    fake = Fake()
+    assert _try(fake, Commands(states={f"ithildin-{unit}": "deactivating"})) == 0
+    assert fake.sizes() == []
+    # The path unit that watches for a release's layer is no work in hand.
+    assert _try(fake, Commands(states={"ithildin-release.path": "active"})) == 0
+    assert fake.sizes() == [(MACHINE.group, "0")]
+
+
+@pytest.mark.usefixtures("night_done")
+@pytest.mark.parametrize("moved", ["release/pin.json", "release/bundle.json"])
+def test_a_release_that_lands_as_the_vm_ends_gets_a_vm(
+    moved: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The promotion job writes the pin and sets the size to 1, both just before the 0 here."""
+    fake = Fake()
+    change = {
+        "release/pin.json": {"digest": OTHER},
+        "release/bundle.json": {"strategies": "b" * 64},
+    }
+
+    def promoted(request, timeout):
+        if b"SetDesiredCapacity" in (request.data or b"") and not fake.sizes():
+            held = json.loads(fake.objects[moved][1]) | change[moved]
+            fake.objects[moved] = (200, json.dumps(held).encode())
+        return fake(request, timeout)
+
+    assert _try(promoted) == 0
+    assert fake.sizes() == [(MACHINE.group, "0"), (MACHINE.group, "1")]
+    assert "its group runs a VM again" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("night_done")
+@pytest.mark.parametrize(
     "status", ["Pending", "InProgress", "Baking", "Cancelling", "RollbackInProgress", "New"]
 )
 def test_the_vm_stays_while_its_group_replaces_vms(status: str) -> None:
@@ -2326,7 +2376,13 @@ def test_the_vm_stays_while_its_group_replaces_vms(status: str) -> None:
 @pytest.mark.usefixtures("night_done")
 def test_every_way_a_refresh_ends_lets_the_vm_end() -> None:
     fake = Fake()
-    fake.refreshes = list(provision.REFRESH_ENDED)
+    fake.refreshes = [
+        "Successful",
+        "Failed",
+        "Cancelled",
+        "RollbackSuccessful",
+        "RollbackFailed",
+    ]
     assert _try(fake) == 0
     assert fake.sizes() == [(MACHINE.group, "0")]
 
@@ -2365,7 +2421,9 @@ def test_the_units_a_night_waits_for_are_papers() -> None:
     # The release carries the run's own units there, and the host the rest.
     files = {**units.host_files(ENVIRONMENTS["paper"]), **units.release_files()}
     named = {Path(name).name for name in files}
-    assert set(provision.NIGHT_WAITS_FOR) <= named
+    counts = {"supervisor": 1, "forwarder": 1, "execution": 2, "monitoring": 2}
+    waits = {*provision.NIGHT_WAITS_FOR, *provision.run_units(counts)}
+    assert {re.sub("@[0-9]+", "@", name) for name in waits} <= named
 
 
 @pytest.mark.parametrize("error", [OSError("gone"), http.client.IncompleteRead(b"half")])

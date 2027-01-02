@@ -57,10 +57,11 @@ a bucket. It takes these in this order.
 Once all ten pass, the run starts paper's VM by setting its group's size to 1, which changes
 nothing where the VM is up. The VM runs the overnight replay an open sample is owed, if any, and
 ends itself, as docs/architecture/07-deployment.md's `##### How paper's VM starts and ends at
-night` says. The start comes after the pin, so a VM that ends itself as the run writes is started
-again. It comes after every release, a sample open or not, so no line and no failure of this
-run's shows which. Where AWS refuses the start, paper keeps the release, the run fails, and a
-replay waits for the next evening paper's VM is up.
+night` says. The start comes after the pin, and a VM that ends itself reads the pin again after it
+does, so a release that lands in between still gets a VM. The start comes after every release, a
+sample open or not, so no line and no failure of this run's shows which. Where AWS refuses the
+start, paper keeps the release, the run fails, and a replay waits for the next evening paper's VM
+is up.
 
 No step reads whether paper is stopped. A halt, a hold, a set kill switch, a fired loss stop
 and a strategy's off switch each stand in the account's own records, which every release

@@ -230,6 +230,71 @@ def test_a_refresh_names_the_version_the_apply_made_and_rolls_back_on_its_own() 
     }
 
 
+def at_night(up: bool, boot: float = 240.0) -> Aws:
+    """Paper's group, with a VM up, or with none until `boot` seconds after a start."""
+    clock = Clock()
+    began: list[float] = [] if not up else [-boot]
+
+    def call(args):
+        aws.calls.append(list(args))
+        if args[1] == "update-auto-scaling-group":
+            began.append(clock.now)
+        elif args[1] == "start-instance-refresh":
+            return {"InstanceRefreshId": "r-1"}
+        elif args[1] == "describe-instance-refreshes":
+            return {"InstanceRefreshes": [{"Status": "Successful"}]}
+        elif args[1] == "describe-launch-templates":
+            return {"LaunchTemplates": [{"LatestVersionNumber": 6}]}
+        serves = bool(began) and clock.now - began[0] >= boot
+        vm = {"LifecycleState": "InService", "HealthStatus": "Healthy"}
+        group = {
+            "LaunchTemplate": {"Version": "5"},
+            "DesiredCapacity": int(bool(began)),
+            "MaxSize": 2,
+            "Instances": [vm] * serves,
+        }
+        return {"AutoScalingGroups": [group]}
+
+    aws = Aws({})
+    aws.__dict__["clock"], aws.__dict__["call"] = clock, call
+    return aws
+
+
+def test_papers_public_log_is_the_same_whether_or_not_a_vm_was_up(capsys) -> None:
+    """A VM up at night shows that a replay is owed, so that a registered sample is open."""
+    seen = []
+    for up in (True, False):
+        for wait in ("refresh", "create"):
+            aws = at_night(up)
+            if wait == "refresh":
+                code = rollout.refresh(
+                    *("g", "lt-1", "6", 4500, aws.call, aws.clock, aws.clock.sleep),
+                    before=5,
+                    environment="paper",
+                )
+            else:
+                code = rollout.wait_create(
+                    *("g", 4500, aws.call, aws.clock, aws.clock.sleep), environment="paper"
+                )
+            out, err = capsys.readouterr()
+            assert code == 0 and aws.clock.now >= rollout.STARTING
+            # GitHub stamps each line with its time, so the time a wait takes shows too.
+            seen.append((wait, out, err, aws.clock.now))
+    assert seen[:2] == seen[2:]
+    # A VM that never comes up says nothing of itself before the refresh either.
+    aws = at_night(up=False, boot=10_000)
+    rollout.refresh(
+        *("g", "lt-1", "6", 4500, aws.call, aws.clock, aws.clock.sleep),
+        before=5,
+        environment="paper",
+    )
+    assert ("refresh", *capsys.readouterr(), aws.clock.now) == seen[0]
+    # On shadow nothing can be read from it, so a rollout goes on once a VM serves.
+    aws = at_night(up=True)
+    rollout.refresh("g", "lt-1", "6", 4500, aws.call, aws.clock, aws.clock.sleep, before=5)
+    assert aws.clock.now < rollout.STARTING
+
+
 @pytest.mark.parametrize("status", ["RollbackSuccessful", "RollbackFailed", "Failed", "Cancelled"])
 def test_a_refresh_that_does_not_succeed_fails_the_job(status) -> None:
     clock = Clock()
@@ -689,7 +754,9 @@ def test_the_cli_sends_each_command_to_its_own_function(monkeypatch) -> None:
     monkeypatch.setattr(rollout, "wait_create", lambda *a, **k: seen.append(("wait", a, k)) or 0)
     monkeypatch.setattr(rollout, "check", lambda *a, **k: seen.append(("check", a, k)) or 0)
     monkeypatch.setattr(rollout, "refresh", lambda *a, **k: seen.append(("refresh", a, k)) or 0)
-    rollout.main(["wait-create", "--group", "g", "--limit", "9", "--leg", "4"])
+    rollout.main(
+        ["wait-create", "--group", "g", "--limit", "9", "--leg", "4", "--environment", "paper"]
+    )
     rollout.main(["check", "--group", "g", "--template", "lt", "--environment", "paper"])
     rollout.main(
         [
@@ -729,7 +796,7 @@ def test_the_cli_sends_each_command_to_its_own_function(monkeypatch) -> None:
         ]
     )
     assert seen == [
-        ("wait", ("g", 9.0), {"leg": 4.0, "waited": 0.0}),
+        ("wait", ("g", 9.0), {"leg": 4.0, "waited": 0.0, "environment": "paper"}),
         ("check", ("g", "lt"), {"environment": "paper"}),
         (
             "refresh",

@@ -144,7 +144,8 @@ SHA-256, and installs them with item 6.
    under an unchanged image is fetched and its night's work done again. Once the night is
    done it also ends this VM, by setting the group's size to 0, and leaves it up while one of
    the run's units still works or the group replaces VMs. A try that finds the VM still up
-   asks again. The group's own timer stops the VM each morning whatever this step did.
+   asks again. A release that arrives while it does so makes it set the size back to 1.
+   The group's own timer stops the VM each morning whatever this step did.
 
 Nothing it prints names a credential, an account or an address other than a time
 server's, so no AWS answer's message is printed, only its code. Each failure ends with 1
@@ -717,15 +718,15 @@ class Aws:
             for field in tree.iter()
         )
 
-    def empty_group(self, group: str) -> bool:
-        """Set `group`'s size to 0. False where its minimum keeps a VM up day and night."""
+    def resize(self, group: str, size: int) -> bool:
+        """Set `group`'s size. False where its minimum is more, as of one that keeps a VM up."""
         try:
             self._query(
                 "autoscaling",
                 "2011-01-01",
                 "SetDesiredCapacity",
                 AutoScalingGroupName=group,
-                DesiredCapacity="0",
+                DesiredCapacity=str(size),
             )
         except Refused as error:
             # Auto Scaling's words for a size under the minimum.
@@ -1459,8 +1460,7 @@ def write_replay_pin(
     digest = _digest_in(pin, "release/pin.json", "digest")
     strategies = write_strategies(machine, aws, path.parent, pinned_strategies)
     # With no strategies to name, no night is done: the container starts, halts and pages.
-    done = strategies and f"{replay_night(aws.clock())} {what_ran(digest, strategies)}"
-    if done and _short_file(root / REPLAY_DONE) == done:
+    if strategies and night_done(aws, root, digest, strategies):
         path.unlink(missing_ok=True)
         say(f"tonight's replay under {digest} is done, so no container starts")
         return ""
@@ -1478,33 +1478,50 @@ def write_replay_pin(
     return digest
 
 
-# What may still work on a VM whose night is done. The run's start, its units and its stop
-# never overlap the night's tries unless a person or a fault moved one. The send of the alarm
-# lines still waiting tries again each minute until they have gone.
+def night_done(aws: Aws, root: Path, digest: str, strategies: str) -> bool:
+    """Whether the replay's container wrote that tonight's work under this release is done."""
+    done = f"{replay_night(aws.clock())} {what_ran(digest, strategies)}"
+    return _short_file(root / REPLAY_DONE) == done
+
+
+# What may still work on a VM whose night is done, beside the run's own units. The run's start,
+# its units and its stop never overlap the night's tries unless a person or a fault moved one.
+# The send of the alarm lines still waiting tries again each minute until they have gone.
 NIGHT_WAITS_FOR = (
     "ithildin-start.service",
-    "ithildin-supervisor.service",
-    "ithildin-forwarder.service",
     "ithildin-stop.service",
     "ithildin-last-pages.service",
 )
 
 
-def end_night(machine: Machine, aws: Aws, runner: Run = run) -> bool:
+def end_night(
+    machine: Machine,
+    aws: Aws,
+    runner: Run = run,
+    root: Path | None = None,
+    counts: Mapping[str, object] | None = None,
+) -> bool:
     """End this VM, whose night is done, by setting its group's size to 0. False where it stays.
 
-    A VM protected from scale-in stays up past it, as past the group's own stop. A release that
-    lands once the caller has read the pin starts a VM again, since the promotion job raises the
-    size after it writes the pin.
+    A VM protected from scale-in stays up past it, as past the group's own stop. The promotion
+    job writes the pin and then sets the size to 1, and both can land after the caller read the
+    pin and before the size is 0 here. So the pin is read again, and one that moved sets the
+    size back to 1. One that moves after this read is followed by the job's own 1.
     """
-    if busy := not_stopped(list(NIGHT_WAITS_FOR), runner):
+    if busy := not_stopped([*NIGHT_WAITS_FOR, *run_units(counts or {})], runner):
         say(f"the VM stays up, because {busy[0]} still works")
         return False
     if aws.refreshing(machine.group):
         say("the VM stays up, because its group is replacing VMs")
         return False
-    if not aws.empty_group(machine.group):
+    if not aws.resize(machine.group, 0):
         say("the VM stays up, because its group keeps one day and night")
+        return False
+    pin = aws.get_object(machine.bucket, "release/pin.json")
+    digest = _digest_in(pin or b"{}", "release/pin.json", "digest")
+    if not night_done(aws, root or RUN, digest, pinned_strategies(machine, aws)[0]):
+        aws.resize(machine.group, 1)
+        say("a release arrived as the VM ended, so its group runs a VM again")
         return False
     say("the night is done, so the group ends this VM")
     return True
@@ -1765,12 +1782,17 @@ def _held(folder: Path) -> dict[Path, tuple[bytes, int]]:
 
 def run_active(counts: Mapping[str, object], runner: Run = run) -> list[str]:
     """Each unit of the run, of the release's layer, that is not stopped, by its name."""
-    names = ["ithildin-supervisor.service", "ithildin-forwarder.service", "ithildin-release.path"]
+    return not_stopped(["ithildin-release.path", *run_units(counts)], runner)
+
+
+def run_units(counts: Mapping[str, object]) -> list[str]:
+    """Each service of the run, by its name."""
+    names = ["ithildin-supervisor.service", "ithildin-forwarder.service"]
     for name, value in counts.items():
         if name in ("vms", "supervisor", "forwarder") or not isinstance(value, int):
             continue
         names += [f"ithildin-{name}@{n}.service" for n in range(1, value + 1)]
-    return not_stopped(names, runner)
+    return names
 
 
 def not_stopped(names: list[str], runner: Run = run) -> list[str]:
@@ -3408,7 +3430,7 @@ def main(
             write_pin(machine, aws, runner, counts=vm_counts())
         elif command == "release-replay":
             if not write_replay_pin(machine, aws, runner):
-                end_night(machine, aws, runner)
+                end_night(machine, aws, runner, counts=vm_counts())
         else:
             digest, source, _ = checked(machine, aws, runner)
             # A new VM that cannot install the release it would run never enters service, and

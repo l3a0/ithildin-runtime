@@ -1239,6 +1239,7 @@ The figure below is a C4 dynamic diagram of one night.
 sequenceDiagram
     autonumber
     participant R as The promotion job
+    participant G as Paper's VM group
     participant T as The host's timer
     participant P as The host's provisioning step
     participant J as The replay's container
@@ -1246,7 +1247,7 @@ sequenceDiagram
     participant O as The owner's phone
     participant V as The supervisor, next session
     R->>B: writes paper's pin with the new release
-    R->>T: starts the VM where it is down
+    R->>G: asks for a VM where none is up
     T->>P: starts a try every 15 minutes from 18:00 to 07:00
     P->>B: reads which release paper's pin names
     P->>P: checks and pulls that release's image
@@ -1322,7 +1323,7 @@ A difference found after paper traded on the release ends the sample too, since 
 
 One release's replay of one sample may take 12 hours, `LIMIT`, summed over the sessions it finished on every night. A session the job never finishes adds nothing, so it shows as the unit's failure or as a night that ends with the replay still owed. It pages at 9 hours, and again at the limit, where it stops. That release's replay then stays owed until a later release's settles it.
 
-A sample of 505 sessions is the size to design for. Paper's comparison in the session of 2026-12-28 took 52 seconds for 18 decisions, as [the proof on #908](https://github.com/l3a0/ithildin-runtime/issues/908#issuecomment-8164440642) records, and at that rate 505 sessions take about 7.3 hours. A night of 12 or 13 hours holds that, and a release that arrives after midnight may need a second night. Nobody has measured the job itself on the VM, which [#957](https://github.com/l3a0/ithildin-runtime/issues/957) does.
+A sample of 505 sessions is the size to design for. Paper's comparison in the session of 2026-12-28 took 52 seconds for 18 decisions, as [the proof on #908](https://github.com/l3a0/ithildin-runtime/issues/908#issuecomment-8164440642) records, and at that rate 505 sessions take about 7.3 hours. A night of 12 or 13 hours holds that, and a release that arrives after midnight may need a second night. After a Friday night that is Monday's, as [How paper's VM starts and ends at night](07-deployment.md#how-papers-vm-starts-and-ends-at-night) says. Nobody has measured the job itself on the VM, which [#957](https://github.com/l3a0/ithildin-runtime/issues/957) does.
 
 #### How the job pages at night
 

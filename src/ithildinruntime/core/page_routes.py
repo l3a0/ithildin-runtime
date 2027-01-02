@@ -174,7 +174,7 @@ PAGE_ROUTES: Mapping[str, PageRoute] = MappingProxyType(
                     ),
                     "adapters/ntfy.py": _PAGER,
                     "core/alarms.py": (*_ALARM, "AlarmUnread"),
-                    "runtime/alarms.py": ("FORWARDER_UNREAD",),
+                    "runtime/alarms.py": ("FORWARDER_REFUSED", "FORWARDER_UNREAD"),
                     "runtime/entry.py": (
                         "_beat",
                         "_forwarder_line",

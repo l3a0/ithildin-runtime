@@ -74,6 +74,7 @@ from ithildinruntime.runtime.deployment import (
     SESSION_STOP,
     SESSION_TIMER,
 )
+from ithildinruntime.runtime.supervisor import retiring
 from tests.support import trading
 from tests.support.bundles import answer, made
 from tests.support.sampling import SAMPLE, A, B, C, Clock, Sampled, at_night
@@ -756,6 +757,9 @@ def test_6_every_bound_sits_between_a_sessions_stop_and_the_next_ones_start() ->
     # The program ends itself by 07:50, whenever its try started, as every page here says.
     ended = minutes(RELEASE_REPLAY_STOP) + RELEASE_REPLAY_GRACE.total_seconds() / 60
     assert minutes(RELEASE_REPLAY_LAST) < ended == 7 * 60 + 50 < minutes(SESSION_TIMER)
+    # The supervisor's page names the last try, and its package imports nothing of `runtime`.
+    page = Path(retiring.__file__).read_text()
+    assert f"after {RELEASE_REPLAY_LAST.local:%H:%M} New York this morning" in page
     own = (RELEASE_REPLAY_SLICE + RELEASE_REPLAY_GRACE).total_seconds()
     assert max(own, units.RELEASE_REPLAY_CHECK) < units.RELEASE_REPLAY_TIMEOUT
     assert RELEASE_REPLAY_EVERY == timedelta(minutes=15)
