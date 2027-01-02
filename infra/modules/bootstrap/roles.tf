@@ -1348,6 +1348,27 @@ resource "aws_iam_role_policy" "vm" {
         Resource  = ["*"]
         Condition = { StringEquals = { "aws:RequestedRegion" = "us-east-1" } }
       },
+      ], [for s in [
+        {
+          # Paper's VM stays up while the overnight replay works and ends itself once the
+          # night's work is done, as #1008 asks, by lowering its own group's size to 0. IAM
+          # has no condition on the size asked for, so the group's maximum is the bound.
+          Sid      = "SetItsOwnGroupsSize"
+          Effect   = "Allow"
+          Action   = ["autoscaling:SetDesiredCapacity"]
+          Resource = [local.vm_group_arn]
+        },
+        {
+          # It never ends itself while the group replaces VMs. This read takes no resource but
+          # "*" either, and names no secret.
+          Sid       = "ReadItsGroupsRefreshes"
+          Effect    = "Allow"
+          Action    = ["autoscaling:DescribeInstanceRefreshes"]
+          Resource  = ["*"]
+          Condition = { StringEquals = { "aws:RequestedRegion" = "us-east-1" } }
+        },
+        # Only the environment a promotion reaches replays a sample overnight.
+      ] : s if local.promotes == 1], [
       {
         Sid      = "RegisterWithSessionManager"
         Effect   = "Allow"

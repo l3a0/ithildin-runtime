@@ -96,6 +96,16 @@
     },
     {
       "Action": [
+        "autoscaling:SetDesiredCapacity"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:autoscaling:us-east-1:000000000000:autoScalingGroup:*:autoScalingGroupName/ithildin-paper-vm"
+      ],
+      "Sid": "StartTheVMForTheNightsReplay"
+    },
+    {
+      "Action": [
         "cloudwatch:PutMetricData"
       ],
       "Condition": {

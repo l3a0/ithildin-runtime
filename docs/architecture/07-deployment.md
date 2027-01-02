@@ -1526,7 +1526,7 @@ A launch lifecycle hook holds each new VM out of service. The VM completes the h
 
 The fourth joins the hook with [#429](https://github.com/l3a0/ithildin-runtime/issues/429), which runs the checks of the metadata fence and the routes to the broker key, written in `runtime/drill.py`, before the VM serves. Until then the hook waits on the first three, as `ithildin-hook.service` under [What the provisioning step writes, and in what order](#what-the-provisioning-step-writes-and-in-what-order) runs them.
 
-The VM's role may complete the hook on its own group and nothing else in Auto Scaling.
+The VM's role may complete the hook on its own group and read the group's scaling activities. Paper's VM's role may also set the size of its own group and read its refreshes, so that the VM can end itself once the overnight replay is done, as [#1008](https://github.com/l3a0/ithildin-runtime/issues/1008) builds. It gains little by them, because root on a VM can already shut it down.
 
 ##### What happens when a new VM's checks fail
 
@@ -1801,12 +1801,13 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    The operator may put shadow's and paper's pin, and create-only block records and pin changes, and none of live's. Those are plain S3 writes, so the operator could write a pin without `ithildin pin set`, which is why the VM and the promotion job check every pin themselves. On the live bucket the operator may pull the switch, write a strategy's off switch, a new version over one that stands included, and read the log and state stores, as hard limit 1's one exception allows, and nothing else.
 
-   The promotion role, `ithildin-paper-promotion`, may only do four things, each beside the step of the job that uses it, which `tests/test_shadow_bootstrap.py` holds.
+   The promotion role, `ithildin-paper-promotion`, may only do five things, each beside the step of the job that uses it, which `tests/test_shadow_bootstrap.py` holds.
 
    1. Put paper's pin, and create a promotion record, never over one that exists.
    2. List paper's bucket, which is how it reads the pause on promotion, and read paper's pin, promotion records and block records, and each registered sample's `opened.json` and `ended.json`. It reads nothing else of paper's account.
    3. List shadow's bucket, and read each run's stop record and plan, its comparison with a replay and that comparison's result, and shadow's pin, deploy records and block records. Shadow's bucket policy allows the same keys to the role alone, as its one grant across environments.
    4. Write the promotion check's namespace, `Ithildin/Promotion`.
+   5. Set the size of paper's VM group, which the job is to use to start paper's VM for the night's replay once paper has a release, as [#1008](https://github.com/l3a0/ithildin-runtime/issues/1008) builds. IAM has no condition on the size asked for, so the group's maximum of 2 is the bound. It can start only the version the group already runs, and it can stop a VM.
 
    Neither bucket is listed under a prefix condition, because a missing key then answers 403 rather than 404, and the block read would fail on every digest no rollback blocked. The price is that the role can list the name of every key in both buckets.
 

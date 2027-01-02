@@ -1699,6 +1699,37 @@ def _papers(doc: dict) -> dict:
     return json.loads(text.replace(SHADOW.name.capitalize(), PAPER.name.capitalize()))
 
 
+def _size_grants() -> list[dict]:
+    """The two statements paper's VM role holds and shadow's does not, written out whole."""
+    return [
+        {
+            "Sid": "SetItsOwnGroupsSize",
+            "Effect": "Allow",
+            "Action": ["autoscaling:SetDesiredCapacity"],
+            "Resource": [as_paper(VM_GROUP).replace(":u-1:", ":*:")],
+        },
+        {
+            "Sid": "ReadItsGroupsRefreshes",
+            "Effect": "Allow",
+            "Action": ["autoscaling:DescribeInstanceRefreshes"],
+            "Resource": ["*"],
+            "Condition": {"StringEquals": {"aws:RequestedRegion": "us-east-1"}},
+        },
+    ]
+
+
+@pytest.mark.parametrize("role", sorted(p.stem for p in PAPER_POLICIES.glob("*.json")))
+def test_only_papers_vm_and_promotion_roles_set_the_groups_size(role) -> None:
+    """Neither may set another group's size, and no role of shadow's may set one."""
+    sets = ("autoscaling:SetDesiredCapacity", "autoscaling:TerminateInstanceInAutoScalingGroup")
+    own, other = as_paper(VM_GROUP), as_paper(group(OTHER_VM))
+    assert allowed(role, sets[0], own, folder=PAPER_POLICIES) is (role in ("vm", "promotion"))
+    for action, resource in ((sets[0], other), (sets[0], VM_GROUP), (sets[1], own)):
+        assert not allowed(role, action, resource, even_if_conditional=True, folder=PAPER_POLICIES)
+    if (POLICIES / f"{role}.json").exists():
+        assert not allowed(role, sets[0], VM_GROUP, even_if_conditional=True)
+
+
 def _samples_grants() -> list[dict]:
     """The two statements paper's supervisor holds and shadow's does not, written out whole."""
     samples = "arn:aws:s3:::ithildin-runtime-paper/accounts/paper1/samples/*"
@@ -1754,6 +1785,10 @@ def test_paper_differs_from_shadow_only_where_the_modules_inputs_say() -> None:
     supervisor = expected["supervisor"]["Statement"]
     at = [s["Sid"] for s in supervisor].index("ReadTheRestartSwitches") + 1
     supervisor[at:at] = _samples_grants()
+    # Only paper replays a sample overnight, so only its VM ends itself once that is done.
+    vm = expected["vm"]["Statement"]
+    at = [s["Sid"] for s in vm].index("ReadWhyItsGroupLaunchedIt") + 1
+    vm[at:at] = _size_grants()
     # Paper's VM change role holds shadow's apply role's VM grants, less the launch of
     # Canonical's images, which shadow keeps only until a VM has run on its baked image.
     vm_grants = _papers(shadow["apply-vm"])
@@ -2209,6 +2244,12 @@ PROMOTION_ROWS = [
     # Steps 9 and 10: the promotion record, then the pin.
     ("9", "s3:PutObject", paper(keys.promotion_record_key(DIGEST)), True),
     ("10", "s3:PutObject", paper(keys.release_pin_key()), True),
+    # After step 10: a VM for the night's replay, and nothing else of its group.
+    ("after 10", "autoscaling:SetDesiredCapacity", as_paper(VM_GROUP), True),
+    ("none", "autoscaling:UpdateAutoScalingGroup", as_paper(VM_GROUP), False),
+    ("none", "autoscaling:PutScheduledUpdateGroupAction", as_paper(VM_GROUP), False),
+    ("none", "autoscaling:StartInstanceRefresh", as_paper(VM_GROUP), False),
+    ("none", "autoscaling:SetInstanceProtection", as_paper(VM_GROUP), False),
     # No step reads these, so none is granted. The first eight are what stops paper, which holds
     # no release back.
     ("none", "s3:GetObject", paper(keys.account_halts_prefix(PAPER_ACCOUNT) + "x.json"), False),

@@ -7,7 +7,7 @@
 # 1. The role, ithildin-<environment>-promotion, trusts the promotion workflow on main, in
 #    the GitHub environment <environment>-promotion alone. It reads the source environment's
 #    records and its own environment's, and writes only this environment's pin and promotion
-#    records.
+#    records. It also sets the size of this environment's VM group.
 # 2. The check is five CloudWatch alarms on the namespace the job reports to: one that fires
 #    once no report lands for 38 hours, and one for each reason a refusal names. Each emails through
 #    the account's alarm topic and pushes through the API destination the owner creates, by
@@ -200,6 +200,15 @@ resource "aws_iam_role_policy" "promotion" {
         Action    = ["s3:PutObject"]
         Resource  = ["${local.bucket}/release/promotions/*"]
         Condition = { Null = { "s3:if-none-match" = "true" } }
+      },
+      {
+        # After step 10: start the environment's VM for the overnight replay, as #1008 asks. It
+        # raises the group's size and changes nothing a VM runs.
+        # IAM has no condition on the size asked for, so the group's maximum is the bound.
+        Sid      = "StartTheVMForTheNightsReplay"
+        Effect   = "Allow"
+        Action   = ["autoscaling:SetDesiredCapacity"]
+        Resource = [local.vm_group_arn]
       },
       {
         # Every run reports to the promotion check.
