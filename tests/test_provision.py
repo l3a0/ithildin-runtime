@@ -2392,9 +2392,16 @@ def test_a_pin_that_cannot_be_read_again_leaves_the_group_a_vm(
 
 
 @pytest.mark.usefixtures("night_done")
-@pytest.mark.parametrize("lost", ["0", "1"])
+@pytest.mark.parametrize(
+    ("lost", "pin", "said"),
+    [
+        ("0", None, "autoscaling did not answer"),
+        ("1", (404, b""), "the group may stay without a VM"),
+        ("1", (200, json.dumps({"digest": OTHER}).encode()), "a release arrived as the VM ended"),
+    ],
+)
 def test_a_size_aws_gives_no_answer_on_never_reads_as_done(
-    lost: str, capsys: pytest.CaptureFixture[str]
+    lost: str, pin: tuple[int, bytes] | None, said: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """AWS may have set the 0 whose answer was lost, so the group is given its VM back."""
     fake = Fake()
@@ -2404,15 +2411,32 @@ def test_a_size_aws_gives_no_answer_on_never_reads_as_done(
         if "SetDesiredCapacity" in sent and f"DesiredCapacity={lost}" in sent:
             fake.asked.append(request)
             raise TimeoutError
-        if "SetDesiredCapacity" in sent:
-            fake.objects["release/pin.json"] = (404, b"")
+        if "SetDesiredCapacity" in sent and pin:
+            fake.objects["release/pin.json"] = pin
         return fake(request, timeout)
 
     assert _try(unanswered) == 1
     assert fake.sizes()[0] == (MACHINE.group, "0")
     assert fake.sizes()[-1] == (MACHINE.group, "1")
-    said = capsys.readouterr().out.splitlines()[-1]
-    assert ("the group may stay without a VM" in said) == (lost == "1")
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert said in last
+    assert ("the group may stay without a VM" in last) == (lost == "1")
+
+
+@pytest.mark.usefixtures("night_done")
+def test_a_fault_nobody_foresaw_as_the_vm_ends_gives_its_group_a_vm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake, done = Fake(), iter([True])
+
+    def breaks(*_: object) -> bool:
+        for answer in done:
+            return answer
+        raise KeyError("unforeseen")
+
+    monkeypatch.setattr(provision, "night_done", breaks)
+    assert _try(fake) == 1
+    assert fake.sizes() == [(MACHINE.group, "0"), (MACHINE.group, "1")]
 
 
 @pytest.mark.usefixtures("night_done")

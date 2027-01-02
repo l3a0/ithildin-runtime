@@ -833,7 +833,7 @@ def test_the_public_summary_is_the_same_whether_or_not_papers_vm_runs(tmp_path) 
         seen.append((_check("paper", fake, tmp_path).summary, fake.metrics["Differences"]))
     # The count itself goes to the account's metric and report, which are private.
     assert [count for _, count in seen] == [2, 1]
-    assert seen[0][0] == seen[1][0] and seen[0][0].startswith("differences found")
+    assert seen[0][0] == seen[1][0] and seen[0][0].startswith("differences:")
 
 
 def test_a_vm_its_hours_have_stopped_is_no_difference(tmp_path) -> None:
@@ -861,7 +861,7 @@ def test_the_job_fails_only_on_no_result(status, code, monkeypatch, tmp_path) ->
 def test_the_summary_names_no_address_and_no_value(tmp_path) -> None:
     fake = Fake(plans={"shadow": _changed()})
     outcome = _check("shadow", fake, tmp_path)
-    assert outcome.summary == "differences found in 3 roots compared, outside an apply"
+    assert outcome.summary == "differences: found, 3 roots compared, outside an apply"
 
 
 @pytest.mark.parametrize(

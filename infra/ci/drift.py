@@ -556,7 +556,7 @@ def check(environment: str, given: Mapping[str, str], scratch: Path, call: Run =
     if differences:
         return Outcome(
             FOUND,
-            f"differences found in {compared} roots compared, outside an apply",
+            f"differences: found, {compared} roots compared, outside an apply",
         )
     return Outcome(
         PASS, f"pass: compared {compared} roots" + (", an apply in flight" if in_flight else "")

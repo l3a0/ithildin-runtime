@@ -1494,6 +1494,14 @@ NIGHT_WAITS_FOR = (
 )
 
 
+def give_back(aws: Aws, group: str, why: str) -> None:
+    """Set the size back to 1, and where that fails, fail with `why` the group needed a VM."""
+    try:
+        aws.resize(group, 1)
+    except Failed as error:
+        raise Failed(f"{why}, and the group may stay without a VM: {error}") from error
+
+
 def end_night(
     machine: Machine,
     aws: Aws,
@@ -1524,13 +1532,12 @@ def end_night(
         digest = _digest_in(pin or b"{}", "release/pin.json", "digest")
         done = night_done(aws, root or RUN, digest, pinned_strategies(machine, aws)[0])
     except Exception as error:
-        try:
-            aws.resize(machine.group, 1)
-        except Failed as again:
-            raise Failed(f"{error}, and the group may stay without a VM: {again}") from error
+        # Only a `Failed` says why in words that name no secret and no account.
+        why = str(error) if isinstance(error, Failed) else type(error).__name__
+        give_back(aws, machine.group, why)
         raise
     if not done:
-        aws.resize(machine.group, 1)
+        give_back(aws, machine.group, "a release arrived as the VM ended")
         say("a release arrived as the VM ended, so its group runs a VM again")
         return False
     say("the night is done, so the group ends this VM")
