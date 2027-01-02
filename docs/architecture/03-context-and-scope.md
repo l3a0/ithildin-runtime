@@ -135,7 +135,7 @@ marketlake seals a day at the close plus fifteen minutes, and runs its validatio
 battery after that. So the runtime may read the day's data before marketlake
 seals it, as a provisional read, and it checks that data twice: its own minimum
 checks before anything decides, and a comparison with the sealed day afterwards.
-The skeleton decides this way because it trades the close.
+A strategy that decides at close−20 reads this way because it trades the close.
 
 The figure below is a C4 dynamic diagram.
 
@@ -188,8 +188,8 @@ replace an existing key.
 ##### Which decisions read this way
 
 A decision inside its session reads a quote of every instrument: one at or after
-the session's open and before its close, by `core.sessions`. The skeleton's
-close−20 is one such time, and the shadow run on SPY and QQQ that
+the session's open and before its close, by `core.sessions`. A strategy that decides at
+close−20 decides at one such time, and the shadow run on SPY and QQQ that
 [#16](https://github.com/l3a0/ithildin-runtime/issues/16) sets decides at the
 same minute. A decision at or after the close reads none. A decision at the open
 itself always halts, because nothing is captured by then.

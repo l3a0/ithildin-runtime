@@ -156,7 +156,7 @@ The bet is that the spread keeps coming back to its average. So the reading is *
 
 ### Rule 9: the two gaps to the close
 
-A paper order goes out 20 minutes before the close, and Alpaca fills it then. So each fill, and the midpoint each decision read, sits 20 minutes from the official close the backtest used.
+A paper order goes out 20 minutes before the close, and Alpaca's paper account fills it in the last seconds before the close, as [How each mode fills a market-on-close order](architecture/09-decisions.md#how-each-mode-fills-a-market-on-close-order) says. So each fill sits near the official close the backtest used, while the midpoint each decision read sits 20 minutes from it.
 
 1. **The null** for each gap is that it averages zero. A gap is signed so that a positive one cost the order, as a share of the price.
 2. **The test** is a two-sided t-test at the 5 percent level, over the days on which a position opens or closes, one for each leg. Those days are counted as independent, two to a position.

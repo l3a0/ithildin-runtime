@@ -2604,12 +2604,12 @@ Five rules keep a day of decisions safe.
    would span a long weekend, so a run that died on a Tuesday would go
    unheard until Saturday. On an early close the check's cron expression stays the full day's, so the plan carries a ping-only entry at that time as well, and the run's stop waits for it. A run that dies on an early close therefore alarms at the full day's time, after that day's close, which is the price. The vendor's cron expression stays in step with the `runtime` table. Each deployment in `runtime/deployment.py` pins the expression the owner set on healthchecks.io, and `tests/test_schedules.py` fails a release whose schedules give `core.check_cron` another one, so a moved schedule is caught before it merges, and so before its session. The same file holds the check's expression, the host's timer and the session-ready check's due time to `core`'s calendar across a clock change and a half day. No job yet reads whether the check on healthchecks.io still carries the pinned expression, and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds that read.
 5. **Market-on-close orders go out before the broker's cutoff, or not at
-   all.** The skeleton trades the close with market-on-close orders, which
+   all.** A strategy that trades the close sends market-on-close orders, which
    [Alpaca rejects](https://docs.alpaca.markets/docs/orders-at-alpaca) when "submitted after 3:50pm", ten minutes before a full
    day's close. Times are stated as minutes
    before the session's close, written close−N, so an early close moves
-   every time with it. The skeleton decides at close−20, which is 15:40 on a
-   full day. A clock time written with no zone in this doc and the architecture pages, such as 15:40 or marketlake's 18:30 sweep, is New York time, the exchange's own, and the platform writes each one as its UTC instant. The cutoff belongs to the broker account, because it is the
+   every time with it. A strategy that decides at close−20 decides at 15:40
+   on a full day. A clock time written with no zone in this doc and the architecture pages, such as 15:40 or marketlake's 18:30 sweep, is New York time, the exchange's own, and the platform writes each one as its UTC instant. The cutoff belongs to the broker account, because it is the
    broker's rule. This doc recommends close−12, 15:48 on a full day, for the
    owner to set in the paper account's hard caps blob, and the calendar
    function in `core` turns it into a UTC instant on the decision's own

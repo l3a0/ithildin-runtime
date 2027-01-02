@@ -326,13 +326,13 @@ flowchart LR
 ### The whole decision in order
 
 A sequence diagram shows the same pieces in time order. This is one paper
-decision with nothing wrong, for the skeleton's daily strategy. The
+decision with nothing wrong, for a strategy that decides at close−20. The
 platform trades at any time of day and as often
 as a strategy needs, so the time comes from the strategy's schedule, as
-design.md's `### Strategies, schedules and decisions` says. The
-skeleton trades the close, so the diagram draws its
-decision at close−20, 15:40 on a full day, on marketlake's segments read before sealing, with
-market-on-close orders meant to fill at the close. A strategy that decides
+design.md's `### Strategies, schedules and decisions` says. A strategy that
+decides at close−20, 15:40 on a full day, reads marketlake's segments before
+sealing and sends market-on-close orders meant to fill at the close, which is
+why the diagram draws that time. A strategy that decides
 several times a day runs the same three phases once per decision, with the
 workers left running between. The notes split it into three phases and a stage after the close. The host
 keeps every worker running, the supervisor's plan starts the decision, and a
