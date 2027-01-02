@@ -21,7 +21,9 @@ names the job and the runbook's steps in what it prints.
    creates it. Its error has one line for each address it refuses.
 2. `wait-create` waits, after such an apply, until the group's VM is in service, which it
    is only once the VM completed its launch hook. Outside the VM's hours the group holds no
-   VM, so it raises the group's size to 1 first. That VM runs until the group's next stop.
+   VM, so it raises the group's size to 1 first. That VM runs until the group's next stop, or on
+   paper until its night's work is done. On paper this takes `STARTING` seconds or more, as
+   `evenly` says.
 3. `refresh` starts an instance refresh when the apply made a newer template version than
    the plan saw, with that version as its desired configuration, automatic rollback and a
    maximum healthy percentage of 200, and waits for it to end. It fails unless AWS reports
@@ -30,7 +32,8 @@ names the job and the runbook's steps in what it prints.
    fails and rolls back at the merge rather than at the next morning's start. It refreshes
    after that time whether or not the VM came up, because the version the group names may be
    the fault the apply mends. On paper it gives those seconds whether or not a VM is in
-   service, as `evenly` says, so the job's public log is the same either way. A group at a
+   service, as `evenly` says, so the job's public log is the same either way
+   where the VM comes up in that time. A group at a
    capacity of 0 may hold no VM, so it is refreshed as it is. No run has yet measured that,
    and since `check` fails until the group names the newest version, a refresh that does not
    move such a group fails closed. A change to the template's tags alone makes no version,
@@ -329,7 +332,8 @@ def evenly(environment: str) -> float:
 
     GitHub stamps each line of the job's public log with its time. Paper's VM stays up at night
     only for a replay an open sample owes, so a rollout that went on at once where it found a VM
-    would show one is open. On paper each rollout takes the same `STARTING` seconds.
+    would show one is open. On paper each rollout takes the same `STARTING` seconds. A rollout
+    that fails, or whose VM takes longer to start, can still show that no VM was up before it.
     """
     return STARTING if environment == "paper" else 0.0
 

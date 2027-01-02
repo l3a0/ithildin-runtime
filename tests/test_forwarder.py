@@ -936,7 +936,16 @@ def test_once_pages_that_the_run_had_a_page_refused(settings_file) -> None:
     forwarder(settings_file, journal, topic).run()
     topic.status, topic.bodies = 200, []
     journal.add("ithildin-data.service", line("data", "x", Kind("test.late", "A", "Late")))
-    forwarder(settings_file, journal, topic).once()
+    sending, written = forwarder(settings_file, journal, topic), []
+    sending._record = written.append
+    sending.once()
+    # `ithildin alarm explain` reads the reason from this line.
+    assert [(alarm.cause, alarm.reason) for alarm in written] == [
+        (
+            "forwarder.refused",
+            "the push server refused a page during the run, and that page is not sent again",
+        )
+    ]
     # It sent what waited first, and the next run has nothing to tell.
     told = ["shadow data: Late", f"shadow forwarder: {FORWARDER_REFUSED.row}"]
     assert [body.split("\n")[0] for body in topic.bodies] == told

@@ -1506,7 +1506,9 @@ def end_night(
     A VM protected from scale-in stays up past it, as past the group's own stop. The promotion
     job writes the pin and then sets the size to 1, and both can land after the caller read the
     pin and before the size is 0 here. So the pin is read again, and one that moved sets the
-    size back to 1. One that moves after this read is followed by the job's own 1.
+    size back to 1. One that moves after this read is followed by the job's own 1. A read that
+    fails cannot rule a release out, so it sets the size back to 1 too, and the next try ends
+    the VM.
     """
     if busy := not_stopped([*NIGHT_WAITS_FOR, *run_units(counts or {})], runner):
         say(f"the VM stays up, because {busy[0]} still works")
@@ -1517,9 +1519,14 @@ def end_night(
     if not aws.resize(machine.group, 0):
         say("the VM stays up, because its group keeps one day and night")
         return False
-    pin = aws.get_object(machine.bucket, "release/pin.json")
-    digest = _digest_in(pin or b"{}", "release/pin.json", "digest")
-    if not night_done(aws, root or RUN, digest, pinned_strategies(machine, aws)[0]):
+    try:
+        pin = aws.get_object(machine.bucket, "release/pin.json")
+        digest = _digest_in(pin or b"{}", "release/pin.json", "digest")
+        done = night_done(aws, root or RUN, digest, pinned_strategies(machine, aws)[0])
+    except Exception:
+        aws.resize(machine.group, 1)
+        raise
+    if not done:
         aws.resize(machine.group, 1)
         say("a release arrived as the VM ended, so its group runs a VM again")
         return False

@@ -850,7 +850,8 @@ jobs:
       # an hour at most, shorter than the wait, so the wait runs in two legs, each on
       # credentials renewed just before it. The first leg stops after LEG seconds and hands
       # the rest of the wait to `Finish rolling the VM out`. Where the VM's hours have stopped
-      # it, the rollout starts one first, which runs until the next stop.
+      # it, the rollout starts one first, which runs until its night's work is done. Each
+      # rollout here takes 15 minutes or more, as `evenly` in vm_rollout.py says.
       - name: Renew the credentials for the rollout
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:

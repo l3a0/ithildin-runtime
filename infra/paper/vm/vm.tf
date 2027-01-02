@@ -12,8 +12,7 @@ locals {
   # When the group's timers start and stop paper's VM, in New York time, or null for all day
   # and night. The start runs Monday to Friday, ahead of the 09:00 run. The VM ends itself in
   # the evening, once the run is over and no overnight replay is owed, as
-  # host/ithildin_provision.py's `end_night` says, and a release that owes one starts it again
-  # at night. The stop is the latest a night may run, so a replay that hangs cannot keep the VM
+  # host/ithildin_provision.py's `end_night` says, and every release starts it again at night. The stop is the latest a night may run, so a replay that hangs cannot keep the VM
   # up for days, and it leaves a new VM for the day. tests/test_vm_hours.py holds both times.
   vm_hours = { start = "08:30", stop = "08:00" }
 

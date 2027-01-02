@@ -2363,6 +2363,24 @@ def test_a_release_that_lands_as_the_vm_ends_gets_a_vm(
 
 
 @pytest.mark.usefixtures("night_done")
+@pytest.mark.parametrize("pin", ["release/pin.json", "release/bundle.json"])
+def test_a_pin_that_cannot_be_read_again_leaves_the_group_a_vm(
+    pin: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A release may have landed, so the next try ends the VM, and this one fails and pages."""
+    fake = Fake()
+
+    def unreadable(request, timeout):
+        if b"SetDesiredCapacity" in (request.data or b"") and not fake.sizes():
+            fake.objects[pin] = (403, b"<Code>AccessDenied</Code>")
+        return fake(request, timeout)
+
+    assert _try(unreadable) == 1
+    assert fake.sizes() == [(MACHINE.group, "0"), (MACHINE.group, "1")]
+    assert f"refused a read of {pin} with 403" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("night_done")
 @pytest.mark.parametrize(
     "status", ["Pending", "InProgress", "Baking", "Cancelling", "RollbackInProgress", "New"]
 )

@@ -289,6 +289,19 @@ def test_papers_public_log_is_the_same_whether_or_not_a_vm_was_up(capsys) -> Non
         environment="paper",
     )
     assert ("refresh", *capsys.readouterr(), aws.clock.now) == seen[0]
+    # The refresh counts the seconds `wait-create` took, and a second leg those of the first.
+    aws = at_night(up=True)
+    rollout.refresh(
+        *("g", "lt-1", "6", 4500, aws.call, aws.clock, aws.clock.sleep),
+        before=5,
+        waited=rollout.STARTING,
+        environment="paper",
+    )
+    assert aws.clock.now < rollout.STARTING
+    aws = at_night(up=True)
+    wait = ("g", 4500, aws.call, aws.clock, aws.clock.sleep)
+    assert rollout.wait_create(*wait, waited=rollout.STARTING, environment="paper") == 0
+    assert aws.clock.now == 0
     # On shadow nothing can be read from it, so a rollout goes on once a VM serves.
     aws = at_night(up=True)
     rollout.refresh("g", "lt-1", "6", 4500, aws.call, aws.clock, aws.clock.sleep, before=5)
