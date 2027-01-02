@@ -2363,21 +2363,56 @@ def test_a_release_that_lands_as_the_vm_ends_gets_a_vm(
 
 
 @pytest.mark.usefixtures("night_done")
-@pytest.mark.parametrize("pin", ["release/pin.json", "release/bundle.json"])
+@pytest.mark.parametrize(
+    ("pin", "answer", "said"),
+    [
+        ("release/pin.json", (403, b"<Code>AccessDenied</Code>"), "release/pin.json with 403"),
+        (
+            "release/bundle.json",
+            (403, b"<Code>AccessDenied</Code>"),
+            "release/bundle.json with 403",
+        ),
+        ("release/pin.json", (404, b""), "release/pin.json"),
+    ],
+)
 def test_a_pin_that_cannot_be_read_again_leaves_the_group_a_vm(
-    pin: str, capsys: pytest.CaptureFixture[str]
+    pin: str, answer: tuple[int, bytes], said: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A release may have landed, so the next try ends the VM, and this one fails and pages."""
+    """A release may have landed, so a later try ends the VM, and this one fails and pages."""
     fake = Fake()
 
     def unreadable(request, timeout):
         if b"SetDesiredCapacity" in (request.data or b"") and not fake.sizes():
-            fake.objects[pin] = (403, b"<Code>AccessDenied</Code>")
+            fake.objects[pin] = answer
         return fake(request, timeout)
 
     assert _try(unreadable) == 1
     assert fake.sizes() == [(MACHINE.group, "0"), (MACHINE.group, "1")]
-    assert f"refused a read of {pin} with 403" in capsys.readouterr().out
+    assert said in capsys.readouterr().out.splitlines()[-1]
+
+
+@pytest.mark.usefixtures("night_done")
+@pytest.mark.parametrize("lost", ["0", "1"])
+def test_a_size_aws_gives_no_answer_on_never_reads_as_done(
+    lost: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """AWS may have set the 0 whose answer was lost, so the group is given its VM back."""
+    fake = Fake()
+
+    def unanswered(request, timeout):
+        sent = (request.data or b"").decode()
+        if "SetDesiredCapacity" in sent and f"DesiredCapacity={lost}" in sent:
+            fake.asked.append(request)
+            raise TimeoutError
+        if "SetDesiredCapacity" in sent:
+            fake.objects["release/pin.json"] = (404, b"")
+        return fake(request, timeout)
+
+    assert _try(unanswered) == 1
+    assert fake.sizes()[0] == (MACHINE.group, "0")
+    assert fake.sizes()[-1] == (MACHINE.group, "1")
+    said = capsys.readouterr().out.splitlines()[-1]
+    assert ("the group may stay without a VM" in said) == (lost == "1")
 
 
 @pytest.mark.usefixtures("night_done")

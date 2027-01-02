@@ -39,7 +39,8 @@ The repository is public, so the job's log and step summary say only pass, diffe
 no result, with the count of roots and the name of one that could not be compared, and never
 an account, an ARN, an address or a value. They leave out how many differences a run found. A
 VM off its version adds one where it runs, and whether paper's VM runs at night can show that a
-registered sample is open. What OpenTofu and the AWS CLI print goes to the
+registered sample is open. They can still show it where a VM runs an older version than the one
+its group names, which takes a change by hand. What OpenTofu and the AWS CLI print goes to the
 report in the account, never to the log. Standard library only, so the workflow runs it
 with the runner's own `python3`.
 
