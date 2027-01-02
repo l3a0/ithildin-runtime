@@ -1138,8 +1138,9 @@ def test_the_environments_values_come_from_the_releases_table(name: str) -> None
     (hook,) = [s for s in vm if s["Sid"] == "CompleteItsGroupsLaunchHook"]
     assert [r.rsplit("/", 1)[1] for r in hook["Resource"]] == [read["group"]]
     # The one read of why the group launched this VM: AWS's service authorization reference
-    # lists no resource type or condition key for it, so only the region narrows it, and no
-    # other statement of the VM's role grants it.
+    # lists no resource type or condition key for it, so only the region narrows it. Paper's VM
+    # holds one more such read, of its group's refreshes, before it ends itself. No other
+    # statement of the VM's role reads Auto Scaling.
     (launch,) = [s for s in vm if s["Sid"] == "ReadWhyItsGroupLaunchedIt"]
     assert (launch["Effect"], launch["Action"], launch["Resource"]) == (
         "Allow",
@@ -1148,7 +1149,8 @@ def test_the_environments_values_come_from_the_releases_table(name: str) -> None
     )
     assert launch["Condition"] == {"StringEquals": {"aws:RequestedRegion": "us-east-1"}}
     granting = [s["Sid"] for s in vm if any("autoscaling:Describe" in a for a in _actions(s))]
-    assert granting == ["ReadWhyItsGroupLaunchedIt"]
+    refreshes = ["ReadItsGroupsRefreshes"] if name == "paper" else []
+    assert granting == ["ReadWhyItsGroupLaunchedIt", *refreshes]
     (reads,) = [s for s in vm if s["Sid"] == "ReadThePingAndPushAddresses"]
     assert [r.split(":parameter", 1)[1] for r in reads["Resource"]] == [f"{read['parameters']}/*"]
     assert "ci" not in {p.name for p in (ROOT / "host").iterdir() if (p / "machine.toml").exists()}

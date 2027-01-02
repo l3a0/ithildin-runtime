@@ -222,7 +222,7 @@ locals {
       {
         # Reads EC2 and Auto Scaling give no narrower resource for: the VM's network, its
         # launch template and its versions, the images it may boot, the instance types and
-        # the group with its instances, hook and refreshes.
+        # the group with its instances, hook, scheduled actions and refreshes.
         Sid    = "ReadTheVMsNetworkTemplateImagesAndGroup"
         Effect = "Allow"
         Action = [
@@ -247,6 +247,7 @@ locals {
           "autoscaling:DescribeLifecycleHooks",
           "autoscaling:DescribeInstanceRefreshes",
           "autoscaling:DescribeScalingActivities",
+          "autoscaling:DescribeScheduledActions",
           "autoscaling:DescribeTags",
           "autoscaling:DescribeWarmPool",
           "autoscaling:DescribeTrafficSources",

@@ -2233,6 +2233,52 @@ Where [PR #983](https://github.com/l3a0/ithildin-runtime/pull/983) merged before
 
 Where another merge's change waits for the same apply, the plan shows that change too. On a bootstrap, name each one before applying, and stop on any that no merged pull request means. On a bucket, stop with nothing applied where the store check names any statement but the two above.
 
+#### Grant each VM's schedule
+
+Shadow's and paper's VMs are to run only in the hours they have work, on a schedule their Auto Scaling groups hold, as [#1008](https://github.com/l3a0/ithildin-runtime/issues/1008) says. The role that applies each VM has to be able to write that schedule, and it and the drift check have to be able to read it. Without the grants, the apply of the change that adds the schedule stops partway, and leaves a new version of the VM's template that never rolled out.
+
+Paper needs two more changes. A release can reach paper at night, and paper's VM runs its overnight replay. So the promotion job has to start that VM after each release, and the VM has to end itself once the night's work is done.
+
+**The merge that adds the grants, and every step here, waits until the recovery drill of [#741](https://github.com/l3a0/ithildin-runtime/issues/741) has ended**, its own last apply of shadow's bootstrap included. Its second part is planned for 4 January 2027. Until then a policy named `AWSRevokeOlderSessions` keeps old sessions out of shadow's roles, and an apply of shadow's bootstrap would remove it. The drill's record holds back paper's and test's applies too.
+
+The drill has ended once two things hold, so check both before the merge and again at step 1.
+
+1. [#741](https://github.com/l3a0/ithildin-runtime/issues/741) holds the record of the second part, with that apply.
+2. The command below answers, and its list does not name `AWSRevokeOlderSessions`. An error is no answer, so stop on one.
+
+   ```bash
+   aws iam list-role-policies --profile ithildin-shadow --role-name ithildin-shadow-apply
+   ```
+
+Take the steps once, after that merge and before the merge that adds the schedule, while no drill runs on shadow or on paper. The owner takes them, or a session the owner has told in chat to take them. On any stop, sign out as step 5 says, and a session tells the owner.
+
+The drift check compares `main` with each account every 15 minutes, so expect it to page once for each account between the merge and the applies, as [When the drift check finds a difference](#when-the-drift-check-finds-a-difference) says. A second difference sends no new page while an alarm is set. So take the steps soon after the merge, and read each drift run's report until every alarm reads `OK`.
+
+1. **Apply shadow's bootstrap** from a checkout of `main`, in a tab holding shadow's keys, as [Change a role's grant or the bucket's settings](#change-a-roles-grant-or-the-buckets-settings) says.
+   - First take the two checks above again, and stop where either fails.
+   - Expect two policies to change. The apply role's VM policy, `ithildin-shadow-apply-vm`, gains `autoscaling:PutScheduledUpdateGroupAction` and `autoscaling:DescribeScheduledActions`. The drift role's policy gains `autoscaling:DescribeScheduledActions`.
+   - Check that the alarm topic still has its subscription, as [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it-1) says.
+2. **Apply paper's bootstrap** the same way, signed in again and in a tab holding paper's keys, with the commands [Change a role's grant or the bucket's settings on paper](#change-a-roles-grant-or-the-buckets-settings-on-paper) gives. That section ends with a sign-out. Expect four policies to change, and no other.
+   1. The VM change role's policy, `ithildin-paper-vm-change-vm`, gains what shadow's gained.
+   2. The drift role's gains what shadow's gained.
+   3. The promotion role's policy gains `autoscaling:SetDesiredCapacity` on paper's VM group.
+   4. The VM role's policy gains the same, and `autoscaling:DescribeInstanceRefreshes`.
+3. **Apply test's bootstrap** from `main`. Sign in again and export test's keys, as [Reach the test account](#reach-the-test-account) says, then take step 5 of [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it) and its check of the alarm topic's subscription. Expect the drift role's policy alone to change. Test has no VM, and its drift role shares the other two's list of reads.
+4. **Run the drift check** with `gh workflow run drift.yml --repo l3a0/ithildin-runtime`, and expect `pass: compared` for all three.
+5. **Record it** once step 4 passed for all three, as a dated line on [#1008](https://github.com/l3a0/ithildin-runtime/issues/1008), because the change that adds the schedule may not merge before it. Where step 4 gives anything else, record nothing and take [When the drift check finds a difference](#when-the-drift-check-finds-a-difference). Then sign out, as the last step of [Reach the test account](#reach-the-test-account) says.
+
+Where a plan shows another change too, name each one before applying, and stop with nothing applied on any that no merged pull request means.
+
+**An apply that stops part way breaks nothing**, because nothing uses the grants yet. Plan again from `main` and apply, unless the error holds one of the three lines [Add paper's VM change role and the paper-vm environment](#add-papers-vm-change-role-and-the-paper-vm-environment) lists. On one of those, run nothing more, keep the state file and file the issue as that section says, and mark [#1008](https://github.com/l3a0/ithildin-runtime/issues/1008) as blocked by it.
+
+**To take the grants back before the schedule merges**, take these steps.
+
+1. Write a dated line on [#1008](https://github.com/l3a0/ithildin-runtime/issues/1008) that the grants are going, so the schedule may not merge.
+2. Revert the pull request that added them. The revert removes this section too, so read the rest from the commit before it.
+3. Take steps 1 to 4 above again, expecting each policy to lose what it gained.
+
+Once the schedule has merged the grants stay, because every plan reads the schedule through them.
+
 #### Clear a lock a failed apply leaves on shadow
 
 1. Check in [the Infra workflow's runs](https://github.com/l3a0/ithildin-runtime/actions/workflows/infra.yml) that no `tofu apply (shadow)` job is still running.
