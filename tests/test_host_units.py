@@ -1033,9 +1033,9 @@ def test_the_replays_timer_tries_every_fifteen_minutes_of_every_night() -> None:
         hour, minutes, seconds = clock.split(":")
         assert seconds == "00"
         times += [int(hour) * 60 + int(m) for m in minutes.split(",")]
-    # From 18:00 to 07:45, by the minutes since noon.
+    # From 18:00 to 07:00, by the minutes since noon.
     since_noon = sorted((m - 720) % 1440 for m in times)
-    assert since_noon == list(range(360, 360 + 13 * 60 + 45 + 1, 15))
+    assert since_noon == list(range(360, 360 + 13 * 60 + 1, 15))
 
 
 def test_the_replay_starts_no_container_without_a_pin_its_own_check_wrote() -> None:

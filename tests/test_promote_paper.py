@@ -17,6 +17,7 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from types import ModuleType
@@ -256,6 +257,9 @@ class World:
             {"name": "tofu apply (paper)", "status": "completed", "conclusion": "success"}
         ]
         self.reports: list[Reason | None] = []
+        # What paper's pin named as each start of paper's VM was asked for.
+        self.starts: list[str | None] = []
+        self.start_fails = False
         self.pins: list[str] = []
         self.pin_fails = False
         self.before_pin = lambda: None
@@ -327,6 +331,11 @@ class World:
             _put(self.paper, release_pin_key(), body)
         self.pins.append(json.loads(body)["digest"])
 
+    def start_vm(self) -> None:
+        self.starts.append(self.pins[-1] if self.pins else None)
+        if self.start_fails:
+            raise OSError("an account 123456789012 said no")
+
     def read_apply(self, repo: str, commit: str) -> list[dict] | None:
         if self.apply_error is not None:
             raise self.apply_error
@@ -337,7 +346,7 @@ class World:
             REPO, "9-1", self.shadow, self.paper, self.put_pin, self.reports.append,
             run=self.run, read_apply=self.read_apply, now=lambda: self.now(),
             git=lambda args: self.git(args), head=self.head,
-            samples=None if self.samples_read else self.samples,
+            samples=None if self.samples_read else self.samples, start_vm=self.start_vm,
         )  # fmt: skip
 
     def promote(self) -> int:
@@ -412,6 +421,68 @@ def test_a_digest_is_promoted_once(world: World, capsys) -> None:
     assert world.promote() == 0
     assert world.pins == [DIGEST] and world.reports == [None, None]
     assert "Paper's pin already names the digest" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("sample", [True, False], ids=["sample-open", "no-sample"])
+def test_a_release_starts_paper_s_vm_once_its_pin_is_written(world: World, sample: bool) -> None:
+    world.sample = sample
+    assert world.promote() == 0
+    assert world.starts == [DIGEST]
+    # Paper already has the digest, so a second run starts nothing.
+    assert world.promote() == 0 and world.starts == [DIGEST]
+
+
+def test_a_run_that_writes_no_pin_starts_no_vm(world: World) -> None:
+    world.pin_fails = True
+    assert world.promote() == 1 and world.starts == []
+
+
+def test_a_start_aws_refuses_prints_the_same_with_a_sample_open_or_not(
+    tmp_path: Path, capsys
+) -> None:
+    printed = []
+    for name in ("open", "none"):
+        world = World(tmp_path / name)
+        world.sample, world.start_fails = name == "open", True
+        printed.append(_output(world, capsys, 1))
+    assert printed[0] == printed[1] and "AWS did not start paper's VM" in printed[0]
+
+
+def test_a_start_aws_refuses_fails_the_run_and_keeps_the_release(world: World, capsys) -> None:
+    world.start_fails = True
+    assert world.promote() == 1
+    out = capsys.readouterr().out
+    assert "::error::AWS did not start paper's VM, and paper has the release." in out
+    assert "123456789012" not in out
+    # The release stands, so no refusal is reported.
+    assert _pin(world) == DIGEST and world.reports == [None]
+
+
+def test_the_start_names_paper_s_own_group_and_one_vm(world: World, monkeypatch) -> None:
+    asked: list[tuple[str, int, dict]] = []
+
+    real, built = SCRIPT._client, []
+
+    def client(service: str, tries: int = 1):
+        made = real(service, tries)
+        if service == "autoscaling":
+            assert made.meta.config.retries["total_max_attempts"] == tries
+            # botocore's own check of the call, with no call made.
+            monkeypatch.setattr(
+                made, "_make_api_call", lambda call, fields: asked.append((call, tries, fields))
+            )
+        return made
+
+    for name, value in (("RUN", "1-1"), ("COMMIT", COMMIT)):
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(SCRIPT, "runs_main_head", lambda repo, commit: True)
+    monkeypatch.setattr(SCRIPT, "_client", client)
+    monkeypatch.setattr(SCRIPT, "Promote", lambda *args, **seams: built.append(seams) or int)
+    assert SCRIPT.main([REPO], now=lambda: datetime(2026, 12, 6, 19, 40, tzinfo=UTC)) == 0
+    built[0]["start_vm"]()
+    machine = tomllib.loads((ROOT / "host" / "paper" / "machine.toml").read_text())
+    size = {"AutoScalingGroupName": machine["group"], "DesiredCapacity": 1}
+    assert asked == [("SetDesiredCapacity", 5, size)]
 
 
 def test_a_re_run_after_a_failed_pin_write_goes_on_from_its_record(world: World, capsys) -> None:
@@ -2963,7 +3034,7 @@ def test_the_default_seam_asks_whether_paper_s_account_has_a_sample_open(
     job = SCRIPT.Promote(
         REPO, "9-1", world.shadow, world.paper, world.put_pin,
         world.reports.append, run=world.run, read_apply=world.read_apply, now=lambda: NOW,
-        git=lambda args: world.git(args),
+        git=lambda args: world.git(args), start_vm=world.start_vm,
     )  # fmt: skip
     assert job() == 0
     # Step 9 asks once, just before it writes the record.

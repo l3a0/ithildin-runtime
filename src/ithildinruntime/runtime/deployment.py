@@ -179,18 +179,16 @@ AFTER_SWEEP_LAST = ExchangeTime(time(21, 40))
 AFTER_SWEEP_EVERY = timedelta(minutes=10)
 # On paper, when a newer release's replay of an open sample's sessions first starts, on the
 # exchange's clock. It is past `SESSION_STOP`, the 780 seconds `ithildin-stop.service` may take
-# and the send of the last alarm lines, so the replay never runs beside a session's workers. It
-# is also past the stop of paper's VM hours, so no try starts as the VM ends.
+# and the send of the last alarm lines, so the replay never runs beside a session's workers.
 RELEASE_REPLAY_FIRST = ExchangeTime(time(18, 0))
-# The last start of the night, and how often it starts.
-# A promotion lands in the evening, once paper's VM has stopped, so a release waits until the VM
-# starts at 05:00.
-RELEASE_REPLAY_LAST = ExchangeTime(time(7, 45))
+# The last start of the night, and how often it starts. A release promoted once the night's work
+# was done starts paper's VM again, so its replay follows within minutes of the boot.
+RELEASE_REPLAY_LAST = ExchangeTime(time(7, 0))
 RELEASE_REPLAY_EVERY = timedelta(minutes=15)
 # When a try ends between two decisions, and how long after its end the program ends itself where
-# one decision never returns. That is by 08:45, whenever the try started, which leaves 15 minutes
-# before the next session's 09:00 start.
-RELEASE_REPLAY_STOP = ExchangeTime(time(8, 40))
+# one decision never returns. That is by 07:50, whenever the try started, which leaves 10 minutes
+# before the group's timer stops paper's VM at 08:00, the longest a night keeps it up.
+RELEASE_REPLAY_STOP = ExchangeTime(time(7, 45))
 RELEASE_REPLAY_GRACE = timedelta(minutes=5)
 # How long one try replays before it ends for the next to go on, under the pin that then stands.
 RELEASE_REPLAY_SLICE = timedelta(minutes=45)

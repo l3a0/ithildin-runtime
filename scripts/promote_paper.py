@@ -54,6 +54,14 @@ a bucket. It takes these in this order.
    kept record that leaves out a replay this run owes, an unread sample's included, refuses.
 10. **Paper's pin names the digest.**
 
+Once all ten pass, the run starts paper's VM by setting its group's size to 1, which changes
+nothing where the VM is up. The VM runs the overnight replay an open sample is owed, if any, and
+ends itself, as docs/architecture/07-deployment.md's `##### How paper's VM starts and ends at
+night` says. The start comes after the pin, so a VM that ends itself as the run writes is started
+again. It comes after every release, a sample open or not, so no line and no failure of this
+run's shows which. Where AWS refuses the start, paper keeps the release, the run fails, and a
+replay waits for the next evening paper's VM is up.
+
 No step reads whether paper is stopped. A halt, a hold, a set kill switch, a fired loss stop
 and a strategy's off switch each stand in the account's own records, which every release
 reads, so a release that arrives while a stop stands sends none of the orders that stop holds
@@ -145,6 +153,8 @@ NAMESPACE = "Ithildin/Promotion"
 
 SHADOW = ENVIRONMENTS["shadow"]
 PAPER = ENVIRONMENTS["paper"]
+# Paper's Auto Scaling group, by the name host/paper/machine.toml gives it.
+VM_GROUP = "ithildin-paper-vm"
 # The zone of the host's session timer and stop timer, which runtime.deployment's calendars name.
 NEW_YORK = ZoneInfo("America/New_York")
 
@@ -362,6 +372,8 @@ class Promote:
         git: Run = lambda args: _run(["git", *args]),
         head: str = "HEAD",
         samples: Callable[[], Sequence[sample.OpenSample]] | None = None,
+        *,
+        start_vm: Callable[[], None],
     ) -> None:
         self.repo, self.run_id = repo, run_id
         self.shadow, self.paper = shadow, paper
@@ -373,6 +385,7 @@ class Promote:
         )
         # The registered samples open on paper, each of which the release owes a replay.
         self.samples = samples or (lambda: sample.open_samples(paper, PAPER.deployment.account))
+        self.start_vm = start_vm
         self.unread = False
         self.digest = ""
         self.commit = ""
@@ -542,6 +555,18 @@ class Promote:
                 "the pin write did not succeed, so the pin may still name the earlier digest",
             ) from None
 
+    def _started(self) -> bool:
+        """Start paper's VM for the night's replay, and say where that failed."""
+        try:
+            self.start_vm()
+        except Exception:
+            print(
+                "::error::AWS did not start paper's VM, and paper has the release. The VM's "
+                "next evening does the night's work, or a person starts it sooner."
+            )
+            return False
+        return True
+
     def steps(self) -> list[tuple[str, Callable[[], None]]]:
         return [
             ("shadow names a digest", self.newest),
@@ -606,6 +631,8 @@ class Promote:
             print(f"pass: {name}")
         else:
             print(f"{len(steps)} of {len(steps)} steps passed. Paper's pin names {self.digest}.")
+            if not self._started():
+                code = 1
             if self.unread:
                 # An unread record holds no release back, and the page is what says it is unread.
                 print(
@@ -625,12 +652,15 @@ class Promote:
         return code
 
 
-def _client(service: str):
+def _client(service: str, tries: int = 1):
     import boto3
     from botocore.config import Config
 
-    # The store sends each call once, as adapters/s3.py asks, and a later slot retries.
-    config = Config(region_name=PAPER.region, retries={"total_max_attempts": 1, "mode": "standard"})
+    # The store sends each call once, as adapters/s3.py asks, and a later slot retries. No later
+    # slot starts the VM again, and a start is safe to repeat, so that call gets more tries.
+    config = Config(
+        region_name=PAPER.region, retries={"total_max_attempts": tries, "mode": "standard"}
+    )
     return boto3.client(service, config=config)
 
 
@@ -712,12 +742,17 @@ def main(argv: list[str], now: Callable[[], datetime] = lambda: datetime.now(UTC
             Bucket=PAPER.bucket, Key=release_pin_key(), Body=body, ContentType="application/json"
         )
 
+    def start_vm() -> None:
+        _client("autoscaling", tries=5).set_desired_capacity(
+            AutoScalingGroupName=VM_GROUP, DesiredCapacity=1
+        )
+
     def report(reason: Reason | None) -> None:
         cloudwatch.put_metric_data(Namespace=NAMESPACE, MetricData=metric_data(reason))
 
     return Promote(
         argv[0], run_id, S3Store(s3, SHADOW.bucket), S3Store(s3, PAPER.bucket),
-        put_pin, report, now=now, head=commit,
+        put_pin, report, now=now, head=commit, start_vm=start_vm,
     )()  # fmt: skip
 
 

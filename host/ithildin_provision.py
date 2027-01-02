@@ -141,7 +141,10 @@ SHA-256, and installs them with item 6.
    starts. It installs no layer and removes no image, so the next session's start is the same
    whether or not it ran. It leaves the strategies' answer beside its own pin as `pin` does,
    from `release/bundle.json` alone, and `done` names the bundle too, so a bundle that moves
-   under an unchanged image is fetched and its night's work done again.
+   under an unchanged image is fetched and its night's work done again. Once the night is
+   done it also ends this VM, by setting the group's size to 0, and leaves it up while one of
+   the run's units still works or the group replaces VMs. A try that finds the VM still up
+   asks again. The group's own timer stops the VM each morning whatever this step did.
 
 Nothing it prints names a credential, an account or an address other than a time
 server's, so no AWS answer's message is printed, only its code. Each failure ends with 1
@@ -253,6 +256,9 @@ LAUNCH_PAGES = 5
 ENDED_EVERY = 20.0
 ENDED_LIMIT = 600.0
 TERMINATED = re.compile(r"Terminating EC2 instance: (i-[0-9a-f]{8,17})")
+# The statuses of an instance refresh that has ended, by AWS's API reference for
+# InstanceRefresh. Any other counts as one still running.
+REFRESH_ENDED = ("Successful", "Failed", "Cancelled", "RollbackSuccessful", "RollbackFailed")
 METADATA = "http://169.254.169.254"
 METADATA_V6 = "fd00:ec2::254"
 
@@ -700,6 +706,33 @@ class Aws:
             if match and said.get("StatusCode") == "Successful":
                 found.add(match.group(1))
         return sorted(found)
+
+    def refreshing(self, group: str) -> bool:
+        """Whether an instance refresh of `group` still runs, in any status not known to end one."""
+        tree = self._query(
+            "autoscaling", "2011-01-01", "DescribeInstanceRefreshes", AutoScalingGroupName=group
+        )
+        return any(
+            _local(field.tag) == "Status" and field.text not in REFRESH_ENDED
+            for field in tree.iter()
+        )
+
+    def empty_group(self, group: str) -> bool:
+        """Set `group`'s size to 0. False where its minimum keeps a VM up day and night."""
+        try:
+            self._query(
+                "autoscaling",
+                "2011-01-01",
+                "SetDesiredCapacity",
+                AutoScalingGroupName=group,
+                DesiredCapacity="0",
+            )
+        except Refused as error:
+            # Auto Scaling's words for a size under the minimum.
+            if "below min value" in error.message:
+                return False
+            raise
+        return True
 
     def complete_hook(
         self,
@@ -1445,6 +1478,38 @@ def write_replay_pin(
     return digest
 
 
+# What may still work on a VM whose night is done. The run's start, its units and its stop
+# never overlap the night's tries unless a person or a fault moved one. The send of the alarm
+# lines still waiting tries again each minute until they have gone.
+NIGHT_WAITS_FOR = (
+    "ithildin-start.service",
+    "ithildin-supervisor.service",
+    "ithildin-forwarder.service",
+    "ithildin-stop.service",
+    "ithildin-last-pages.service",
+)
+
+
+def end_night(machine: Machine, aws: Aws, runner: Run = run) -> bool:
+    """End this VM, whose night is done, by setting its group's size to 0. False where it stays.
+
+    A VM protected from scale-in stays up past it, as past the group's own stop. A release that
+    lands once the caller has read the pin starts a VM again, since the promotion job raises the
+    size after it writes the pin.
+    """
+    if busy := not_stopped(list(NIGHT_WAITS_FOR), runner):
+        say(f"the VM stays up, because {busy[0]} still works")
+        return False
+    if aws.refreshing(machine.group):
+        say("the VM stays up, because its group is replacing VMs")
+        return False
+    if not aws.empty_group(machine.group):
+        say("the VM stays up, because its group keeps one day and night")
+        return False
+    say("the night is done, so the group ends this VM")
+    return True
+
+
 # -- 4. the firewall --------------------------------------------------------------------
 
 
@@ -1699,16 +1764,21 @@ def _held(folder: Path) -> dict[Path, tuple[bytes, int]]:
 
 
 def run_active(counts: Mapping[str, object], runner: Run = run) -> list[str]:
-    """Each unit of the run, of the release's layer, that is not stopped, by its name.
-
-    A unit that is not loaded reads inactive. A read that fails names nothing known, so it
-    fails, and the install changes nothing.
-    """
+    """Each unit of the run, of the release's layer, that is not stopped, by its name."""
     names = ["ithildin-supervisor.service", "ithildin-forwarder.service", "ithildin-release.path"]
     for name, value in counts.items():
         if name in ("vms", "supervisor", "forwarder") or not isinstance(value, int):
             continue
         names += [f"ithildin-{name}@{n}.service" for n in range(1, value + 1)]
+    return not_stopped(names, runner)
+
+
+def not_stopped(names: list[str], runner: Run = run) -> list[str]:
+    """Each of `names`, all units, that is not stopped.
+
+    A unit that is not loaded reads inactive. A read that fails names nothing known, so it
+    fails, and its caller changes nothing.
+    """
     shown = runner(
         ["systemctl", "show", "--property=Id", "--property=ActiveState", *names], None, 60
     )
@@ -3337,7 +3407,8 @@ def main(
         elif command == "pin":
             write_pin(machine, aws, runner, counts=vm_counts())
         elif command == "release-replay":
-            write_replay_pin(machine, aws, runner)
+            if not write_replay_pin(machine, aws, runner):
+                end_night(machine, aws, runner)
         else:
             digest, source, _ = checked(machine, aws, runner)
             # A new VM that cannot install the release it would run never enters service, and

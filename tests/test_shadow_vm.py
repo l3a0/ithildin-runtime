@@ -112,8 +112,7 @@ INPUT_CHECKS = {
     "hours": [
         "var.hours == null ? true : alltrue([for at in [var.hours.start, var.hours.stop] :"
         ' can(regex("^([01][0-9]|2[0-3]):[0-5][0-9]$", at))])',
-        "var.hours == null ? true : var.hours.start != var.hours.stop &&"
-        " sort([var.hours.start, var.hours.stop])[0] == var.hours.start",
+        "var.hours == null ? true : var.hours.start != var.hours.stop",
     ],
     "host_files": [
         "length(var.host_files) > 0 && alltrue([for sha in values(var.host_files) :"

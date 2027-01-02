@@ -34,7 +34,7 @@ variable "capacity" {
 }
 
 variable "hours" {
-  description = "When the VM runs, in New York time: start, on weekdays, and stop, every day, each as HH:MM. null runs it all day and night. The stop runs at weekends too, so a VM a person or an apply started outside the hours also ends."
+  description = "When the group's timers start and stop the VM, in New York time: start, on weekdays, and stop, every day, each as HH:MM. null runs it all day and night. The stop runs at weekends too, so a VM a person or an apply started outside the hours also ends. A stop before the start is the latest a VM that ends itself may run into the next morning, as on paper."
   type = object({
     start = string
     stop  = string
@@ -46,11 +46,10 @@ variable "hours" {
     error_message = "hours gives start and stop as HH:MM on a 24-hour clock, such as 08:30."
   }
 
-  # HH:MM sorts as a clock does, and sort() compares text. Two actions of one group may not
-  # share a time either.
+  # Two actions of one group may not share a time.
   validation {
-    condition     = var.hours == null ? true : var.hours.start != var.hours.stop && sort([var.hours.start, var.hours.stop])[0] == var.hours.start
-    error_message = "hours starts before it stops, on the same day."
+    condition     = var.hours == null ? true : var.hours.start != var.hours.stop
+    error_message = "hours starts and stops at two different times."
   }
 }
 

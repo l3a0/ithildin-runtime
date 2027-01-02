@@ -1385,7 +1385,7 @@ RELEASE_REPLAY_TIMEOUT = round((RELEASE_REPLAY_SLICE + RELEASE_REPLAY_GRACE).tot
 
 
 def release_replay_calendar() -> tuple[str, ...]:
-    """The timer's calendar: every 15 minutes of each night, 18:00 to 07:45 New York.
+    """The timer's calendar: every 15 minutes of each night, 18:00 to 07:00 New York.
 
     Every night counts, a weekend's included, since a release can reach paper on any of them.
     """

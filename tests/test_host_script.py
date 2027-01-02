@@ -2095,7 +2095,7 @@ def test_the_overnight_replay_pages_as_a_timer_run_unit_and_holds_its_repeats() 
     down = {"ActiveState": "failed", "Result": "exit-code", "NRestarts": "0"}
     title, body = host.alarm_text(unit, "paper", down, "release pin not trusted: x")
     assert title == f"ithildin paper: {unit} failed"
-    assert "tries again every 15 minutes from 18:00 until its last try at 07:45 New York" in body
+    assert "tries again every 15 minutes from 18:00 until its last try at 07:00 New York" in body
     happened = host.outcome_of(unit, down)
     # A night whose every try fails pages about once an hour, not once a try.
     assert host.due(None, happened, 100.0)
@@ -2111,7 +2111,7 @@ def test_the_overnight_replay_held_back_by_a_unit_it_requires_holds_its_repeats_
     title, body = host.alarm_text(unit, "paper", state, blocked=blocked)
     assert title == f"ithildin paper: {unit} did not start"
     assert blocked[0] in body and "let its timer run it again" in body
-    assert "until its last try at 07:45 New York" in body
+    assert "until its last try at 07:00 New York" in body
     # Its timer tries every 15 minutes, so a night of one failed unit pages once an hour.
     assert not host.due({"outcome": happened, "at": 100.0}, happened, 1000.0)
 

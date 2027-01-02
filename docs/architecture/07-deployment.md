@@ -514,7 +514,7 @@ The local release file the supervisor writes holds three lines: the release, the
 | `ithildin-boot.service` | At a boot on a weekday between those two times, starts the run as the start timer does, and at any other boot starts nothing |
 | `ithildin-after-sweep.timer` and its service, on shadow alone | Every ten minutes of a weekday evening, from 18:40 to 21:40 New York time, `after_sweep_calendar()`'s lines, runs data's, execution's and the supervisor's step of the evening read in one container each, in order, as each component's own user on the digest in the pin file, which the stop leaves in place. Each try fills shadow's orders on the close once marketlake's sweep has stored the close, as [After the sweep, on shadow](06-runtime.md#after-the-sweep-on-shadow) says. Its service is not part of `ithildin.target`, takes no restart switch and no heartbeat, and pages at once through the handler above where it fails or runs past 540 seconds, once an hour while that repeats. A VM that holds no pin, as one booted after the morning's pin step, skips the try without a page |
 | `ithildin-last-pages.service`, on shadow and paper | Starts once `ithildin-stop.service` has stopped the run, and after each of shadow's evening tries, and runs `ithildin-forwarder --once`, which pages the alarm lines the forwarder had not reached and ends. It starts only where the forwarder is stopped and the VM holds a pin. It takes 150 seconds at most and no heartbeat. A failure pages through the handler above, once an hour while that repeats, and systemd starts it again a minute later while the VM is up |
-| `ithildin-release-replay.timer` and its service, on paper alone | Starts every 15 minutes from 18:00 to 07:45 New York time, every night of the week, by `release_replay_calendar()`'s lines, on a VM that is up. On weekdays paper's VM is up from 05:00. Each try reads paper's pin through the host's provisioning step, checks and pulls that release's image, and runs the overnight replay of an open sample in one container as monitoring's user, as [A new release over an open sample, on paper](06-runtime.md#a-new-release-over-an-open-sample-on-paper) says. It keeps the digest in a file of its own, so the pin file a run starts on never moves. A night whose work is done starts no container. Its service is not part of `ithildin.target`, takes no restart switch and no heartbeat, and pages through the handler above where it fails or a unit it requires holds it back, once an hour while that repeats |
+| `ithildin-release-replay.timer` and its service, on paper alone | Starts every 15 minutes from 18:00 to 07:00 New York time, every night of the week, by `release_replay_calendar()`'s lines, on a VM that is up. Each try reads paper's pin through the host's provisioning step, checks and pulls that release's image, and runs the overnight replay of an open sample in one container as monitoring's user, as [A new release over an open sample, on paper](06-runtime.md#a-new-release-over-an-open-sample-on-paper) says. It keeps the digest in a file of its own, so the pin file a run starts on never moves. A night whose work is done starts no container, and the host's step then ends the VM, as [How paper's VM starts and ends at night](#how-papers-vm-starts-and-ends-at-night) says. Its service is not part of `ithildin.target`, takes no restart switch and no heartbeat, and pages through the handler above where it fails or a unit it requires holds it back, once an hour while that repeats |
 
 #### What a container's restart switch refuses
 
@@ -936,7 +936,7 @@ An `OnFailure` handler on the host sends its alarm, with the reason, to the envi
 5. It failed and its state could not be read.
 6. For the credential writer, it failed, or did not start, and its timer runs it again.
 7. For shadow's evening step, it failed, and its timer tries again every 10 minutes from 18:40 until its last try at 21:40 New York.
-8. For paper's overnight replay, it failed or did not start, and its timer tries again every 15 minutes while the VM is up, until the last try at 07:45 New York.
+8. For paper's overnight replay, it failed or did not start, and its timer tries again every 15 minutes while the VM is up, until the last try at 07:00 New York.
 9. For the last send of waiting pages, it failed, so an alarm line may have paged nobody.
 
 A unit did not start where a unit it requires failed, is restarting after a failure, or did not start itself, so systemd ran nothing of it and left it inactive rather than failed. The handler calls a unit that reads inactive one that did not start only where it finds such a unit it requires. Its page names that unit and quotes no line or result of the earlier run. The pin check, and the supervisor and forwarder that require it, give the run's stop and start as the remedy, since starting one alone starts no run.
@@ -977,7 +977,7 @@ The push server can refuse a page, so the unit keeps trying.
 1. It offers a refused page again every 5 seconds, and goes on to the next line only once that page has gone.
 2. After 90 seconds with a line left, it fails, and the host's handler pages that. A push that hangs ends the unit as a failure too, at 95 seconds.
 3. Having sent what waits, it fails once where the run's own forwarder had a push refused, because that forwarder went on to its next line and the page is not sent again. The host's page then sends the owner to the log store. A refusal before the day's last ping has withheld a ping too, so the owner hears of that one twice.
-4. systemd starts it again a minute after each failure, from the first line that has not gone, for as long as the VM is up. That is about 25 minutes on paper, and until 22:00 on shadow. Where a push arrives and its answer is lost, the page goes out again on each try, and the count of the day's pages includes none of them.
+4. systemd starts it again a minute after each failure, from the first line that has not gone, for as long as the VM is up. That is until 22:00 on shadow. On paper it is until 08:00 the next morning, because paper's VM does not end itself while this unit is still at work. Where a push arrives and its answer is lost, the page goes out again on each try, and the count of the day's pages includes none of them.
 
 Two gaps stay, and [#795](https://github.com/l3a0/ithildin-runtime/issues/795) holds both. The log shipper still writes each such line to the log store, where `ithildin alarm explain` reads it.
 
@@ -1596,17 +1596,56 @@ A VM costs the same idle as busy, and shadow's and paper's have work in about tw
 | VM | Starts | Stops | What the hours hold |
 | --- | --- | --- | --- |
 | Shadow | 08:30 | 22:00 | The run from 09:00 to 17:30, and the evening step, whose last try starts at 21:40 and has sent its alarms by 21:55 |
-| Paper | 05:00 | 17:55 | The overnight replay until 08:45, and the run, whose stop is over and has sent its alarms by 17:47 |
+| Paper | 08:30 | Once its night's work is done, by about 18:30, and no later than 08:00 the next morning | The run, whose stop is over and has sent its alarms by 17:47, and then the overnight replay, where one is owed |
 
-`tests/test_vm_hours.py` works both stops out from the units' own limits, so a longer step or an earlier stop fails a test. Live runs day and night until its own gate decides otherwise.
+`tests/test_vm_hours.py` holds these times to the units' own limits, so a longer step or an earlier stop fails a test. Live runs day and night until its own gate decides otherwise.
 
 ##### What starts and stops a VM
 
-Each group carries two of Auto Scaling's own timers, `ithildin-<environment>-vm-start` and `ithildin-<environment>-vm-stop`. The start raises the group's size to 1 and the stop lowers it to 0. AWS runs both, so nothing on a VM or in GitHub has to be up for them. AWS says a timer can act up to two minutes late.
+Each group carries two of Auto Scaling's own timers, `ithildin-<environment>-vm-start` and `ithildin-<environment>-vm-stop`. The start raises the group's size to 1 and the stop lowers it to 0. AWS runs both, so nothing on a VM or in GitHub has to be up for them. AWS says a timer can act up to two minutes late. Shadow's stop comes at 22:00, and paper's at 08:00, where it only bounds a night that has not ended by itself.
 
 1. **A weekday morning brings a new VM**, unless one is already up, as after an evening's merge or where a person kept one. The start launches it from the group's template, as a replacement would. It boots before the run's 09:00 start, so its supervisor finds no plan for the day and the start pages nothing, holds no strategy and counts toward no limit on replacements.
 2. **The stop runs at weekends too.** A VM that a person or an apply started outside the hours therefore ends by itself.
-3. **The stop asks nothing on the VM.** It ends the VM whether or not work is under way, so the hours leave room for the longest the work may take. A person whose work runs past the stop protects the VM from it first, as [Run a VM outside its hours](../what-a-person-runs.md#run-a-vm-outside-its-hours) says.
+3. **The stop asks nothing on the VM.** It ends the VM whether or not work is under way, so the hours leave room for the longest the work may take. A person whose work runs past the stop, or into paper's evening, protects the VM first, as [Run a VM outside its hours](../what-a-person-runs.md#run-a-vm-outside-its-hours) says.
+
+##### How paper's VM starts and ends at night
+
+Most evenings paper's VM has nothing to do once the run is over. While a registered sample is open, each new release owes it [an overnight replay](06-runtime.md#a-new-release-over-an-open-sample-on-paper), which can take several hours, and a release can reach paper at any time of the night. So paper's VM stays up for a replay that is owed, and ends once it is done.
+
+The figure below is a C4 dynamic diagram of one night on which a release arrives.
+
+```mermaid
+sequenceDiagram
+    participant J as The promotion job
+    participant B as Paper's bucket
+    participant G as Paper's Auto Scaling group
+    participant V as Paper's VM
+    V->>G: sets the size to 0 once tonight's work is done
+    G->>V: ends the VM
+    J->>B: writes paper's pin with the new release
+    J->>G: sets the size to 1
+    G->>V: launches a new VM
+    V->>B: reads the pin and runs any replay that is owed
+    V->>G: sets the size to 0 once the replay is done
+    G->>V: ends the VM
+    G->>G: its own timer sets the size to 0 at 08:00 in any case
+```
+
+1. **The VM ends itself.** The replay's timer starts a try every 15 minutes from 18:00. A try that finds the night's work done under the release paper's pin names sets the group's size to 0, and the group ends the VM. On an evening with nothing owed, the 18:00 try finds that out and the 18:15 try ends the VM.
+2. **It stays up while anything else is at work.** The try ends nothing while a unit of the run, the run's stop or the last send of alarm lines still works, or while the group replaces VMs, as after an evening's merge. The next try looks again. A VM that a person has protected stays up too.
+3. **A new release starts the VM again.** The promotion job sets the group's size to 1 after it has written paper's pin. Where the VM is still up, this changes nothing. The order matters: a VM that ends itself just as the release arrives is started again. The job does this for every release, whether or not a replay is owed, because its log is public and a start made only for an open sample would show that one is open. Where nothing is owed, the VM finds that out and ends itself in about half an hour, which costs about 4 US cents.
+4. **The stop at 08:00 is the upper limit.** The last try starts at 07:00 and is over by 07:50. So a replay that hangs, or that fails every try, keeps the VM up for one night and no longer. What is left stays owed, and goes on the next evening.
+
+Three permissions carry this, on paper alone. Each names paper's own group, where AWS lets a permission name one.
+
+1. The promotion job's role may set the size of paper's VM group.
+2. The VM's role may set that size too.
+3. The VM's role may read the group's instance refreshes, which AWS grants for every group in the account or for none.
+
+Two things can go wrong, and neither loses a replay.
+
+1. **AWS refuses the promotion job's start.** The release stays on paper, the run on GitHub fails, and the replay waits for the next evening. The supervisor pages in the next session that no overnight replay has run on the release.
+2. **AWS refuses the VM's own stop.** The try fails, so the host pages it, and the 08:00 timer ends the VM.
 
 ##### One setting holds the hours
 
@@ -1614,11 +1653,11 @@ Each group carries two of Auto Scaling's own timers, `ithildin-<environment>-vm-
 
 ##### How a failed morning start reaches the owner
 
-1. **A VM whose units started and then failed a check** pages from the VM within minutes of its boot, through the host's handler, which leaves most of the half hour before shadow's run and four hours before paper's.
+1. **A VM whose units started and then failed a check** pages from the VM within minutes of its boot, through the host's handler, which leaves most of the half hour before the run.
 2. **A VM whose start-up data fails before its units start** pages nobody itself, because that data installs the host's handler. GitHub not giving it the host's files is one cause. The group gives that VM up, after an hour at most, and launches another, so a short fault mends itself.
 3. **A VM that never comes**, such as where AWS has no machine to give, pages nobody either. The group goes on asking for one.
 
-In the last two [the session-ready check](#what-the-session-ready-check-catches) pages at 09:30, when no report has come, which leaves half an hour before the first decision at 10:00. That is also when paper's owner hears of a start that failed at 05:00, and the morning's overnight replay is then lost. A page for each failed launch was weighed and left out, because the group retries a launch for as long as it fails, so one shortage at AWS would page again and again.
+In the last two [the session-ready check](#what-the-session-ready-check-catches) pages at 09:30, when no report has come, which leaves half an hour before the first decision at 10:00. A page for each failed launch was weighed and left out, because the group retries a launch for as long as it fails, so one shortage at AWS would page again and again.
 
 [When no VM came up in the morning](../what-a-person-runs.md#when-no-vm-came-up-in-the-morning) gives the steps.
 
@@ -1626,16 +1665,16 @@ In the last two [the session-ready check](#what-the-session-ready-check-catches)
 
 ##### What an apply does outside the hours
 
-An apply that changes the VM's template raises the group's size to 1, waits up to 15 minutes for that VM, and then refreshes the group as at any other time. A bad image or start-up file therefore fails and rolls back at the merge rather than at the next morning's start. The refresh runs even where that first VM did not come up, because the version it started on may be what the apply mends. The new VM runs until the next stop. An apply that leaves the template alone starts nothing.
+An apply that changes the VM's template raises the group's size to 1, waits up to 15 minutes for that VM, and then refreshes the group as at any other time. A bad image or start-up file therefore fails and rolls back at the merge rather than at the next morning's start. The refresh runs even where that first VM did not come up, because the version it started on may be what the apply mends. The new VM runs until the next stop, or on paper until its night's work is done. An apply that leaves the template alone starts nothing.
 
-A promotion moves paper's pin in storage and needs no VM. The next morning's VM reads it.
+A promotion moves paper's pin in storage and needs no VM. The next morning's VM reads it. A promotion still starts paper's VM, for the night's replay alone, as [How paper's VM starts and ends at night](#how-papers-vm-starts-and-ends-at-night) says.
 
 ##### What the hours cost
 
 1. Each morning depends on AWS giving the group a machine, on GitHub giving the host's files, and on the fetch of the keys that check a release's attestation. While one of them fails, that environment misses decisions, and for a position held overnight nothing of the platform's sends a cancel, a loss stop or a kill switch's cancels.
 2. Work at night or at a weekend starts with a command and a wait for a new VM.
-3. An open sample's replay has the morning rather than the whole night, as [How long it may take](06-runtime.md#how-long-it-may-take) says.
-4. An evening's merge that changes the VM runs it until the next stop, at about 7 US cents an hour.
+3. Each hour a replay keeps paper's VM up at night costs about 7 US cents, so a whole night costs about 1 US dollar. Each new release costs about 4 cents where nothing is owed.
+4. An evening's merge that changes a VM starts it, at the same 7 cents an hour. Shadow's then runs until 22:00 or, after that, until the next day's stop, and paper's ends itself.
 5. The VM's journal ends with it. So a log shipper that is down at the stop loses the lines it had not shipped, and a page nobody could send is read in the log store, as [What stops the units after the run's end](#what-stops-the-units-after-the-runs-end) says.
 
 #### How big each VM is
@@ -1646,7 +1685,7 @@ A promotion moves paper's pin in storage and needs no VM. The next morning's VM 
 
 | VM | Containers it runs | Machine | Price |
 | --- | --- | --- | --- |
-| Slice 1's one VM | 16, about 1.6 GB at an estimated 100 MB each, and about 1.9 GiB measured on shadow | `t4g.large`, 8 GiB, in unlimited CPU credit mode, with a 20 GB gp3 root volume, on shadow | 0.0672 US dollars an hour on demand in us-east-1, by the AWS Pricing API read on 2026-12-03. With the root volume, at 0.08 US dollars per GB a month, and the public address, at 0.005 US dollars an hour, about 54.31 US dollars a month day and night. In the hours above, about 22 a month for shadow and about 21 for paper, so about 43 for the two in place of about 109. CPU above the 30 percent baseline adds 0.04 US dollars per vCPU-hour. A `t4g.medium` with 4 GiB held 78% of its memory in use with every container idle, past the half that the sizing rule above allows, so shadow's VM is a `t4g.large`. Paper's machine is chosen in [#397](https://github.com/l3a0/ithildin-runtime/issues/397). [#11](https://github.com/l3a0/ithildin-runtime/issues/11) measures the first VM's memory and disk |
+| Slice 1's one VM | 16, about 1.6 GB at an estimated 100 MB each, and about 1.9 GiB measured on shadow | `t4g.large`, 8 GiB, in unlimited CPU credit mode, with a 20 GB gp3 root volume, on shadow | 0.0672 US dollars an hour on demand in us-east-1, by the AWS Pricing API read on 2026-12-03. With the root volume, at 0.08 US dollars per GB a month, and the public address, at 0.005 US dollars an hour, about 54.31 US dollars a month day and night. In the hours above, where the disk is paid for only while a VM is up, about 22 a month for shadow and about 16 for paper, so about 38 for the two in place of about 109. A night a replay keeps paper's VM up adds at most about 1. CPU above the 30 percent baseline adds 0.04 US dollars per vCPU-hour. A `t4g.medium` with 4 GiB held 78% of its memory in use with every container idle, past the half that the sizing rule above allows, so shadow's VM is a `t4g.large`. Paper's machine is chosen in [#397](https://github.com/l3a0/ithildin-runtime/issues/397). [#11](https://github.com/l3a0/ithildin-runtime/issues/11) measures the first VM's memory and disk |
 | Each of the cluster's three VMs | 8 | A 2 GB machine such as `t4g.small` | Roughly 2 cents an hour |
 
 Both machines the table names are burstable: each earns CPU credits and spends them to run above a baseline, which [AWS's baseline table](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-credits-baseline-concepts.html) puts at 30% of each vCPU for `t4g.large` and 20% for `t4g.small`. So the measure of load counts CPU beside memory, shadow shows whether the named machine holds, and the machine stays as named.
@@ -1799,6 +1838,8 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
        6. A record does not show that paper's pin moved, because step 10 can fail after it. A later run may then take a newer digest, and the earlier record still names a replay owed for a release paper never ran. So [the overnight replay](06-runtime.md#what-is-owed-and-what-settles-it) reads what is owed from the pin and from the plans paper's sessions stored, and never from these records.
        7. A record written before [PR #924](https://github.com/l3a0/ithildin-runtime/pull/924) also holds what the job counted while it waited for shadow. Nothing reads those members, so the record keeps format 1.
    10. It writes the digest as paper's pin.
+
+   The job then starts paper's VM for the night's replay, as [How paper's VM starts and ends at night](#how-papers-vm-starts-and-ends-at-night) says. A start AWS refuses fails the run and takes nothing back, since paper has the release by then.
 
    Runs take turns in one concurrency group that cancels none halfway. The job prints only a pass for each step that passed, and one line naming the step that refused or waits, why, and the reason a refusal pages under. Each run that reaches its steps reports to the promotion check, as environment rule 2 says. So a digest reaches paper only through an owner's merge.
 

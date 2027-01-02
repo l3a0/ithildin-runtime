@@ -9,11 +9,13 @@ locals {
   # "Roll back a bad apply on paper" says. The first promotion has written that pin, #574.
   vm_capacity = 1
 
-  # When paper's VM runs, in New York time, from Monday to Friday, or null for all day and
-  # night. A release reaches paper overnight, so its replay runs from 05:00 until 08:40, which
-  # design.md proposes to the owner, and the run starts at 09:00. The run's stop at 17:30 is over by 17:47 at the latest, as
-  # tests/test_vm_hours.py works out.
-  vm_hours = { start = "05:00", stop = "17:55" }
+  # When the group's timers start and stop paper's VM, in New York time, or null for all day
+  # and night. The start runs Monday to Friday, ahead of the 09:00 run. The VM ends itself in
+  # the evening, once the run is over and no overnight replay is owed, as
+  # host/ithildin_provision.py's `end_night` says, and a release that owes one starts it again
+  # at night. The stop is the latest a night may run, so a replay that hangs cannot keep the VM
+  # up for days, and it leaves a new VM for the day. tests/test_vm_hours.py holds both times.
+  vm_hours = { start = "08:30", stop = "08:00" }
 
   # The host's files, each with its SHA-256 from this checkout, which is main's head. The
   # commit that last changed these files holds the same files, and the VM fetches them from

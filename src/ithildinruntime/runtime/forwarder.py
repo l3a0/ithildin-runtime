@@ -132,7 +132,8 @@ ONCE_AGAIN = 5.0
 # The runtime's units, one per component and an instance after an `@`, the log shipper's,
 # which runs on the host and pages through this forwarder too, shadow's evening step after
 # marketlake's sweep, and paper's overnight replay. The evening step's lines are paged by
-# `--once` as each try ends, and the replay's by the morning's forwarder on the same VM.
+# `--once` as each try ends. The replay's are read by a forwarder that later runs on the same VM,
+# and a VM that ends first takes them with it, so the host's handler pages each failed try itself.
 # The forwarder's own, `ithildin-forwarder.service`, is left out.
 RUNTIME_UNIT = re.compile(
     r"ithildin-(supervisor|data|alpha|cost|risk|portfolio|execution|monitoring|shipper"

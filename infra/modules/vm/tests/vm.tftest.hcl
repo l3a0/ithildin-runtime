@@ -732,14 +732,18 @@ run "an_hour_that_is_no_time_of_day_is_refused" {
   expect_failures = [var.hours]
 }
 
-run "hours_that_stop_before_they_start_are_refused" {
+# As on paper, whose VM ends itself and whose stop is the latest a night may run.
+run "a_stop_may_fall_before_the_start" {
   command = plan
 
   variables {
-    hours = { start = "22:00", stop = "08:30" }
+    hours = { start = "08:30", stop = "08:00" }
   }
 
-  expect_failures = [var.hours]
+  assert {
+    condition     = aws_autoscaling_schedule.start.recurrence == "30 8 * * 1-5" && aws_autoscaling_schedule.stop.recurrence == "0 8 * * *"
+    error_message = "The stop does not fall each morning before the start."
+  }
 }
 
 run "hours_that_start_and_stop_at_once_are_refused" {

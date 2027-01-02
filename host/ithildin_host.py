@@ -382,7 +382,7 @@ TIMED = frozenset({"ithildin-credentials.service"})
 # Shadow's evening step, whose timer tries again every 10 minutes until 21:40 New York, so a
 # failure repeats each try while its cause lasts, up to 19 times an evening.
 EVENING = frozenset({"ithildin-after-sweep.service"})
-# Paper's overnight replay, whose timer tries again every 15 minutes until 07:45 New York.
+# Paper's overnight replay, whose timer tries again every 15 minutes until 07:00 New York.
 NIGHT = frozenset({"ithildin-release-replay.service"})
 
 # The send of the alarm lines still waiting once the run's forwarder has stopped, which the
@@ -426,12 +426,12 @@ _OUTCOMES = {
     "night": (
         "failed",
         "and its timer tries again every 15 minutes from 18:00"
-        " until its last try at 07:45 New York",
+        " until its last try at 07:00 New York",
     ),
     "night unstarted": (
         "did not start",
         "and its timer tries again every 15 minutes from 18:00"
-        " until its last try at 07:45 New York",
+        " until its last try at 07:00 New York",
     ),
     "last pages": (
         "failed",

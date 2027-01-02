@@ -117,8 +117,8 @@ run "papers_vm_is_a_group_named_for_paper" {
   }
 
   assert {
-    condition     = output.vm.hours.start == "05:00" && output.vm.hours.stop == "17:55"
-    error_message = "Paper's VM does not run from 05:00 to 17:55 New York time."
+    condition     = output.vm.hours.start == "08:30" && output.vm.hours.stop == "08:00"
+    error_message = "Paper's VM does not start at 08:30 on weekdays and stop by 08:00 each day, New York time."
   }
 
   assert {
